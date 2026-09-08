@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 )
 
 // CatalogSyncWorker periodically refreshes the in-memory model catalog from the

@@ -10,7 +10,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 var topupStatementExportSlots = make(chan struct{}, 2)
@@ -59,7 +59,7 @@ func decodeTopupStatementExportRequest(req topupStatementExportRequest) (biz.Top
 	return result, nil
 }
 
-func (s *TopupStatementService) Export(ctx kratoshttp.Context) error {
+func (s *TopupStatementService) Export(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

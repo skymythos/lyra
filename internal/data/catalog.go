@@ -5,7 +5,7 @@ import (
 	"sort"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 )
 
 // catalogRepo serves the model catalog from the in-memory ModelCatalogSource

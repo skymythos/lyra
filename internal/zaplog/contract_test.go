@@ -14,7 +14,7 @@ import (
 
 func productionScanSkipsDir(name string) bool {
 	switch name {
-	case ".git", ".worktree", ".worktrees", "worktrees", "artifacts", "vendor":
+	case ".git", ".handoff", ".worktree", ".worktrees", "worktrees", "artifacts", "vendor", "node_modules":
 		return true
 	default:
 		return false
@@ -22,7 +22,7 @@ func productionScanSkipsDir(name string) bool {
 }
 
 func TestProductionScanSkipsRepositoryLocalAssets(t *testing.T) {
-	for _, name := range []string{".git", ".worktree", ".worktrees", "worktrees", "artifacts", "vendor"} {
+	for _, name := range []string{".git", ".handoff", ".worktree", ".worktrees", "worktrees", "artifacts", "vendor", "node_modules"} {
 		if !productionScanSkipsDir(name) {
 			t.Fatalf("repository-local directory %q must be excluded from production source scanning", name)
 		}
@@ -73,7 +73,7 @@ func TestProductionGoCodeHasNoPlainTextLogBypasses(t *testing.T) {
 			if importPath == "go.uber.org/automaxprocs" {
 				violations = append(violations, relative+": blank automaxprocs import logs before zap initialization")
 			}
-			if importPath == "log" && relative != filepath.Join("internal", "zaplog", "logger.go") {
+			if importPath == "log" && relative != filepath.Join("internal", "zaplog", "logger.go") && relative != filepath.Join("internal", "log", "log.go") {
 				violations = append(violations, relative+": standard log package bypasses zap adapter")
 			}
 		}
@@ -82,8 +82,7 @@ func TestProductionGoCodeHasNoPlainTextLogBypasses(t *testing.T) {
 			case *ast.CallExpr:
 				switch fun := value.Fun.(type) {
 				case *ast.Ident:
-					if fun.Name == "print" || fun.Name == "println" ||
-						(fun.Name == "panic" && relative != filepath.Join("cmd", "server", "wire.go")) {
+					if fun.Name == "print" || fun.Name == "println" || fun.Name == "panic" {
 						violations = append(violations, relative+":"+fileSet.Position(fun.Pos()).String()+": "+fun.Name+" bypasses zap JSON")
 					}
 				case *ast.SelectorExpr:

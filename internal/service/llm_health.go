@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type LLMHealthService struct {
@@ -16,7 +16,7 @@ func NewLLMHealthService(uc *biz.LLMHealthUsecase, tokenTrend *biz.TokenTrendUse
 	return &LLMHealthService{uc: uc, tokenTrend: tokenTrend}
 }
 
-func (s *LLMHealthService) Get(ctx kratoshttp.Context) error {
+func (s *LLMHealthService) Get(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

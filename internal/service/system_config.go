@@ -6,7 +6,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // SystemConfigService exposes the internal admin handlers for runtime-mutable
@@ -34,7 +34,7 @@ type systemConfigView struct {
 
 // Set handles POST /inner/api/v1/admin/system_configs/set.
 // Body: {key, value}. Sensitive fields in value are encrypted before persistence.
-func (s *SystemConfigService) Set(ctx kratoshttp.Context) error {
+func (s *SystemConfigService) Set(ctx transporthttp.Context) error {
 	var req struct {
 		Key       string          `json:"key"`
 		Value     json.RawMessage `json:"value"`
@@ -56,7 +56,7 @@ func (s *SystemConfigService) Set(ctx kratoshttp.Context) error {
 
 // Get handles POST /inner/api/v1/admin/system_configs/get.
 // Returns the masked value (sensitive fields replaced with "***").
-func (s *SystemConfigService) Get(ctx kratoshttp.Context) error {
+func (s *SystemConfigService) Get(ctx transporthttp.Context) error {
 	var req struct {
 		Key string `json:"key"`
 	}
@@ -80,7 +80,7 @@ func (s *SystemConfigService) Get(ctx kratoshttp.Context) error {
 
 // List handles POST /inner/api/v1/admin/system_configs/list. Returns every
 // known key with a masked value.
-func (s *SystemConfigService) List(ctx kratoshttp.Context) error {
+func (s *SystemConfigService) List(ctx transporthttp.Context) error {
 	rows, err := s.uc.List(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -100,7 +100,7 @@ func (s *SystemConfigService) List(ctx kratoshttp.Context) error {
 // Reload handles POST /inner/api/v1/admin/system_configs/reload. Reads all
 // well-known rows, decrypts sensitive fields, and atomically swaps the live
 // snapshot. Returns the new generation.
-func (s *SystemConfigService) Reload(ctx kratoshttp.Context) error {
+func (s *SystemConfigService) Reload(ctx transporthttp.Context) error {
 	gen, err := s.uc.Reload(ctx, s.bootstrap)
 	if err != nil {
 		return fail(ctx, err)

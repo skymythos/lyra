@@ -339,6 +339,10 @@ CREATE TABLE IF NOT EXISTS workspace_members (
   joined_at         timestamptz,
   last_active_at    timestamptz,
   removed_at        timestamptz,
+  day_limit_usd_cents bigint DEFAULT 0,
+  d7_limit_usd_cents  bigint DEFAULT 0,
+  d30_limit_usd_cents bigint DEFAULT 0,
+  limits_anchor       timestamptz NOT NULL DEFAULT now(),
   created_at        timestamptz NOT NULL DEFAULT now(),
   updated_at        timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT uk_wm_ws_email UNIQUE (workspace_id, email)
@@ -490,8 +494,9 @@ CREATE INDEX IF NOT EXISTS idx_ent_approval_issuance_app_time
 CREATE TABLE IF NOT EXISTS api_keys (
   id                     bigint PRIMARY KEY,
   workspace_id           bigint NOT NULL,
-  member_id              bigint NOT NULL,
-  owner_user_id          bigint NOT NULL,
+  member_id              bigint,
+  owner_user_id          bigint,
+  owner_kind             varchar(16) NOT NULL DEFAULT 'member',
   name                   varchar(128) NOT NULL,
   use                    varchar(256),
   billing_type           billing_type NOT NULL,
@@ -501,6 +506,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
   day_limit_usd_cents    bigint,
   d7_limit_usd_cents     bigint,
   d30_limit_usd_cents    bigint,
+  limits_anchor          timestamptz,
   status                 apikey_status NOT NULL DEFAULT 'active',
   auto_created           boolean NOT NULL DEFAULT false,
   last_used_at           timestamptz,
@@ -511,10 +517,23 @@ CREATE TABLE IF NOT EXISTS api_keys (
   updated_at             timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT uk_apikey_secret_hash UNIQUE (secret_hash)
 );
--- Active-name uniqueness per member (deleted keys excluded). Every workspace
--- member owns a protected system key named "default".
-CREATE UNIQUE INDEX IF NOT EXISTS uk_apikey_ws_name_active
-  ON api_keys (workspace_id, member_id, name) WHERE status <> 'deleted';
+ALTER TABLE api_keys ALTER COLUMN member_id DROP NOT NULL;
+ALTER TABLE api_keys ALTER COLUMN owner_user_id DROP NOT NULL;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS owner_kind varchar(16) NOT NULL DEFAULT 'member';
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS limits_anchor timestamptz;
+UPDATE api_keys SET limits_anchor = created_at WHERE limits_anchor IS NULL;
+ALTER TABLE api_keys ALTER COLUMN limits_anchor SET DEFAULT now();
+ALTER TABLE api_keys ALTER COLUMN limits_anchor SET NOT NULL;
+ALTER TABLE workspace_members ADD COLUMN IF NOT EXISTS day_limit_usd_cents bigint DEFAULT 0;
+ALTER TABLE workspace_members ADD COLUMN IF NOT EXISTS d7_limit_usd_cents bigint DEFAULT 0;
+ALTER TABLE workspace_members ADD COLUMN IF NOT EXISTS d30_limit_usd_cents bigint DEFAULT 0;
+ALTER TABLE workspace_members ALTER COLUMN day_limit_usd_cents DROP NOT NULL;
+ALTER TABLE workspace_members ALTER COLUMN d7_limit_usd_cents DROP NOT NULL;
+ALTER TABLE workspace_members ALTER COLUMN d30_limit_usd_cents DROP NOT NULL;
+ALTER TABLE workspace_members ADD COLUMN IF NOT EXISTS limits_anchor timestamptz NOT NULL DEFAULT now();
+-- Each member has one non-deleted key, independent of its name or status.
+CREATE UNIQUE INDEX IF NOT EXISTS uk_apikey_ws_member_active
+  ON api_keys (workspace_id, member_id) WHERE member_id IS NOT NULL AND status <> 'deleted';
 CREATE INDEX IF NOT EXISTS idx_apikey_ws_status ON api_keys (workspace_id, status);
 CREATE INDEX IF NOT EXISTS idx_apikey_member ON api_keys (member_id);
 -- Keep repeated application of the canonical schema able to upgrade databases
@@ -898,8 +917,8 @@ CREATE TABLE IF NOT EXISTS personal_usage_records (
   quota_detail         jsonb,
   workspace_id         bigint NOT NULL,
   api_key_id           bigint NOT NULL,
-  member_id            bigint NOT NULL,
-  user_id              bigint NOT NULL,
+  member_id            bigint,
+  user_id              bigint,
   model                text NOT NULL,
   response_model       text,
   family               text NOT NULL,
@@ -987,6 +1006,10 @@ CREATE TABLE IF NOT EXISTS enterprise_usage_records
   (LIKE personal_usage_records INCLUDING ALL)
   PARTITION BY RANGE (ts);
 CREATE INDEX IF NOT EXISTS idx_eur_upstream_request ON enterprise_usage_records (upstream_request_id);
+ALTER TABLE personal_usage_records ALTER COLUMN member_id DROP NOT NULL;
+ALTER TABLE personal_usage_records ALTER COLUMN user_id DROP NOT NULL;
+ALTER TABLE enterprise_usage_records ALTER COLUMN member_id DROP NOT NULL;
+ALTER TABLE enterprise_usage_records ALTER COLUMN user_id DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_eur_billing_event ON enterprise_usage_records (billing_event_id) WHERE billing_event_id IS NOT NULL;
 
 -- Global settlement idempotency is deliberately outside the time-partitioned
@@ -1665,6 +1688,103 @@ CREATE TABLE IF NOT EXISTS provider_upstreams (
   created_at    timestamptz NOT NULL DEFAULT now()
 );
 
+-- Workspace-owned upstream supply catalog. Monetary values are exact USD.
+CREATE TABLE IF NOT EXISTS workspace_supply_providers (
+    id bigint PRIMARY KEY,
+    workspace_id bigint NOT NULL REFERENCES workspaces(id),
+    name varchar(120) NOT NULL,
+    protocol varchar(32) NOT NULL CHECK (protocol IN ('openai','anthropic','gemini')),
+    base_url text NOT NULL,
+    api_key_encrypted text NOT NULL,
+    enabled boolean NOT NULL DEFAULT true,
+    available_balance numeric(38,18) NOT NULL DEFAULT 0 CHECK (available_balance >= 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (workspace_id, name),
+    UNIQUE (workspace_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_supply_providers_workspace
+    ON workspace_supply_providers (workspace_id, enabled, id);
+
+CREATE TABLE IF NOT EXISTS workspace_supply_models (
+    id bigint PRIMARY KEY,
+    workspace_id bigint NOT NULL REFERENCES workspaces(id),
+    slug varchar(160) NOT NULL,
+    display_name varchar(200) NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (workspace_id, slug),
+    UNIQUE (workspace_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS workspace_supply_model_offers (
+    id bigint PRIMARY KEY,
+    workspace_id bigint NOT NULL REFERENCES workspaces(id),
+    model_id bigint NOT NULL,
+    provider_id bigint NOT NULL,
+    upstream_model varchar(200) NOT NULL,
+    input_price numeric(38,18) NOT NULL CHECK (input_price >= 0),
+    output_price numeric(38,18) NOT NULL CHECK (output_price >= 0),
+    cached_input_price numeric(38,18) NOT NULL CHECK (cached_input_price >= 0),
+    priority integer NOT NULL DEFAULT 100,
+    max_input_tokens bigint NOT NULL CHECK (max_input_tokens > 0),
+    max_output_tokens bigint NOT NULL CHECK (max_output_tokens > 0),
+    enabled boolean NOT NULL DEFAULT true,
+    version bigint NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (workspace_id, model_id, provider_id),
+    FOREIGN KEY (workspace_id, model_id) REFERENCES workspace_supply_models(workspace_id, id),
+    FOREIGN KEY (workspace_id, provider_id) REFERENCES workspace_supply_providers(workspace_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_supply_offers_selection
+    ON workspace_supply_model_offers (workspace_id, model_id, enabled, priority, id);
+
+CREATE TABLE IF NOT EXISTS workspace_supply_reservations (
+    id uuid PRIMARY KEY,
+    workspace_id bigint NOT NULL REFERENCES workspaces(id),
+    api_key_id bigint NOT NULL REFERENCES api_keys(id),
+    request_id uuid NOT NULL,
+    model_slug varchar(160) NOT NULL,
+    provider_id bigint NOT NULL REFERENCES workspace_supply_providers(id),
+    offer_id bigint NOT NULL REFERENCES workspace_supply_model_offers(id),
+    offer_version bigint NOT NULL,
+    protocol varchar(32) NOT NULL,
+    upstream_model varchar(200) NOT NULL,
+    input_price numeric(38,18) NOT NULL,
+    output_price numeric(38,18) NOT NULL,
+    cached_input_price numeric(38,18) NOT NULL,
+    max_input_tokens bigint NOT NULL,
+    max_output_tokens bigint NOT NULL,
+    reserved_amount numeric(38,18) NOT NULL CHECK (reserved_amount >= 0),
+    settled_amount numeric(38,18),
+    status varchar(24) NOT NULL CHECK (status IN ('reserved','settled','released','unknown')),
+    outcome varchar(24),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    settled_at timestamptz,
+    UNIQUE (workspace_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_supply_reservations_pending
+    ON workspace_supply_reservations (workspace_id, status, created_at)
+    WHERE status IN ('reserved','unknown');
+
+CREATE TABLE IF NOT EXISTS workspace_supply_ledger (
+    id bigint PRIMARY KEY,
+    workspace_id bigint NOT NULL REFERENCES workspaces(id),
+    provider_id bigint NOT NULL REFERENCES workspace_supply_providers(id),
+    kind varchar(24) NOT NULL CHECK (kind IN ('credit','reserve','settle','release','unknown','adjustment')),
+    amount numeric(38,18) NOT NULL,
+    settled_cost numeric(38,18),
+    balance_after numeric(38,18) NOT NULL CHECK (balance_after >= 0),
+    idempotency_key varchar(200),
+    reservation_id uuid REFERENCES workspace_supply_reservations(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (workspace_id, provider_id, idempotency_key),
+    UNIQUE (reservation_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_supply_ledger_provider
+    ON workspace_supply_ledger (workspace_id, provider_id, created_at DESC, id DESC);
+
 -- Admin principals — control-plane identities owned by tclaw-admin. They are
 -- deliberately independent from Platform users and Workspace lifecycle.
 CREATE TABLE IF NOT EXISTS admin_principals (
@@ -1869,3 +1989,58 @@ CREATE TABLE IF NOT EXISTS model_tool_bindings (
 
 CREATE INDEX IF NOT EXISTS idx_model_tool_bindings_tool_type
   ON model_tool_bindings (tool_type, model_slug);
+
+-- Integration fragment for migrations/001_schema.sql. Fixed-period spend
+-- buckets retain their original anchor window when settlement happens later.
+CREATE TABLE IF NOT EXISTS spend_budget_buckets (
+  workspace_id     bigint NOT NULL,
+  scope_type       varchar(16) NOT NULL,
+  scope_id         bigint NOT NULL,
+  period_days      smallint NOT NULL,
+  period_start     timestamptz NOT NULL,
+  period_end       timestamptz NOT NULL,
+  spent_amount     numeric(38,18) NOT NULL DEFAULT 0,
+  reserved_amount  numeric(38,18) NOT NULL DEFAULT 0,
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (workspace_id, scope_type, scope_id, period_days, period_start),
+  CONSTRAINT ck_spend_budget_scope CHECK (scope_type IN ('member', 'apikey')),
+  CONSTRAINT ck_spend_budget_period CHECK (period_days IN (1, 7, 30)),
+  CONSTRAINT ck_spend_budget_window CHECK (period_end > period_start),
+  CONSTRAINT ck_spend_budget_amounts CHECK (spent_amount >= 0 AND reserved_amount >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS spend_budget_reservations (
+  id               uuid PRIMARY KEY,
+  workspace_id     bigint NOT NULL,
+  request_id       uuid NOT NULL,
+  api_key_id       bigint NOT NULL,
+  member_id        bigint,
+  reserved_amount  numeric(38,18) NOT NULL,
+  actual_amount    numeric(38,18),
+  status           varchar(16) NOT NULL DEFAULT 'reserved',
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  settled_at       timestamptz,
+  CONSTRAINT uk_spend_budget_request UNIQUE (workspace_id, request_id),
+  CONSTRAINT ck_spend_budget_reservation_status CHECK (status IN ('reserved', 'settled', 'released', 'unknown')),
+  CONSTRAINT ck_spend_budget_reservation_amounts CHECK (reserved_amount >= 0 AND (actual_amount IS NULL OR actual_amount >= 0))
+);
+
+CREATE TABLE IF NOT EXISTS spend_budget_allocations (
+  reservation_id   uuid NOT NULL,
+  workspace_id     bigint NOT NULL,
+  scope_type       varchar(16) NOT NULL,
+  scope_id         bigint NOT NULL,
+  period_days      smallint NOT NULL,
+  period_start     timestamptz NOT NULL,
+  period_end       timestamptz NOT NULL,
+  reserved_amount  numeric(38,18) NOT NULL,
+  settled_amount   numeric(38,18) NOT NULL DEFAULT 0,
+  PRIMARY KEY (reservation_id, scope_type, scope_id, period_days),
+  CONSTRAINT fk_spend_budget_allocation_reservation FOREIGN KEY (reservation_id) REFERENCES spend_budget_reservations(id),
+  CONSTRAINT ck_spend_budget_allocation_scope CHECK (scope_type IN ('member', 'apikey')),
+  CONSTRAINT ck_spend_budget_allocation_period CHECK (period_days IN (1, 7, 30)),
+  CONSTRAINT ck_spend_budget_allocation_amounts CHECK (reserved_amount >= 0 AND settled_amount >= 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_spend_budget_reservations_key
+  ON spend_budget_reservations (workspace_id, api_key_id, created_at DESC);

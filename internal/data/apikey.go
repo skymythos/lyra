@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -46,17 +48,16 @@ func NewAPIKeyRepo(data *Data, cache biz.APIKeyCacheWriter, crypt *configcrypt.M
 }
 
 const apiKeySafeColumns = `api_keys.id, api_keys.workspace_id, api_keys.member_id,
-	api_keys.owner_user_id, api_keys.name, api_keys.billing_type, api_keys.use,
+	api_keys.owner_user_id, api_keys.owner_kind, api_keys.name, api_keys.billing_type, api_keys.use,
 	api_keys.secret_prefix, api_keys.status, api_keys.auto_created,
 	api_keys.day_limit_usd_cents, api_keys.d7_limit_usd_cents,
-	api_keys.d30_limit_usd_cents, api_keys.last_used_at, api_keys.created_at`
+	api_keys.d30_limit_usd_cents, api_keys.limits_anchor, api_keys.last_used_at, api_keys.created_at`
 
 func toBizAPIKey(m *APIKey) *biz.APIKey {
 	k := &biz.APIKey{
 		ID:               m.ID,
 		WorkspaceID:      m.WorkspaceID,
-		MemberID:         m.MemberID,
-		OwnerUserID:      m.OwnerUserID,
+		OwnerKind:        m.OwnerKind,
 		OwnerName:        m.OwnerName,
 		Name:             m.Name,
 		BillingType:      m.BillingType,
@@ -67,8 +68,15 @@ func toBizAPIKey(m *APIKey) *biz.APIKey {
 		DayLimitUsdCents: m.DayLimitUsdCents,
 		D7LimitUsdCents:  m.D7LimitUsdCents,
 		D30LimitUsdCents: m.D30LimitUsdCents,
+		LimitsAnchor:     m.LimitsAnchor,
 		LastUsedAt:       m.LastUsedAt,
 		CreatedAt:        m.CreatedAt,
+	}
+	if m.MemberID != nil {
+		k.MemberID = *m.MemberID
+	}
+	if m.OwnerUserID != nil {
+		k.OwnerUserID = *m.OwnerUserID
 	}
 	if m.Use != nil {
 		k.Use = *m.Use
@@ -212,8 +220,7 @@ func (r *apiKeyRepo) Create(ctx context.Context, k *biz.APIKey, secretHash, secr
 	m := &APIKey{
 		ID:               k.ID,
 		WorkspaceID:      k.WorkspaceID,
-		MemberID:         k.MemberID,
-		OwnerUserID:      k.OwnerUserID,
+		OwnerKind:        k.OwnerKind,
 		Name:             k.Name,
 		BillingType:      k.BillingType,
 		SecretHash:       secretHash,
@@ -222,10 +229,17 @@ func (r *apiKeyRepo) Create(ctx context.Context, k *biz.APIKey, secretHash, secr
 		DayLimitUsdCents: k.DayLimitUsdCents,
 		D7LimitUsdCents:  k.D7LimitUsdCents,
 		D30LimitUsdCents: k.D30LimitUsdCents,
+		LimitsAnchor:     k.LimitsAnchor,
 		Status:           "active",
 		AutoCreated:      k.AutoCreated,
 		CreatedAt:        now,
 		UpdatedAt:        now,
+	}
+	if k.MemberID != 0 {
+		m.MemberID = &k.MemberID
+	}
+	if k.OwnerUserID != 0 {
+		m.OwnerUserID = &k.OwnerUserID
 	}
 	if k.Use != "" {
 		m.Use = &k.Use
@@ -237,17 +251,23 @@ func (r *apiKeyRepo) Create(ctx context.Context, k *biz.APIKey, secretHash, secr
 				return err
 			}
 		}
-		var member WorkspaceMember
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id").
-			Where("id = ? AND workspace_id = ? AND user_id = ? AND status = ? AND removed_at IS NULL", k.MemberID, k.WorkspaceID, k.OwnerUserID, biz.MemberActive).
-			Take(&member).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return biz.ErrMemberInactiveDuringKeyCreate
+		if k.OwnerKind == "member" {
+			var member WorkspaceMember
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("id").
+				Where("id = ? AND workspace_id = ? AND user_id = ? AND status = ? AND removed_at IS NULL", k.MemberID, k.WorkspaceID, k.OwnerUserID, biz.MemberActive).
+				Take(&member).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return biz.ErrMemberInactiveDuringKeyCreate
+				}
+				return err
 			}
-			return err
 		}
 		if err := tx.Create(m).Error; err != nil {
+			var conflict *pgconn.PgError
+			if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.ConstraintName == "uk_apikey_ws_member_active" {
+				return apierr.New(apierr.Conflict, "this member already has an API key").WithDetails(map[string]any{"reason": "member_api_key_exists"})
+			}
 			return err
 		}
 		var err error
@@ -332,14 +352,16 @@ func (r *apiKeyRepo) SetStatus(ctx context.Context, workspaceID, keyID int64, st
 					return biz.ErrActiveAdditionalKeyLimit
 				}
 			}
-			var member WorkspaceMember
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
-				Where("id = ? AND workspace_id = ? AND status = ? AND removed_at IS NULL", key.MemberID, key.WorkspaceID, biz.MemberActive).
-				Take(&member).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return biz.ErrMemberInactiveDuringKeyCreate
+			if key.MemberID != nil {
+				var member WorkspaceMember
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+					Where("id = ? AND workspace_id = ? AND status = ? AND removed_at IS NULL", key.MemberID, key.WorkspaceID, biz.MemberActive).
+					Take(&member).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return biz.ErrMemberInactiveDuringKeyCreate
+					}
+					return err
 				}
-				return err
 			}
 		}
 		if err := tx.Model(&APIKey{}).Where("id = ? AND workspace_id = ?", keyID, workspaceID).

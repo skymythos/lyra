@@ -14,9 +14,9 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type stripeWebhookBillingStub struct {
@@ -79,7 +79,7 @@ func TestStripeWebhookRejectsInvalidSignature(t *testing.T) {
 	service := NewPaymentService(nil, nil, live.New(&live.Snapshot{
 		Stripe: conf.Stripe{WebhookSecret: "whsec_test"},
 	}), log.DefaultLogger)
-	server := kratoshttp.NewServer()
+	server := transporthttp.NewServer()
 	server.Route("/").POST("webhook", service.StripeWebhook)
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{}`))
 	req.Header.Set("Stripe-Signature", "t=1,v1=invalid")
@@ -262,7 +262,7 @@ func TestStripeWebhookDoesNotProjectThinInvoiceIntoPartialFullEvent(t *testing.T
 
 func invokeStripeWebhook(t *testing.T, service *PaymentService, body string) int {
 	t.Helper()
-	server := kratoshttp.NewServer()
+	server := transporthttp.NewServer()
 	server.Route("/").POST("webhook", service.StripeWebhook)
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
 	recorder := httptest.NewRecorder()
@@ -272,7 +272,7 @@ func invokeStripeWebhook(t *testing.T, service *PaymentService, body string) int
 
 func invokeSignedStripeWebhook(t *testing.T, service *PaymentService, body, secret string) int {
 	t.Helper()
-	server := kratoshttp.NewServer()
+	server := transporthttp.NewServer()
 	server.Route("/").POST("webhook", service.StripeWebhook)
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
 	req.Header.Set("Stripe-Signature", stripeWebhookSignature(secret, []byte(body), time.Now()))

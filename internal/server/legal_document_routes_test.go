@@ -11,7 +11,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/service"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type legalDocumentRouteRepo struct {
@@ -56,7 +56,7 @@ func TestRegisterPublicLegalDocumentRoutesExposesVersion(t *testing.T) {
 		PublishedAt:   time.Date(2026, 7, 21, 12, 0, 0, 0, time.UTC),
 	}}
 	svc := service.NewLegalDocumentService(biz.NewLegalDocumentUsecase(repo))
-	srv := kratoshttp.NewServer(kratoshttp.Filter(mw.CORSFilter("https://www.apigo.dev")))
+	srv := transporthttp.NewServer(transporthttp.Filter(mw.CORSFilter("https://www.apigo.dev")))
 	registerPublicLegalDocumentRoutes(srv.Route("/api/v1"), svc)
 
 	res := httptest.NewRecorder()

@@ -16,7 +16,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 	"github.com/xuri/excelize/v2"
 )
 
@@ -63,7 +63,7 @@ type auditPolicyView struct {
 	UpdatedAt        string `json:"updated_at,omitempty"`
 }
 
-func (s *AuditService) List(ctx kratoshttp.Context) error {
+func (s *AuditService) List(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -89,7 +89,7 @@ func (s *AuditService) List(ctx kratoshttp.Context) error {
 	return success(ctx, pagination.NewPage(views, total, page))
 }
 
-func (s *AuditService) Export(ctx kratoshttp.Context) error {
+func (s *AuditService) Export(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -268,7 +268,7 @@ func csvSafeCell(value string) string {
 	return value
 }
 
-func (s *AuditService) GetPolicy(ctx kratoshttp.Context) error {
+func (s *AuditService) GetPolicy(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -290,7 +290,7 @@ type updateAuditPolicyRequest struct {
 	RetentionDays int    `json:"retention_days"`
 }
 
-func (s *AuditService) UpdatePolicy(ctx kratoshttp.Context) error {
+func (s *AuditService) UpdatePolicy(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 )
 
 // LowBalanceCandidate is one wallet triggering the low_balance rule.

@@ -19,9 +19,9 @@ type apiKeySpendReader struct {
 	now func() time.Time
 }
 
-// NewAPIKeySpendReader builds the Redis-backed spend reader.
+// NewAPIKeySpendReader builds the fixed-period PostgreSQL spend reader.
 func NewAPIKeySpendReader(data *Data) biz.APIKeySpendReader {
-	return &apiKeySpendReader{rdb: data.rdb, now: time.Now}
+	return &fixedBudgetSpendReader{db: data.primaryDB(), now: time.Now}
 }
 
 func (r *apiKeySpendReader) Spend(ctx context.Context, keyIDs []int64) (map[int64]biz.APIKeySpend, error) {

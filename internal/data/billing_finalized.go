@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"

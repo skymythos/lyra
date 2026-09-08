@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	"github.com/go-kratos/kratos/v2/log"
 )
 
 type tokenTrendMetricsStub struct {
@@ -146,6 +146,21 @@ func TestTokenTrendBackendFailureDegradesToUnavailable(t *testing.T) {
 	}
 	if got.DataStatus != TokenTrendDataUnavailable || len(got.Points) != 0 {
 		t.Fatalf("result = %#v", got)
+	}
+}
+
+func TestTokenTrendReportsMetricsConfigurationWithoutUnavailablePlaceholder(t *testing.T) {
+	metrics := &tokenTrendMetricsStub{err: ErrMetricsNotConfigured}
+	keys := &tokenTrendKeyRepoStub{keys: map[int64]*TokenTrendAPIKey{}}
+	uc := newTokenTrendUsecaseForTest(t, RoleManager, metrics, keys)
+
+	_, err := uc.Get(context.Background(), 7, 9, nil, "1d", "", "", "")
+	if !errors.Is(err, ErrMetricsNotConfigured) {
+		t.Fatalf("error = %v, want ErrMetricsNotConfigured cause", err)
+	}
+	appErr := apierr.From(err)
+	if appErr.Code != apierr.UpstreamError || appErr.Details["reason"] != "metrics_not_configured" {
+		t.Fatalf("app error = %#v", appErr)
 	}
 }
 

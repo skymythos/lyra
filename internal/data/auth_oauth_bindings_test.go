@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	kratoslog "github.com/go-kratos/kratos/v2/log"
+	kratoslog "github.com/apigo-labs/gateway-control-plane/internal/log"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"

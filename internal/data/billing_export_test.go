@@ -13,7 +13,7 @@ import (
 	"unicode"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/xuri/excelize/v2"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"

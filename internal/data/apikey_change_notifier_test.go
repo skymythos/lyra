@@ -21,7 +21,8 @@ func newAPIKeyChangeTestRepo(db *gorm.DB) *apiKeyRepo {
 func TestAppendAPIKeyChangeWritesSiteNotificationAndMailOutboxInCallerTransaction(t *testing.T) {
 	db, mock := newNotificationSQLMock(t)
 	repo := newAPIKeyChangeTestRepo(db)
-	key := &APIKey{ID: 50, WorkspaceID: 2, OwnerUserID: 42, Name: "member-prod", SecretPrefix: "sk-apg-abc...xyz"}
+	ownerID := int64(42)
+	key := &APIKey{ID: 50, WorkspaceID: 2, OwnerUserID: &ownerID, Name: "member-prod", SecretPrefix: "sk-apg-abc...xyz"}
 
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT u.email, w.label AS workspace_label FROM workspaces AS w JOIN workspace_members AS wm`).
@@ -51,7 +52,8 @@ func TestAppendAPIKeyChangeWritesSiteNotificationAndMailOutboxInCallerTransactio
 func TestAppendAPIKeyChangeFailureRollsBackCallerTransaction(t *testing.T) {
 	db, mock := newNotificationSQLMock(t)
 	repo := newAPIKeyChangeTestRepo(db)
-	key := &APIKey{ID: 50, WorkspaceID: 2, OwnerUserID: 42, Name: "member-prod", SecretPrefix: "sk-apg-abc...xyz"}
+	ownerID := int64(42)
+	key := &APIKey{ID: 50, WorkspaceID: 2, OwnerUserID: &ownerID, Name: "member-prod", SecretPrefix: "sk-apg-abc...xyz"}
 
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT u.email, w.label AS workspace_label FROM workspaces AS w JOIN workspace_members AS wm`).
@@ -78,7 +80,8 @@ func TestAppendAPIKeyChangeFailureRollsBackCallerTransaction(t *testing.T) {
 func TestAppendAPIKeyChangeSkipsSelfChange(t *testing.T) {
 	db, mock := newNotificationSQLMock(t)
 	repo := newAPIKeyChangeTestRepo(db)
-	userID, err := repo.appendAPIKeyChange(db, &APIKey{OwnerUserID: 42}, &biz.APIKeyChange{Action: biz.APIKeyChangeDisabled, ActorUserID: 42})
+	ownerID := int64(42)
+	userID, err := repo.appendAPIKeyChange(db, &APIKey{OwnerUserID: &ownerID}, &biz.APIKeyChange{Action: biz.APIKeyChangeDisabled, ActorUserID: 42})
 	if err != nil || userID != 0 {
 		t.Fatalf("self change result = (%d, %v), want (0, nil)", userID, err)
 	}

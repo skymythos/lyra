@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type catalogContractRepo struct {
@@ -107,7 +107,7 @@ func TestCatalogListExposesFamilyWithoutVendor(t *testing.T) {
 		Slug: "claude-test", Family: "Anthropic", Status: "live",
 	}}}, nil, log.DefaultLogger)
 	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
 	res := httptest.NewRecorder()
@@ -146,7 +146,7 @@ func TestCatalogListExposesTimeRangePricingContract(t *testing.T) {
 		}},
 	}}}, nil, log.DefaultLogger)
 	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
 	res := httptest.NewRecorder()
@@ -199,7 +199,7 @@ func TestCatalogListProjectsUTCPriceRangesIntoAuthorizedWorkspaceTimezone(t *tes
 	workspaces := &catalogContractWorkspaceRepo{allowed: true, timezone: "Asia/Shanghai"}
 	svc := NewCatalogService(uc, nil, nil, workspaces, nil, nil, nil)
 	svc.now = func() time.Time { return time.Date(2026, time.August, 28, 12, 0, 0, 0, time.UTC) }
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
 	path := "/api/v1/models/list?workspace_id=" + idcodec.Encode(idcodec.PrefixWorkspace, workspaceID)
@@ -257,7 +257,7 @@ func TestCatalogListDoesNotExposeWorkspaceTimezoneWithoutMembership(t *testing.T
 	}}}, nil, log.DefaultLogger)
 	workspaces := &catalogContractWorkspaceRepo{timezone: "Asia/Shanghai"}
 	svc := NewCatalogService(uc, nil, nil, workspaces, nil, nil, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/models/list?workspace_id="+idcodec.Encode(idcodec.PrefixWorkspace, 42), nil)
@@ -283,7 +283,7 @@ func TestCatalogByAPIKeyUsesOwningWorkspaceTimezoneForUTCDisplay(t *testing.T) {
 	}}
 	svc := NewCatalogService(uc, nil, keys, workspaces, nil, nil, nil)
 	svc.now = func() time.Time { return time.Date(2026, time.July, 15, 12, 0, 0, 0, time.UTC) }
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/models/by_api_key", svc.ByAPIKey)
 
 	res := httptest.NewRecorder()
@@ -408,7 +408,7 @@ func TestCatalogListEmitsEmptyTimeRangePricesWhenUnconfigured(t *testing.T) {
 		Slug: "gpt-default", Family: "OpenAI", Status: "live", PricingTimeZone: "UTC", PricingUTCOffset: "+00:00",
 	}}}, nil, log.DefaultLogger)
 	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
 	res := httptest.NewRecorder()
@@ -428,7 +428,7 @@ func TestCatalogSummaryExposesOnlyLiveModelTotal(t *testing.T) {
 		{Slug: "claude-live", Family: "Anthropic", Status: "live"},
 	}, onList: func(got biz.ModelFilter) { filter = got }}, nil, log.DefaultLogger)
 	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/summary", svc.Summary)
 
 	res := httptest.NewRecorder()
@@ -466,7 +466,7 @@ func TestCatalogDetailCanSkipPerformanceWithoutBreakingDefaultContract(t *testin
 		Slug: "claude-test", Family: "Anthropic", Status: "live",
 	}}}, performanceRepo, log.DefaultLogger)
 	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/detail", svc.Detail)
 
 	withoutPerformance := httptest.NewRecorder()
@@ -522,7 +522,7 @@ func TestCatalogPerformanceIsIndependentAndPubliclyCacheable(t *testing.T) {
 		Slug: "claude-test", Family: "Anthropic", Status: "live",
 	}}}, performanceRepo, log.DefaultLogger)
 	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/performance", svc.Performance)
 
 	res := httptest.NewRecorder()
@@ -555,7 +555,7 @@ func TestCatalogPerformancePartsAreIndependentAndOneDayTrends(t *testing.T) {
 	performanceRepo := &catalogContractPerformanceRepo{performance: &biz.CatalogPerformance{ObservedRequests: 12}}
 	uc := biz.NewCatalogUsecase(catalogContractRepo{models: []*biz.CatalogModel{{Slug: "claude-test", Family: "Anthropic", Status: "live"}}}, performanceRepo, log.DefaultLogger)
 	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	route := srv.Route("/api/v1/models/performance")
 	route.GET("/summary", svc.PerformanceSummary)
 	route.GET("/tokens", svc.PerformanceTokens)

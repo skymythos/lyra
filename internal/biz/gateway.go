@@ -14,11 +14,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/usageparser"
-	"github.com/go-kratos/kratos/v2/log"
 	"github.com/google/uuid"
 )
 
@@ -117,10 +117,12 @@ type RoutingTraceStep struct {
 // GatewayReportInput is the flattened, priced usage snapshot that the gateway
 // usecase writes to the outbox after normalising the provider-native report.
 type GatewayReportInput struct {
-	RequestID           string
-	ReportSchemaVersion int
-	ResourceStatus      string
-	DeliveryStatus      string
+	RequestID              string
+	SupplyReservationID    string
+	RetailPriceUnavailable bool
+	ReportSchemaVersion    int
+	ResourceStatus         string
+	DeliveryStatus         string
 	// UpstreamRequestID is opaque even when the provider returns digits only.
 	UpstreamRequestID  string
 	ClientIP           string
@@ -243,6 +245,7 @@ type GatewayModelCatalog interface {
 type GatewayRawReport struct {
 	APIKeyID, LatencyMs                  int64
 	RequestID, UpstreamRequestID         string
+	SupplyReservationID                  string
 	ClientIP, RequestPath                string
 	Model, ResponseModel, Family, Status string
 	SchemaVersion                        int
@@ -480,7 +483,8 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 			}
 		}
 	}
-	if raw.Status == "success" {
+	retailPriceUnavailable := false
+	if raw.Status == "success" && raw.SupplyReservationID == "" {
 		if uc.discounts == nil {
 			return GatewayReportResult{}, apierr.New(apierr.InternalError, "discount lookup unavailable")
 		}
@@ -489,12 +493,21 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 		}
 		catalogModel, catalogErr := uc.catalog.Get(ctx, effectiveModel)
 		if catalogErr != nil {
-			return GatewayReportResult{}, catalogErr
+			var appErr *apierr.AppError
+			if raw.SupplyReservationID == "" || !errors.As(catalogErr, &appErr) || (appErr.Code != apierr.ModelNotAvailable && appErr.Code != apierr.ResourceNotFound) {
+				return GatewayReportResult{}, catalogErr
+			}
+			catalogErr = nil
 		}
-		if catalogModel == nil {
+		if catalogModel == nil && raw.SupplyReservationID == "" {
 			return GatewayReportResult{}, apierr.New(apierr.InternalError, "model catalog returned no model")
 		}
-		attributionFamily = strings.TrimSpace(catalogModel.Family)
+		if catalogModel != nil {
+			attributionFamily = strings.TrimSpace(catalogModel.Family)
+		} else {
+			attributionFamily = strings.TrimSpace(raw.Family)
+			retailPriceUnavailable = raw.SupplyReservationID != ""
+		}
 		if attributionFamily == "" {
 			return GatewayReportResult{}, apierr.New(apierr.InternalError, "model catalog family unavailable")
 		}
@@ -505,8 +518,10 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 	}
 	in := GatewayReportInput{
 		RequestID: raw.RequestID, UpstreamRequestID: raw.UpstreamRequestID,
-		ReportSchemaVersion: raw.SchemaVersion,
-		ClientIP:            clientIP, IsStream: raw.IsStream, RequestPath: requestPath, RouteTrace: routeTrace,
+		SupplyReservationID:    raw.SupplyReservationID,
+		RetailPriceUnavailable: retailPriceUnavailable,
+		ReportSchemaVersion:    raw.SchemaVersion,
+		ClientIP:               clientIP, IsStream: raw.IsStream, RequestPath: requestPath, RouteTrace: routeTrace,
 		WorkspaceID: key.WorkspaceID, WorkspaceType: key.WorkspaceType,
 		APIKeyID: raw.APIKeyID, MemberID: key.MemberID,
 		UserID: key.OwnerUserID, Model: effectiveModel, ResponseModel: raw.ResponseModel,

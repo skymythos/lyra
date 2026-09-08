@@ -13,7 +13,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // BillingService exposes the billing read + topup handlers (§5.1-5.6).
@@ -28,7 +28,7 @@ func NewBillingService(uc *biz.BillingUsecase, l *live.Live) *BillingService {
 }
 
 // Balance handles GET /api/v1/billing/balance (§5.1).
-func (s *BillingService) Balance(ctx kratoshttp.Context) error {
+func (s *BillingService) Balance(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -70,7 +70,7 @@ type adminTopupRefundRequest struct {
 }
 
 // GetCreditLimit handles POST /inner/api/v1/admin/wallet/credit_limit/get.
-func (s *BillingService) GetCreditLimit(ctx kratoshttp.Context) error {
+func (s *BillingService) GetCreditLimit(ctx transporthttp.Context) error {
 	var req creditLimitGetRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -87,7 +87,7 @@ func (s *BillingService) GetCreditLimit(ctx kratoshttp.Context) error {
 }
 
 // SetCreditLimit handles POST /inner/api/v1/admin/wallet/credit_limit/set.
-func (s *BillingService) SetCreditLimit(ctx kratoshttp.Context) error {
+func (s *BillingService) SetCreditLimit(ctx transporthttp.Context) error {
 	var req creditLimitSetRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -106,7 +106,7 @@ func (s *BillingService) SetCreditLimit(ctx kratoshttp.Context) error {
 }
 
 // AdjustBalance handles POST /inner/api/v1/admin/wallet/balance/adjust.
-func (s *BillingService) AdjustBalance(ctx kratoshttp.Context) error {
+func (s *BillingService) AdjustBalance(ctx transporthttp.Context) error {
 	var req balanceAdjustRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -125,7 +125,7 @@ func (s *BillingService) AdjustBalance(ctx kratoshttp.Context) error {
 }
 
 // CreateAdminTopupRefund handles POST /inner/api/v1/admin/topups/refund/create.
-func (s *BillingService) CreateAdminTopupRefund(ctx kratoshttp.Context) error {
+func (s *BillingService) CreateAdminTopupRefund(ctx transporthttp.Context) error {
 	var req adminTopupRefundRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -166,7 +166,7 @@ func creditLimitAdminView(workspaceID string, w *biz.Wallet) map[string]any {
 }
 
 // Subscription handles GET /api/v1/billing/subscription (§5.2).
-func (s *BillingService) Subscription(ctx kratoshttp.Context) error {
+func (s *BillingService) Subscription(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -203,7 +203,7 @@ func (s *BillingService) Subscription(ctx kratoshttp.Context) error {
 }
 
 // PaymentMethod handles GET /api/v1/billing/payment_method (§5.3).
-func (s *BillingService) PaymentMethod(ctx kratoshttp.Context) error {
+func (s *BillingService) PaymentMethod(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -284,7 +284,7 @@ func billingRecordResponseView(record *biz.BillingRecord) (billingRecordView, er
 }
 
 // Records handles GET /api/v1/billing/records (§5.4).
-func (s *BillingService) Records(ctx kratoshttp.Context) error {
+func (s *BillingService) Records(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -323,7 +323,7 @@ type topupCheckoutRequest struct {
 }
 
 // TopupCheckout handles POST /api/v1/billing/topup/checkout (§5.5).
-func (s *BillingService) TopupCheckout(ctx kratoshttp.Context) error {
+func (s *BillingService) TopupCheckout(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -360,7 +360,7 @@ func (s *BillingService) TopupCheckout(ctx kratoshttp.Context) error {
 }
 
 // TopupConfirm handles GET /api/v1/billing/topup/confirm (§5.6).
-func (s *BillingService) TopupConfirm(ctx kratoshttp.Context) error {
+func (s *BillingService) TopupConfirm(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -403,7 +403,7 @@ type topupCancelRequest struct {
 
 // TopupCancel expires the Stripe Checkout Session and keeps the local payment
 // as an auditable canceled record.
-func (s *BillingService) TopupCancel(ctx kratoshttp.Context) error {
+func (s *BillingService) TopupCancel(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -456,7 +456,7 @@ func customCheckoutPublishableKey(l *live.Live) (string, error) {
 // Unified endpoint for both hosted Checkout (ui_mode: hosted) and embedded
 // Payment Element (ui_mode: custom). Returns checkout_url for hosted,
 // client_secret for custom.
-func (s *BillingService) PaymentCreate(ctx kratoshttp.Context) error {
+func (s *BillingService) PaymentCreate(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -532,7 +532,7 @@ type setAlertRequest struct {
 }
 
 // SetBalanceAlert handles POST /api/v1/billing/alert/set (§5.7).
-func (s *BillingService) SetBalanceAlert(ctx kratoshttp.Context) error {
+func (s *BillingService) SetBalanceAlert(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -577,7 +577,7 @@ type updateContactRequest struct {
 }
 
 // UpdateContact handles POST /api/v1/billing/contact/update (§5.8).
-func (s *BillingService) UpdateContact(ctx kratoshttp.Context) error {
+func (s *BillingService) UpdateContact(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -604,7 +604,7 @@ func (s *BillingService) UpdateContact(ctx kratoshttp.Context) error {
 // --- §5.9 InvoiceURL --------------------------------------------------------
 
 // InvoiceURL handles GET /api/v1/billing/invoice/url (§5.9).
-func (s *BillingService) InvoiceURL(ctx kratoshttp.Context) error {
+func (s *BillingService) InvoiceURL(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -640,7 +640,7 @@ type portalSessionRequest struct {
 }
 
 // PortalSession handles POST /api/v1/billing/portal/session (§5.10).
-func (s *BillingService) PortalSession(ctx kratoshttp.Context) error {
+func (s *BillingService) PortalSession(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

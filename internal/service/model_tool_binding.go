@@ -2,7 +2,7 @@ package service
 
 import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type ModelToolBindingService struct{ uc *biz.ModelToolBindingUsecase }
@@ -17,7 +17,7 @@ type modelToolBindingRequest struct {
 	Enabled   bool   `json:"enabled"`
 }
 
-func (s *ModelToolBindingService) List(ctx kratoshttp.Context) error {
+func (s *ModelToolBindingService) List(ctx transporthttp.Context) error {
 	items, err := s.uc.List(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -25,7 +25,7 @@ func (s *ModelToolBindingService) List(ctx kratoshttp.Context) error {
 	return success(ctx, map[string]any{"items": items})
 }
 
-func (s *ModelToolBindingService) Set(ctx kratoshttp.Context) error {
+func (s *ModelToolBindingService) Set(ctx transporthttp.Context) error {
 	var req modelToolBindingRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)

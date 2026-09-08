@@ -28,7 +28,7 @@ return 0
 `
 
 // NewRateLimiter builds the Redis-backed rate limiter and exposes it via the
-// service.RateLimiter interface for wire binding.
+// service.RateLimiter interface for interface compatibility.
 func NewRateLimiter(data *Data) service.RateLimiter {
 	return &tokenBucketLimiter{rdb: data.rdb}
 }

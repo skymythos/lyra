@@ -11,7 +11,7 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type legalCurrentRepo struct {
@@ -74,7 +74,7 @@ func TestLegalDocumentCurrentOverridesNoStoreAndReturnsEmpty304(t *testing.T) {
 		}},
 	}}
 	svc := NewLegalDocumentService(biz.NewLegalDocumentUsecase(repo))
-	srv := kratoshttp.NewServer(kratoshttp.Filter(mw.HTTPSecurityFilter(mw.DefaultMaxRequestBodyBytes)))
+	srv := transporthttp.NewServer(transporthttp.Filter(mw.HTTPSecurityFilter(mw.DefaultMaxRequestBodyBytes)))
 	srv.Route("/api/v1").GET("/legal/documents/current", svc.Current)
 
 	firstReq := httptest.NewRequest(http.MethodGet, "/api/v1/legal/documents/current", nil)
@@ -144,7 +144,7 @@ func TestLegalDocumentVersionReturnsOnlyLightweightMetadata(t *testing.T) {
 		}},
 	}}
 	svc := NewLegalDocumentService(biz.NewLegalDocumentUsecase(repo))
-	srv := kratoshttp.NewServer(kratoshttp.Filter(mw.HTTPSecurityFilter(mw.DefaultMaxRequestBodyBytes)))
+	srv := transporthttp.NewServer(transporthttp.Filter(mw.HTTPSecurityFilter(mw.DefaultMaxRequestBodyBytes)))
 	srv.Route("/api/v1").GET("/legal/documents/version", svc.Version)
 
 	res := httptest.NewRecorder()
@@ -195,7 +195,7 @@ func TestLegalDocumentVersionReturnsOnlyLightweightMetadata(t *testing.T) {
 
 func TestLegalDocumentVersionBeforeFirstPublishMatchesCurrentError(t *testing.T) {
 	svc := NewLegalDocumentService(biz.NewLegalDocumentUsecase(&legalCurrentRepo{}))
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	route := srv.Route("/api/v1")
 	route.GET("/legal/documents/current", svc.Current)
 	route.GET("/legal/documents/version", svc.Version)
@@ -223,7 +223,7 @@ func TestLegalDocumentVersionBeforeFirstPublishMatchesCurrentError(t *testing.T)
 
 func TestLegalDocumentGetReturnsEditableTemplateBeforeFirstDraft(t *testing.T) {
 	svc := NewLegalDocumentService(biz.NewLegalDocumentUsecase(&legalCurrentRepo{}))
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/inner/api/v1/admin").POST("/legal/get", svc.Get)
 	req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/admin/legal/get", strings.NewReader(`{"type":"privacy_policy"}`))
 	req.Header.Set("Content-Type", "application/json")

@@ -13,8 +13,8 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 	pkgjwt "github.com/apigo-labs/gateway-control-plane/pkg/jwt"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
 )
 
 // WorkspaceService exposes workspace + minimal member HTTP handlers (§2, §3.1).
@@ -98,7 +98,7 @@ func toWorkspaceView(ws *biz.Workspace) workspaceView {
 }
 
 // List handles GET /api/v1/workspace/list (§2.1).
-func (s *WorkspaceService) List(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) List(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -115,7 +115,7 @@ func (s *WorkspaceService) List(ctx kratoshttp.Context) error {
 }
 
 // Get handles GET /api/v1/workspace/get?workspace_id= (§2.2).
-func (s *WorkspaceService) Get(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) Get(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -137,7 +137,7 @@ type createWorkspaceRequest struct {
 }
 
 // Create handles POST /api/v1/workspace/create (§2.4).
-func (s *WorkspaceService) Create(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) Create(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -168,7 +168,7 @@ type updateWorkspaceRequest struct {
 }
 
 // Update handles POST /api/v1/workspace/update (§2.3).
-func (s *WorkspaceService) Update(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) Update(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -207,7 +207,7 @@ func (s *WorkspaceService) Update(ctx kratoshttp.Context) error {
 }
 
 // ListMembers handles GET /api/v1/member/list (§3.1).
-func (s *WorkspaceService) ListMembers(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) ListMembers(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -239,7 +239,7 @@ type inviteMemberRequest struct {
 }
 
 // InviteMember handles POST /api/v1/member/invite (§3.2).
-func (s *WorkspaceService) InviteMember(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) InviteMember(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -276,7 +276,7 @@ type updateMemberRequest struct {
 }
 
 // UpdateMember handles POST /api/v1/member/update (§3.3).
-func (s *WorkspaceService) UpdateMember(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) UpdateMember(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -310,7 +310,7 @@ type memberRefRequest struct {
 }
 
 // RemoveMember handles POST /api/v1/member/remove (§3.4).
-func (s *WorkspaceService) RemoveMember(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) RemoveMember(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -333,7 +333,7 @@ func (s *WorkspaceService) RemoveMember(ctx kratoshttp.Context) error {
 // AdminSetMemberStatus handles the trusted internal admin member status
 // mutation. Authentication is enforced by the internal server's token filter;
 // the usecase still protects owners and disables keys on suspension.
-func (s *WorkspaceService) AdminSetMemberStatus(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) AdminSetMemberStatus(ctx transporthttp.Context) error {
 	var req updateMemberRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -357,7 +357,7 @@ func (s *WorkspaceService) AdminSetMemberStatus(ctx kratoshttp.Context) error {
 
 // AdminRemoveMember handles logical member removal from the trusted internal
 // admin surface. Historical membership remains available for billing/log joins.
-func (s *WorkspaceService) AdminRemoveMember(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) AdminRemoveMember(ctx transporthttp.Context) error {
 	var req memberRefRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -374,7 +374,7 @@ func (s *WorkspaceService) AdminRemoveMember(ctx kratoshttp.Context) error {
 }
 
 // ResendInvite handles POST /api/v1/member/resend_invite (§3.5).
-func (s *WorkspaceService) ResendInvite(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) ResendInvite(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -407,7 +407,7 @@ type acceptInviteRequest struct {
 // requires_login=true. When a Bearer token is present in the Authorization
 // header we parse it inline (using the platform JWT secret) so both
 // authenticated and unauthenticated callers work.
-func (s *WorkspaceService) AcceptInvite(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) AcceptInvite(ctx transporthttp.Context) error {
 	var req acceptInviteRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -484,7 +484,7 @@ func toMyInviteView(item *biz.MyInvite, now time.Time) myInviteView {
 
 // ListMyInvites handles GET /api/v1/member/my_invites for the authenticated
 // recipient. The account email is always derived server-side.
-func (s *WorkspaceService) ListMyInvites(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) ListMyInvites(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -506,7 +506,7 @@ func (s *WorkspaceService) ListMyInvites(ctx kratoshttp.Context) error {
 // GetMyInvite handles GET /api/v1/member/my_invite/get. invite_id and
 // invite_token are mutually exclusive; the token form maps email deep links to
 // the recipient-safe external invite record.
-func (s *WorkspaceService) GetMyInvite(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) GetMyInvite(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -531,7 +531,7 @@ type myInviteRefRequest struct {
 }
 
 // RejectMyInvite handles POST /api/v1/member/my_invite/reject.
-func (s *WorkspaceService) RejectMyInvite(ctx kratoshttp.Context) error {
+func (s *WorkspaceService) RejectMyInvite(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -675,7 +675,7 @@ func memberInviteStatus(m *biz.Member, now time.Time) string {
 
 // workspaceIDFromQuery resolves the explicit Workspace context. JWT org_id is
 // a login/default-selection hint, never the authoritative request scope.
-func workspaceIDFromQuery(ctx kratoshttp.Context) (int64, error) {
+func workspaceIDFromQuery(ctx transporthttp.Context) (int64, error) {
 	enc := ctx.Query().Get("workspace_id")
 	if enc == "" {
 		return 0, apierr.New(apierr.ValidationFailed, "workspace_id is required")

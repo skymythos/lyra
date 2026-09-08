@@ -975,7 +975,7 @@ func orderedBucketTimestamps(
 
 func (r *PrometheusLLMHealthMetrics) validateBaseURL() error {
 	if r.baseURL == "" {
-		return fmt.Errorf("prometheus base URL is not configured")
+		return biz.ErrMetricsNotConfigured
 	}
 	u, err := url.Parse(r.baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {

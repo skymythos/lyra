@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/securetoken"
@@ -78,7 +79,7 @@ type AccessSessionValidator interface {
 	ValidateAccessSession(ctx context.Context, claims *jwt.Claims) error
 }
 
-// JWTAuthFilter returns a Kratos HTTP FilterFunc that validates JWT tokens.
+// JWTAuthFilter returns a HTTP filter that validates JWT tokens.
 // Public paths are skipped.
 func JWTAuthFilter(jwtSecret string, validator AccessSessionValidator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -196,7 +197,8 @@ func CORSFilterFunc(getter func() []string) func(http.Handler) http.Handler {
 						allowed[candidate] = struct{}{}
 					}
 				}
-				if _, ok := allowed[origin]; !ok {
+				_, explicitlyAllowed := allowed[origin]
+				if !explicitlyAllowed && !sameRequestOrigin(origin, r) {
 					http.Error(w, "origin is not allowed", http.StatusForbidden)
 					return
 				} else {
@@ -217,4 +219,16 @@ func CORSFilterFunc(getter func() []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func sameRequestOrigin(origin string, r *http.Request) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return strings.EqualFold(parsed.Scheme, scheme) && strings.EqualFold(parsed.Host, r.Host)
 }

@@ -12,10 +12,10 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 	pkgstripe "github.com/apigo-labs/gateway-control-plane/pkg/stripe"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
 )
 
 // PaymentService handles the Stripe webhook (§5.5 posting loop).
@@ -41,7 +41,7 @@ func NewPaymentService(billing stripeWebhookBilling, notify biz.NotificationEmit
 	return &PaymentService{billing: billing, notify: notify, live: l, log: log.NewHelper(logger)}
 }
 
-// ProvidePaymentService gives Wire a concrete billing dependency while
+// ProvidePaymentService constructs the payment service while
 // NewPaymentService keeps the narrow interface used by focused handler tests.
 func ProvidePaymentService(billing *biz.BillingUsecase, notify biz.NotificationEmitter, l *live.Live, logger log.Logger) *PaymentService {
 	return NewPaymentService(billing, notify, l, logger)
@@ -63,7 +63,7 @@ func (s *PaymentService) webhookSecrets() (snapshot, thin string) {
 // credits the wallet (idempotently). Succeeded refund.created/refund.updated
 // events debit the actual Stripe refund amount. invoice.payment_failed fires
 // an external notification for the operator.
-func (s *PaymentService) StripeWebhook(ctx kratoshttp.Context) error {
+func (s *PaymentService) StripeWebhook(ctx transporthttp.Context) error {
 	req := ctx.Request()
 	req.Body = http.MaxBytesReader(ctx.Response(), req.Body, 1<<20)
 	body, err := io.ReadAll(req.Body)
@@ -256,7 +256,7 @@ func stripeCheckoutSessionID(event *pkgstripe.Event, thin bool) (string, error) 
 
 // handlePaymentFailed emits an external notification. Best-effort — we log and
 // swallow any emit error so Stripe doesn't retry the webhook for our sake.
-func (s *PaymentService) handlePaymentFailed(ctx kratoshttp.Context, object json.RawMessage) {
+func (s *PaymentService) handlePaymentFailed(ctx transporthttp.Context, object json.RawMessage) {
 	if s.notify == nil {
 		return
 	}

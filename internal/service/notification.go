@@ -8,7 +8,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // NotificationService exposes the in-console notification handlers (§12).
@@ -69,7 +69,7 @@ func jsonOrNull(raw json.RawMessage, fallback string) json.RawMessage {
 }
 
 // UnreadCount handles GET /api/v1/notification/unread_count (§12.1).
-func (s *NotificationService) UnreadCount(ctx kratoshttp.Context) error {
+func (s *NotificationService) UnreadCount(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -82,7 +82,7 @@ func (s *NotificationService) UnreadCount(ctx kratoshttp.Context) error {
 }
 
 // List handles GET /api/v1/notification/list (§12.2).
-func (s *NotificationService) List(ctx kratoshttp.Context) error {
+func (s *NotificationService) List(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -116,7 +116,7 @@ type adminBroadcastRequest struct {
 }
 
 // AdminBroadcast handles POST /inner/api/v1/admin/notifications/broadcast.
-func (s *NotificationService) AdminBroadcast(ctx kratoshttp.Context) error {
+func (s *NotificationService) AdminBroadcast(ctx transporthttp.Context) error {
 	var req adminBroadcastRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -131,7 +131,7 @@ func (s *NotificationService) AdminBroadcast(ctx kratoshttp.Context) error {
 }
 
 // Read handles POST /api/v1/notification/read (§12.3).
-func (s *NotificationService) Read(ctx kratoshttp.Context) error {
+func (s *NotificationService) Read(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -152,7 +152,7 @@ func (s *NotificationService) Read(ctx kratoshttp.Context) error {
 }
 
 // ReadAll handles POST /api/v1/notification/read_all (§12.4).
-func (s *NotificationService) ReadAll(ctx kratoshttp.Context) error {
+func (s *NotificationService) ReadAll(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

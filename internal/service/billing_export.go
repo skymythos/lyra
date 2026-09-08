@@ -7,7 +7,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type BillingExportService struct{ uc *biz.BillingExportUsecase }
@@ -71,7 +71,7 @@ type billingExportActionRequest struct {
 	ExportID    string `json:"export_id"`
 }
 
-func decodeBillingExportActionRequest(ctx kratoshttp.Context) (int64, int64, error) {
+func decodeBillingExportActionRequest(ctx transporthttp.Context) (int64, int64, error) {
 	var req billingExportActionRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return 0, 0, err
@@ -87,7 +87,7 @@ func decodeBillingExportActionRequest(ctx kratoshttp.Context) (int64, int64, err
 	return workspaceID, exportID, nil
 }
 
-func (s *BillingExportService) Create(ctx kratoshttp.Context) error {
+func (s *BillingExportService) Create(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -107,7 +107,7 @@ func (s *BillingExportService) Create(ctx kratoshttp.Context) error {
 	return success(ctx, toBillingExportView(job))
 }
 
-func (s *BillingExportService) List(ctx kratoshttp.Context) error {
+func (s *BillingExportService) List(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -129,7 +129,7 @@ func (s *BillingExportService) List(ctx kratoshttp.Context) error {
 	return success(ctx, pagination.NewPage(items, total, page))
 }
 
-func (s *BillingExportService) DownloadURL(ctx kratoshttp.Context) error {
+func (s *BillingExportService) DownloadURL(ctx transporthttp.Context) error {
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
@@ -150,7 +150,7 @@ func (s *BillingExportService) DownloadURL(ctx kratoshttp.Context) error {
 	return success(ctx, map[string]any{"url": download.URL, "expires_at": download.ExpiresAt.UTC().Format(time.RFC3339)})
 }
 
-func (s *BillingExportService) Retry(ctx kratoshttp.Context) error {
+func (s *BillingExportService) Retry(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -166,7 +166,7 @@ func (s *BillingExportService) Retry(ctx kratoshttp.Context) error {
 	return success(ctx, toBillingExportView(job))
 }
 
-func (s *BillingExportService) Delete(ctx kratoshttp.Context) error {
+func (s *BillingExportService) Delete(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

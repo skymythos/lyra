@@ -7,15 +7,26 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/observability"
 	"github.com/apigo-labs/gateway-control-plane/internal/service"
+	"github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 	"github.com/apigo-labs/gateway-control-plane/internal/zaplog"
-	"github.com/go-kratos/kratos/v2/log"
-	"github.com/go-kratos/kratos/v2/middleware/logging"
-	"github.com/go-kratos/kratos/v2/middleware/recovery"
-	"github.com/go-kratos/kratos/v2/transport/http"
 )
+
+// WithSpendBudgetRoutes adds administrator allocations and read-only usage
+// views to the authenticated public API.
+func WithSpendBudgetRoutes(svc *service.SpendBudgetService) HTTPServersOption {
+	return func(servers *HTTPServers) {
+		if svc == nil || servers == nil || servers.publicAPI == nil {
+			return
+		}
+		servers.publicAPI.GET("/member/spend_limits", svc.GetMember)
+		servers.publicAPI.POST("/member/spend_limits", svc.UpdateMember)
+		servers.publicAPI.GET("/apikey/spend_limits", svc.GetAPIKey)
+	}
+}
 
 // NewPublicHTTPServer builds the public API server (/api/v1, /api/v1/chat, /v1
 // relay). Domain routes are registered by the per-domain Register*Routes
@@ -93,19 +104,12 @@ func NewPublicHTTPServer(c *conf.Server, runtime *live.Live, authConf *conf.Auth
 	api.POST("/apikey/delete", apiKeySvc.Delete)
 
 	api.GET("/billing/balance", billingSvc.Balance)
-	api.GET("/billing/subscription", billingSvc.Subscription)
-	api.GET("/billing/payment_method", billingSvc.PaymentMethod)
 	api.GET("/billing/records", billingSvc.Records)
 	api.POST("/billing/export/create", billingExportSvc.Create)
 	api.POST("/billing/export/retry", idem.Wrap(billingExportSvc.Retry))
 	api.POST("/billing/export/delete", idem.Wrap(billingExportSvc.Delete))
 	api.GET("/billing/export/list", billingExportSvc.List)
 	api.GET("/billing/export/download_url", billingExportSvc.DownloadURL)
-	api.POST("/billing/topup/statement/export", topupStatementSvc.Export)
-	api.POST("/billing/topup/checkout", idem.Wrap(billingSvc.TopupCheckout))
-	api.GET("/billing/topup/confirm", billingSvc.TopupConfirm)
-	api.POST("/payments/create", idem.Wrap(billingSvc.PaymentCreate))
-	api.POST("/payments/cancel", idem.Wrap(billingSvc.TopupCancel))
 
 	api.GET("/usage/summary", usageSvc.Summary)
 	api.GET("/usage/trend", usageSvc.Trend)
@@ -248,7 +252,6 @@ func NewInternalHTTPServer(c *conf.Server, authConf *conf.Auth, dataConf *conf.D
 	innerAdmin.POST("/wallet/credit_limit/get", billingSvc.GetCreditLimit)
 	innerAdmin.POST("/wallet/credit_limit/set", billingSvc.SetCreditLimit)
 	innerAdmin.POST("/wallet/balance/adjust", billingSvc.AdjustBalance)
-	innerAdmin.POST("/topups/refund/create", billingSvc.CreateAdminTopupRefund)
 	// Per-workspace model pricing discounts (workspace-specific).
 	innerAdmin.POST("/discounts/set", discountSvc.Set)
 	innerAdmin.POST("/discounts/list", discountSvc.List)
@@ -287,34 +290,13 @@ func NewInternalHTTPServer(c *conf.Server, authConf *conf.Auth, dataConf *conf.D
 	innerAdmin.GET("/legal-mail-broadcasts", legalNotificationSvc.List)
 	innerAdmin.GET("/legal-mail-broadcasts/get", legalNotificationSvc.Get)
 
-	// Backward compatibility for deployments that predate the dedicated
-	// Stripe listener. An explicitly configured listener owns the route
-	// exclusively; an omitted/blank address keeps the established 18889 path.
-	if resolveStripeWebhookHTTP(c) == nil {
-		srv.Route("/inner/api/v1").POST("/payment/webhooks/stripe", paymentSvc.StripeWebhook)
-	}
-
 	return srv
 }
 
-// NewStripeWebhookHTTPServer builds the only internet-facing listener outside
-// the public API. It intentionally exposes exactly one signature-authenticated
-// Stripe route and no internal admin or Gateway endpoints.
+// NewStripeWebhookHTTPServer is disabled because the open-source edition does
+// not accept customer payments or Stripe webhooks.
 func NewStripeWebhookHTTPServer(c *conf.Server, paymentSvc *service.PaymentService, logger log.Logger) *http.Server {
-	httpConf := resolveStripeWebhookHTTP(c)
-	if httpConf == nil {
-		return nil
-	}
-	opts := baseServerOptions(logger, http.Filter(mw.RequestMetadataFilterWithTrustedProxies(httpConf.TrustedProxyCIDRs), mw.HTTPSecurityFilter(mw.DefaultMaxRequestBodyBytes)))
-	opts = appendListenerOptions(opts, httpConf)
-	srv := http.NewServer(opts...)
-	applyHTTPTransportLimits(srv, logger, true)
-
-	srv.Route("").GET("/healthz", func(ctx http.Context) error {
-		return ctx.Result(200, map[string]string{"status": "ok"})
-	})
-	srv.Route("/inner/api/v1").POST("/payment/webhooks/stripe", paymentSvc.StripeWebhook)
-	return srv
+	return nil
 }
 
 func registerInternalMetricsRoute(srv *http.Server, metrics *observability.PlatformMetrics) {
@@ -330,10 +312,7 @@ func registerInternalMetricsRoute(srv *http.Server, metrics *observability.Platf
 
 func baseServerOptions(logger log.Logger, filter http.ServerOption) []http.ServerOption {
 	return []http.ServerOption{
-		http.Middleware(
-			recovery.Recovery(),
-			logging.Server(logger),
-		),
+		http.Logger(logger),
 		filter,
 	}
 }

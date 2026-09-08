@@ -11,9 +11,9 @@ import (
 	"testing"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type batchGatewayRepo struct {
@@ -207,16 +207,16 @@ func TestBatchReportUsageProbeIsAuthenticatedAndHasNoSideEffects(t *testing.T) {
 	}
 }
 
-func newBatchReportServer(repo biz.GatewayRepo) *kratoshttp.Server {
+func newBatchReportServer(repo biz.GatewayRepo) *transporthttp.Server {
 	uc := biz.NewGatewayUsecase(repo, batchGatewayKeyLookup{}, nil, nil, log.NewStdLogger(io.Discard))
 	svc := NewGatewayService(uc)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	route := srv.Route("/inner/api/v1/gateway", middleware.GatewayMeteringTokenFilterFunc(func() string { return "gateway-token" }))
 	route.POST("/usage/batchreport", svc.BatchReportUsage)
 	return srv
 }
 
-func serveBatchReport(t *testing.T, srv *kratoshttp.Server, body string) *httptest.ResponseRecorder {
+func serveBatchReport(t *testing.T, srv *transporthttp.Server, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/gateway/usage/batchreport", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

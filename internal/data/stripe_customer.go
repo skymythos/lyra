@@ -7,9 +7,9 @@ import (
 	"strings"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	pkgstripe "github.com/apigo-labs/gateway-control-plane/pkg/stripe"
-	"github.com/go-kratos/kratos/v2/log"
 )
 
 // stripeCustomerGateway implements biz.CustomerGateway by calling
@@ -21,7 +21,7 @@ type stripeCustomerGateway struct {
 	log     *log.Helper
 }
 
-// NewStripeCustomerGateway builds the adapter. Wired in data.ProviderSet
+// NewStripeCustomerGateway builds the adapter. Composed in cmd/server
 // alongside the topup / portal gateways.
 func NewStripeCustomerGateway(factory *StripeClientFactory, logger log.Logger) biz.CustomerGateway {
 	return &stripeCustomerGateway{factory: factory, log: log.NewHelper(logger)}

@@ -11,7 +11,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // UsageService exposes usage analytics handlers (§7.1-7.6).
@@ -51,7 +51,7 @@ func NewUsageService(uc *biz.UsageUsecase, guards *biz.GuardsUsecase) *UsageServ
 	return &UsageService{uc: uc, guards: guards}
 }
 
-func (s *UsageService) resolve(ctx kratoshttp.Context) (int64, int64, biz.UsageRange, error) {
+func (s *UsageService) resolve(ctx transporthttp.Context) (int64, int64, biz.UsageRange, error) {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return 0, 0, biz.UsageRange{}, err
@@ -73,12 +73,12 @@ func (s *UsageService) resolve(ctx kratoshttp.Context) (int64, int64, biz.UsageR
 	return userID, wsID, rng, nil
 }
 
-func freshnessHeader(ctx kratoshttp.Context) {
+func freshnessHeader(ctx transporthttp.Context) {
 	ctx.Response().Header().Set("X-Data-Freshness", "realtime")
 }
 
 // Summary handles GET /api/v1/usage/summary (§7.1).
-func (s *UsageService) Summary(ctx kratoshttp.Context) error {
+func (s *UsageService) Summary(ctx transporthttp.Context) error {
 	userID, wsID, rng, err := s.resolve(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -103,7 +103,7 @@ func (s *UsageService) Summary(ctx kratoshttp.Context) error {
 }
 
 // Trend handles GET /api/v1/usage/trend (§7.2).
-func (s *UsageService) Trend(ctx kratoshttp.Context) error {
+func (s *UsageService) Trend(ctx transporthttp.Context) error {
 	userID, wsID, rng, err := s.resolve(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -127,7 +127,7 @@ func (s *UsageService) Trend(ctx kratoshttp.Context) error {
 }
 
 // Split handles GET /api/v1/usage/split (§7.3).
-func (s *UsageService) Split(ctx kratoshttp.Context) error {
+func (s *UsageService) Split(ctx transporthttp.Context) error {
 	userID, wsID, rng, err := s.resolve(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -180,7 +180,7 @@ func (s *UsageService) Split(ctx kratoshttp.Context) error {
 }
 
 // ModelMetrics handles GET /api/v1/usage/model_metrics (§7.4).
-func (s *UsageService) ModelMetrics(ctx kratoshttp.Context) error {
+func (s *UsageService) ModelMetrics(ctx transporthttp.Context) error {
 	userID, wsID, rng, err := s.resolve(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -255,7 +255,7 @@ func (s *UsageService) ModelMetrics(ctx kratoshttp.Context) error {
 }
 
 // Guards handles GET /api/v1/usage/guards (§7.5).
-func (s *UsageService) Guards(ctx kratoshttp.Context) error {
+func (s *UsageService) Guards(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -272,7 +272,7 @@ func (s *UsageService) Guards(ctx kratoshttp.Context) error {
 }
 
 // UpdateGuards handles POST /api/v1/usage/guards/update (§7.6).
-func (s *UsageService) UpdateGuards(ctx kratoshttp.Context) error {
+func (s *UsageService) UpdateGuards(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

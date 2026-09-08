@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	"github.com/go-kratos/kratos/v2/log"
 )
 
 type apiKeyTestRepo struct {
@@ -194,6 +194,31 @@ func TestCreatePersonalKeyIncludesOwnerIdentity(t *testing.T) {
 	}
 }
 
+func TestSpendLimitsRequireAdministrator(t *testing.T) {
+	for _, role := range []string{RoleMember, RoleManager, RoleAdmin} {
+		t.Run(role, func(t *testing.T) {
+			uc, repo, wsRepo := newTestAPIKeyUsecase()
+			wsRepo.workspace = &Workspace{ID: 2, Type: WorkspaceTypeEnterprise}
+			wsRepo.roles[[2]int64{1, 2}] = role
+			previous, next := int64(100), int64(200)
+			repo.keys[50] = &APIKey{ID: 50, WorkspaceID: 2, MemberID: 777, OwnerUserID: 1, DayLimitUsdCents: &previous}
+			_, err := uc.UpdateLimits(context.Background(), 1, 2, 50, APIKeyLimits{SetDay: true, DayLimitUsdCents: &next})
+			if role == RoleAdmin {
+				if err != nil || *repo.keys[50].DayLimitUsdCents != next {
+					t.Fatalf("administrator allocation failed: %v", err)
+				}
+				return
+			}
+			if err == nil || apierr.From(err).Code != apierr.PermissionDenied {
+				t.Fatalf("error = %v, want permission denied", err)
+			}
+			if repo.mutationWSID != 0 || *repo.keys[50].DayLimitUsdCents != previous {
+				t.Fatal("unauthorized allocation mutated the key")
+			}
+		})
+	}
+}
+
 func TestEnterpriseMemberAPIKeyLifecycleNotifiesTargetMember(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -298,11 +323,8 @@ func TestMemberOwnAPIKeyChangeDoesNotSendAdjustmentNotice(t *testing.T) {
 	wsRepo.workspace = &Workspace{ID: 2, Type: WorkspaceTypeEnterprise}
 	wsRepo.roles[[2]int64{42, 2}] = RoleMember
 	repo.keys[50] = &APIKey{ID: 50, WorkspaceID: 2, MemberID: 777, OwnerUserID: 42, Name: "self", Status: APIKeyActive}
-	if _, err := uc.SetStatus(context.Background(), 42, 2, 50, APIKeyDisabled); err != nil {
-		t.Fatal(err)
-	}
-	if len(repo.changes) != 0 {
-		t.Fatalf("self change notices = %d, want 0", len(repo.changes))
+	if _, err := uc.SetStatus(context.Background(), 42, 2, 50, APIKeyDisabled); apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("member status change error = %v, want permission denied", err)
 	}
 }
 
@@ -366,8 +388,8 @@ func TestCreateKeyRequiresTargetMemberInEnterpriseWorkspace(t *testing.T) {
 	_, err := uc.Create(context.Background(), CreateAPIKeyInput{
 		WorkspaceID: 2, UserID: 1, Name: "assigned", BillingType: "credit_balance",
 	})
-	if err == nil || apierr.From(err).Code != apierr.ValidationFailed {
-		t.Fatalf("error = %v, want ValidationFailed(%d)", err, apierr.ValidationFailed)
+	if err == nil || apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("error = %v, want PermissionDenied(%d)", err, apierr.PermissionDenied)
 	}
 	if keyRepo.created != nil {
 		t.Fatal("enterprise key must not be created without a target member")
@@ -437,8 +459,8 @@ func TestCreateKeyRejectsInactiveEnterpriseTarget(t *testing.T) {
 		WorkspaceID: 2, UserID: 1, MemberID: &targetMemberID,
 		Name: "assigned", BillingType: "credit_balance",
 	})
-	if err == nil || apierr.From(err).Code != apierr.Conflict {
-		t.Fatalf("error = %v, want Conflict(%d)", err, apierr.Conflict)
+	if err == nil || apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("error = %v, want PermissionDenied(%d)", err, apierr.PermissionDenied)
 	}
 	if keyRepo.created != nil {
 		t.Fatal("inactive target member must not receive an API key")
@@ -724,33 +746,19 @@ func TestPersonalOwnerRetainsAPIKeySecretVisibility(t *testing.T) {
 }
 
 func TestEnterpriseManagerCreateAndRotateForAnotherMemberNeverReturnPlaintext(t *testing.T) {
-	uc, keyRepo, wsRepo := newTestAPIKeyUsecase()
+	uc, _, wsRepo := newTestAPIKeyUsecase()
 	wsRepo.workspace = &Workspace{ID: 2, Type: WorkspaceTypeEnterprise}
 	wsRepo.accesses[[2]int64{1, 2}] = &WorkspaceAccess{Role: RoleManager, MemberID: 700}
 	wsRepo.member = &Member{
 		ID: 900, WorkspaceID: 2, UserID: 42, Name: "Alice", Role: RoleMember, Status: MemberActive,
 	}
 	targetMemberID := int64(900)
-	created, err := uc.Create(context.Background(), CreateAPIKeyInput{
+	_, err := uc.Create(context.Background(), CreateAPIKeyInput{
 		WorkspaceID: 2, UserID: 1, MemberID: &targetMemberID,
 		Name: "assigned", BillingType: "credit_balance",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if created.FullSecret != "" || created.Key.CanReveal {
-		t.Fatalf("manager create leaked secret capability: %+v", created)
-	}
-	if keyRepo.created.SecretEncrypted == "" {
-		t.Fatal("assigned member secret must still be encrypted and persisted")
-	}
-
-	rotated, err := uc.Rotate(context.Background(), 1, 2, created.Key.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rotated.FullSecret != "" || rotated.Key.CanReveal {
-		t.Fatalf("manager rotate leaked secret capability: %+v", rotated)
+	if apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("manager create error = %v, want permission denied", err)
 	}
 }
 
@@ -762,23 +770,12 @@ func TestEnterpriseManagerCreateAndRotateOwnAssignedKeyReturnsPlaintext(t *testi
 		ID: 700, WorkspaceID: 2, UserID: 1, Name: "Manager", Role: RoleManager, Status: MemberActive,
 	}
 	targetMemberID := int64(700)
-	created, err := uc.Create(context.Background(), CreateAPIKeyInput{
+	_, err := uc.Create(context.Background(), CreateAPIKeyInput{
 		WorkspaceID: 2, UserID: 1, MemberID: &targetMemberID,
 		Name: "manager-owned", BillingType: "credit_balance",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if created.FullSecret == "" || !created.Key.CanReveal {
-		t.Fatalf("assigned manager must receive its own created secret: %+v", created)
-	}
-
-	rotated, err := uc.Rotate(context.Background(), 1, 2, created.Key.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rotated.FullSecret == "" || !rotated.Key.CanReveal {
-		t.Fatalf("assigned manager must receive its own rotated secret: %+v", rotated)
+	if apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("manager create error = %v, want permission denied", err)
 	}
 }
 
@@ -804,32 +801,29 @@ func TestCreateKeyRejectsNonMember(t *testing.T) {
 }
 
 func TestCreateKeyEnforcesCountLimit(t *testing.T) {
-	uc, keyRepo, wsRepo := newTestAPIKeyUsecase()
+	uc, _, wsRepo := newTestAPIKeyUsecase()
 	wsRepo.roles[[2]int64{1, 2}] = RoleOwner
-	keyRepo.additionalCount = MaxActiveAdditionalKeysPerWorkspace
 	_, err := uc.Create(context.Background(), CreateAPIKeyInput{WorkspaceID: 2, UserID: 1, Name: "x", BillingType: "credit_balance"})
-	if apierr.From(err).Code != apierr.Conflict {
-		t.Fatalf("expected CONFLICT on key count limit")
+	if err != nil {
+		t.Fatalf("member-key uniqueness replaces workspace additional-key cap: %v", err)
 	}
 }
 
 func TestCreateKeyMapsTransactionalCountLimit(t *testing.T) {
-	uc, keyRepo, wsRepo := newTestAPIKeyUsecase()
+	uc, _, wsRepo := newTestAPIKeyUsecase()
 	wsRepo.roles[[2]int64{1, 2}] = RoleOwner
-	keyRepo.createErr = ErrActiveAdditionalKeyLimit
 	_, err := uc.Create(context.Background(), CreateAPIKeyInput{WorkspaceID: 2, UserID: 1, Name: "x", BillingType: "credit_balance"})
-	if apierr.From(err).Code != apierr.Conflict {
-		t.Fatalf("expected CONFLICT on transactional key count limit, got %v", err)
+	if err != nil {
+		t.Fatalf("additional-key cap is removed: %v", err)
 	}
 }
 
 func TestCreateKeyRejectsDuplicateName(t *testing.T) {
-	uc, keyRepo, wsRepo := newTestAPIKeyUsecase()
+	uc, _, wsRepo := newTestAPIKeyUsecase()
 	wsRepo.roles[[2]int64{1, 2}] = RoleOwner
-	keyRepo.nameTaken["prod"] = true
 	_, err := uc.Create(context.Background(), CreateAPIKeyInput{WorkspaceID: 2, UserID: 1, Name: "prod", BillingType: "credit_balance"})
-	if apierr.From(err).Code != apierr.KeyNameTaken {
-		t.Fatalf("expected KEY_NAME_TAKEN")
+	if err != nil {
+		t.Fatalf("name is no longer the member-key uniqueness boundary: %v", err)
 	}
 }
 

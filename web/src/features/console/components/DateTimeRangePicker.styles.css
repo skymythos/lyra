@@ -1,0 +1,18 @@
+/* Static brand layout; maintained with adjacent components. */
+.apigo-features-console-components-datetimerangepicker-0-surface{background-color:var(--colorNeutralBackground1);border:1px solid var(--colorNeutralStroke2);box-shadow:var(--shadow16);width:min(720px, calc(100vw - 32px));max-height:min(680px, calc(100dvh - 32px), var(--radix-popover-content-available-height));padding:0;overflow-x:hidden;overflow-y:auto;}
+.apigo-features-console-components-datetimerangepicker-1-layout{display:grid;grid-template-columns:160px minmax(0, 1fr);}
+@media (max-width: 640px){.apigo-features-console-components-datetimerangepicker-1-layout{grid-template-columns:1fr;}
+}
+.apigo-features-console-components-datetimerangepicker-2-presets{display:flex;flex-direction:column;gap:var(--spacingVerticalXS);padding:var(--spacingVerticalM);background-color:var(--colorNeutralBackground2);border-right:1px solid var(--colorNeutralStroke2);}
+@media (max-width: 640px){.apigo-features-console-components-datetimerangepicker-2-presets{flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--colorNeutralStroke2);}
+}
+.apigo-features-console-components-datetimerangepicker-3-presetButton{justify-content:flex-start;flex-shrink:0;}
+.apigo-features-console-components-datetimerangepicker-4-customPanel{display:flex;flex-direction:column;gap:var(--spacingVerticalL);padding:var(--spacingVerticalL);}
+.apigo-features-console-components-datetimerangepicker-5-rangeGrid{display:grid;grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);gap:var(--spacingHorizontalL);}
+@media (max-width: 640px){.apigo-features-console-components-datetimerangepicker-5-rangeGrid{grid-template-columns:1fr;}
+}
+.apigo-features-console-components-datetimerangepicker-6-dateTimeFields{display:grid;grid-template-columns:minmax(0, 1fr);gap:var(--spacingVerticalS);}
+.apigo-features-console-components-datetimerangepicker-7-footer{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--spacingHorizontalM);padding-top:var(--spacingVerticalM);border-top:1px solid var(--colorNeutralStroke2);}
+.apigo-features-console-components-datetimerangepicker-8-error{color:var(--colorPaletteRedForeground1);}
+.apigo-features-console-components-datetimerangepicker-9-trigger{max-width:100%;padding:var(--spacingVerticalSNudge) var(--spacingHorizontalM);}
+.apigo-features-console-components-datetimerangepicker-10-triggerLabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}

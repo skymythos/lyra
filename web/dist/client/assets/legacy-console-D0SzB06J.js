@@ -1,0 +1,1 @@
+import{w as e,u as t,j as a,N as s}from"./chunk-BV7QT456-B9pxfnnH.js";const c=e(function(){const o=t();return a.jsx(s,{replace:!0,to:o.pathname.replace(/^\/console/,"/workspace")+o.search})});export{c as default};

@@ -4,7 +4,7 @@
 // (server addrs, PG DSN, Redis addr, log, JWT secret, internal API token)
 // stays in env/yaml and is NOT part of this snapshot.
 //
-// A single *Live is a wire singleton; adapters (Stripe client factory, mailer,
+// A single *Live instance is shared by explicit application composition; adapters (Stripe client factory, mailer,
 // oauth client wrapper, etc.) read Snapshot() on each call so that a call to
 // Swap() from the /admin/system_configs/reload endpoint takes effect
 // immediately, without a process restart.

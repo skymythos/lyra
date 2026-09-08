@@ -16,10 +16,10 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/outboundurl"
-	"github.com/go-kratos/kratos/v2/log"
 )
 
 // Well-known config keys stored in system_configs. Any other key set via the
@@ -335,7 +335,7 @@ func (w *SystemConfigReloadWorker) Stop(ctx context.Context) error {
 
 // ApplyDBOverlay overwrites snap's sub-trees with DB rows for each well-known
 // key present in rows. Sensitive fields are decrypted via crypt. Exported so
-// the pre-wire bootstrap path in main.go can reuse the same logic.
+// the pre-composition bootstrap path in main.go can reuse the same logic.
 func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt.Manager) error {
 	for _, r := range rows {
 		if !isWellKnown(r.Key) {
@@ -483,7 +483,7 @@ func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt
 }
 
 // ApplyStartupDBOverlay loads Admin-managed system_configs.rabbitmq before
-// Wire constructs the billing consumer. Changes require a restart.
+// Explicit composition constructs the billing consumer. Changes require a restart.
 func ApplyStartupDBOverlay(bootstrap *conf.Bootstrap, rows []SystemConfig, crypt *configcrypt.Manager) error {
 	if bootstrap == nil {
 		return fmt.Errorf("bootstrap is nil")

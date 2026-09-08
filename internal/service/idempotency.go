@@ -11,7 +11,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idempotency"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // IdempotencyGate wraps a handler with §0.6 Idempotency-Key semantics. When
@@ -32,8 +32,8 @@ func NewIdempotencyGate(store *idempotency.Store) *IdempotencyGate {
 
 // Wrap returns a handler that replays cached responses on Idempotency-Key hit
 // and persists new responses on miss.
-func (g *IdempotencyGate) Wrap(next func(kratoshttp.Context) error) func(kratoshttp.Context) error {
-	return func(ctx kratoshttp.Context) error {
+func (g *IdempotencyGate) Wrap(next func(transporthttp.Context) error) func(transporthttp.Context) error {
+	return func(ctx transporthttp.Context) error {
 		if g == nil || g.store == nil {
 			return next(ctx)
 		}
@@ -116,9 +116,9 @@ func (w *capturingResponseWriter) Flush() error {
 	return err
 }
 
-// swapResponseWriter replaces the http.ResponseWriter on a Kratos context.
-// Kratos exposes Reset(w, r) to rebind the transport; we call it with the
+// swapResponseWriter replaces the http.ResponseWriter on a HTTP context.
+// HTTP context exposes Reset(w, r) to rebind the transport; we call it with the
 // existing request so downstream handlers see our capturing wrapper.
-func swapResponseWriter(ctx kratoshttp.Context, w http.ResponseWriter) {
+func swapResponseWriter(ctx transporthttp.Context, w http.ResponseWriter) {
 	ctx.Reset(w, ctx.Request())
 }

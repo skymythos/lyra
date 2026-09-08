@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
-	"github.com/go-kratos/kratos/v2/log"
 	"github.com/natefinch/lumberjack"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -29,7 +29,7 @@ func NewBootstrap() (log.Logger, *zap.Logger, func()) {
 		zapcore.InfoLevel,
 	)
 	base := zap.New(core, zap.AddCaller())
-	return &kratosLogger{base: base}, base, func() {
+	return &zapLoggerAdapter{base: base}, base, func() {
 		_ = base.Sync()
 	}
 }
@@ -122,7 +122,7 @@ func New(cfg Config) (log.Logger, *zap.Logger, func(), error) {
 	core := zapcore.NewTee(cores...)
 	zapBase := zap.New(core, zap.AddCaller(), zap.AddCallerSkip(1))
 
-	return &kratosLogger{base: zapBase}, zapBase, func() {
+	return &zapLoggerAdapter{base: zapBase}, zapBase, func() {
 		_ = zapBase.Sync()
 	}, nil
 }
@@ -155,12 +155,12 @@ func StripeRequestID() log.Valuer {
 	}
 }
 
-type kratosLogger struct {
+type zapLoggerAdapter struct {
 	base *zap.Logger
 }
 
 // NewStandardLogger adapts standard-library and net/http diagnostic output to
-// the same zap-backed Kratos logger. The event name remains stable while the
+// the same zap-backed application logger. The event name remains stable while the
 // original line is stored in detail.
 func NewStandardLogger(logger log.Logger, level log.Level, event string) *stdlog.Logger {
 	return stdlog.New(&standardLogWriter{
@@ -207,7 +207,7 @@ func (w *standardLogWriter) Write(payload []byte) (int, error) {
 	return len(payload), nil
 }
 
-func (l *kratosLogger) Log(level log.Level, keyvals ...any) error {
+func (l *zapLoggerAdapter) Log(level log.Level, keyvals ...any) error {
 	fields := make([]zap.Field, 0, len(keyvals)/2)
 	msg := ""
 

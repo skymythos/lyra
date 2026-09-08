@@ -8,7 +8,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // APIKeyService exposes the API-key lifecycle handlers (§4).
@@ -26,6 +26,7 @@ type apiKeyView struct {
 	Name          string   `json:"name"`
 	OwnerName     string   `json:"owner_name,omitempty"`
 	MemberID      string   `json:"member_id,omitempty"`
+	OwnerKind     string   `json:"owner_kind"`
 	BillingType   string   `json:"billing_type"`
 	Use           string   `json:"use,omitempty"`
 	DaySpendUsd   float64  `json:"day_spend_usd"`
@@ -47,11 +48,12 @@ func toAPIKeyView(k *biz.APIKey) apiKeyView {
 		ID:            idcodec.Encode(idcodec.PrefixAPIKey, k.ID),
 		Name:          k.Name,
 		OwnerName:     k.OwnerName,
+		OwnerKind:     k.OwnerKind,
 		BillingType:   k.BillingType,
 		Use:           k.Use,
-		DaySpendUsd:   money.CentsToUSD(k.DaySpendUsdCents),
-		D7SpendUsd:    money.CentsToUSD(k.D7SpendUsdCents),
-		D30SpendUsd:   money.CentsToUSD(k.D30SpendUsdCents),
+		DaySpendUsd:   apiKeySpendUSD(k.DaySpendUSD, k.DaySpendUsdCents),
+		D7SpendUsd:    apiKeySpendUSD(k.D7SpendUSD, k.D7SpendUsdCents),
+		D30SpendUsd:   apiKeySpendUSD(k.D30SpendUSD, k.D30SpendUsdCents),
 		DayLimitUsd:   centsPtrToUsd(k.DayLimitUsdCents),
 		D7LimitUsd:    centsPtrToUsd(k.D7LimitUsdCents),
 		D30LimitUsd:   centsPtrToUsd(k.D30LimitUsdCents),
@@ -71,8 +73,17 @@ func toAPIKeyView(k *biz.APIKey) apiKeyView {
 	return v
 }
 
+func apiKeySpendUSD(exact string, cents int64) float64 {
+	if exact != "" {
+		if value, err := money.ParseDecimal(exact); err == nil {
+			return value.Float64()
+		}
+	}
+	return money.CentsToUSD(cents)
+}
+
 // List handles GET /api/v1/apikey/list (§4.1).
-func (s *APIKeyService) List(ctx kratoshttp.Context) error {
+func (s *APIKeyService) List(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -101,11 +112,12 @@ type createKeyRequest struct {
 	Use         string                     `json:"use"`
 	BillingType string                     `json:"billing_type"`
 	MemberID    *string                    `json:"member_id"`
+	OwnerKind   string                     `json:"owner_kind"`
 	Limits      map[string]json.RawMessage `json:"limits"`
 }
 
 // Create handles POST /api/v1/apikey/create (§4.2).
-func (s *APIKeyService) Create(ctx kratoshttp.Context) error {
+func (s *APIKeyService) Create(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -124,6 +136,7 @@ func (s *APIKeyService) Create(ctx kratoshttp.Context) error {
 		Name:        req.Name,
 		Use:         req.Use,
 		BillingType: req.BillingType,
+		OwnerKind:   req.OwnerKind,
 	}
 	if req.MemberID != nil {
 		mid, merr := idcodec.Decode(idcodec.PrefixMember, *req.MemberID)
@@ -162,7 +175,7 @@ func keyLimitsFromJSON(values map[string]json.RawMessage) (biz.APIKeyLimits, err
 	for field, raw := range values {
 		switch field {
 		case "day_limit_usd", "d7_limit_usd", "d30_limit_usd":
-			cents, err := parseOptionalUSDCents(raw, field)
+			cents, err := spendLimitInput(raw, field)
 			if err != nil {
 				return biz.APIKeyLimits{}, apierr.New(apierr.ValidationFailed, err.Error())
 			}
@@ -182,7 +195,7 @@ func keyLimitsFromJSON(values map[string]json.RawMessage) (biz.APIKeyLimits, err
 }
 
 // UpdateLimits handles POST /api/v1/apikey/update_limits (§4.3).
-func (s *APIKeyService) UpdateLimits(ctx kratoshttp.Context) error {
+func (s *APIKeyService) UpdateLimits(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -222,7 +235,7 @@ type setStatusRequest struct {
 }
 
 // SetStatus handles POST /api/v1/apikey/set_status (§4.4).
-func (s *APIKeyService) SetStatus(ctx kratoshttp.Context) error {
+func (s *APIKeyService) SetStatus(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -248,7 +261,7 @@ type adminSetStatusRequest struct {
 }
 
 // AdminSetStatus handles the trusted tclaw-admin status mutation.
-func (s *APIKeyService) AdminSetStatus(ctx kratoshttp.Context) error {
+func (s *APIKeyService) AdminSetStatus(ctx transporthttp.Context) error {
 	var req adminSetStatusRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -270,7 +283,7 @@ type keyRefRequest struct {
 }
 
 // Get handles GET /api/v1/apikey/get (§4.7): one masked key detail.
-func (s *APIKeyService) Get(ctx kratoshttp.Context) error {
+func (s *APIKeyService) Get(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -289,7 +302,7 @@ func (s *APIKeyService) Get(ctx kratoshttp.Context) error {
 
 // Reveal handles POST /api/v1/apikey/reveal. This is the only ordinary read
 // path that decrypts a stored secret.
-func (s *APIKeyService) Reveal(ctx kratoshttp.Context) error {
+func (s *APIKeyService) Reveal(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -311,7 +324,7 @@ func (s *APIKeyService) Reveal(ctx kratoshttp.Context) error {
 }
 
 // Rotate handles POST /api/v1/apikey/rotate (§4.5).
-func (s *APIKeyService) Rotate(ctx kratoshttp.Context) error {
+func (s *APIKeyService) Rotate(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -344,7 +357,7 @@ func rotateAPIKeyResponse(res *biz.RotateResult) map[string]any {
 }
 
 // Delete handles POST /api/v1/apikey/delete (§4.6).
-func (s *APIKeyService) Delete(ctx kratoshttp.Context) error {
+func (s *APIKeyService) Delete(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

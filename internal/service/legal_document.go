@@ -8,7 +8,7 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 const legalDocumentCacheControl = "public, max-age=300, stale-while-revalidate=86400"
@@ -55,7 +55,7 @@ type legalRevisionView struct {
 	Documents   []legalRevisionDocumentView `json:"documents"`
 }
 
-func (s *LegalDocumentService) Current(ctx kratoshttp.Context) error {
+func (s *LegalDocumentService) Current(ctx transporthttp.Context) error {
 	snapshot, err := s.uc.Current(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -79,7 +79,7 @@ func (s *LegalDocumentService) Current(ctx kratoshttp.Context) error {
 
 // Version returns only the metadata Website needs to decide whether its
 // last-known-good legal-document snapshot must be downloaded again.
-func (s *LegalDocumentService) Version(ctx kratoshttp.Context) error {
+func (s *LegalDocumentService) Version(ctx transporthttp.Context) error {
 	version, err := s.uc.CurrentVersion(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -96,7 +96,7 @@ func (s *LegalDocumentService) Version(ctx kratoshttp.Context) error {
 	})
 }
 
-func (s *LegalDocumentService) List(ctx kratoshttp.Context) error {
+func (s *LegalDocumentService) List(ctx transporthttp.Context) error {
 	draft, err := s.uc.Draft(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -119,7 +119,7 @@ func (s *LegalDocumentService) List(ctx kratoshttp.Context) error {
 	return success(ctx, view)
 }
 
-func (s *LegalDocumentService) Get(ctx kratoshttp.Context) error {
+func (s *LegalDocumentService) Get(ctx transporthttp.Context) error {
 	var req struct {
 		Type string `json:"type"`
 	}
@@ -176,7 +176,7 @@ func (s *LegalDocumentService) Get(ctx kratoshttp.Context) error {
 	return fail(ctx, apierr.New(apierr.ResourceNotFound, "legal document not found"))
 }
 
-func (s *LegalDocumentService) SaveDraft(ctx kratoshttp.Context) error {
+func (s *LegalDocumentService) SaveDraft(ctx transporthttp.Context) error {
 	var req struct {
 		ExpectedVersion int64               `json:"expected_version"`
 		Documents       []biz.LegalDocument `json:"documents"`
@@ -194,7 +194,7 @@ func (s *LegalDocumentService) SaveDraft(ctx kratoshttp.Context) error {
 	})
 }
 
-func (s *LegalDocumentService) Publish(ctx kratoshttp.Context) error {
+func (s *LegalDocumentService) Publish(ctx transporthttp.Context) error {
 	var req struct {
 		ExpectedVersion int64 `json:"expected_version"`
 	}
@@ -208,7 +208,7 @@ func (s *LegalDocumentService) Publish(ctx kratoshttp.Context) error {
 	return success(ctx, toLegalDocumentSnapshotView(snapshot))
 }
 
-func (s *LegalDocumentService) ListRevisions(ctx kratoshttp.Context) error {
+func (s *LegalDocumentService) ListRevisions(ctx transporthttp.Context) error {
 	var req struct {
 		Page     int `json:"page"`
 		PageSize int `json:"page_size"`
@@ -251,7 +251,7 @@ func (s *LegalDocumentService) ListRevisions(ctx kratoshttp.Context) error {
 	})
 }
 
-func (s *LegalDocumentService) Rollback(ctx kratoshttp.Context) error {
+func (s *LegalDocumentService) Rollback(ctx transporthttp.Context) error {
 	var req struct {
 		Revision        int64 `json:"revision"`
 		ExpectedVersion int64 `json:"expected_version"`

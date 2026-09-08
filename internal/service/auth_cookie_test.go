@@ -12,10 +12,10 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 	"github.com/apigo-labs/gateway-control-plane/pkg/crypto"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
 )
 
 type cookieAuthRepo struct {
@@ -113,7 +113,7 @@ func newCookieAuthService(t *testing.T) (*AuthService, *cookieSessionRepo) {
 
 func TestLoginCookieTransportUsesSessionCookieAndOmitsRefreshToken(t *testing.T) {
 	svc, _ := newCookieAuthService(t)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/auth/login", svc.Login)
 
 	req := httptest.NewRequest(http.MethodPost, "http://platform.example/api/v1/auth/login",
@@ -155,7 +155,7 @@ func TestLoginCookieTransportUsesSessionCookieAndOmitsRefreshToken(t *testing.T)
 
 func TestLoginCookieTransportRememberUsesPersistentSecureCookie(t *testing.T) {
 	svc, _ := newCookieAuthService(t)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/auth/login", svc.Login)
 
 	req := httptest.NewRequest(http.MethodPost, "http://platform.example/api/v1/auth/login",
@@ -181,7 +181,7 @@ func TestLoginCookieTransportRememberUsesPersistentSecureCookie(t *testing.T) {
 
 func TestLoginBodyTransportRetainsRefreshTokenCompatibility(t *testing.T) {
 	svc, _ := newCookieAuthService(t)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/auth/login", svc.Login)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
@@ -206,7 +206,7 @@ func TestLoginBodyTransportRetainsRefreshTokenCompatibility(t *testing.T) {
 
 func TestRefreshCookieTransportRotatesAndLogoutClearsCookie(t *testing.T) {
 	svc, sessions := newCookieAuthService(t)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	route := srv.Route("/api/v1")
 	route.POST("/auth/login", svc.Login)
 	route.POST("/auth/refresh", svc.RefreshToken)
@@ -262,7 +262,7 @@ func TestRefreshCookieTransportRotatesAndLogoutClearsCookie(t *testing.T) {
 
 func TestRefreshCookieTransportRejectsCrossSiteRequest(t *testing.T) {
 	svc, _ := newCookieAuthService(t)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/auth/refresh", svc.RefreshToken)
 
 	req := httptest.NewRequest(http.MethodPost, "https://platform.example/api/v1/auth/refresh", strings.NewReader(`{}`))
@@ -281,7 +281,7 @@ func TestRefreshCookieTransportRejectsCrossSiteRequest(t *testing.T) {
 
 func TestRefreshCookieTransportAcceptsCORSAllowlistedOrigin(t *testing.T) {
 	svc, _ := newCookieAuthService(t)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	route := srv.Route("/api/v1")
 	route.POST("/auth/login", svc.Login)
 	route.POST("/auth/refresh", svc.RefreshToken)
@@ -313,7 +313,7 @@ func TestRefreshCookieTransportAcceptsCORSAllowlistedOrigin(t *testing.T) {
 
 func TestLogoutCookieTransportClearsStaleCookieIdempotently(t *testing.T) {
 	svc, _ := newCookieAuthService(t)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/auth/logout", svc.Logout)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", strings.NewReader(`{}`))

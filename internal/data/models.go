@@ -184,19 +184,23 @@ func (Workspace) TableName() string { return "workspaces" }
 
 // WorkspaceMember maps workspace_members (§2.2).
 type WorkspaceMember struct {
-	ID           int64 `gorm:"primaryKey"`
-	WorkspaceID  int64
-	UserID       *int64
-	Email        string
-	Name         *string
-	Role         string
-	Status       string
-	InvitedBy    *int64
-	JoinedAt     *time.Time
-	LastActiveAt *time.Time
-	RemovedAt    *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID               int64 `gorm:"primaryKey"`
+	WorkspaceID      int64
+	UserID           *int64
+	Email            string
+	Name             *string
+	Role             string
+	Status           string
+	InvitedBy        *int64
+	JoinedAt         *time.Time
+	LastActiveAt     *time.Time
+	RemovedAt        *time.Time
+	DayLimitUsdCents *int64
+	D7LimitUsdCents  *int64 `gorm:"column:d7_limit_usd_cents"`
+	D30LimitUsdCents *int64 `gorm:"column:d30_limit_usd_cents"`
+	LimitsAnchor     *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 func (WorkspaceMember) TableName() string { return "workspace_members" }
@@ -713,8 +717,9 @@ type UsageRecord struct {
 type APIKey struct {
 	ID               int64 `gorm:"primaryKey"`
 	WorkspaceID      int64
-	MemberID         int64
-	OwnerUserID      int64
+	MemberID         *int64
+	OwnerUserID      *int64
+	OwnerKind        string
 	OwnerName        string `gorm:"->;column:owner_name"`
 	Name             string
 	Use              *string
@@ -725,6 +730,7 @@ type APIKey struct {
 	DayLimitUsdCents *int64
 	D7LimitUsdCents  *int64 `gorm:"column:d7_limit_usd_cents"`
 	D30LimitUsdCents *int64 `gorm:"column:d30_limit_usd_cents"`
+	LimitsAnchor     *time.Time
 	Status           string
 	AutoCreated      bool
 	LastUsedAt       *time.Time
@@ -803,6 +809,93 @@ type ProviderUpstream struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
+
+type WorkspaceSupplyProvider struct {
+	ID               int64 `gorm:"primaryKey"`
+	WorkspaceID      int64
+	Name             string
+	Protocol         string
+	BaseURL          string
+	APIKeyEncrypted  string
+	Enabled          bool
+	AvailableBalance money.Decimal `gorm:"type:numeric(38,18)"`
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+func (WorkspaceSupplyProvider) TableName() string { return "workspace_supply_providers" }
+
+type WorkspaceSupplyModel struct {
+	ID          int64 `gorm:"primaryKey"`
+	WorkspaceID int64
+	Slug        string
+	DisplayName string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+func (WorkspaceSupplyModel) TableName() string { return "workspace_supply_models" }
+
+type WorkspaceSupplyModelOffer struct {
+	ID               int64 `gorm:"primaryKey"`
+	WorkspaceID      int64
+	ModelID          int64
+	ProviderID       int64
+	UpstreamModel    string
+	InputPrice       money.Decimal `gorm:"type:numeric(38,18)"`
+	OutputPrice      money.Decimal `gorm:"type:numeric(38,18)"`
+	CachedInputPrice money.Decimal `gorm:"type:numeric(38,18)"`
+	Priority         int
+	MaxInputTokens   int64
+	MaxOutputTokens  int64
+	Enabled          bool
+	Version          int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+func (WorkspaceSupplyModelOffer) TableName() string { return "workspace_supply_model_offers" }
+
+type WorkspaceSupplyReservation struct {
+	ID               string `gorm:"primaryKey;type:uuid"`
+	WorkspaceID      int64
+	APIKeyID         int64
+	RequestID        string `gorm:"type:uuid"`
+	ModelSlug        string
+	ProviderID       int64
+	OfferID          int64
+	OfferVersion     int64
+	Protocol         string
+	UpstreamModel    string
+	InputPrice       money.Decimal `gorm:"type:numeric(38,18)"`
+	OutputPrice      money.Decimal `gorm:"type:numeric(38,18)"`
+	CachedInputPrice money.Decimal `gorm:"type:numeric(38,18)"`
+	MaxInputTokens   int64
+	MaxOutputTokens  int64
+	ReservedAmount   money.Decimal  `gorm:"type:numeric(38,18)"`
+	SettledAmount    *money.Decimal `gorm:"type:numeric(38,18)"`
+	Status           string
+	Outcome          *string
+	CreatedAt        time.Time
+	SettledAt        *time.Time
+}
+
+func (WorkspaceSupplyReservation) TableName() string { return "workspace_supply_reservations" }
+
+type WorkspaceSupplyLedger struct {
+	ID             int64 `gorm:"primaryKey"`
+	WorkspaceID    int64
+	ProviderID     int64
+	Kind           string
+	Amount         money.Decimal  `gorm:"type:numeric(38,18)"`
+	SettledCost    *money.Decimal `gorm:"type:numeric(38,18)"`
+	BalanceAfter   money.Decimal  `gorm:"type:numeric(38,18)"`
+	IdempotencyKey *string
+	ReservationID  *string `gorm:"type:uuid"`
+	CreatedAt      time.Time
+}
+
+func (WorkspaceSupplyLedger) TableName() string { return "workspace_supply_ledger" }
 
 func (ProviderUpstream) TableName() string { return "provider_upstreams" }
 

@@ -1,0 +1,1 @@
+import{j as t}from"./chunk-BV7QT456-B9pxfnnH.js";import{m as n}from"./seo-BTsxPSsM.js";const l=()=>({root:"apigo-features-console-components-consoleinlinefilterbar-0-root"});function m({ariaLabel:o,children:e,className:s}){const r=l();return t.jsx("div",{"aria-label":o,className:n(r.root,s),"data-console-inline-filters":"true",role:"group",children:e})}export{m as C};

@@ -9,10 +9,10 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/pkg/crypto"
 	pkgjwt "github.com/apigo-labs/gateway-control-plane/pkg/jwt"
-	"github.com/go-kratos/kratos/v2/log"
 )
 
 // --- in-memory fakes --------------------------------------------------------

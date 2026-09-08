@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
-	"github.com/go-kratos/kratos/v2/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -195,8 +195,16 @@ func (r *usageIngestRepo) IngestBatch(ctx context.Context, limit int, validate b
 			if err := tx.SavePoint(savepoint).Error; err != nil {
 				return err
 			}
-			settlementApplied, usageTable, rowErr := settleUsageWithResult(tx, &in)
-			if rowErr == nil && settlementApplied && exactUsageCost(&in) != "0" && in.BillingType == "credit_balance" {
+			var rowErr error
+			if in.SupplyReservationID != "" {
+				rowErr = settleSupplyUsageCost(tx, &in)
+			}
+			var settlementApplied bool
+			var usageTable string
+			if rowErr == nil {
+				settlementApplied, usageTable, rowErr = settleUsageWithResult(tx, &in)
+			}
+			if rowErr == nil && settlementApplied && in.SupplyReservationID == "" && exactUsageCost(&in) != "0" && in.BillingType == "credit_balance" {
 				rowErr = enqueueWalletAdmissionSync(tx, idcodec.New(), in.WorkspaceID)
 			}
 			if rowErr == nil {
@@ -329,6 +337,19 @@ func settleUsageWithResult(tx *gorm.DB, in *biz.GatewayReportInput) (bool, strin
 		return false, "", err
 	}
 	if !claimed {
+		if in.SupplyReservationID != "" && rec.Settled {
+			result := tx.Table(table).Where("workspace_id = ? AND request_id = ? AND settled = false AND billing_failure_reason = ?", in.WorkspaceID, in.RequestID, "supply_outcome_unconfirmed").Updates(map[string]any{
+				"settled": true, "billing_status": "settled", "billing_failure_reason": nil,
+				"cost_usd": rec.CostUSD, "cost_usd_cents": rec.CostUsdCents,
+				"original_cost_usd": rec.OriginalCostUSD, "original_cost_usd_cents": rec.OriginalCostUsdCents,
+			})
+			if result.Error != nil {
+				return false, table, result.Error
+			}
+			if result.RowsAffected > 0 {
+				return true, table, nil
+			}
+		}
 		// Financial idempotency is global to the workspace/request pair and
 		// intentionally independent of the caller-supplied usage timestamp.
 		if in.ReportSchemaVersion >= 3 {
@@ -341,7 +362,11 @@ func settleUsageWithResult(tx *gorm.DB, in *biz.GatewayReportInput) (bool, strin
 		return false, table, requireExistingRequestSettled(tx, table, in)
 	}
 	// Idempotent insert: the (workspace_id, ts, request_id) PK dedupes replays.
-	res := tx.Table(table).Clauses(onConflictDoNothing()).Create(rec)
+	insert := tx.Table(table).Clauses(onConflictDoNothing())
+	if in.MemberID == 0 && in.UserID == 0 {
+		insert = insert.Omit("MemberID", "UserID")
+	}
+	res := insert.Create(rec)
 	if res.Error != nil {
 		return false, "", res.Error
 	}
@@ -359,7 +384,7 @@ func settleUsageWithResult(tx *gorm.DB, in *biz.GatewayReportInput) (bool, strin
 			return false, "", err
 		}
 	}
-	if !in.OK && in.ToolBillingStatus != "waiting_bill" {
+	if in.SupplyReservationID == "" && !in.OK && in.ToolBillingStatus != "waiting_bill" {
 		if err := markUsageSettled(tx, table, in); err != nil {
 			return false, "", err
 		}
@@ -608,6 +633,22 @@ func usageRecordFromReport(in *biz.GatewayReportInput) (*UsageRecord, error) {
 	} else {
 		rec.BillingStatus = "not_applicable"
 	}
+	if in.RetailPriceUnavailable {
+		rec.BillingStatus = "unavailable"
+		reason := "retail_price_unconfigured"
+		rec.BillingFailureReason = &reason
+	}
+	if in.SupplyReservationID != "" {
+		rec.BillingStatus = "settled"
+		rec.Settled = true
+		if in.DeliveryStatus == "unknown" {
+			rec.BillingStatus = "unavailable"
+			rec.Settled = false
+			reason := "supply_outcome_unconfirmed"
+			rec.BillingFailureReason = &reason
+		}
+	}
+
 	if len(in.DiscountSnapshot) > 0 {
 		discountJSON, err := json.Marshal(in.DiscountSnapshot)
 		if err != nil {
@@ -672,6 +713,9 @@ func canonicalUsageAmount(raw string) (string, error) {
 }
 
 func settleUsageCharge(tx *gorm.DB, in *biz.GatewayReportInput) error {
+	if in.SupplyReservationID != "" {
+		return nil
+	}
 	cost := exactUsageCost(in)
 	switch in.BillingType {
 	case "credit_balance":

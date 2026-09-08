@@ -10,9 +10,9 @@ import (
 	"testing"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 func TestWalletBalanceViewIncludesSoftCreditProjection(t *testing.T) {
@@ -95,7 +95,7 @@ func TestSetCreditLimitAdminHandlerReturnsFlatExactContract(t *testing.T) {
 		biz.NewBillingUsecase(walletRepo, workspaceUC, nil, nil, log.NewStdLogger(io.Discard)),
 		nil,
 	)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/inner/api/v1/admin").POST("/wallet/credit_limit/set", svc.SetCreditLimit)
 	workspaceID := idcodec.Encode(idcodec.PrefixWorkspace, 42)
 	req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/admin/wallet/credit_limit/set",
@@ -134,7 +134,7 @@ func TestAdjustBalanceAdminHandlerReturnsExactBeforeAndAfter(t *testing.T) {
 		biz.NewBillingUsecase(walletRepo, nil, nil, nil, log.NewStdLogger(io.Discard)),
 		nil,
 	)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/inner/api/v1/admin").POST("/wallet/balance/adjust", svc.AdjustBalance)
 	workspaceID := idcodec.Encode(idcodec.PrefixWorkspace, 42)
 	req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/admin/wallet/balance/adjust",

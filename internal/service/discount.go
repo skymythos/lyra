@@ -5,7 +5,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // DiscountService exposes the internal admin handlers for per-workspace,
@@ -42,7 +42,7 @@ func decodeDiscountWorkspace(enc string) (int64, error) {
 }
 
 // Set handles POST /inner/api/v1/admin/discounts/set.
-func (s *DiscountService) Set(ctx kratoshttp.Context) error {
+func (s *DiscountService) Set(ctx transporthttp.Context) error {
 	var req discountSetRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -66,7 +66,7 @@ func (s *DiscountService) Set(ctx kratoshttp.Context) error {
 }
 
 // List handles POST /inner/api/v1/admin/discounts/list.
-func (s *DiscountService) List(ctx kratoshttp.Context) error {
+func (s *DiscountService) List(ctx transporthttp.Context) error {
 	var req struct {
 		WorkspaceID string `json:"workspace_id"`
 	}
@@ -89,7 +89,7 @@ func (s *DiscountService) List(ctx kratoshttp.Context) error {
 }
 
 // Delete handles POST /inner/api/v1/admin/discounts/delete.
-func (s *DiscountService) Delete(ctx kratoshttp.Context) error {
+func (s *DiscountService) Delete(ctx transporthttp.Context) error {
 	var req struct {
 		WorkspaceID string `json:"workspace_id"`
 		TargetType  string `json:"target_type"`

@@ -13,7 +13,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // GatewayService exposes the internal usage/report handler (Discussion #36
@@ -34,6 +34,7 @@ type reportV1 struct {
 	SchemaVersion       int             `json:"schema_version,omitempty"`
 	APIKeyID            int64           `json:"apikey_id"`
 	RequestID           string          `json:"request_id"`
+	SupplyReservationID string          `json:"supply_reservation_id,omitempty"`
 	UpstreamRequestID   string          `json:"upstream_request_id"`
 	ClientIP            string          `json:"client_ip"`
 	IsStream            *bool           `json:"is_stream"`
@@ -72,7 +73,7 @@ type batchReportResultV1 struct {
 }
 
 // ReportUsage handles POST /inner/api/v1/gateway/usage/report.
-func (s *GatewayService) ReportUsage(ctx kratoshttp.Context) error {
+func (s *GatewayService) ReportUsage(ctx transporthttp.Context) error {
 	if !mw.GatewayMeteringAuthenticatedFromContext(ctx) {
 		return gatewayErrResponse(ctx, 401, "unauthenticated", "unauthenticated")
 	}
@@ -94,7 +95,7 @@ func (s *GatewayService) ReportUsage(ctx kratoshttp.Context) error {
 // BatchReportUsage handles a bounded set of the same v1 usage facts accepted
 // by ReportUsage. HTTP 200 means the envelope was processed; callers must use
 // each result's recorded/retryable fields to decide which reports need retry.
-func (s *GatewayService) BatchReportUsage(ctx kratoshttp.Context) error {
+func (s *GatewayService) BatchReportUsage(ctx transporthttp.Context) error {
 	if !mw.GatewayMeteringAuthenticatedFromContext(ctx) {
 		return gatewayErrResponse(ctx, 401, "unauthenticated", "unauthenticated")
 	}
@@ -169,7 +170,8 @@ func gatewayRawReport(req reportV1) (biz.GatewayRawReport, error) {
 	}
 	return biz.GatewayRawReport{
 		APIKeyID: req.APIKeyID, RequestID: req.RequestID,
-		UpstreamRequestID: req.UpstreamRequestID, Model: req.Model,
+		SupplyReservationID: req.SupplyReservationID,
+		UpstreamRequestID:   req.UpstreamRequestID, Model: req.Model,
 		ClientIP: req.ClientIP, IsStream: req.IsStream, RequestPath: req.RequestPath,
 		RouteTrace:    req.RouteTrace,
 		ToolFacts:     req.ToolFacts,
@@ -230,7 +232,7 @@ func gatewayUsageTimestamp(raw string) (time.Time, error) {
 	return parsed.UTC(), nil
 }
 
-func gatewayUsageError(ctx kratoshttp.Context, err error) error {
+func gatewayUsageError(ctx transporthttp.Context, err error) error {
 	if err != nil {
 		var reportErr *biz.GatewayReportError
 		if errors.As(err, &reportErr) {
@@ -268,7 +270,7 @@ func decodeGatewayProviderUsage(raw json.RawMessage) (map[string]any, error) {
 }
 
 // gatewayFail maps an AppError to the OpenAI-shaped gateway error envelope.
-func gatewayFail(ctx kratoshttp.Context, err error) error {
+func gatewayFail(ctx transporthttp.Context, err error) error {
 	appErr := apierr.From(err)
 	return gatewayErrResponse(ctx, appErr.HTTPStatus, appErr.Message, "error")
 }

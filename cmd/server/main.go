@@ -15,17 +15,13 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/observability"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
-	"github.com/apigo-labs/gateway-control-plane/internal/server"
 	"github.com/apigo-labs/gateway-control-plane/internal/zaplog"
-	"github.com/go-kratos/kratos/v2"
-	"github.com/go-kratos/kratos/v2/config"
-	"github.com/go-kratos/kratos/v2/config/file"
-	"github.com/go-kratos/kratos/v2/log"
-	"github.com/go-kratos/kratos/v2/transport"
 	"go.uber.org/automaxprocs/maxprocs"
 	"go.uber.org/zap"
+	"gopkg.in/yaml.v3"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -44,46 +40,6 @@ func init() {
 	flag.StringVar(&flagconf, "conf", "configs", "config path, eg: -conf config.yaml")
 }
 
-func newApp(logger log.Logger, httpServers *server.HTTPServers, tasks *server.BackgroundTasks) *kratos.App {
-	servers := appHTTPServers(httpServers)
-	return kratos.New(
-		kratos.ID(id),
-		kratos.Name(Name),
-		kratos.Version(Version),
-		kratos.Metadata(map[string]string{}),
-		kratos.Logger(logger),
-		kratos.BeforeStart(func(ctx context.Context) error {
-			if tasks == nil {
-				return nil
-			}
-			return tasks.Start(ctx)
-		}),
-		kratos.AfterStop(func(ctx context.Context) error {
-			if tasks == nil {
-				return nil
-			}
-			return tasks.Stop(ctx)
-		}),
-		kratos.Server(servers...),
-	)
-}
-
-func appHTTPServers(httpServers *server.HTTPServers) []transport.Server {
-	servers := make([]transport.Server, 0, 3)
-	if httpServers != nil {
-		if httpServers.Public != nil {
-			servers = append(servers, httpServers.Public)
-		}
-		if httpServers.Internal != nil {
-			servers = append(servers, httpServers.Internal)
-		}
-		if httpServers.StripeWebhook != nil {
-			servers = append(servers, httpServers.StripeWebhook)
-		}
-	}
-	return servers
-}
-
 func main() {
 	os.Exit(execute(os.Args[1:]))
 }
@@ -91,9 +47,9 @@ func main() {
 func execute(args []string) int {
 	bootstrapLogger, _, syncBootstrapLogger := zaplog.NewBootstrap()
 	defer syncBootstrapLogger()
-	previousKratosLogger := log.GetLogger()
+	previousLogger := log.GetLogger()
 	log.SetLogger(bootstrapLogger)
-	defer log.SetLogger(previousKratosLogger)
+	defer log.SetLogger(previousLogger)
 	restoreStandardLog := zaplog.RedirectStandardLog(bootstrapLogger, log.LevelInfo, "standard_library_log")
 	defer restoreStandardLog()
 	flag.CommandLine.SetOutput(zaplog.NewStandardLogger(bootstrapLogger, log.LevelError, "flag_parse_error").Writer())
@@ -133,9 +89,9 @@ func run(args []string) (configured bool, runErr error) {
 		return false, fmt.Errorf("initialize zap logger: %w", err)
 	}
 	defer syncLogger()
-	previousKratosLogger := log.GetLogger()
+	previousLogger := log.GetLogger()
 	log.SetLogger(logger)
-	defer log.SetLogger(previousKratosLogger)
+	defer log.SetLogger(previousLogger)
 	restoreStandardLog := zaplog.RedirectStandardLog(logger, log.LevelInfo, "standard_library_log")
 	defer restoreStandardLog()
 
@@ -184,7 +140,7 @@ func run(args []string) (configured bool, runErr error) {
 		return true, err
 	}
 
-	app, cleanup, err := wireApp(&bc, bc.Server, bc.Data, bc.Auth, bc.Stripe, bc.Mail, liveConfig, cryptMgr, logger, zapLogger)
+	app, cleanup, err := buildApp(&bc, bc.Server, bc.Data, bc.Auth, bc.Stripe, bc.Mail, liveConfig, cryptMgr, logger, zapLogger)
 	if err != nil {
 		return true, err
 	}
@@ -338,32 +294,16 @@ func loadBootstrapConfig(confPath string) (conf.Bootstrap, error) {
 		return conf.Bootstrap{}, fmt.Errorf("render config env template: %w", err)
 	}
 
-	tempFile, err := os.CreateTemp("", "platform-config-*.yaml")
+	var raw map[string]any
+	if err := yaml.Unmarshal(rendered, &raw); err != nil {
+		return conf.Bootstrap{}, fmt.Errorf("scan config: %w", err)
+	}
+	normalized, err := json.Marshal(raw)
 	if err != nil {
-		return conf.Bootstrap{}, err
+		return conf.Bootstrap{}, fmt.Errorf("normalize config: %w", err)
 	}
-	tempPath := tempFile.Name()
-	defer os.Remove(tempPath)
-	if _, err := tempFile.Write(rendered); err != nil {
-		tempFile.Close()
-		return conf.Bootstrap{}, err
-	}
-	if err := tempFile.Close(); err != nil {
-		return conf.Bootstrap{}, err
-	}
-
-	c := config.New(
-		config.WithSource(
-			file.NewSource(tempPath),
-		),
-	)
-	defer c.Close()
-	if err := c.Load(); err != nil {
-		return conf.Bootstrap{}, err
-	}
-
 	var bc conf.Bootstrap
-	if err := c.Scan(&bc); err != nil {
+	if err := json.Unmarshal(normalized, &bc); err != nil {
 		return conf.Bootstrap{}, fmt.Errorf("scan config: %w", err)
 	}
 	return bc, nil

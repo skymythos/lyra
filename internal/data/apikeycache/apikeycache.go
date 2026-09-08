@@ -26,7 +26,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
@@ -125,6 +125,7 @@ type CfgHash struct {
 	// AuthorizedModels is the explicit Workspace entitlement projection.
 	// The field is always written: empty means deny all, unlike AllowedModels.
 	AuthorizedModels       []string // written as CSV; empty = deny all
+	WorkspaceSupplyEnabled bool
 	ModelWebSearchAdapters map[string]string
 	AllowedModels          []string // written as CSV; empty = no routing restriction
 	// FallbackMode + FallbackChains come from the routing policy bound to this
@@ -777,6 +778,7 @@ func cfgToHashFields(c CfgHash) map[string]any {
 		"upstream_base_url":         c.UpstreamBaseURL,
 		"upstream_api_key":          c.UpstreamAPIKey,
 		"authorized_models":         strings.Join(c.AuthorizedModels, ","),
+		"workspace_supply_enabled":  strconv.FormatBool(c.WorkspaceSupplyEnabled),
 		"model_web_search_adapters": string(modelWebSearchAdapters),
 		"allowed_models":            strings.Join(c.AllowedModels, ","),
 		"fallback_mode":             c.FallbackMode,

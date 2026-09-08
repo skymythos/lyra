@@ -9,7 +9,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 )
 
-func TestApplyStartupDBOverlayLoadsBillingRabbitMQBeforeWire(t *testing.T) {
+func TestApplyStartupDBOverlayLoadsBillingRabbitMQBeforeComposition(t *testing.T) {
 	crypt := configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	username, err := crypt.Encrypt("consumer")
 	if err != nil {

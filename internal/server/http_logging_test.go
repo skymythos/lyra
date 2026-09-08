@@ -3,8 +3,8 @@ package server
 import (
 	"testing"
 
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type captureLogger struct {
@@ -20,7 +20,7 @@ func (l *captureLogger) Log(level log.Level, keyvals ...any) error {
 
 func TestHTTPServerErrorsUseStructuredApplicationLogger(t *testing.T) {
 	logger := &captureLogger{}
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	applyHTTPTransportLimits(srv, logger, false)
 
 	srv.Server.ErrorLog.Print("accept failed")

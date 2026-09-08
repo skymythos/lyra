@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	"github.com/go-kratos/kratos/v2/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -1009,8 +1009,6 @@ func (r *workspaceRepo) BackfillMemberDefaultAPIKeys(ctx context.Context) (int64
 			SELECT 1 FROM api_keys ak
 			WHERE ak.workspace_id = workspace_members.workspace_id
 			  AND ak.member_id = workspace_members.id
-			  AND ak.name = 'default'
-			  AND ak.auto_created = true
 			  AND ak.status <> 'deleted'
 		)`).
 		Order("created_at ASC").

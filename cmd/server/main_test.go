@@ -15,10 +15,10 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 	"github.com/apigo-labs/gateway-control-plane/internal/server"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 func TestSelectedDotEnvEnvDefaultsToDev(t *testing.T) {
@@ -97,7 +97,7 @@ func TestBuildLiveConfigFailsClosedWhenSystemConfigsCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestBuildLiveConfigLoadsSharedRabbitMQBeforeWire(t *testing.T) {
+func TestBuildLiveConfigLoadsSharedRabbitMQBeforeComposition(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
 	if err != nil {
 		t.Fatal(err)
@@ -325,9 +325,9 @@ func TestNormalizeAllocatesNilSubstructsWithoutSettingValues(t *testing.T) {
 }
 
 func TestAppHTTPServersIncludesStripeWebhookAndSkipsNil(t *testing.T) {
-	public := kratoshttp.NewServer()
-	internal := kratoshttp.NewServer()
-	webhook := kratoshttp.NewServer()
+	public := transporthttp.NewServer()
+	internal := transporthttp.NewServer()
+	webhook := transporthttp.NewServer()
 	got := appHTTPServers(&server.HTTPServers{
 		Public:        public,
 		Internal:      internal,

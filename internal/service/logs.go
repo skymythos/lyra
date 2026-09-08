@@ -9,7 +9,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // LogsService exposes request-log handlers (§8).
@@ -108,7 +108,7 @@ func toLogItemView(it *biz.LogItem) logItemView {
 }
 
 // List handles GET /api/v1/logs/list (§8.1).
-func (s *LogsService) List(ctx kratoshttp.Context) error {
+func (s *LogsService) List(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -154,7 +154,7 @@ func (s *LogsService) List(ctx kratoshttp.Context) error {
 }
 
 // Detail handles GET /api/v1/logs/detail (§8.2).
-func (s *LogsService) Detail(ctx kratoshttp.Context) error {
+func (s *LogsService) Detail(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

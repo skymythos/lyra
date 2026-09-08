@@ -9,7 +9,7 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/observability"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 func TestPlatformMetricsExposeBillingCollectorsThroughInternalPullEndpoint(t *testing.T) {
@@ -22,8 +22,8 @@ func TestPlatformMetricsExposeBillingCollectorsThroughInternalPullEndpoint(t *te
 	metrics.ObserveBillingProcessingResult("settled")
 	metrics.ObserveBillingAcknowledgement("ack", "success")
 
-	publicServer := kratoshttp.NewServer()
-	internalServer := kratoshttp.NewServer()
+	publicServer := transporthttp.NewServer()
+	internalServer := transporthttp.NewServer()
 	registerInternalMetricsRoute(internalServer, metrics)
 	res := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)

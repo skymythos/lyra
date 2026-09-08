@@ -12,7 +12,7 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 func TestLocaleUpdateLimiterStrictRollingWindow(t *testing.T) {
@@ -136,7 +136,7 @@ func TestUpdateLocaleReturnsRateLimitEnvelopeBeforeBinding(t *testing.T) {
 	}
 
 	svc := &AuthService{localeLim: limiter}
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/account/locale/update", svc.UpdateLocale)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/account/locale/update", strings.NewReader("not-json"))
 	req = req.WithContext(context.WithValue(req.Context(), middleware.CtxUserID, idcodec.Encode(idcodec.PrefixUser, userID)))
@@ -158,7 +158,7 @@ func TestUpdateLocaleAllowsTwoCallsPerUserThenRejectsThird(t *testing.T) {
 	now := time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
 	svc, _ := newCookieAuthService(t)
 	svc.localeLim = newLocaleUpdateLimiter(10, 2, time.Minute, func() time.Time { return now })
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/account/locale/update", svc.UpdateLocale)
 
 	for call := 1; call <= 3; call++ {

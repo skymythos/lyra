@@ -1,49 +1,37 @@
-# Open-source control plane / 开源控制面
+---
+type: Task Plan
+title: 开源发布文档整理
+status: stable
+---
+
+# Open-source publication documentation / 开源发布文档
 
 ## English
 
-- [x] Inspect source, destination and SSH configuration.
-- [x] Remove all Lyra features and dependencies.
-- [x] Remove request/token/concurrent-request limits across API, persistence and cache.
-- [x] Add portable configuration, bilingual documentation and publication checks.
-- [x] Configure repository identity and remote; run build, tests and audit.
+- [x] Compare both repositories' `main` and `origin/main` before the release change.
+- [x] Confirm the source contract for fixed USD allocations, API-key ownership, and frozen provider procurement cost.
+- [x] Replace customer retail, wallet, and top-up wording with the open-source allocation contract in paired READMEs.
+- [x] Move local preview and historical deployment details to ignored local handoff records.
+- [x] Preserve portable domain decisions and verification boundaries in Context-KG.
+- [ ] Complete release identity, open-source checks, commit, and push on `main`.
 
 ### Review
 
-- Lyra/VOHU production and test symbols are absent from `cmd/` and `internal/`.
-- Ordinary Chat remains available with explicit models, attachments, protocol selection, and generic WebSearch tools.
-- Formatting, `go test ./...`, `go vet ./...`, `go build ./...`, and the open-source check pass.
-- Real PostgreSQL/Redis billing, wallet, refund and daily-settlement integration tests pass. Authenticated local smoke verifies workspace isolation, API-key budgets, Redis projection, and absent removed fields/routes/schema.
-- A Linux image builds using verified public dependency files cached on the host. Direct container dependency download was interrupted after stalling; network-only reproducibility remains unverified.
-- Email delivery and live provider/Stripe integration require external services and are not covered by the local smoke test.
+The open-source console and supply path have no customer wallet, recharge, payment, invoice, or subscription flow. Administrators allocate member and API-key USD ceilings. Every member has at most one personal key per Workspace; independent Workspace keys have no member binding. Fixed 1/7/30-day periods begin at a persisted UTC anchor, and a limit change retains that anchor, usage, and reservations.
 
-### Lyra / VOHU removal workstream
-
-- [x] Use CodeGraph to identify Lyra/VOHU entry points and cross-layer dependencies.
-- [x] Remove Lyra/VOHU business, data, service, route, worker, and injection code.
-- [x] Preserve and verify ordinary explicit-model Chat behavior.
-- [x] Run focused tests and record remaining SQL/model integration work.
+Admission reserves the worst-case frozen provider-offer cost in applicable allocation buckets and the separate provider procurement ledger. Settlement replaces that reservation exactly once; unknown outcomes remain reserved for reconciliation. Workspaces without the supply flag keep legacy routing behavior. Source-test evidence covers the implementation; it does not establish live provider billing or deployment behavior.
 
 ## 中文
 
-- [x] 核对源代码、目标目录和 SSH 配置。
-- [x] 删除所有 Lyra 功能和依赖。
-- [x] 删除 API、持久化及缓存中的请求数、Token 和并发请求限流。
-- [x] 添加可移植配置、双语文档和发布检查。
-- [x] 配置仓库身份与远端，完成构建、测试和审查。
+- [x] 在发布改动前比对两个仓库的 `main` 与 `origin/main`。
+- [x] 核对固定 USD 额度、API Key 归属及冻结供应商采购成本的源码契约。
+- [x] 在成对 README 中以开源额度契约替换用户零售、钱包和充值表述。
+- [x] 将本地预览和历史部署细节移至已忽略的本地交接记录。
+- [x] 在 Context-KG 保留可发布的领域决策与验证边界。
+- [ ] 在 `main` 完成发布身份、开源检查、提交和推送。
 
 ### 验收
 
-- `cmd/` 与 `internal/` 中已无 Lyra/VOHU 生产或测试符号。
-- 普通 Chat 继续支持显式模型、附件、协议选择和通用 WebSearch 工具。
-- 格式检查、`go test ./...`、`go vet ./...`、`go build ./...` 和开源检查均通过。
-- 真实 PostgreSQL/Redis 的计费、钱包、退款和日结集成测试通过；本地鉴权冒烟覆盖 Workspace 隔离、API Key 金额预算、Redis 投影及已移除字段、路由、Schema。
-- 使用本机已校验的公共依赖缓存成功构建 Linux 镜像。容器直接下载依赖因阻塞而中断，纯网络构建尚未验证。
-- 邮件送达、真实模型提供方及 Stripe 集成依赖外部服务，不属于本地冒烟验证范围。
+开源控制台和供给路径不提供用户钱包、充值、支付、发票或订阅流程。管理员为成员和 API Key 分配 USD 上限。每个成员在每个 Workspace 至多有一把个人 Key；独立 Workspace Key 不绑定成员。固定 1/7/30 天周期从持久化 UTC 锚点开始；改额保留该锚点、已用金额和预留。
 
-### Lyra / VOHU 删除工作流
-
-- [x] 使用 CodeGraph 定位 Lyra/VOHU 入口及跨层依赖。
-- [x] 删除 Lyra/VOHU 业务、数据、服务、路由、Worker 和依赖注入代码。
-- [x] 保留并验证普通显式模型 Chat 行为。
-- [x] 运行局部测试并记录剩余 SQL/model 整合事项。
+准入会在适用的额度桶及独立供应商采购账本中预留冻结报价的最坏成本。结算只会一次性替换该预留；结果未知时保持预留以供对账。未启用供给标志的 Workspace 保留既有路由行为。源码测试证据覆盖实现，不证明真实供应商账单或部署行为。

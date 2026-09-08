@@ -2,12 +2,13 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"time"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	"github.com/go-kratos/kratos/v2/log"
 )
 
 type llmHealthMetricsStub struct {
@@ -40,6 +41,22 @@ func TestLLMHealthRejectsMemberAndInvalidRange(t *testing.T) {
 	wsRepo.roles[[2]int64{7, 9}] = RoleManager
 	if _, err := uc.Get(context.Background(), 7, 9, "custom", "", ""); apierr.From(err).Code != apierr.ValidationFailed {
 		t.Fatalf("invalid range error=%v", err)
+	}
+}
+
+func TestLLMHealthReportsMetricsConfigurationWithoutZeroMetrics(t *testing.T) {
+	ws, wsRepo := newTestWorkspaceUsecase()
+	wsRepo.roles[[2]int64{7, 9}] = RoleManager
+	metrics := &llmHealthMetricsStub{err: ErrMetricsNotConfigured}
+	uc := NewLLMHealthUsecase(metrics, ws, log.NewStdLogger(io.Discard))
+
+	_, err := uc.Get(context.Background(), 7, 9, "24h", "", "")
+	if !errors.Is(err, ErrMetricsNotConfigured) {
+		t.Fatalf("error = %v, want ErrMetricsNotConfigured cause", err)
+	}
+	appErr := apierr.From(err)
+	if appErr.Code != apierr.UpstreamError || appErr.Details["reason"] != "metrics_not_configured" {
+		t.Fatalf("app error = %#v", appErr)
 	}
 }
 

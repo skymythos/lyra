@@ -2,11 +2,12 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	"github.com/go-kratos/kratos/v2/log"
 )
 
 const (
@@ -175,6 +176,10 @@ func (uc *TokenTrendUsecase) Get(
 	raw, queryErr := uc.metrics.QueryTokenTrend(ctx, workspaceID, window)
 	if queryErr != nil {
 		uc.log.Warnw("msg", "query API Key token trend failed", "workspace_id", workspaceID, "err", queryErr)
+		if errors.Is(queryErr, ErrMetricsNotConfigured) {
+			return nil, apierr.New(apierr.UpstreamError, "Token trend metrics are not configured").
+				WithDetails(map[string]any{"reason": "metrics_not_configured"}).WithCause(queryErr)
+		}
 		raw = &TokenTrendRaw{DataStatus: TokenTrendDataUnavailable}
 	}
 	if raw == nil {

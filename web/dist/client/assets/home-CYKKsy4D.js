@@ -1,0 +1,1 @@
+import{w as e,H as r,j as t}from"./chunk-BV7QT456-B9pxfnnH.js";function o(){return r("/workspace/overview")}o.hydrate=!0;const a=e(function(){return t.jsx("a",{href:"/workspace/overview",children:"打开工作区 / Open Workspace"})});export{o as clientLoader,a as default};

@@ -15,9 +15,9 @@ import (
 	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 	"github.com/apigo-labs/gateway-control-plane/pkg/crypto"
 	pkgjwt "github.com/apigo-labs/gateway-control-plane/pkg/jwt"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
 )
 
 const (
@@ -133,7 +133,7 @@ func tokenPairResponse(pair *biz.TokenPair, includeUser bool) map[string]interfa
 	return resp
 }
 
-func tokenPairTransportResponse(ctx kratoshttp.Context, pair *biz.TokenPair, includeUser bool) map[string]interface{} {
+func tokenPairTransportResponse(ctx transporthttp.Context, pair *biz.TokenPair, includeUser bool) map[string]interface{} {
 	resp := tokenPairResponse(pair, includeUser)
 	if !usesRefreshCookie(ctx) {
 		return resp
@@ -156,7 +156,7 @@ func authenticationResponse(result *biz.AuthenticationResult, includeUser bool) 
 	return resp
 }
 
-func authenticationTransportResponse(ctx kratoshttp.Context, result *biz.AuthenticationResult, includeUser bool) map[string]interface{} {
+func authenticationTransportResponse(ctx transporthttp.Context, result *biz.AuthenticationResult, includeUser bool) map[string]interface{} {
 	if result.AuthenticationState == "mfa_required" {
 		return authenticationResponse(result, includeUser)
 	}
@@ -165,11 +165,11 @@ func authenticationTransportResponse(ctx kratoshttp.Context, result *biz.Authent
 	return resp
 }
 
-func usesRefreshCookie(ctx kratoshttp.Context) bool {
+func usesRefreshCookie(ctx transporthttp.Context) bool {
 	return strings.EqualFold(strings.TrimSpace(ctx.Request().Header.Get(authTransportHeader)), authTransportCookie)
 }
 
-func setRefreshCookie(ctx kratoshttp.Context, pair *biz.TokenPair) {
+func setRefreshCookie(ctx transporthttp.Context, pair *biz.TokenPair) {
 	if pair == nil {
 		return
 	}
@@ -205,7 +205,7 @@ func requestIsHTTPS(req *http.Request) bool {
 	return strings.Contains(strings.ToLower(req.Header.Get("Forwarded")), "proto=https")
 }
 
-func refreshTokenFromCookie(ctx kratoshttp.Context) (string, bool, error) {
+func refreshTokenFromCookie(ctx transporthttp.Context) (string, bool, error) {
 	if err := validateCookieRequest(ctx.Request()); err != nil {
 		return "", false, err
 	}
@@ -258,7 +258,7 @@ func forbiddenCookieRequest() error {
 	return err
 }
 
-func clearRefreshCookie(ctx kratoshttp.Context) {
+func clearRefreshCookie(ctx transporthttp.Context) {
 	http.SetCookie(ctx.Response(), &http.Cookie{
 		Name:     refreshCookieName,
 		Value:    "",
@@ -289,7 +289,7 @@ type sendRegisterCodeRequest struct {
 
 // SendRegisterCode handles POST /api/v1/auth/register/send_code (§1.1). Issues
 // an email verification code required by Register.
-func (s *AuthService) SendRegisterCode(ctx kratoshttp.Context) error {
+func (s *AuthService) SendRegisterCode(ctx transporthttp.Context) error {
 	var req sendRegisterCodeRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -333,7 +333,7 @@ func (s *AuthService) registerCodeRateLimit() (conf.AuthRateLimitRule, int) {
 }
 
 // Register handles POST /api/v1/auth/register (§1.1).
-func (s *AuthService) Register(ctx kratoshttp.Context) error {
+func (s *AuthService) Register(ctx transporthttp.Context) error {
 	var req registerRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -362,7 +362,7 @@ type loginRequest struct {
 }
 
 // Login handles POST /api/v1/auth/login (§1.2).
-func (s *AuthService) Login(ctx kratoshttp.Context) error {
+func (s *AuthService) Login(ctx transporthttp.Context) error {
 	var req loginRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -391,7 +391,7 @@ type refreshRequest struct {
 }
 
 // RefreshToken handles POST /api/v1/auth/refresh (§1.3).
-func (s *AuthService) RefreshToken(ctx kratoshttp.Context) error {
+func (s *AuthService) RefreshToken(ctx transporthttp.Context) error {
 	var req refreshRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -416,7 +416,7 @@ func (s *AuthService) RefreshToken(ctx kratoshttp.Context) error {
 }
 
 // Logout handles POST /api/v1/auth/logout (§1.4).
-func (s *AuthService) Logout(ctx kratoshttp.Context) error {
+func (s *AuthService) Logout(ctx transporthttp.Context) error {
 	var req refreshRequest
 	_ = ctx.Bind(&req) // body optional
 	if usesRefreshCookie(ctx) {
@@ -437,7 +437,7 @@ func (s *AuthService) Logout(ctx kratoshttp.Context) error {
 }
 
 // GetMe handles GET /api/v1/account/me (§1.10).
-func (s *AuthService) GetMe(ctx kratoshttp.Context) error {
+func (s *AuthService) GetMe(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -459,7 +459,7 @@ type loginDeviceView struct {
 }
 
 // LoginDevices handles GET /api/v1/account/login_devices/list.
-func (s *AuthService) LoginDevices(ctx kratoshttp.Context) error {
+func (s *AuthService) LoginDevices(ctx transporthttp.Context) error {
 	userID, sessionID, err := authIdentityFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -492,7 +492,7 @@ type updateLocaleRequest struct {
 
 // UpdateLocale records a language explicitly selected by the authenticated
 // user. Browser Accept-Language is deliberately not consulted here.
-func (s *AuthService) UpdateLocale(ctx kratoshttp.Context) error {
+func (s *AuthService) UpdateLocale(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -521,7 +521,7 @@ func (s *AuthService) UpdateLocale(ctx kratoshttp.Context) error {
 }
 
 // UpdateAccount handles POST /api/v1/account/update (§1.11).
-func (s *AuthService) UpdateAccount(ctx kratoshttp.Context) error {
+func (s *AuthService) UpdateAccount(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -568,7 +568,7 @@ type forgotPasswordRequest struct {
 // ForgotPassword handles POST /api/v1/auth/password/forgot (§1.7). Always
 // returns accepted=true to avoid user enumeration; it does not expose whether
 // an account exists or whether an email was queued.
-func (s *AuthService) ForgotPassword(ctx kratoshttp.Context) error {
+func (s *AuthService) ForgotPassword(ctx transporthttp.Context) error {
 	var req forgotPasswordRequest
 	_ = ctx.Bind(&req)
 	if err := s.enforceAuthLimit(ctx, "forgot", req.Email, 5, time.Hour); err != nil {
@@ -588,7 +588,7 @@ type resetPasswordRequest struct {
 }
 
 // ResetPassword handles POST /api/v1/auth/password/reset (§1.8).
-func (s *AuthService) ResetPassword(ctx kratoshttp.Context) error {
+func (s *AuthService) ResetPassword(ctx transporthttp.Context) error {
 	var req resetPasswordRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -607,7 +607,7 @@ type changePasswordRequest struct {
 }
 
 // ChangePassword handles POST /api/v1/account/password/change (§1.9).
-func (s *AuthService) ChangePassword(ctx kratoshttp.Context) error {
+func (s *AuthService) ChangePassword(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -628,7 +628,7 @@ func (s *AuthService) ChangePassword(ctx kratoshttp.Context) error {
 
 // RequestPasswordSetup sends a password setup link to the authenticated
 // OAuth-only account's primary email.
-func (s *AuthService) RequestPasswordSetup(ctx kratoshttp.Context) error {
+func (s *AuthService) RequestPasswordSetup(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -647,7 +647,7 @@ type closeAccountRequest struct {
 }
 
 // CloseAccount handles POST /api/v1/account/close (§1.12).
-func (s *AuthService) CloseAccount(ctx kratoshttp.Context) error {
+func (s *AuthService) CloseAccount(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -677,7 +677,7 @@ type oauthStartRequest struct {
 }
 
 // OAuthStart handles POST /api/v1/auth/oauth/start (§1.5).
-func (s *AuthService) OAuthStart(ctx kratoshttp.Context) error {
+func (s *AuthService) OAuthStart(ctx transporthttp.Context) error {
 	var req oauthStartRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -704,7 +704,7 @@ type oauthCallbackRequest struct {
 }
 
 // OAuthCallback handles POST /api/v1/auth/oauth/callback (§1.6).
-func (s *AuthService) OAuthCallback(ctx kratoshttp.Context) error {
+func (s *AuthService) OAuthCallback(ctx transporthttp.Context) error {
 	var req oauthCallbackRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -735,14 +735,14 @@ type mfaVerifyRequest struct {
 	Code           string `json:"code"`
 }
 
-func noStore(ctx kratoshttp.Context) {
+func noStore(ctx transporthttp.Context) {
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	ctx.Response().Header().Set("Pragma", "no-cache")
 }
 
 // MFAVerify finishes a first-factor login challenge and only then creates the
 // formal access/refresh Session.
-func (s *AuthService) MFAVerify(ctx kratoshttp.Context) error {
+func (s *AuthService) MFAVerify(ctx transporthttp.Context) error {
 	var req mfaVerifyRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -761,7 +761,7 @@ func (s *AuthService) MFAVerify(ctx kratoshttp.Context) error {
 	return success(ctx, tokenPairTransportResponse(ctx, pair, true))
 }
 
-func (s *AuthService) MFAEnrollStart(ctx kratoshttp.Context) error {
+func (s *AuthService) MFAEnrollStart(ctx transporthttp.Context) error {
 	userID, sessionID, err := authIdentityFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -780,7 +780,7 @@ func (s *AuthService) MFAEnrollStart(ctx kratoshttp.Context) error {
 	})
 }
 
-func (s *AuthService) MFAEnrollConfirm(ctx kratoshttp.Context) error {
+func (s *AuthService) MFAEnrollConfirm(ctx transporthttp.Context) error {
 	userID, sessionID, err := authIdentityFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -800,7 +800,7 @@ func (s *AuthService) MFAEnrollConfirm(ctx kratoshttp.Context) error {
 	return success(ctx, map[string]any{"recovery_codes": codes})
 }
 
-func (s *AuthService) MFADisable(ctx kratoshttp.Context) error {
+func (s *AuthService) MFADisable(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -819,7 +819,7 @@ func (s *AuthService) MFADisable(ctx kratoshttp.Context) error {
 	return success(ctx, map[string]any{"ok": true, "reauthentication_required": true})
 }
 
-func (s *AuthService) MFARecoveryCodesRegenerate(ctx kratoshttp.Context) error {
+func (s *AuthService) MFARecoveryCodesRegenerate(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -843,7 +843,7 @@ func (s *AuthService) MFARecoveryCodesRegenerate(ctx kratoshttp.Context) error {
 
 // OAuthLinkStart creates a one-shot provider challenge bound to the current
 // user and current persisted login session.
-func (s *AuthService) OAuthLinkStart(ctx kratoshttp.Context) error {
+func (s *AuthService) OAuthLinkStart(ctx transporthttp.Context) error {
 	userID, sessionID, err := authIdentityFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -864,7 +864,7 @@ func (s *AuthService) OAuthLinkStart(ctx kratoshttp.Context) error {
 
 // OAuthLinkCallback consumes the link challenge and attaches the verified
 // provider identity to the same authenticated account.
-func (s *AuthService) OAuthLinkCallback(ctx kratoshttp.Context) error {
+func (s *AuthService) OAuthLinkCallback(ctx transporthttp.Context) error {
 	userID, sessionID, err := authIdentityFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -887,7 +887,7 @@ type oauthUnlinkRequest struct {
 	Provider string `json:"provider"`
 }
 
-func (s *AuthService) OAuthUnlink(ctx kratoshttp.Context) error {
+func (s *AuthService) OAuthUnlink(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -907,7 +907,7 @@ func (s *AuthService) OAuthUnlink(ctx kratoshttp.Context) error {
 
 // userIDFromCtx extracts and decodes the authenticated user's ID from the JWT
 // context (set by JWTAuthFilter as the encoded u_<base36> subject).
-func userIDFromCtx(ctx kratoshttp.Context) (int64, error) {
+func userIDFromCtx(ctx transporthttp.Context) (int64, error) {
 	enc := mw.UserIDFromContext(ctx)
 	if enc == "" {
 		return 0, apierr.New(apierr.Unauthenticated, "not authenticated")
@@ -919,7 +919,7 @@ func userIDFromCtx(ctx kratoshttp.Context) (int64, error) {
 	return id, nil
 }
 
-func authIdentityFromCtx(ctx kratoshttp.Context) (int64, int64, error) {
+func authIdentityFromCtx(ctx transporthttp.Context) (int64, int64, error) {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return 0, 0, err
@@ -931,7 +931,7 @@ func authIdentityFromCtx(ctx kratoshttp.Context) (int64, int64, error) {
 	return userID, sessionID, nil
 }
 
-func deviceMetadata(ctx kratoshttp.Context) biz.DeviceMetadata {
+func deviceMetadata(ctx transporthttp.Context) biz.DeviceMetadata {
 	req := ctx.Request()
 	if req == nil {
 		return biz.DeviceMetadata{}
@@ -939,7 +939,7 @@ func deviceMetadata(ctx kratoshttp.Context) biz.DeviceMetadata {
 	return buildDeviceMetadata(req.Header.Get("User-Agent"), mw.ClientIPFromContext(ctx), req.Header.Get("X-Device-ID"))
 }
 
-func (s *AuthService) verifyTurnstile(ctx kratoshttp.Context, token string) error {
+func (s *AuthService) verifyTurnstile(ctx transporthttp.Context, token string) error {
 	if s == nil {
 		return turnstileForbidden()
 	}
@@ -1016,14 +1016,14 @@ func maskClientIP(raw string) string {
 	return masked.String() + "/64"
 }
 
-func (s *AuthService) enforceAuthLimit(ctx kratoshttp.Context, scope, identity string, limit int, window time.Duration) error {
+func (s *AuthService) enforceAuthLimit(ctx transporthttp.Context, scope, identity string, limit int, window time.Duration) error {
 	if err := s.enforceAuthIdentityLimit(ctx, scope, identity, limit, window); err != nil {
 		return err
 	}
 	return s.enforceAuthIPLimit(ctx, scope+"_ip", limit*3, window)
 }
 
-func (s *AuthService) enforceAuthIdentityLimit(ctx kratoshttp.Context, scope, identity string, limit int, window time.Duration) error {
+func (s *AuthService) enforceAuthIdentityLimit(ctx transporthttp.Context, scope, identity string, limit int, window time.Duration) error {
 	identity = strings.ToLower(strings.TrimSpace(identity))
 	if identity == "" {
 		identity = "empty"
@@ -1032,7 +1032,7 @@ func (s *AuthService) enforceAuthIdentityLimit(ctx kratoshttp.Context, scope, id
 	return s.checkAuthLimit(ctx, key, limit, window)
 }
 
-func (s *AuthService) enforceAuthIPLimit(ctx kratoshttp.Context, scope string, limit int, window time.Duration) error {
+func (s *AuthService) enforceAuthIPLimit(ctx transporthttp.Context, scope string, limit int, window time.Duration) error {
 	ip := strings.TrimSpace(mw.ClientIPFromContext(ctx))
 	if ip == "" {
 		ip = "unknown"
@@ -1040,7 +1040,7 @@ func (s *AuthService) enforceAuthIPLimit(ctx kratoshttp.Context, scope string, l
 	return s.checkAuthLimit(ctx, "rl:auth:"+scope+":"+crypto.HashSHA256(ip)[:24], limit, window)
 }
 
-func (s *AuthService) checkAuthLimit(ctx kratoshttp.Context, key string, limit int, window time.Duration) error {
+func (s *AuthService) checkAuthLimit(ctx transporthttp.Context, key string, limit int, window time.Duration) error {
 	if s.rateLim == nil {
 		return apierr.New(apierr.InternalError, "authentication rate limiter unavailable")
 	}

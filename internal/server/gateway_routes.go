@@ -2,11 +2,11 @@ package server
 
 import (
 	"github.com/apigo-labs/gateway-control-plane/internal/service"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 func registerInternalGatewayRoutes(
-	route *kratoshttp.Router,
+	route *transporthttp.Router,
 	usage *service.GatewayService,
 ) {
 	route.POST("/usage/report", usage.ReportUsage)

@@ -6,7 +6,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type tokenTrendBucketView struct {
@@ -47,7 +47,7 @@ type tokenTrendView struct {
 
 // TokenTrend handles GET /api/v1/usage/token_trend. The browser supplies only
 // bounded scene parameters; PromQL is generated inside Platform.
-func (s *LLMHealthService) TokenTrend(ctx kratoshttp.Context) error {
+func (s *LLMHealthService) TokenTrend(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

@@ -7,7 +7,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // EnterpriseService exposes the enterprise apply → activate public handlers and
@@ -60,7 +60,7 @@ type enterpriseApplyRequest struct {
 }
 
 // Apply handles POST /api/v1/auth/enterprise/apply.
-func (s *EnterpriseService) Apply(ctx kratoshttp.Context) error {
+func (s *EnterpriseService) Apply(ctx transporthttp.Context) error {
 	var req enterpriseApplyRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -100,7 +100,7 @@ type enterpriseSendCodeRequest struct {
 }
 
 // SendCode handles POST /api/v1/auth/enterprise/send_code.
-func (s *EnterpriseService) SendCode(ctx kratoshttp.Context) error {
+func (s *EnterpriseService) SendCode(ctx transporthttp.Context) error {
 	var req enterpriseSendCodeRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -114,7 +114,7 @@ func (s *EnterpriseService) SendCode(ctx kratoshttp.Context) error {
 }
 
 // Activate handles POST /api/v1/auth/enterprise/activate.
-func (s *EnterpriseService) Activate(ctx kratoshttp.Context) error {
+func (s *EnterpriseService) Activate(ctx transporthttp.Context) error {
 	var req enterpriseActivateRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -144,7 +144,7 @@ type enterpriseListRequest struct {
 }
 
 // ListApplications handles POST /inner/api/v1/admin/enterprise/applications/list.
-func (s *EnterpriseService) ListApplications(ctx kratoshttp.Context) error {
+func (s *EnterpriseService) ListApplications(ctx transporthttp.Context) error {
 	var req enterpriseListRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -166,7 +166,7 @@ type enterpriseApproveRequest struct {
 }
 
 // Approve handles POST /inner/api/v1/admin/enterprise/applications/approve.
-func (s *EnterpriseService) Approve(ctx kratoshttp.Context) error {
+func (s *EnterpriseService) Approve(ctx transporthttp.Context) error {
 	var req enterpriseApproveRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -196,7 +196,7 @@ type enterpriseResendApprovalRequest struct {
 
 // ResendApprovalEmail handles a reviewed application notification retry by
 // issuing a fresh invite and queueing a new mail event.
-func (s *EnterpriseService) ResendApprovalEmail(ctx kratoshttp.Context) error {
+func (s *EnterpriseService) ResendApprovalEmail(ctx transporthttp.Context) error {
 	var req enterpriseResendApprovalRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -219,7 +219,7 @@ func (s *EnterpriseService) ResendApprovalEmail(ctx kratoshttp.Context) error {
 }
 
 // Reject handles POST /inner/api/v1/admin/enterprise/applications/reject.
-func (s *EnterpriseService) Reject(ctx kratoshttp.Context) error {
+func (s *EnterpriseService) Reject(ctx transporthttp.Context) error {
 	var req enterpriseRejectRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)

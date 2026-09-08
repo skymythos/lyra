@@ -12,7 +12,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type authLimiterStub struct {
@@ -49,7 +49,7 @@ func TestRegisterCodeRateLimitReadsLiveConfig(t *testing.T) {
 		RegisterCode: conf.AuthRateLimitRule{Enabled: true, EmailLimit: 7, IPLimit: 19, WindowSeconds: 120},
 	}})
 	svc := &AuthService{uc: &biz.AuthUsecase{}, rateLim: limiter, live: runtime, turnstile: acceptingTurnstileVerifier{}}
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/auth/register/send_code", svc.SendRegisterCode)
 	req := httptest.NewRequest(stdhttp.MethodPost, "/api/v1/auth/register/send_code", strings.NewReader(`{"email":"bad","cf-turnstile-response":"token"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -74,7 +74,7 @@ func TestRegisterCodeRateLimitCanBeDisabled(t *testing.T) {
 		RegisterCode: conf.AuthRateLimitRule{Enabled: false, EmailLimit: 5, IPLimit: 15, WindowSeconds: 3600},
 	}})
 	svc := &AuthService{uc: &biz.AuthUsecase{}, rateLim: limiter, live: runtime, turnstile: acceptingTurnstileVerifier{}}
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/auth/register/send_code", svc.SendRegisterCode)
 	req := httptest.NewRequest(stdhttp.MethodPost, "/api/v1/auth/register/send_code", strings.NewReader(`{"email":"bad","cf-turnstile-response":"token"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -97,7 +97,7 @@ func TestLoginRateLimitRunsBeforePasswordVerification(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &AuthService{rateLim: tc.lim}
-			srv := kratoshttp.NewServer()
+			srv := transporthttp.NewServer()
 			srv.Route("/api/v1").POST("/auth/login", svc.Login)
 			req := httptest.NewRequest(stdhttp.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"user@example.com","password":"wrong"}`))
 			req.Header.Set("Content-Type", "application/json")
@@ -127,7 +127,7 @@ func (l retryAfterAuthLimiter) RetryAfter(context.Context, string) (time.Duratio
 
 func TestAuthRateLimitRetryAfterUsesRemainingWindow(t *testing.T) {
 	svc := &AuthService{rateLim: retryAfterAuthLimiter{remaining: 61*time.Second + time.Millisecond}}
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/auth/login", svc.Login)
 	req := httptest.NewRequest(stdhttp.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"user@example.com","password":"wrong"}`))
 	req.Header.Set("Content-Type", "application/json")

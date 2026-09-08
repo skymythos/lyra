@@ -6,13 +6,13 @@ import (
 	"strconv"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // fail maps any error to the standard error envelope. An *apierr.AppError is
 // rendered with its stable business code and (optional) details; any other
 // error is treated as an internal error.
-func fail(ctx kratoshttp.Context, err error) error {
+func fail(ctx transporthttp.Context, err error) error {
 	appErr := apierr.From(err)
 	resp := map[string]interface{}{
 		"code":    int(appErr.Code),
@@ -29,7 +29,7 @@ func fail(ctx kratoshttp.Context, err error) error {
 // in this milestone. It returns a stable NOT_IMPLEMENTED envelope.
 // bindJSON binds the request JSON body into v, returning a VALIDATION_FAILED
 // AppError on malformed input.
-func bindJSON(ctx kratoshttp.Context, v interface{}) error {
+func bindJSON(ctx transporthttp.Context, v interface{}) error {
 	if err := ctx.Bind(v); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {

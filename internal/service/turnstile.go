@@ -13,7 +13,7 @@ import (
 
 	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 const (
@@ -88,7 +88,7 @@ func (v *cloudflareTurnstileVerifier) Verify(ctx context.Context, token, remoteI
 	return nil
 }
 
-func verifyTurnstileRequest(ctx kratoshttp.Context, verifier turnstileVerifier, token string) error {
+func verifyTurnstileRequest(ctx transporthttp.Context, verifier turnstileVerifier, token string) error {
 	if verifier == nil {
 		return turnstileForbidden()
 	}

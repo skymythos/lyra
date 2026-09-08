@@ -7,7 +7,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type LegalNotificationService struct{ uc *biz.LegalNotificationUsecase }
@@ -63,7 +63,7 @@ func toLegalNotificationJobView(job *biz.LegalNotificationJob) legalNotification
 
 // List exposes static fan-out planning progress. Per-message delivery state is
 // intentionally absent and remains authoritative in tclaw-admin.
-func (s *LegalNotificationService) List(ctx kratoshttp.Context) error {
+func (s *LegalNotificationService) List(ctx transporthttp.Context) error {
 	q := ctx.Query()
 	page := pagination.Normalize(atoiDefault(q.Get("page"), 1), atoiDefault(q.Get("page_size"), 20))
 	items, total, err := s.uc.List(ctx, page.Offset(), page.Limit())
@@ -77,7 +77,7 @@ func (s *LegalNotificationService) List(ctx kratoshttp.Context) error {
 	return success(ctx, pagination.NewPage(views, total, page))
 }
 
-func (s *LegalNotificationService) Get(ctx kratoshttp.Context) error {
+func (s *LegalNotificationService) Get(ctx transporthttp.Context) error {
 	id, err := idcodec.Decode(idcodec.PrefixLegalBroadcast, ctx.Query().Get("id"))
 	if err != nil || id <= 0 {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid legal mail broadcast id"))

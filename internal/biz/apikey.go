@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/pkg/crypto"
-	"github.com/go-kratos/kratos/v2/log"
 )
 
 // ErrMemberInactiveDuringKeyCreate closes the race between membership
@@ -41,6 +41,7 @@ type APIKey struct {
 	WorkspaceType string
 	MemberID      int64
 	OwnerUserID   int64
+	OwnerKind     string
 	OwnerName     string
 	Name          string
 	Use           string
@@ -55,9 +56,13 @@ type APIKey struct {
 	DayLimitUsdCents *int64
 	D7LimitUsdCents  *int64
 	D30LimitUsdCents *int64
+	LimitsAnchor     *time.Time
 	DaySpendUsdCents int64
 	D7SpendUsdCents  int64
 	D30SpendUsdCents int64
+	DaySpendUSD      string
+	D7SpendUSD       string
+	D30SpendUSD      string
 	LastUsedAt       *time.Time
 	CreatedAt        time.Time
 	// CanReveal is an actor-specific presentation capability. It is never
@@ -77,12 +82,14 @@ type APIKeyLimits struct {
 	SetD30           bool
 }
 
-// APIKeySpend is the live spend counters for a key (from Redis) — rolling
-// windows: today, last-7-day, last-30-day.
+// APIKeySpend is the active fixed-period spend for an API key.
 type APIKeySpend struct {
 	DayUsdCents int64
 	D7UsdCents  int64
 	D30UsdCents int64
+	DayUSD      string
+	D7USD       string
+	D30USD      string
 }
 
 // APIKeyContextLookup returns basic apikey context needed by the internal
@@ -126,7 +133,7 @@ type APIKeyRepo interface {
 	OwnerMemberID(ctx context.Context, workspaceID int64) (int64, error)
 }
 
-// APIKeySpendReader reads live spend counters (Redis).
+// APIKeySpendReader reads active API-key spend periods.
 type APIKeySpendReader interface {
 	Spend(ctx context.Context, keyIDs []int64) (map[int64]APIKeySpend, error)
 }
@@ -249,13 +256,15 @@ func (uc *APIKeyUsecase) List(ctx context.Context, userID, workspaceID int64, ow
 	for _, key := range keys {
 		key.CanReveal = canRevealAPIKeySecret(workspace.Type, access, key)
 	}
-	uc.populateSpend(ctx, keys)
+	if err := uc.populateSpend(ctx, keys); err != nil {
+		return nil, 0, err
+	}
 	return keys, total, nil
 }
 
-func (uc *APIKeyUsecase) populateSpend(ctx context.Context, keys []*APIKey) {
+func (uc *APIKeyUsecase) populateSpend(ctx context.Context, keys []*APIKey) error {
 	if uc.spend == nil || len(keys) == 0 {
-		return
+		return nil
 	}
 	ids := make([]int64, 0, len(keys))
 	for _, k := range keys {
@@ -263,15 +272,19 @@ func (uc *APIKeyUsecase) populateSpend(ctx context.Context, keys []*APIKey) {
 	}
 	spendByID, err := uc.spend.Spend(ctx, ids)
 	if err != nil {
-		return
+		return err
 	}
 	for _, k := range keys {
 		if s, ok := spendByID[k.ID]; ok {
 			k.DaySpendUsdCents = s.DayUsdCents
 			k.D7SpendUsdCents = s.D7UsdCents
 			k.D30SpendUsdCents = s.D30UsdCents
+			k.DaySpendUSD = s.DayUSD
+			k.D7SpendUSD = s.D7USD
+			k.D30SpendUSD = s.D30USD
 		}
 	}
+	return nil
 }
 
 // CreateInput is the apikey/create request (§4.2).
@@ -282,6 +295,7 @@ type CreateAPIKeyInput struct {
 	Use         string
 	BillingType string
 	MemberID    *int64
+	OwnerKind   string
 	Limits      APIKeyLimits
 }
 
@@ -302,25 +316,34 @@ func (uc *APIKeyUsecase) Create(ctx context.Context, in CreateAPIKeyInput) (*Cre
 	if err != nil {
 		return nil, err
 	}
-	targetMemberID := access.MemberID
-	if workspace.Type == WorkspaceTypeEnterprise {
-		if access.Role != RoleManager && access.Role != RoleAdmin && !(access.Role == RoleOwner && access.IsCreator) {
-			return nil, apierr.New(apierr.PermissionDenied, "only an enterprise manager or admin may assign API keys")
-		}
-		if in.MemberID == nil {
-			return nil, apierr.New(apierr.ValidationFailed, "member_id is required for enterprise API key assignment")
-		}
-		targetMemberID = *in.MemberID
+	if access.Role != RoleAdmin && !(access.Role == RoleOwner && access.IsCreator) {
+		return nil, apierr.New(apierr.PermissionDenied, "only a workspace admin may manage API keys")
 	}
-	target, targetErr := uc.ws.ResolveAssignableMember(ctx, in.UserID, in.WorkspaceID, targetMemberID)
-	if targetErr != nil {
-		return nil, targetErr
+	ownerKind := strings.TrimSpace(in.OwnerKind)
+	if ownerKind == "" {
+		ownerKind = "member"
 	}
-	memberID := target.ID
-	ownerUserID := target.UserID
-	ownerName := strings.TrimSpace(target.Name)
-	if ownerName == "" {
-		ownerName = strings.TrimSpace(target.Email)
+	if ownerKind != "member" && ownerKind != "workspace" {
+		return nil, apierr.New(apierr.ValidationFailed, "owner_kind must be member or workspace")
+	}
+	memberID, ownerUserID, ownerName := int64(0), int64(0), ""
+	if ownerKind == "member" {
+		targetMemberID := access.MemberID
+		if in.MemberID != nil {
+			targetMemberID = *in.MemberID
+		}
+		if workspace.Type == WorkspaceTypeEnterprise && in.MemberID == nil {
+			return nil, apierr.New(apierr.ValidationFailed, "member_id is required for a member API key")
+		}
+		target, targetErr := uc.ws.ResolveAssignableMember(ctx, in.UserID, in.WorkspaceID, targetMemberID)
+		if targetErr != nil {
+			return nil, targetErr
+		}
+		memberID, ownerUserID = target.ID, target.UserID
+		ownerName = strings.TrimSpace(target.Name)
+		if ownerName == "" {
+			ownerName = strings.TrimSpace(target.Email)
+		}
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" || len(name) > 64 {
@@ -329,27 +352,19 @@ func (uc *APIKeyUsecase) Create(ctx context.Context, in CreateAPIKeyInput) (*Cre
 	if in.BillingType != "coding_plan" && in.BillingType != "credit_balance" {
 		return nil, apierr.New(apierr.ValidationFailed, "invalid billing_type")
 	}
-	limits := mergeAPIKeyLimits(workspace.APIKeyDefaultLimits, in.Limits)
+	zero := int64(0)
+	limits := APIKeyLimits{SetDay: true, SetD7: true, SetD30: true, DayLimitUsdCents: &zero, D7LimitUsdCents: &zero, D30LimitUsdCents: &zero}
+	if in.Limits.SetDay {
+		limits.DayLimitUsdCents = cloneInt64(in.Limits.DayLimitUsdCents)
+	}
+	if in.Limits.SetD7 {
+		limits.D7LimitUsdCents = cloneInt64(in.Limits.D7LimitUsdCents)
+	}
+	if in.Limits.SetD30 {
+		limits.D30LimitUsdCents = cloneInt64(in.Limits.D30LimitUsdCents)
+	}
 	if err := validateKeyLimitPyramid(limits); err != nil {
 		return nil, err
-	}
-	// Active-key count cap.
-	count, err := uc.repo.CountActiveAdditional(ctx, in.WorkspaceID)
-	if err != nil {
-		return nil, err
-	}
-	if count >= MaxActiveAdditionalKeysPerWorkspace {
-		return nil, apierr.New(apierr.Conflict, "active key limit reached").
-			WithDetails(map[string]any{"reason": "key_count_limit"})
-	}
-	// Names are unique within a member, allowing every enterprise member to own
-	// the protected system key named "default".
-	exists, err := uc.repo.ActiveNameExists(ctx, in.WorkspaceID, memberID, name)
-	if err != nil {
-		return nil, err
-	}
-	if exists {
-		return nil, apierr.New(apierr.KeyNameTaken, "key name already in use")
 	}
 
 	fullSecret, secretEncrypted, err := generateEncryptedAPIKeySecret(ownerUserID)
@@ -362,6 +377,7 @@ func (uc *APIKeyUsecase) Create(ctx context.Context, in CreateAPIKeyInput) (*Cre
 		WorkspaceID:      in.WorkspaceID,
 		MemberID:         memberID,
 		OwnerUserID:      ownerUserID,
+		OwnerKind:        ownerKind,
 		OwnerName:        ownerName,
 		Name:             name,
 		Use:              strings.TrimSpace(in.Use),
@@ -371,6 +387,7 @@ func (uc *APIKeyUsecase) Create(ctx context.Context, in CreateAPIKeyInput) (*Cre
 		DayLimitUsdCents: limits.DayLimitUsdCents,
 		D7LimitUsdCents:  limits.D7LimitUsdCents,
 		D30LimitUsdCents: limits.D30LimitUsdCents,
+		LimitsAnchor:     timePtr(time.Now().UTC()),
 		CreatedAt:        time.Now(),
 	}
 	if err := uc.repo.Create(ctx, key, crypto.HashAPIKey(fullSecret), secretEncrypted, memberKeyChange(in.UserID, key, APIKeyChangeCreated)); err != nil {
@@ -389,6 +406,8 @@ func (uc *APIKeyUsecase) Create(ctx context.Context, in CreateAPIKeyInput) (*Cre
 	}
 	return &CreateResult{Key: key, FullSecret: fullSecret}, nil
 }
+
+func timePtr(v time.Time) *time.Time { return &v }
 
 func mergeAPIKeyLimits(template *APIKeyDefaultLimits, explicit APIKeyLimits) APIKeyLimits {
 	merged := APIKeyLimits{
@@ -476,6 +495,16 @@ func generateEncryptedAPIKeySecret(ownerUserID int64) (string, string, error) {
 
 // UpdateLimits changes a key's day/week/month caps (§4.3).
 func (uc *APIKeyUsecase) UpdateLimits(ctx context.Context, userID, workspaceID, keyID int64, limits APIKeyLimits) (*APIKey, error) {
+	if err := uc.requireAPIKeyAdmin(ctx, userID, workspaceID); err != nil {
+		return nil, err
+	}
+	access, err := uc.ws.ResolveAccess(ctx, userID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if access.Role != RoleAdmin && !(access.Role == RoleOwner && access.IsCreator) {
+		return nil, apierr.New(apierr.PermissionDenied, "only workspace administrators can allocate spend limits")
+	}
 	key, err := uc.manageableKey(ctx, userID, workspaceID, keyID)
 	if err != nil {
 		return nil, err
@@ -607,7 +636,9 @@ func (uc *APIKeyUsecase) Detail(ctx context.Context, userID, workspaceID, keyID 
 		return nil, err
 	}
 	key.CanReveal = canRevealAPIKeySecret(workspace.Type, access, key)
-	uc.populateSpend(ctx, []*APIKey{key})
+	if err := uc.populateSpend(ctx, []*APIKey{key}); err != nil {
+		return nil, err
+	}
 	return key, nil
 }
 
@@ -651,6 +682,9 @@ func (uc *APIKeyUsecase) Reveal(ctx context.Context, userID, workspaceID, keyID 
 func canRevealAPIKeySecret(workspaceType string, access *WorkspaceAccess, key *APIKey) bool {
 	if access == nil || key == nil {
 		return false
+	}
+	if key.OwnerKind == "workspace" {
+		return access.Role == RoleAdmin || (access.Role == RoleOwner && access.IsCreator)
 	}
 	if workspaceType == WorkspaceTypeEnterprise {
 		return access.MemberID != 0 && key.MemberID == access.MemberID
@@ -703,10 +737,21 @@ func (uc *APIKeyUsecase) manageableKey(ctx context.Context, userID, workspaceID,
 	if key == nil {
 		return nil, apierr.New(apierr.KeyNotFound, "key not found")
 	}
-	if access.Role == RoleMember && key.MemberID != access.MemberID {
+	if access.Role != RoleAdmin && !(access.Role == RoleOwner && access.IsCreator) {
 		return nil, apierr.New(apierr.PermissionDenied, "not allowed to manage this key")
 	}
 	return key, nil
+}
+
+func (uc *APIKeyUsecase) requireAPIKeyAdmin(ctx context.Context, userID, workspaceID int64) error {
+	access, err := uc.ws.ResolveAccess(ctx, userID, workspaceID)
+	if err != nil {
+		return err
+	}
+	if access.Role != RoleAdmin && !(access.Role == RoleOwner && access.IsCreator) {
+		return apierr.New(apierr.PermissionDenied, "only a workspace admin may update API key limits")
+	}
+	return nil
 }
 
 // validateKeyLimitPyramid enforces day<=week<=month among the set limits.

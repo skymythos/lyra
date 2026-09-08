@@ -9,7 +9,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // RoutingService exposes the routing-policy CRUD + api-key binding surface.
@@ -78,7 +78,7 @@ func routingListResponse(views []policyView, total int64, page pagination.Params
 }
 
 // List handles GET /api/v1/routing/policy/list.
-func (s *RoutingService) List(ctx kratoshttp.Context) error {
+func (s *RoutingService) List(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -108,7 +108,7 @@ func (s *RoutingService) List(ctx kratoshttp.Context) error {
 }
 
 // Get handles GET /api/v1/routing/policy/get.
-func (s *RoutingService) Get(ctx kratoshttp.Context) error {
+func (s *RoutingService) Get(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -132,7 +132,7 @@ func (s *RoutingService) Get(ctx kratoshttp.Context) error {
 }
 
 // Metrics handles GET /api/v1/routing/policy/metrics.
-func (s *RoutingService) Metrics(ctx kratoshttp.Context) error {
+func (s *RoutingService) Metrics(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -192,7 +192,7 @@ type policyMutateRequest struct {
 }
 
 // Create handles POST /api/v1/routing/policy/create.
-func (s *RoutingService) Create(ctx kratoshttp.Context) error {
+func (s *RoutingService) Create(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -233,7 +233,7 @@ func (s *RoutingService) Create(ctx kratoshttp.Context) error {
 }
 
 // Update handles POST /api/v1/routing/policy/update.
-func (s *RoutingService) Update(ctx kratoshttp.Context) error {
+func (s *RoutingService) Update(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -331,7 +331,7 @@ type policyStatusRequest struct {
 }
 
 // SetStatus handles POST /api/v1/routing/policy/set_status.
-func (s *RoutingService) SetStatus(ctx kratoshttp.Context) error {
+func (s *RoutingService) SetStatus(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -361,7 +361,7 @@ type policyRefRequest struct {
 }
 
 // Delete handles POST /api/v1/routing/policy/delete.
-func (s *RoutingService) Delete(ctx kratoshttp.Context) error {
+func (s *RoutingService) Delete(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -391,7 +391,7 @@ type bindRequest struct {
 }
 
 // Bind handles POST /api/v1/routing/policy/bind.
-func (s *RoutingService) Bind(ctx kratoshttp.Context) error {
+func (s *RoutingService) Bind(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -425,7 +425,7 @@ type unbindRequest struct {
 }
 
 // Unbind handles POST /api/v1/routing/policy/unbind.
-func (s *RoutingService) Unbind(ctx kratoshttp.Context) error {
+func (s *RoutingService) Unbind(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)

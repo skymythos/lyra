@@ -9,7 +9,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // PrivacyService exposes the privacy-export handlers (§11).
@@ -58,7 +58,7 @@ func toExportView(e *biz.PrivacyExport) exportView {
 }
 
 // List handles GET /api/v1/privacy/export/list (§11.1).
-func (s *PrivacyService) List(ctx kratoshttp.Context) error {
+func (s *PrivacyService) List(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -84,7 +84,7 @@ type createExportRequest struct {
 }
 
 // Create handles POST /api/v1/privacy/export/create (§11.2).
-func (s *PrivacyService) Create(ctx kratoshttp.Context) error {
+func (s *PrivacyService) Create(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -105,7 +105,7 @@ func (s *PrivacyService) Create(ctx kratoshttp.Context) error {
 }
 
 // DownloadURL handles GET /api/v1/privacy/export/download_url (§11.3).
-func (s *PrivacyService) DownloadURL(ctx kratoshttp.Context) error {
+func (s *PrivacyService) DownloadURL(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -136,7 +136,7 @@ func (s *PrivacyService) DownloadURL(ctx kratoshttp.Context) error {
 // Download streams the file bytes for a signed download link (§11.3). The
 // route is public but every parameter is signed via HMAC; unauthenticated
 // tampering surfaces as HTTP 403.
-func (s *PrivacyService) Download(ctx kratoshttp.Context) error {
+func (s *PrivacyService) Download(ctx transporthttp.Context) error {
 	q := ctx.Query()
 	exportID, err := strconv.ParseInt(q.Get("export_id"), 10, 64)
 	if err != nil {

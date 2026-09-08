@@ -1,123 +1,74 @@
 package server
 
 import (
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/service"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
-func TestStripeWebhookServerExposesOnlyWebhookRoute(t *testing.T) {
-	paymentSvc := service.NewPaymentService(nil, nil, live.New(nil), log.DefaultLogger)
-	srv := NewStripeWebhookHTTPServer(&conf.Server{
-		StripeWebhookHTTP: &conf.HTTP{Addr: "127.0.0.1:18890"},
-	}, paymentSvc, log.DefaultLogger)
-	if srv == nil {
-		t.Fatal("Stripe webhook server is nil")
+func TestOpenSourceServerDoesNotRegisterPaymentFundingRoutes(t *testing.T) {
+	bootstrap := &conf.Bootstrap{Server: &conf.Server{PublicHTTP: &conf.HTTP{}, InternalHTTP: &conf.HTTP{}, StripeWebhookHTTP: &conf.HTTP{Addr: "127.0.0.1:18890"}}}
+	if webhook := NewStripeWebhookHTTPServer(bootstrap.Server, service.NewPaymentService(nil, nil, live.New(nil), log.DefaultLogger), log.DefaultLogger); webhook != nil {
+		t.Fatal("open-source server must not start a Stripe webhook listener")
 	}
 
-	var routes []string
-	if err := srv.WalkRoute(func(info kratoshttp.RouteInfo) error {
-		routes = append(routes, info.Method+" "+info.Path)
-		return nil
-	}); err != nil {
-		t.Fatalf("WalkRoute() error = %v", err)
-	}
-	if got, want := strings.Join(routes, ","), "GET /healthz,POST /inner/api/v1/payment/webhooks/stripe"; got != want {
-		t.Fatalf("Stripe webhook routes = %q, want %q", got, want)
-	}
-
-	health := httptest.NewRecorder()
-	srv.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if health.Code != http.StatusOK || health.Body.String() != "{\"status\":\"ok\"}" {
-		t.Fatalf("health status = %d body=%q, want 200 status ok", health.Code, health.Body.String())
-	}
-
-	res := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/payment/webhooks/stripe", strings.NewReader(`{"object":"event"}`))
-	srv.ServeHTTP(res, req)
-	if res.Code != http.StatusServiceUnavailable {
-		t.Fatalf("webhook status = %d, want %d; body=%s", res.Code, http.StatusServiceUnavailable, res.Body.String())
-	}
-
-	res = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/inner/api/v1/admin/system_configs/list", nil)
-	srv.ServeHTTP(res, req)
-	if res.Code != http.StatusNotFound {
-		t.Fatalf("admin route status = %d, want %d", res.Code, http.StatusNotFound)
-	}
-}
-
-func TestStripeWebhookServerIsDisabledWhenDedicatedAddressMissing(t *testing.T) {
-	paymentSvc := service.NewPaymentService(nil, nil, live.New(nil), log.DefaultLogger)
-	if srv := NewStripeWebhookHTTPServer(&conf.Server{
-		StripeWebhookHTTP: &conf.HTTP{},
-	}, paymentSvc, log.DefaultLogger); srv != nil {
-		t.Fatal("Stripe webhook server is enabled without a dedicated address")
-	}
-}
-
-func TestInternalHTTPServerDoesNotExposeStripeWebhookRoute(t *testing.T) {
-	paymentSvc := service.NewPaymentService(nil, nil, live.New(nil), log.DefaultLogger)
-	srv := newInternalHTTPServerForStripeRouteTest(
-		&conf.Server{
-			InternalHTTP:      &conf.HTTP{},
-			StripeWebhookHTTP: &conf.HTTP{Addr: "127.0.0.1:18890"},
-		},
-		paymentSvc,
+	var (
+		authSvc           *service.AuthService
+		enterpriseSvc     *service.EnterpriseService
+		workspaceSvc      *service.WorkspaceService
+		apiKeySvc         *service.APIKeyService
+		catalogSvc        *service.CatalogService
+		billingSvc        *service.BillingService
+		billingExportSvc  *service.BillingExportService
+		topupStatementSvc *service.TopupStatementService
+		usageSvc          *service.UsageService
+		llmHealthSvc      *service.LLMHealthService
+		logsSvc           *service.LogsService
+		chatSvc           *service.ChatService
+		privacySvc        *service.PrivacyService
+		routingSvc        *service.RoutingService
+		notificationSvc   *service.NotificationService
+		announcementSvc   *service.AnnouncementService
+		newsSvc           *service.NewsService
+		auditSvc          *service.AuditService
+		legalDocumentSvc  *service.LegalDocumentService
+		auditUC           *biz.AuditUsecase
 	)
-	if srv == nil {
-		t.Fatal("Internal HTTP server is nil")
-	}
+	public := NewPublicHTTPServer(bootstrap.Server, live.New(live.SnapshotFromBootstrap(bootstrap)), &conf.Auth{}, authSvc, enterpriseSvc, workspaceSvc, apiKeySvc, catalogSvc, billingSvc, billingExportSvc, topupStatementSvc, usageSvc, llmHealthSvc, logsSvc, chatSvc, privacySvc, routingSvc, notificationSvc, announcementSvc, newsSvc, auditSvc, legalDocumentSvc, auditUC, service.NewIdempotencyGate(nil), log.DefaultLogger)
+	internal := newInternalHTTPServerForStripeRouteTest(bootstrap.Server)
 
-	if err := srv.WalkRoute(func(info kratoshttp.RouteInfo) error {
-		if info.Method == http.MethodPost && info.Path == "/inner/api/v1/payment/webhooks/stripe" {
-			t.Fatalf("internal listener still exposes Stripe webhook route")
+	for _, srv := range []*transporthttp.Server{public, internal} {
+		routes := map[string]bool{}
+		if err := srv.WalkRoute(func(info transporthttp.RouteInfo) error {
+			routes[info.Method+" "+info.Path] = true
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}); err != nil {
-		t.Fatalf("WalkRoute() error = %v", err)
-	}
-
-	res := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/payment/webhooks/stripe", strings.NewReader(`{"object":"event"}`))
-	srv.ServeHTTP(res, req)
-	if res.Code != http.StatusNotFound {
-		t.Fatalf("webhook status = %d, want %d; body=%s", res.Code, http.StatusNotFound, res.Body.String())
-	}
-}
-
-func TestStripeWebhookFallsBackToInternalListenerWhenDedicatedAddressMissing(t *testing.T) {
-	for _, stripeHTTP := range []*conf.HTTP{nil, {}, {Addr: "   "}} {
-		paymentSvc := service.NewPaymentService(nil, nil, live.New(nil), log.DefaultLogger)
-		serverConf := &conf.Server{
-			InternalHTTP:      &conf.HTTP{},
-			StripeWebhookHTTP: stripeHTTP,
-		}
-		if dedicated := NewStripeWebhookHTTPServer(serverConf, paymentSvc, log.DefaultLogger); dedicated != nil {
-			t.Fatalf("Stripe HTTP config %#v created a dedicated listener", stripeHTTP)
-		}
-		internal := newInternalHTTPServerForStripeRouteTest(serverConf, paymentSvc)
-		if internal == nil {
-			t.Fatal("Internal HTTP server is nil")
-		}
-
-		res := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/payment/webhooks/stripe", strings.NewReader(`{"object":"event"}`))
-		internal.ServeHTTP(res, req)
-		if res.Code != http.StatusServiceUnavailable {
-			t.Fatalf("Stripe HTTP config %#v returned %d, want %d; body=%s", stripeHTTP, res.Code, http.StatusServiceUnavailable, res.Body.String())
+		for _, route := range []string{
+			"GET /api/v1/billing/subscription",
+			"GET /api/v1/billing/payment_method",
+			"POST /api/v1/billing/topup/statement/export",
+			"POST /api/v1/billing/topup/checkout",
+			"GET /api/v1/billing/topup/confirm",
+			"POST /api/v1/payments/create",
+			"POST /api/v1/payments/cancel",
+			"POST /inner/api/v1/payment/webhooks/stripe",
+			"POST /inner/api/v1/admin/topups/refund/create",
+		} {
+			if routes[route] {
+				t.Fatalf("open-source server still registers %s", route)
+			}
 		}
 	}
 }
 
-func newInternalHTTPServerForStripeRouteTest(serverConf *conf.Server, paymentSvc *service.PaymentService) *kratoshttp.Server {
+func newInternalHTTPServerForStripeRouteTest(serverConf *conf.Server) *transporthttp.Server {
 	return NewInternalHTTPServer(
 		serverConf,
 		nil, // authConf
@@ -139,7 +90,7 @@ func newInternalHTTPServerForStripeRouteTest(serverConf *conf.Server, paymentSvc
 		nil, // newsSvc
 		nil, // legalDocumentSvc
 		nil, // legalNotificationSvc
-		paymentSvc,
+		nil, // paymentSvc
 		log.DefaultLogger,
 	)
 }

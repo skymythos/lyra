@@ -11,7 +11,7 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -108,7 +108,7 @@ func TestPublicCodeDeliveryOAuthAndEnterpriseApplyRequireTurnstileBeforeBusiness
 	verifier := &rejectingTurnstileVerifier{}
 	svc := &AuthService{uc: &biz.AuthUsecase{}, turnstile: verifier}
 	enterpriseSvc := &EnterpriseService{uc: &biz.EnterpriseUsecase{}, turnstile: verifier}
-	srv := kratoshttp.NewServer(kratoshttp.Filter(mw.RequestMetadataFilter()))
+	srv := transporthttp.NewServer(transporthttp.Filter(mw.RequestMetadataFilter()))
 	routes := srv.Route("/api/v1")
 	routes.POST("/auth/register/send_code", svc.SendRegisterCode)
 	routes.POST("/auth/oauth/start", svc.OAuthStart)
@@ -148,7 +148,7 @@ func TestPublicCodeDeliveryOAuthAndEnterpriseApplyRequireTurnstileBeforeBusiness
 func TestRegisterReachesEmailCodeValidationWithoutASecondTurnstile(t *testing.T) {
 	verifier := &rejectingTurnstileVerifier{}
 	svc := &AuthService{uc: &biz.AuthUsecase{}, turnstile: verifier}
-	srv := kratoshttp.NewServer(kratoshttp.Filter(mw.RequestMetadataFilter()))
+	srv := transporthttp.NewServer(transporthttp.Filter(mw.RequestMetadataFilter()))
 	srv.Route("/api/v1").POST("/auth/register", svc.Register)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(

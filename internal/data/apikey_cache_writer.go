@@ -12,8 +12,8 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
 	"github.com/apigo-labs/gateway-control-plane/internal/data/apikeycache"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	"github.com/go-kratos/kratos/v2/log"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -33,8 +33,13 @@ type APIKeyCacheWriter struct {
 	routing biz.RoutingPolicyRepo
 	catalog biz.CatalogRepo
 	models  biz.GatewayModelInventory
+	supply  biz.WorkspaceSupplyProjectionSource
 	live    *live.Live
 	log     *log.Helper
+}
+
+func (w *APIKeyCacheWriter) SetWorkspaceSupplyProjectionSource(source biz.WorkspaceSupplyProjectionSource) {
+	w.supply = source
 }
 
 // NewAPIKeyCacheClient constructs the low-level Redis writer.
@@ -411,20 +416,34 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 			authorizedProtocols[model.Slug] = append([]string(nil), model.APIProtocols...)
 		}
 	}
-
-	// 3. Exact wallet credit admission. This is a start-of-request soft gate:
-	//    Platform does not estimate or reserve the later postpaid charge, so
-	//    already-admitted in-flight requests may settle beyond the limit.
-	var wallet Wallet
-	if err := w.data.primaryDB().WithContext(ctx).
-		Select("workspace_id", "balance_usd", "credit_limit_usd").
-		Where("workspace_id = ?", ak.WorkspaceID).
-		First(&wallet).Error; err != nil {
-		return 0, fmt.Errorf("workspace %d wallet: %w", ak.WorkspaceID, err)
-	}
-	balancePositive, err := walletAdmissionAllowed(wallet.BalanceUSD, wallet.CreditLimitUSD)
+	workspaceSupplyEnabled, supplySlugs, supplyProtocols, err := w.workspaceSupplyProjection(ctx, ak.WorkspaceID)
 	if err != nil {
-		return 0, fmt.Errorf("workspace %d wallet admission: %w", ak.WorkspaceID, err)
+		return 0, fmt.Errorf("resolve workspace supply projection for workspace %d: %w", ak.WorkspaceID, err)
+	}
+	if workspaceSupplyEnabled {
+		authorizedSlugs = append([]string(nil), supplySlugs...)
+		authorizedProtocols = make(map[string][]string, len(supplyProtocols))
+		for slug, protocols := range supplyProtocols {
+			authorizedProtocols[slug] = append([]string(nil), protocols...)
+		}
+	}
+
+	// Supply requests reserve fixed-period USD budgets transactionally; they
+	// do not require a customer wallet. Retain legacy projection compatibility
+	// only for compositions without the Workspace supply authority.
+	balancePositive := true
+	if !workspaceSupplyEnabled {
+		var wallet Wallet
+		if err := w.data.primaryDB().WithContext(ctx).
+			Select("workspace_id", "balance_usd", "credit_limit_usd").
+			Where("workspace_id = ?", ak.WorkspaceID).
+			First(&wallet).Error; err != nil {
+			return 0, fmt.Errorf("workspace %d wallet: %w", ak.WorkspaceID, err)
+		}
+		balancePositive, err = walletAdmissionAllowed(wallet.BalanceUSD, wallet.CreditLimitUSD)
+		if err != nil {
+			return 0, fmt.Errorf("workspace %d wallet admission: %w", ak.WorkspaceID, err)
+		}
 	}
 
 	// 4. subscription (optional — only exists for coding-plan billed workspaces).
@@ -484,13 +503,14 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 	cfg := apikeycache.CfgHash{
 		Status:                 ak.Status,
 		WorkspaceID:            ak.WorkspaceID,
-		MemberID:               ak.MemberID,
-		UserID:                 encodeObservabilityID(idcodec.PrefixUser, ak.OwnerUserID),
+		MemberID:               ptrInt64Or(ak.MemberID, 0),
+		UserID:                 encodeObservabilityID(idcodec.PrefixUser, ptrInt64Or(ak.OwnerUserID, 0)),
 		APIKeyID:               encodeObservabilityID(idcodec.PrefixAPIKey, ak.ID),
 		BalancePositive:        balancePositive,
 		UpstreamBaseURL:        upBase,
 		UpstreamAPIKey:         upKey,
 		AuthorizedModels:       authorizedSlugs,
+		WorkspaceSupplyEnabled: workspaceSupplyEnabled,
 		ModelWebSearchAdapters: modelWebSearchAdapters,
 		AllowedModels:          allowed,
 		FallbackMode:           fallbackMode,
@@ -521,6 +541,16 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 		return 0, err
 	}
 	return gen, nil
+}
+
+func (w *APIKeyCacheWriter) workspaceSupplyProjection(ctx context.Context, workspaceID int64) (bool, []string, map[string][]string, error) {
+	if w.supply == nil {
+		return false, []string{}, map[string][]string{}, nil
+	}
+	_, models, protocols, err := w.supply.WorkspaceSupplyProjection(ctx, workspaceID)
+	// Empty supply inventory must fail closed rather than bypass the budget
+	// reservation through a legacy upstream.
+	return true, models, protocols, err
 }
 
 func webSearchAdapters(models []*biz.CatalogModel, protocols map[string][]string) map[string]string {
@@ -737,6 +767,6 @@ func ptrInt64Or(p *int64, fallback int64) int64 {
 	return *p
 }
 
-// biz-side type assertion — imported for wire binding readability
+// biz-side type assertion — imported for interface compatibility readability
 var _ biz.APIKeyCacheWriter = (*APIKeyCacheWriter)(nil)
 var _ biz.WalletAdmissionRefresher = (*APIKeyCacheWriter)(nil)

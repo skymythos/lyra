@@ -12,8 +12,8 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 	"github.com/apigo-labs/gateway-control-plane/pkg/crypto"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
 )
 
 // CatalogService exposes the public model-catalog handlers (§10).
@@ -53,7 +53,7 @@ type catalogViewerScope struct {
 	scoped      bool
 }
 
-func (s *CatalogService) viewerScope(ctx kratoshttp.Context) catalogViewerScope {
+func (s *CatalogService) viewerScope(ctx transporthttp.Context) catalogViewerScope {
 	wsEnc := strings.TrimSpace(ctx.Query().Get("workspace_id"))
 	if wsEnc == "" || s.workspaces == nil {
 		return catalogViewerScope{}
@@ -75,7 +75,7 @@ func (s *CatalogService) viewerScope(ctx kratoshttp.Context) catalogViewerScope 
 
 // applyViewerPricing rewrites model pricing for a previously resolved
 // Workspace member scope. Anonymous and non-member callers keep official prices.
-func (s *CatalogService) applyViewerPricing(ctx kratoshttp.Context, models []*biz.CatalogModel, scope catalogViewerScope) []*biz.CatalogModel {
+func (s *CatalogService) applyViewerPricing(ctx transporthttp.Context, models []*biz.CatalogModel, scope catalogViewerScope) []*biz.CatalogModel {
 	if !scope.scoped || s.discounts == nil {
 		return models
 	}
@@ -111,7 +111,7 @@ func mergeCatalogModels(public, virtual []*biz.CatalogModel) []*biz.CatalogModel
 	return out
 }
 
-func setPricingCacheControl(ctx kratoshttp.Context, scoped bool) {
+func setPricingCacheControl(ctx transporthttp.Context, scoped bool) {
 	if scoped {
 		ctx.Response().Header().Set("Cache-Control", "private, no-store")
 	} else {
@@ -119,7 +119,7 @@ func setPricingCacheControl(ctx kratoshttp.Context, scoped bool) {
 	}
 }
 
-func workspaceCatalogRequested(ctx kratoshttp.Context) bool {
+func workspaceCatalogRequested(ctx transporthttp.Context) bool {
 	return strings.TrimSpace(ctx.Query().Get("workspace_id")) != ""
 }
 
@@ -338,7 +338,7 @@ func orEmpty(s []string) []string {
 	return s
 }
 
-func parseFilter(ctx kratoshttp.Context) biz.ModelFilter {
+func parseFilter(ctx transporthttp.Context) biz.ModelFilter {
 	q := ctx.Query()
 	f := biz.ModelFilter{
 		Families:     csv(q.Get("family")),
@@ -370,7 +370,7 @@ func csv(s string) []string {
 }
 
 // List handles GET /api/v1/models/list (§10.1).
-func (s *CatalogService) List(ctx kratoshttp.Context) error {
+func (s *CatalogService) List(ctx transporthttp.Context) error {
 	filter := parseFilter(ctx)
 	models, err := s.uc.List(ctx, filter)
 	if err != nil {
@@ -395,7 +395,7 @@ func (s *CatalogService) List(ctx kratoshttp.Context) error {
 
 // Summary handles GET /api/v1/models/summary. It exposes the size of the
 // default public catalog without serialising every model and its pricing data.
-func (s *CatalogService) Summary(ctx kratoshttp.Context) error {
+func (s *CatalogService) Summary(ctx transporthttp.Context) error {
 	models, err := s.uc.List(ctx, biz.ModelFilter{})
 	if err != nil {
 		return fail(ctx, err)
@@ -405,7 +405,7 @@ func (s *CatalogService) Summary(ctx kratoshttp.Context) error {
 }
 
 // ListByFamily handles GET /api/v1/models/families (§10.2).
-func (s *CatalogService) ListByFamily(ctx kratoshttp.Context) error {
+func (s *CatalogService) ListByFamily(ctx transporthttp.Context) error {
 	groups, err := s.uc.ListByFamily(ctx, parseFilter(ctx))
 	if err != nil {
 		return fail(ctx, err)
@@ -428,7 +428,7 @@ func (s *CatalogService) ListByFamily(ctx kratoshttp.Context) error {
 }
 
 // Detail handles GET /api/v1/models/detail (§10.3).
-func (s *CatalogService) Detail(ctx kratoshttp.Context) error {
+func (s *CatalogService) Detail(ctx transporthttp.Context) error {
 	query := ctx.Query()
 	slug := query.Get("slug")
 	scope := s.viewerScope(ctx)
@@ -494,7 +494,7 @@ func (s *CatalogService) Detail(ctx kratoshttp.Context) error {
 
 // Performance handles GET /api/v1/models/performance. It keeps the expensive,
 // anonymous aggregate metrics independent from workspace-scoped catalog pricing.
-func (s *CatalogService) Performance(ctx kratoshttp.Context) error {
+func (s *CatalogService) Performance(ctx transporthttp.Context) error {
 	slug, err := s.performanceSlug(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -507,7 +507,7 @@ func (s *CatalogService) Performance(ctx kratoshttp.Context) error {
 	return success(ctx, performanceOrUnavailable(performance))
 }
 
-func (s *CatalogService) PerformanceSummary(ctx kratoshttp.Context) error {
+func (s *CatalogService) PerformanceSummary(ctx transporthttp.Context) error {
 	slug, err := s.performanceSlug(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -520,7 +520,7 @@ func (s *CatalogService) PerformanceSummary(ctx kratoshttp.Context) error {
 	return success(ctx, result)
 }
 
-func (s *CatalogService) PerformanceTokens(ctx kratoshttp.Context) error {
+func (s *CatalogService) PerformanceTokens(ctx transporthttp.Context) error {
 	slug, err := s.performanceSlug(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -533,7 +533,7 @@ func (s *CatalogService) PerformanceTokens(ctx kratoshttp.Context) error {
 	return success(ctx, result)
 }
 
-func (s *CatalogService) PerformanceTrends(ctx kratoshttp.Context) error {
+func (s *CatalogService) PerformanceTrends(ctx transporthttp.Context) error {
 	slug, err := s.performanceSlug(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -546,7 +546,7 @@ func (s *CatalogService) PerformanceTrends(ctx kratoshttp.Context) error {
 	return success(ctx, result)
 }
 
-func (s *CatalogService) performanceSlug(ctx kratoshttp.Context) (string, error) {
+func (s *CatalogService) performanceSlug(ctx transporthttp.Context) (string, error) {
 	query := ctx.Query()
 	rangeValue := strings.TrimSpace(query.Get("range"))
 	if rangeValue != "" && rangeValue != "7d" {
@@ -559,7 +559,7 @@ func (s *CatalogService) performanceSlug(ctx kratoshttp.Context) (string, error)
 	return model.Slug, nil
 }
 
-func setPerformanceCacheControl(ctx kratoshttp.Context) {
+func setPerformanceCacheControl(ctx transporthttp.Context) {
 	ctx.Response().Header().Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
 }
 
@@ -580,7 +580,7 @@ func performanceOrUnavailable(performance *biz.CatalogPerformance) *biz.CatalogP
 }
 
 // Top handles GET /api/v1/models/top (§10.4).
-func (s *CatalogService) Top(ctx kratoshttp.Context) error {
+func (s *CatalogService) Top(ctx transporthttp.Context) error {
 	q := ctx.Query()
 	limit := atoiDefault(q.Get("limit"), 10)
 	models, err := s.uc.Top(ctx, q.Get("window"), limit)
@@ -600,7 +600,7 @@ func (s *CatalogService) Top(ctx kratoshttp.Context) error {
 // (for the workspace owner) subscription plan context. Rate-limited to 10
 // calls per 5 minutes per key; excess responses are indistinguishable from
 // an invalid-key error to avoid key-existence enumeration.
-func (s *CatalogService) ByAPIKey(ctx kratoshttp.Context) error {
+func (s *CatalogService) ByAPIKey(ctx transporthttp.Context) error {
 	var req struct {
 		APIKey string `json:"api_key"`
 	}

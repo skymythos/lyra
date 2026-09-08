@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,13 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 )
+
+func TestPrometheusLLMHealthMetricsReportsMissingBaseURLAsTypedConfigurationError(t *testing.T) {
+	repo := NewPrometheusLLMHealthMetrics(&conf.Data{})
+	if err := repo.validateBaseURL(); !errors.Is(err, biz.ErrMetricsNotConfigured) {
+		t.Fatalf("validateBaseURL() error = %v, want ErrMetricsNotConfigured", err)
+	}
+}
 
 func TestPrometheusLLMHealthMetricsRoutesMetricFamiliesToSeparateDatabases(t *testing.T) {
 	var databases []string

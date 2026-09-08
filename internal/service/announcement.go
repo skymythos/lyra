@@ -7,7 +7,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type AnnouncementService struct{ uc *biz.AnnouncementUsecase }
@@ -78,7 +78,7 @@ type publishAnnouncementRequest struct {
 	Content   localizedAnnouncementContent `json:"content"`
 }
 
-func (s *AnnouncementService) AdminPublish(ctx kratoshttp.Context) error {
+func (s *AnnouncementService) AdminPublish(ctx transporthttp.Context) error {
 	var req publishAnnouncementRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -101,7 +101,7 @@ func (s *AnnouncementService) AdminPublish(ctx kratoshttp.Context) error {
 	})
 }
 
-func (s *AnnouncementService) List(ctx kratoshttp.Context) error {
+func (s *AnnouncementService) List(ctx transporthttp.Context) error {
 	q := ctx.Query()
 	page := pagination.Normalize(atoiDefault(q.Get("page"), 1), atoiDefault(q.Get("page_size"), 10))
 	items, total, err := s.uc.List(ctx, page.Offset(), page.Limit())
@@ -115,7 +115,7 @@ func (s *AnnouncementService) List(ctx kratoshttp.Context) error {
 	return success(ctx, pagination.NewPage(views, total, page))
 }
 
-func (s *AnnouncementService) AdminList(ctx kratoshttp.Context) error {
+func (s *AnnouncementService) AdminList(ctx transporthttp.Context) error {
 	q := ctx.Query()
 	page := pagination.Normalize(atoiDefault(q.Get("page"), 1), atoiDefault(q.Get("page_size"), 10))
 	items, total, err := s.uc.List(ctx, page.Offset(), page.Limit())
@@ -129,7 +129,7 @@ func (s *AnnouncementService) AdminList(ctx kratoshttp.Context) error {
 	return success(ctx, pagination.NewPage(views, total, page))
 }
 
-func (s *AnnouncementService) Get(ctx kratoshttp.Context) error {
+func (s *AnnouncementService) Get(ctx transporthttp.Context) error {
 	item, err := s.uc.Get(ctx, ctx.Query().Get("slug"))
 	if err != nil {
 		return fail(ctx, err)

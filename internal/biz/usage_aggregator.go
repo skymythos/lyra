@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 )
 
 // UsageAggregatorRepo rolls raw Workspace-specific Usage records into the usage_daily_agg

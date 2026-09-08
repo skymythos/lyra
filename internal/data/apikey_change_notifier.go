@@ -17,13 +17,13 @@ type apiKeyChangeRecipient struct {
 // appendAPIKeyChange materializes both delivery channels in the caller's API
 // key mutation transaction. Returning an error aborts the key change as well.
 func (r *apiKeyRepo) appendAPIKeyChange(tx *gorm.DB, key *APIKey, change *biz.APIKeyChange) (int64, error) {
-	if change == nil || key == nil || key.OwnerUserID == 0 || key.OwnerUserID == change.ActorUserID {
+	if change == nil || key == nil || key.OwnerUserID == nil || *key.OwnerUserID == 0 || *key.OwnerUserID == change.ActorUserID {
 		return 0, nil
 	}
 	var recipient apiKeyChangeRecipient
 	err := tx.Table("workspaces AS w").
 		Select("u.email, w.label AS workspace_label").
-		Joins("JOIN workspace_members AS wm ON wm.workspace_id = w.id AND wm.user_id = ?", key.OwnerUserID).
+		Joins("JOIN workspace_members AS wm ON wm.workspace_id = w.id AND wm.user_id = ?", *key.OwnerUserID).
 		Joins("JOIN users AS u ON u.id = wm.user_id").
 		Where("w.id = ? AND w.type = ? AND wm.status = ? AND wm.removed_at IS NULL AND u.status = ?", key.WorkspaceID, biz.WorkspaceTypeEnterprise, biz.MemberActive, "active").
 		Take(&recipient).Error
@@ -39,7 +39,7 @@ func (r *apiKeyRepo) appendAPIKeyChange(tx *gorm.DB, key *APIKey, change *biz.AP
 
 	now := time.Now()
 	delivery, err := biz.BuildAPIKeyChangeDelivery(toBizAPIKey(key), *change, biz.APIKeyChangeRecipient{
-		UserID: key.OwnerUserID, Email: recipient.Email, WorkspaceLabel: recipient.WorkspaceLabel,
+		UserID: *key.OwnerUserID, Email: recipient.Email, WorkspaceLabel: recipient.WorkspaceLabel,
 	}, now)
 	if err != nil {
 		return 0, err
@@ -61,5 +61,5 @@ func (r *apiKeyRepo) appendAPIKeyChange(tx *gorm.DB, key *APIKey, change *biz.AP
 	}).Error; err != nil {
 		return 0, err
 	}
-	return key.OwnerUserID, nil
+	return *key.OwnerUserID, nil
 }

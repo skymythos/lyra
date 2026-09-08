@@ -1,0 +1,109 @@
+.workspace-canvas {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.workspace-panel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 24px;
+  padding: 24px;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusLarge);
+  background: var(--colorNeutralBackground1);
+  box-shadow: none;
+}
+
+.workspace-metrics {
+  display: grid;
+  grid-template-columns: repeat(var(--workspace-metric-columns, 4), minmax(0, 1fr));
+  gap: 0;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusLarge);
+  background: var(--colorNeutralBackground1);
+}
+
+.workspace-metric {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+}
+
+.workspace-metrics > :nth-child(n + 2) {
+  border-inline-start: 1px solid var(--colorNeutralStroke2);
+}
+
+.workspace-metric__label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.workspace-metric--option {
+  flex-direction: row;
+  justify-content: flex-start;
+}
+
+.workspace-metric__status {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.workspace-trend-cell {
+  min-width: 0;
+  padding-block: 18px;
+  border-top: 1px solid var(--colorNeutralStroke2);
+}
+
+.workspace-metrics--three {
+  --workspace-metric-columns: 3;
+}
+
+@media (max-width: 1199px) {
+  .workspace-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workspace-metrics > :nth-child(2n + 1) {
+    border-inline-start: 0;
+  }
+  .workspace-metrics > :nth-child(n + 3) {
+    border-top: 1px solid var(--colorNeutralStroke2);
+  }
+}
+
+@media (max-width: 639px) {
+  .workspace-canvas {
+    gap: 24px;
+  }
+  .workspace-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace-metrics > :nth-child(n + 2) {
+    border-inline-start: 0;
+    border-top: 1px solid var(--colorNeutralStroke2);
+  }
+  .workspace-metric {
+    padding-inline: 0;
+  }
+}
+
+/* Keep card internals flat; do not add a second container around metric groups. */
+.workspace-panel .workspace-metrics {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+@media (max-width: 639px) {
+  .workspace-panel { padding: 18px 16px; }
+  .workspace-metric { padding-inline: 16px; }
+}

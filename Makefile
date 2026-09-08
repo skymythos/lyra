@@ -1,4 +1,4 @@
-.PHONY: build run test vet fmt generate check migrate
+.PHONY: build run test vet fmt check migrate
 build:
 	go build -trimpath -o bin/server ./cmd/server
 run:
@@ -9,9 +9,6 @@ vet:
 	go vet ./...
 fmt:
 	gofmt -w cmd internal pkg
-generate:
-	go run github.com/google/wire/cmd/wire@v0.7.0 ./cmd/server
-	go mod tidy
 check:
 	python3 tools/check_open_source.py
 	go vet ./...

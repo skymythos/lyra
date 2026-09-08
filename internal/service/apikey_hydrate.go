@@ -5,7 +5,7 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // APIKeyHydrateService exposes the internal cold-start fallback:
@@ -28,7 +28,7 @@ type apikeyHydrateRequest struct {
 // Hydrate handles POST /inner/api/v1/apikey/hydrate.
 // Returns HTTP 404 when the sha256 is unknown so tclaw-gateway can
 // distinguish "key doesn't exist" from a transient platform error.
-func (s *APIKeyHydrateService) Hydrate(ctx kratoshttp.Context) error {
+func (s *APIKeyHydrateService) Hydrate(ctx transporthttp.Context) error {
 	var req apikeyHydrateRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)

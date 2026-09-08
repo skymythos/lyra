@@ -8,7 +8,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type NewsService struct{ uc *biz.NewsUsecase }
@@ -102,7 +102,7 @@ func toNewsModels(models []biz.NewsModel) []newsModelView {
 	return views
 }
 
-func (s *NewsService) List(ctx kratoshttp.Context) error {
+func (s *NewsService) List(ctx transporthttp.Context) error {
 	q := ctx.Query()
 	page := pagination.Normalize(atoiDefault(q.Get("page"), 1), atoiDefault(q.Get("page_size"), 20))
 	items, total, err := s.uc.List(ctx, biz.NewsListFilter{Status: biz.NewsStatusPublished, ModelSlug: q.Get("model_slug"), Offset: page.Offset(), Limit: page.Limit()})
@@ -116,7 +116,7 @@ func (s *NewsService) List(ctx kratoshttp.Context) error {
 	return success(ctx, pagination.NewPage(views, total, page))
 }
 
-func (s *NewsService) Get(ctx kratoshttp.Context) error {
+func (s *NewsService) Get(ctx transporthttp.Context) error {
 	item, err := s.uc.GetPublished(ctx, ctx.Query().Get("slug"))
 	if err != nil {
 		return fail(ctx, err)
@@ -155,7 +155,7 @@ func (in newsPostInput) toBiz() (*biz.News, error) {
 	return item, nil
 }
 
-func (s *NewsService) AdminCreate(ctx kratoshttp.Context) error {
+func (s *NewsService) AdminCreate(ctx transporthttp.Context) error {
 	var req newsPostInput
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -171,7 +171,7 @@ func (s *NewsService) AdminCreate(ctx kratoshttp.Context) error {
 	return success(ctx, map[string]any{"item": toNewsPostAdminView(created)})
 }
 
-func (s *NewsService) AdminUpdate(ctx kratoshttp.Context) error {
+func (s *NewsService) AdminUpdate(ctx transporthttp.Context) error {
 	var req struct {
 		ID string `json:"id"`
 		newsPostInput
@@ -194,7 +194,7 @@ func (s *NewsService) AdminUpdate(ctx kratoshttp.Context) error {
 	return success(ctx, map[string]any{"item": toNewsPostAdminView(updated)})
 }
 
-func (s *NewsService) AdminPublish(ctx kratoshttp.Context) error {
+func (s *NewsService) AdminPublish(ctx transporthttp.Context) error {
 	id, err := bindNewsID(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -206,7 +206,7 @@ func (s *NewsService) AdminPublish(ctx kratoshttp.Context) error {
 	return success(ctx, map[string]any{"item": toNewsPostAdminView(item)})
 }
 
-func (s *NewsService) AdminArchive(ctx kratoshttp.Context) error {
+func (s *NewsService) AdminArchive(ctx transporthttp.Context) error {
 	id, err := bindNewsID(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -218,7 +218,7 @@ func (s *NewsService) AdminArchive(ctx kratoshttp.Context) error {
 	return success(ctx, map[string]any{"item": toNewsPostAdminView(item)})
 }
 
-func (s *NewsService) AdminGet(ctx kratoshttp.Context) error {
+func (s *NewsService) AdminGet(ctx transporthttp.Context) error {
 	id, err := bindNewsID(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -230,7 +230,7 @@ func (s *NewsService) AdminGet(ctx kratoshttp.Context) error {
 	return success(ctx, map[string]any{"item": toNewsPostAdminView(item)})
 }
 
-func (s *NewsService) AdminList(ctx kratoshttp.Context) error {
+func (s *NewsService) AdminList(ctx transporthttp.Context) error {
 	var req struct {
 		Q             string `json:"q"`
 		Status        string `json:"status"`
@@ -255,7 +255,7 @@ func (s *NewsService) AdminList(ctx kratoshttp.Context) error {
 	return success(ctx, pagination.NewPage(views, total, page))
 }
 
-func bindNewsID(ctx kratoshttp.Context) (int64, error) {
+func bindNewsID(ctx transporthttp.Context) (int64, error) {
 	var req struct {
 		ID string `json:"id"`
 	}

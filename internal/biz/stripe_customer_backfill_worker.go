@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 )
 
 // MissingCustomerWorkspace is one row of the "workspaces without a stripe
@@ -33,7 +33,7 @@ type WorkspacesMissingCustomerScanner interface {
 
 // StripeCustomerBackfillWorker walks every workspace missing a stripe
 // customer and calls Provisioner.Ensure — the same idempotent path
-// registration uses. Runs 60s after boot (giving the wire graph time to
+// registration uses. Runs 60s after boot (giving the application dependencies time to
 // stabilise) and every 6h thereafter.
 //
 // A nil *StripeCustomerBackfillWorker or nil provisioner disables the loop

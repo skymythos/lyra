@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 )
 
 // workspaceMissingCustomerScanner implements
@@ -16,7 +16,7 @@ type workspaceMissingCustomerScanner struct {
 }
 
 // NewWorkspaceMissingCustomerScanner constructs the scanner. Bound to
-// biz.WorkspacesMissingCustomerScanner in data.ProviderSet.
+// biz.WorkspacesMissingCustomerScanner during application composition.
 func NewWorkspaceMissingCustomerScanner(data *Data, logger log.Logger) *workspaceMissingCustomerScanner {
 	return &workspaceMissingCustomerScanner{data: data, log: log.NewHelper(logger)}
 }

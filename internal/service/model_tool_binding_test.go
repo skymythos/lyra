@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type modelToolBindingServiceRepo struct{ enabled bool }
@@ -56,7 +56,7 @@ func TestModelToolBindingServiceAdminContract(t *testing.T) {
 	}
 	uc := biz.NewModelToolBindingUsecase(repo, &modelToolBindingServiceCatalog{model: model}, &modelToolBindingServiceCache{})
 	svc := NewModelToolBindingService(uc)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	route := srv.Route("/inner/api/v1/admin/model_tool_bindings")
 	route.POST("/list", svc.List)
 	route.POST("/set", svc.Set)
@@ -71,7 +71,7 @@ func TestModelToolBindingServiceAdminContract(t *testing.T) {
 	}
 }
 
-func postModelToolBinding(t *testing.T, srv *kratoshttp.Server, path, body string) *httptest.ResponseRecorder {
+func postModelToolBinding(t *testing.T, srv *transporthttp.Server, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/admin/model_tool_bindings"+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

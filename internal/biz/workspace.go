@@ -8,9 +8,9 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/pkg/crypto"
-	"github.com/go-kratos/kratos/v2/log"
 )
 
 // WorkspaceType enumerates account kinds.
@@ -117,6 +117,10 @@ type Member struct {
 	PreviousRole       string
 	PreviousStatus     string
 	MonthSpendUsdCents int64
+	DayLimitUsdCents   *int64
+	D7LimitUsdCents    *int64
+	D30LimitUsdCents   *int64
+	LimitsAnchor       *time.Time
 	JoinedAt           *time.Time
 	LastActiveAt       *time.Time
 	RemovedAt          *time.Time

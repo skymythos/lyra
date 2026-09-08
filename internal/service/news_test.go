@@ -11,7 +11,7 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type newsServiceRepo struct {
@@ -69,7 +69,7 @@ func newNewsServiceForTest() *NewsService {
 
 func TestNewsPublicRoutesExposePublishedPostsWithDirectGetShape(t *testing.T) {
 	svc := newNewsServiceForTest()
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	route := srv.Route("/api/v1")
 	route.GET("/news/list", svc.List)
 	route.GET("/news/get", svc.Get)
@@ -96,7 +96,7 @@ func TestNewsPublicRoutesExposePublishedPostsWithDirectGetShape(t *testing.T) {
 
 func TestNewsAdminRoutesRequireInternalTokenAndUseItemEnvelope(t *testing.T) {
 	svc := newNewsServiceForTest()
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	admin := srv.Route("/inner/api/v1/admin", middleware.InternalAPITokenFilter("token"))
 	admin.POST("/news/get", svc.AdminGet)
 
@@ -118,7 +118,7 @@ func TestNewsAdminRoutesRequireInternalTokenAndUseItemEnvelope(t *testing.T) {
 
 func TestNewsAdminCreateIgnoresPublishedStatusAndCreatesDraft(t *testing.T) {
 	svc := newNewsServiceForTest()
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	admin := srv.Route("/inner/api/v1/admin", middleware.InternalAPITokenFilter("token"))
 	admin.POST("/news/create", svc.AdminCreate)
 
@@ -139,7 +139,7 @@ func TestNewsAdminCreateIgnoresPublishedStatusAndCreatesDraft(t *testing.T) {
 func TestNewsAdminListForwardsContentDimensionFilters(t *testing.T) {
 	repo := &newsServiceRepo{items: map[int64]*biz.News{}}
 	svc := NewNewsService(biz.NewNewsUsecase(repo, nil))
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/inner/api/v1/admin").POST("/news/list", svc.AdminList)
 	res := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/admin/news/list", strings.NewReader(`{

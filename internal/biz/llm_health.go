@@ -2,13 +2,18 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"time"
 
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	"github.com/go-kratos/kratos/v2/log"
 )
+
+// ErrMetricsNotConfigured identifies a missing metrics backend configuration.
+// Callers can distinguish this setup state from a transient query failure.
+var ErrMetricsNotConfigured = errors.New("metrics backend is not configured")
 
 // LLMHealthWindow is the scene query sent to the Prometheus adapter.
 // Clients choose Key and may preserve an exact matching rolling range; Platform owns the bucket.
@@ -162,6 +167,10 @@ func (uc *LLMHealthUsecase) GetForModel(ctx context.Context, userID, workspaceID
 	raw, err := uc.metrics.Query(ctx, workspaceID, window)
 	if err != nil {
 		uc.log.Warnw("msg", "query LLM health metrics failed", "workspace_id", workspaceID, "err", err)
+		if errors.Is(err, ErrMetricsNotConfigured) {
+			return nil, apierr.New(apierr.UpstreamError, "LLM health metrics are not configured").
+				WithDetails(map[string]any{"reason": "metrics_not_configured"}).WithCause(err)
+		}
 		return nil, apierr.New(apierr.UpstreamError, "LLM health metrics unavailable").WithCause(err)
 	}
 	if raw == nil {

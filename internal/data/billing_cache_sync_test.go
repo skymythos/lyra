@@ -7,7 +7,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 )
 
 func TestApplyTopupRefundDebitsWalletAndEnqueuesAdmissionRefresh(t *testing.T) {

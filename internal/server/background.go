@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
@@ -83,6 +84,12 @@ func NewBackgroundTasks(
 // Register adds a worker to the lifecycle set. Call before Start.
 func (t *BackgroundTasks) Register(w BackgroundWorker) {
 	if t == nil || w == nil {
+		return
+	}
+	// An optional *Worker converted to BackgroundWorker is a non-nil
+	// interface even when the underlying pointer is nil.
+	value := reflect.ValueOf(w)
+	if value.Kind() == reflect.Pointer && value.IsNil() {
 		return
 	}
 	t.workers = append(t.workers, w)

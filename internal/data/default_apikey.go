@@ -22,7 +22,7 @@ func ensureMemberDefaultAPIKey(tx *gorm.DB, workspaceID, memberID, userID int64,
 		workspaceID, memberID, "default", true, biz.APIKeyDeleted,
 	).First(&existing).Error
 	if err == nil {
-		if existing.Status == biz.APIKeyActive && existing.OwnerUserID == userID {
+		if existing.Status == biz.APIKeyActive && existing.OwnerUserID != nil && *existing.OwnerUserID == userID {
 			return &existing, false, "", nil
 		}
 		retiredHash := existing.SecretHash
@@ -34,7 +34,7 @@ func ensureMemberDefaultAPIKey(tx *gorm.DB, workspaceID, memberID, userID int64,
 		// A logically removed member may still possess the old secret. Any
 		// reactivation of a non-active default therefore rotates it; a re-created
 		// account also requires rotation because encryption binds owner_user_id.
-		if existing.Status != biz.APIKeyActive || existing.OwnerUserID != userID {
+		if existing.Status != biz.APIKeyActive || existing.OwnerUserID == nil || *existing.OwnerUserID != userID {
 			rawSecret, genErr := crypto.GenerateRandomToken(24)
 			if genErr != nil {
 				return nil, false, "", genErr
@@ -51,11 +51,21 @@ func ensureMemberDefaultAPIKey(tx *gorm.DB, workspaceID, memberID, userID int64,
 		if err := tx.Model(&APIKey{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
 			return nil, false, "", err
 		}
-		existing.OwnerUserID = userID
+		existing.OwnerUserID = &userID
 		existing.Status = biz.APIKeyActive
 		return &existing, true, retiredHash, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, "", err
+	}
+	// A member may have a legacy or administrator-provisioned personal key.
+	// Do not manufacture a second credential merely because it is not named
+	// "default"; the one-key membership invariant treats it as the member key.
+	var existingMemberKey APIKey
+	if err := tx.Where("workspace_id = ? AND member_id = ? AND status <> ?", workspaceID, memberID, biz.APIKeyDeleted).
+		First(&existingMemberKey).Error; err == nil {
+		return &existingMemberKey, false, "", nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, false, "", err
 	}
 
@@ -70,32 +80,28 @@ func ensureMemberDefaultAPIKey(tx *gorm.DB, workspaceID, memberID, userID int64,
 	}
 
 	key := &APIKey{
-		ID:              idcodec.New(),
-		WorkspaceID:     workspaceID,
-		MemberID:        memberID,
-		OwnerUserID:     userID,
-		Name:            "default",
-		BillingType:     "credit_balance",
-		SecretHash:      crypto.HashAPIKey(fullSecret),
-		SecretPrefix:    maskSecret(fullSecret),
-		SecretEncrypted: secretEncrypted,
-		Status:          biz.APIKeyActive,
-		AutoCreated:     true,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:               idcodec.New(),
+		WorkspaceID:      workspaceID,
+		MemberID:         &memberID,
+		OwnerUserID:      &userID,
+		OwnerKind:        "member",
+		Name:             "default",
+		BillingType:      "credit_balance",
+		SecretHash:       crypto.HashAPIKey(fullSecret),
+		SecretPrefix:     maskSecret(fullSecret),
+		SecretEncrypted:  secretEncrypted,
+		Status:           biz.APIKeyActive,
+		AutoCreated:      true,
+		DayLimitUsdCents: int64Pointer(0),
+		D7LimitUsdCents:  int64Pointer(0),
+		D30LimitUsdCents: int64Pointer(0),
+		LimitsAnchor:     &now,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	use := "member default"
 	key.Use = &use
 
-	var workspace Workspace
-	if err := tx.Select("api_key_default_limits").Where("id = ?", workspaceID).First(&workspace).Error; err != nil {
-		return nil, false, "", err
-	}
-	if limits := decodeAPIKeyDefaultLimits(workspace.APIKeyDefaultLimits); limits != nil {
-		key.DayLimitUsdCents = limits.DayLimitUsdCents
-		key.D7LimitUsdCents = limits.D7LimitUsdCents
-		key.D30LimitUsdCents = limits.D30LimitUsdCents
-	}
 	result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(key)
 	if result.Error != nil {
 		return nil, false, "", result.Error
@@ -114,3 +120,5 @@ func ensureMemberDefaultAPIKey(tx *gorm.DB, workspaceID, memberID, userID int64,
 	}
 	return key, true, "", nil
 }
+
+func int64Pointer(value int64) *int64 { return &value }

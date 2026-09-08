@@ -1,0 +1,149 @@
+/* Retain only business-compatible typography and density; component Tailwind classes define shadcn base control styles. */
+@layer components {
+  .app-theme-surface {
+    font-family: var(--font-sans);
+    color: var(--colorNeutralForeground1);
+  }
+  .ui-text {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .ui-text[data-size='100'],
+  .ui-text[data-size='200'] {
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .ui-text[data-size='400'] {
+    font-size: 16px;
+    line-height: 22px;
+  }
+  .ui-text[data-size='500'] {
+    font-size: 20px;
+    line-height: 28px;
+  }
+  .ui-text[data-size='600'] {
+    font-size: 24px;
+    line-height: 32px;
+  }
+  .ui-text[data-size='700'] {
+    font-size: 28px;
+    line-height: 36px;
+  }
+  .ui-text[data-size='800'] {
+    font-size: 32px;
+    line-height: 40px;
+  }
+  .ui-text[data-size='900'] {
+    font-size: 40px;
+    line-height: 52px;
+  }
+  .ui-text[data-weight='regular'] {
+    font-weight: 400;
+  }
+  .ui-text[data-weight='medium'] {
+    font-weight: 500;
+  }
+  .ui-text[data-weight='semibold'] {
+    font-weight: 600;
+  }
+  .ui-text[data-weight='bold'] {
+    font-weight: 700;
+  }
+  .ui-spinner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: var(--colorBrandForeground1);
+    font-size: 14px;
+  }
+  .ui-spinner svg {
+    width: 32px;
+    height: 32px;
+  }
+  .ui-spinner[data-size='small'] svg,
+  .ui-spinner[data-size='tiny'] svg,
+  .ui-spinner[data-size='extra-small'] svg {
+    width: 20px;
+    height: 20px;
+  }
+  .ui-progress[data-state='indeterminate'] .ui-progress-indicator {
+    width: 40%;
+    animation: ui-progress-indeterminate 1.4s ease-in-out infinite;
+  }
+  .ui-table-cell-layout {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ui-table[data-size='small'] .ui-table-cell,
+  .ui-table[data-size='small'] .ui-table-header-cell {
+    height: 36px;
+    padding: 6px 8px;
+  }
+  .ui-table[data-size='extra-small'] .ui-table-cell,
+  .ui-table[data-size='extra-small'] .ui-table-header-cell {
+    height: 28px;
+    padding: 4px 8px;
+  }
+  .ui-link {
+    color: var(--colorBrandForeground1);
+    cursor: pointer;
+    background: none;
+    border: 0;
+    font: inherit;
+  }
+  .ui-link:hover {
+    text-decoration: underline;
+  }
+  .ui-tag-group {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ui-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    background: var(--colorNeutralBackground3);
+    font-size: 12px;
+  }
+  .ui-tag-dismiss {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 2px;
+    cursor: pointer;
+  }
+  .ui-tag-dismiss:hover {
+    background: var(--colorNeutralBackground1Hover);
+  }
+  .ui-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    flex-shrink: 0;
+    overflow: hidden;
+    background: var(--colorBrandBackground2);
+    color: var(--colorBrandForeground1);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .ui-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  @keyframes ui-progress-indeterminate {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(350%);
+    }
+  }
+}

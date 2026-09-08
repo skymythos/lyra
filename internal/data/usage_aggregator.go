@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	"github.com/go-kratos/kratos/v2/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 )
 
 type usageAggregatorRepo struct {
@@ -56,7 +56,7 @@ SELECT
 	workspace_id,
 	?::date AS day,
 	api_key_id,
-	member_id,
+	COALESCE(member_id, 0),
 	model,
 	COUNT(*)::bigint             AS requests,
 	SUM(input_tokens)::bigint    AS input_tokens,
@@ -72,7 +72,7 @@ FROM (
 WHERE ts >= ? AND ts < ? AND (ok = true OR (usage_report_schema_version = 3 AND tool_billing_status = 'settled' AND tool_cost_usd > 0)) AND (settled = true OR tool_billing_status = 'settled')
   AND NOT (COALESCE(billing_breakdown, '{}'::jsonb) @> '{"preview":true}'::jsonb)
   AND workspace_id IN ?
-GROUP BY workspace_id, api_key_id, member_id, model
+GROUP BY workspace_id, api_key_id, COALESCE(member_id, 0), model
 ON CONFLICT (workspace_id, day, api_key_id, member_id, model)
 DO UPDATE SET
 	requests       = EXCLUDED.requests,

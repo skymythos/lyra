@@ -10,9 +10,9 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type systemConfigWebSearchRepo struct {
@@ -58,7 +58,7 @@ func TestSystemConfigSetImmediatelyProjectsWebSearchRegistry(t *testing.T) {
 	systemUC := biz.NewSystemConfigUsecase(repo, crypt, live.New(nil), nil, nil, log.DefaultLogger)
 	registryUC := biz.NewWebSearchRegistryUsecase(repo, crypt, projector)
 	svc := NewSystemConfigService(systemUC, registryUC, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	srv.Route("/inner/api/v1/admin/system_configs").POST("/set", svc.Set)
 
 	body := `{"key":"web_search","value":{"schema_version":2,"providers":{` +

@@ -1,0 +1,6 @@
+/* Static brand layout; maintained with adjacent components. */
+.apigo-features-console-components-securitysettingssection-0-securityGrid{display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:var(--spacingHorizontalL);}
+@media (max-width: 760px){.apigo-features-console-components-securitysettingssection-0-securityGrid{grid-template-columns:minmax(0, 1fr);}
+}
+.apigo-features-console-components-securitysettingssection-1-methodCard{display:flex;flex-direction:column;min-width:0;height:100%;}
+.apigo-features-console-components-securitysettingssection-2-methodAction{margin-top:auto;padding-top:var(--spacingVerticalL);}

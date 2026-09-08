@@ -12,7 +12,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // ChatService exposes model discovery and stateless console chat.
@@ -41,7 +41,7 @@ func resolveConfiguredChatDefault(models []*biz.CatalogModel, fallback, configur
 }
 
 // ListModels handles GET /api/v1/chat/model/list.
-func (s *ChatService) ListModels(ctx kratoshttp.Context) error {
+func (s *ChatService) ListModels(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
@@ -65,7 +65,7 @@ func (s *ChatService) ListModels(ctx kratoshttp.Context) error {
 }
 
 // ListCatalogModels serves the internal Admin selector from the provider catalog.
-func (s *ChatService) ListCatalogModels(ctx kratoshttp.Context) error {
+func (s *ChatService) ListCatalogModels(ctx transporthttp.Context) error {
 	if s == nil || s.catalog == nil {
 		return fail(ctx, apierr.New(apierr.InternalError, "chat model catalog unavailable"))
 	}
@@ -79,7 +79,7 @@ func (s *ChatService) ListCatalogModels(ctx kratoshttp.Context) error {
 	return writeChatModels(ctx, models, defaultSlug)
 }
 
-func writeChatModels(ctx kratoshttp.Context, models []*biz.CatalogModel, defaultSlug string) error {
+func writeChatModels(ctx transporthttp.Context, models []*biz.CatalogModel, defaultSlug string) error {
 	type chatModelView struct {
 		Slug                  string   `json:"slug"`
 		Family                string   `json:"family"`
@@ -225,11 +225,11 @@ func (t *chatStreamTiming) complete(at time.Time) chatTimingEvent {
 
 // SendMessage handles POST /api/v1/chat/message/send. Conversation history is
 // supplied by the client for this request and is not persisted by Platform.
-func (s *ChatService) SendMessage(ctx kratoshttp.Context) error {
+func (s *ChatService) SendMessage(ctx transporthttp.Context) error {
 	return s.sendMessage(ctx)
 }
 
-func (s *ChatService) sendMessage(ctx kratoshttp.Context) error {
+func (s *ChatService) sendMessage(ctx transporthttp.Context) error {
 	timing := newChatStreamTiming(time.Now())
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {

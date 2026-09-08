@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/service"
-	"github.com/go-kratos/kratos/v2/log"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 type catalogRouteRepo struct{}
@@ -28,7 +28,7 @@ func (catalogRouteRepo) Top(context.Context, string, int) ([]*biz.CatalogModel, 
 func TestCatalogRoutesExposeFamiliesAndRetireVendors(t *testing.T) {
 	uc := biz.NewCatalogUsecase(catalogRouteRepo{}, nil, log.DefaultLogger)
 	svc := service.NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
-	srv := kratoshttp.NewServer()
+	srv := transporthttp.NewServer()
 	route := srv.Route("/api/v1")
 	registerPublicCatalogRoutes(route, route, svc)
 

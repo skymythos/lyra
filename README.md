@@ -27,18 +27,18 @@ curl --fail http://127.0.0.1:18888/healthz
 
 `make migrate` applies the canonical schema to the local Compose database. It is intended for a fresh installation; it is not an automated migration from an existing commercial Platform database. `configs/config.yaml` supports `${VARIABLE:default}` expansion. The process loads `.env-dev` by default; `PLATFORM_ENV=production` selects `.env-pro` and enables strict bootstrap validation. Environment variables already present in the process take precedence.
 
-The public listener defaults to port 18888. Internal APIs and the Stripe webhook listener default to loopback ports 18889 and 18890. Publish these separately only with appropriate network controls. `/healthz` is a process health endpoint, not a proof of successful provider calls, email delivery or billing settlement.
+The public listener defaults to port 18888. Internal APIs use a separate loopback listener by default; publish them only with appropriate network controls. `/healthz` is a process health endpoint, not a proof of successful provider calls, email delivery or procurement settlement.
 
 ## Integration boundaries
 
-- **Gateway:** configure the shared Redis database, callback token and `PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL`. API-key snapshots use `rl:apikey:{id}:cfg` and invalidation uses `apikey:invalidate`. The historical key prefix is a wire contract and does not enable request limiting. Provider credentials can be configured through the internal provider-upstream API; use explicit allowed upstream hosts when accessing private networks.
+- **Gateway:** configure the shared Redis database, callback token and `PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL`. API-key snapshots use `rl:apikey:{id}:cfg` and invalidation uses `apikey:invalidate`. The historical key prefix is a wire contract and does not enable request limiting. Provider credentials can be configured through the internal provider-upstream API; upstreams must use deployment-allowlisted public HTTPS hosts.
 - **Catalog:** configure `PLATFORM_DATA_MODEL_CATALOG_BASE_URL` and `PLATFORM_DATA_MODEL_CATALOG_API_KEY` for the compatible `GET /open/third/models` source. Without them, a deterministic demonstration catalog is available; listed models do not prove that an upstream provider is configured.
 - **Runtime settings:** the `system_configs` table holds integrations such as Stripe, OAuth, mail and gateway configuration. Sensitive fields are encrypted with the configuration key. Authenticated internal administration routes update/reload these settings. Their definitions are in `internal/server/http.go` and `internal/biz/system_config.go`.
 - **Email and external notifications:** this service publishes encrypted `mail.delivery` and notification events to `event_outbox`. A separate compatible dispatcher is required to deliver them. Registration codes, invitations and password recovery cannot deliver email from this repository alone. Browser verification-code requests also require `TURNSTILE_SECRET` and a matching Turnstile client. No production dispatcher credentials or deployment files are included.
-- **Billing:** monetary budgets, wallet admission, usage accounting and settlement remain. Stripe, object storage, metrics backends and the optional `billing.finalized` AMQPS consumer need operator-provided configuration. These external services are not started by Compose.
+- **Cost control:** administrators allocate member and API-key USD spending ceilings. The open-source console and supply path record usage and settle frozen provider procurement costs; they do not provide customer wallet, top-up, checkout, invoice, payment, or subscription flows. Provider procurement balances are a separate ledger. Optional metrics and notification integrations need operator-provided configuration and are not started by Compose.
 - **Secrets:** environment variables or mounted YAML work on any deployment platform. Setting `PLATFORM_BOOTSTRAP_SECRET_ID` opts into AWS Secrets Manager; it is not required for Kubernetes or production.
 
-The repository contains the backend service. It does not include a browser UI, provider inference engines, or an external notification dispatcher.
+The repository includes the Gin/GORM backend and an embedded React SPA. Provider inference engines and an external notification dispatcher are separate services.
 
 ## Validation and contribution
 
@@ -53,3 +53,20 @@ After `make migrate`, `python3 tools/run_local_smoke.py` starts a temporary serv
 ## License
 
 See the unmodified [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md). Third-party dependencies retain their own licenses.
+
+
+## Embedded Workspace console
+
+Administrators allocate member and API-key spending limits in USD for fixed 1, 7 and 30-day periods anchored in UTC. Changing a limit preserves the anchor, spent amount and reservations. Personal keys enforce both member and key limits; each Workspace member has at most one non-deleted personal key. Independent Workspace keys have no member binding and enforce their own limits. Members cannot edit these limits.
+
+Open `http://127.0.0.1:18888/login` after starting the service. The existing public listener serves the SPA and `/api/v1` together; browser refreshes on `/workspace` remain supported. The UI preserves the existing React Router, Tailwind and shared component system, including sign-in, Workspace overview, API keys, routing, health, usage, logs, audit, company, billing, invitations and profile pages. Provider accounts, model purchase prices and balance entries extend the same Workspace navigation. Existing account provisioning and session/MFA rules apply; no default administrator credentials are introduced.
+
+Health and Token trends require a configured monitoring data source. Until it is connected, these pages show an explicit unavailable state and stop automatic retries; missing telemetry is never presented as zero usage.
+
+The frontend source is in `web/`. Run `npm ci --prefix web` and `npm run build --prefix web` after editing it, then `make build`. The built `web/dist/client` assets are embedded in the Go binary, so the running service needs no Node.js process. The Dockerfile builds the SPA before compiling Go. API paths never fall back to HTML. Kratos and Wire are replaced by Gin, GORM and explicit application composition with functional options for optional components.
+
+A provider account belongs to a Workspace and can serve multiple models. Each model-provider offer has its own upstream model name, priority, input/output limits and USD prices per million input, output and cached input tokens. These prices are procurement costs, not customer charges. Set `PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS` to the deployment-approved public HTTPS hostnames before adding providers. Credentials are encrypted and public APIs return only their configured state.
+
+Adding provider procurement funds records an idempotent ledger entry; it does not initiate a payment. Calls choose eligible providers in priority order, skip insufficient balances, reserve the configured maximum frozen cost and settle actual usage through the durable usage outbox. The UI shows **available balance** after reservations. A settlement entry may return unused reserved funds; it is not revenue. Unknown outcomes retain their reservation for reconciliation. Run the matching `ai-gateway` build: the `workspace_supply_enabled` snapshot flag requires the authenticated `/inner/api/v1/workspace-supply/reserve` contract and usage reports carrying `supply_reservation_id`.
+
+The local supply path executes one upstream inference per reservation. Gateway-managed multi-call WebSearch is rejected for this path; existing legacy routes retain their behavior. Provider-native tools that run within one inference request remain provider responsibilities. Provider procurement prices must never be presented as a customer retail price.

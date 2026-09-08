@@ -3,7 +3,7 @@ package service
 import (
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
-	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
 // ProviderUpstreamService exposes internal admin handlers for
@@ -32,7 +32,7 @@ type providerUpstreamSetRequest struct {
 }
 
 // Set handles POST /inner/api/v1/admin/provider_upstreams/set.
-func (s *ProviderUpstreamService) Set(ctx kratoshttp.Context) error {
+func (s *ProviderUpstreamService) Set(ctx transporthttp.Context) error {
 	var req providerUpstreamSetRequest
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
@@ -48,7 +48,7 @@ func (s *ProviderUpstreamService) Set(ctx kratoshttp.Context) error {
 
 // List handles POST /inner/api/v1/admin/provider_upstreams/list.
 // Returns every provider upstream row with api_key masked.
-func (s *ProviderUpstreamService) List(ctx kratoshttp.Context) error {
+func (s *ProviderUpstreamService) List(ctx transporthttp.Context) error {
 	rows, err := s.uc.List(ctx)
 	if err != nil {
 		return fail(ctx, err)
