@@ -1,0 +1,25 @@
+[package]
+name = "mock-llm-provider"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+bytes = "1.12.1"
+clap = { version = "4.6.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+futures-util = "0.3.31"
+http-body-util = "0.1.5"
+hyper = { version = "1.11.0", features = ["server", "http1"] }
+hyper-util = { version = "0.1.20", features = ["server-auto", "tokio", "http1"] }
+humantime = "2.3.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
+uuid = { version = "1.24.1", features = ["v7"] }
+
+[dev-dependencies]
+hyper-util = { version = "0.1.20", features = ["client-legacy", "server-auto", "tokio", "http1"] }

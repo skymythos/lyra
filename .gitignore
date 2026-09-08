@@ -1,0 +1,7 @@
+/target/
+/logs/
+/artifacts/
+/reports/acceptance/
+*.profraw
+*.profdata
+/.codegraph/

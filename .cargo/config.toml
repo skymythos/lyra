@@ -1,0 +1,5 @@
+[resolver]
+incompatible-rust-versions = "fallback"
+
+[build]
+rustflags = ["-Dunsafe-code"]

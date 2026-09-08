@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+      - run: sudo apt-get update && sudo apt-get install --yes libclang-dev cmake build-essential
+      - run: python3 -B tools/test_open_source.py
+      - run: python3 tools/check_open_source.py
+        env:
+          CHECK_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --all-features --locked

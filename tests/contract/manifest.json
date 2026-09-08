@@ -1,0 +1,101 @@
+{
+  "baseline_commit": "b9ebe325d719f2658d6fd390b29f3b9fa7bad225",
+  "allowed_nondeterminism": ["request_id", "timestamp", "internal_scheduling_order"],
+  "cases": [
+    {
+      "id": "proxy-health",
+      "area": "http",
+      "oracle": "GET /health on proxy listener returns 200 with plain body ok"
+    },
+    {
+      "id": "metrics-health-isolation",
+      "area": "http",
+      "oracle": "metrics listener /health returns ok; proxy listener /metrics remains 404"
+    },
+    {
+      "id": "request-identity-precedence",
+      "area": "http",
+      "oracle": "X-Request-Id precedes Idempotency-Key, otherwise generate UUIDv7 and propagate upstream/downstream"
+    },
+    {
+      "id": "credential-precedence",
+      "area": "auth",
+      "oracle": "Authorization precedes X-Api-Key; Gemini X-Goog-Api-Key then query key are accepted only for Gemini paths"
+    },
+    {
+      "id": "models-local-catalog",
+      "area": "routing",
+      "oracle": "authenticated GET /v1/models is locally served, sorted and never calls Provider"
+    },
+    {
+      "id": "quota-v3-two-layer-atomicity",
+      "area": "quota",
+      "oracle": "API Key and Workspace RPM/TPM/concurrency admission is all-or-none; recoverable local misses only wake the single background actor and never perform request-owned Platform I/O"
+    },
+    {
+      "id": "quota-v3-demand-grant-wait",
+      "area": "quota",
+      "oracle": "a recoverable short-grant miss waits at most 600ms for one demand-sized background grant without double-counting demand"
+    },
+    {
+      "id": "quota-v3-pending-retry",
+      "area": "quota",
+      "oracle": "unacknowledged sequence is retried byte-for-byte while new deltas wait for the next sequence"
+    },
+    {
+      "id": "stream-terminal-matrix",
+      "area": "stream",
+      "oracle": "HTTP 200 is success only after protocol terminal; otherwise classify idle, cancel, interrupt, transport or upstream error"
+    },
+    {
+      "id": "fallback-no-ambiguous-replay",
+      "area": "provider",
+      "oracle": "404/408/429/5xx and first explicit SSE error may fallback; ambiguous transport failure never replays"
+    },
+    {
+      "id": "trusted-user-id-header",
+      "area": "provider",
+      "oracle": "client X-ApiGo-UserId is removed; the trimmed trusted API Key cfg user_id replaces it upstream when non-empty and provider response values never reach the client"
+    },
+    {
+      "id": "usage-exactly-once",
+      "area": "usage",
+      "oracle": "every resolved logical request emits one provider-native report; confirmed invalid credentials emit none"
+    },
+    {
+      "id": "go-jsonl-replay",
+      "area": "usage",
+      "oracle": "Rust reads Go YYYY-MM-DD.jsonl, legacy .tmp and .jsonl.replay-* files, uploads valid lines in bounded batches and retains every failed line"
+    },
+    {
+      "id": "usage-batch-report",
+      "area": "usage",
+      "oracle": "startup probes the derived batchreport route without recording usage; supported routes micro-batch 1..64 reports, retry only retryable items, fall back to singles on 404/405 and preserve every permanent failure"
+    },
+    {
+      "id": "generation-fence",
+      "area": "identity",
+      "oracle": "API Key, Workspace spend projection and runtime invalidations prevent delayed stale loads from re-entering L1"
+    },
+    {
+      "id": "quota-history-metrics",
+      "area": "metrics",
+      "oracle": "admitted and in-flight series use canonical Workspace and public API-key labels, exclude rejected requests, and return in-flight gauges to zero on every terminal path"
+    },
+    {
+      "id": "go-json-log-schema",
+      "area": "observability",
+      "oracle": "stderr logs use Go Gateway top-level level/ts/logger/caller/msg fields; event fields are flat and every upstream attempt carries bounded request correlation fields"
+    },
+    {
+      "id": "request-panic-isolation",
+      "area": "runtime",
+      "oracle": "a request future panic returns a safe 500 with the same request ID; a response-body panic ends only that body; quota settlement remains releasable and the process stays alive"
+    },
+    {
+      "id": "background-actor-supervision",
+      "area": "runtime",
+      "oracle": "quota, invalidation, legacy backfill and usage reporter actor panics are observed and restarted with bounded delay; durable usage leases are released before retry"
+    }
+  ]
+}

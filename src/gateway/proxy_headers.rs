@@ -1,0 +1,159 @@
+use hyper::{HeaderMap, header::HeaderValue};
+
+pub(super) fn upstream_request_id(headers: &HeaderMap, gateway_id: &str) -> String {
+    for name in [
+        "x-apigo-request-id",
+        "x-backend-request-id",
+        "x-upstream-request-id",
+    ] {
+        if let Some(value) = headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return value.to_owned();
+        }
+    }
+    headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != gateway_id)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+pub(super) fn resolve_client_ip(
+    headers: &HeaderMap,
+    peer: Option<crate::server::PeerAddr>,
+    trusted_hops: usize,
+) -> String {
+    let fallback = || {
+        peer.map(|peer| peer.0.ip().to_canonical().to_string())
+            .unwrap_or_default()
+    };
+    let Some(forwarded) = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return fallback();
+    };
+    let mut addresses = Vec::new();
+    for value in forwarded.split(',') {
+        let Ok(address) = value.trim().parse::<std::net::IpAddr>() else {
+            return fallback();
+        };
+        addresses.push(address.to_canonical());
+    }
+    addresses
+        .len()
+        .checked_sub(1 + trusted_hops)
+        .and_then(|index| addresses.get(index))
+        .map(ToString::to_string)
+        .unwrap_or_else(fallback)
+}
+
+pub(super) fn apply_forwarded_headers(
+    headers: &mut HeaderMap,
+    peer: Option<crate::server::PeerAddr>,
+    inbound_host: Option<&str>,
+) {
+    if let Some(peer) = peer {
+        let client_ip = peer.0.ip().to_canonical().to_string();
+        let prior = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let forwarded = if prior.is_empty() {
+            client_ip
+        } else {
+            format!("{prior}, {client_ip}")
+        };
+        if let Ok(value) = HeaderValue::from_str(&forwarded) {
+            headers.insert("x-forwarded-for", value);
+        }
+    }
+    if let Some(host) = inbound_host.and_then(|host| HeaderValue::from_str(host).ok()) {
+        headers.insert("x-forwarded-host", host);
+    }
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+}
+
+pub(super) fn trusted_managed_retry(headers: &HeaderMap, expected_token: &str) -> bool {
+    if expected_token.trim().is_empty()
+        || headers
+            .get("x-tidemind-quota-retry-managed")
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            != Some("1")
+        || headers
+            .get("x-tidemind-quota-retry-terminal")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        return false;
+    }
+    let provided = headers
+        .get("x-platform-authorization")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .unwrap_or_default();
+    constant_time_equal(provided.as_bytes(), expected_token.trim().as_bytes())
+}
+
+fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |difference, (left, right)| {
+            difference | (left ^ right)
+        })
+        == 0
+}
+
+pub(super) fn strip_internal_headers(headers: &mut HeaderMap) {
+    for name in [
+        "x-apigo-request-id",
+        "x-backend-request-id",
+        "x-upstream-request-id",
+        "x-apigo-userid",
+        "x-platform-authorization",
+        "x-tidemind-quota-retry-managed",
+        "x-tidemind-quota-retry-terminal",
+        "x-tidemind-quota-mode",
+        "x-tidemind-quota-reason",
+        "x-tidemind-quota-scope",
+        "x-tidemind-quota-dimension",
+        "x-tidemind-quota-apikey-rpm-limit",
+        "x-tidemind-quota-apikey-tpm-limit",
+        "x-tidemind-quota-apikey-concurrency-limit",
+        "x-tidemind-quota-workspace-rpm-limit",
+        "x-tidemind-quota-workspace-tpm-limit",
+        "x-tidemind-quota-workspace-concurrency-limit",
+    ] {
+        headers.remove(name);
+    }
+}
+
+pub(super) fn sanitize_transformed_response_headers(headers: &mut HeaderMap) {
+    for name in [
+        "content-length",
+        "content-encoding",
+        "content-range",
+        "transfer-encoding",
+        "etag",
+        "content-md5",
+        "digest",
+    ] {
+        headers.remove(name);
+    }
+}

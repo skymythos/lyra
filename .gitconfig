@@ -1,0 +1,8 @@
+[user]
+	name = avatr-ai
+	email = avatr@skymythos.ai
+	useConfigOnly = true
+[url "git@github-enterprises:"]
+	insteadOf = git@github.com:
+	insteadOf = https://github.com/
+	insteadOf = ssh://git@github.com/
