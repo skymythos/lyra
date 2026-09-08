@@ -1,0 +1,9 @@
+.git
+.env-*
+.gitconfig
+.handoff
+.worktree
+.codegraph
+bin
+logs
+context-kg
