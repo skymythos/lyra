@@ -6,7 +6,7 @@
 - [x] Verify the supply-reservation request path against the Gateway source.
 - [x] Update paired READMEs to remove customer retail, wallet, and top-up wording.
 - [x] Preserve legacy routing and frozen procurement-cost boundaries.
-- [ ] Complete release identity, open-source checks, commit, and push on `main`.
+- [x] Complete release identity, open-source checks, commit, and push on `main`.
 
 ### Review
 
@@ -18,7 +18,7 @@ For `workspace_supply_enabled`, Gateway requires an authenticated reservation an
 - [x] 按 Gateway 源码核对供给预留请求路径。
 - [x] 更新成对 README，移除用户零售、钱包和充值表述。
 - [x] 保留既有路由及冻结采购成本边界。
-- [ ] 在 `main` 完成发布身份、开源检查、提交和推送。
+- [x] 在 `main` 完成发布身份、开源检查、提交和推送。
 
 ### 验收
 
