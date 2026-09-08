@@ -15,6 +15,7 @@ mod delivery;
 mod engine;
 mod execution;
 mod proxy_headers;
+pub(crate) mod supply;
 mod web_search;
 
 pub(crate) use engine::{GatewayEngine, GatewayEngineConfig};

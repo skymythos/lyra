@@ -1003,6 +1003,17 @@ fn payment_required_errors_explain_scope_and_remediation() {
     }
 }
 
+#[test]
+fn workspace_supply_uses_authoritative_fixed_period_budgets() {
+    let mut snapshot = crate::identity::valid_snapshot(7, "12", 1, 0);
+    snapshot.config.workspace_supply_enabled = true;
+    snapshot.config.balance_positive = false;
+    snapshot.config.status = ApiKeyStatus::QuotaExceeded;
+    snapshot.config.spend_limits.day_cents = 100;
+    snapshot.spend.day_cents = 100;
+    assert_eq!(funding_error(&snapshot), None);
+}
+
 #[tokio::test]
 async fn request_panic_becomes_500_without_escaping_boundary() {
     let mut registry = Registry::default();
@@ -1951,4 +1962,83 @@ fn actual_tokens_matches_go_family_fields_without_alias_double_counting() {
     }))
     .expect("object");
     assert_eq!(actual_tokens(Family::Gemini, &usage), 18);
+}
+
+#[tokio::test]
+async fn workspace_supply_executes_frozen_target_and_durably_reports_reservation() {
+    let mut harness = managed_search_harness("public-model", vec![json_reply(json!({
+        "id":"chatcmpl-supply", "model":"upstream-model", "choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11}
+    }))]).await;
+    let mut snapshot = valid_snapshot(1, "12", 1, 0);
+    snapshot.config.authorized_models_present = true;
+    snapshot.config.authorized_models = vec!["public-model".into()];
+    snapshot.config.workspace_supply_enabled = true;
+    snapshot.config.upstream_base_url = "http://127.0.0.1:1".into();
+    let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(60))));
+    assert!(cache.set_snapshot(snapshot));
+    harness.engine.resolver = Arc::new(Resolver::new(
+        Arc::new(FixedIdentityStore),
+        cache,
+        Duration::from_secs(1),
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = harness.provider.base_url.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let service = service_fn(move |request: Request<Incoming>| {
+            let upstream = upstream.clone();
+            async move {
+                let body = request.into_body().collect().await.unwrap().to_bytes();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["workspace_id"], 12);
+                assert_eq!(body["model"], "public-model");
+                Ok::<_,Infallible>(Response::new(Full::new(Bytes::from(serde_json::to_vec(&json!({"code":0,"data":{
+                    "reservation_id":"reservation-1", "protocol":"openai", "base_url":upstream,
+                    "api_key":"fixture-upstream-key", "upstream_model":"upstream-model", "max_input_tokens":128000,"max_output_tokens":4096
+                }})).unwrap()))))
+            }
+        });
+        let _ = http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .await;
+    });
+    let client =
+        crate::adapters::platform_http::PlatformHttpClient::new(None, Duration::from_secs(1), 4096)
+            .unwrap();
+    harness.engine.supply = crate::gateway::supply::SupplyClient::from_report_url(
+        client,
+        &format!("http://{address}/inner/api/v1/gateway/usage/report"),
+    );
+    let response = harness
+        .engine
+        .handle(managed_search_request(
+            "/v1/chat/completions",
+            "11111111-1111-4111-8111-111111111111",
+            json!({"model":"public-model","messages":[{"role":"user","content":"hello"}]}),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = response.into_body().collect().await.unwrap();
+    harness
+        .reporter
+        .shutdown(Duration::from_secs(1))
+        .await
+        .unwrap();
+    let requests = harness.provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body["model"], "upstream-model");
+    assert_eq!(requests[0].body["max_completion_tokens"], 4096);
+    let reports = harness.uploader.0.lock().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].supply_reservation_id, "reservation-1");
+    assert_eq!(reports[0].model, "public-model");
+    assert_eq!(reports[0].token_detail.usage["prompt_tokens"], 8);
+    assert!(
+        !serde_json::to_string(&reports[0])
+            .unwrap()
+            .contains("fixture-upstream-key")
+    );
+    server.abort();
 }

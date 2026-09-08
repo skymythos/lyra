@@ -141,6 +141,20 @@ impl UsageReportUploadPort for PlatformUsageUploader {
             .await
             .map_err(|error| -> UploadError { Box::new(error) })?;
         if response.status.is_success() {
+            // Supply settlement cannot treat an HTTP-200 business error as an
+            // acknowledgement: keep the durable report until persistence is explicit.
+            if !report.supply_reservation_id.is_empty() {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&response.body).map_err(|_| -> UploadError {
+                        "invalid supply usage acknowledgement".into()
+                    })?;
+                if body.get("recorded").and_then(serde_json::Value::as_bool) != Some(true)
+                    || body.get("request_id").and_then(serde_json::Value::as_str)
+                        != Some(report.request_id.as_str())
+                {
+                    return Err("supply usage report was not recorded".into());
+                }
+            }
             Ok(())
         } else {
             Err("Platform usage report returned non-success status".into())
@@ -971,6 +985,33 @@ mod tests {
                 .expect("serve batch response");
         });
         (address, body_rx, server)
+    }
+
+    #[tokio::test]
+    async fn supply_single_report_requires_explicit_matching_recorded_ack() {
+        for (body, accepted) in [
+            (
+                br#"{"error":{"message":"model not found"}}"#.as_slice(),
+                false,
+            ),
+            (
+                br#"{"recorded":true,"request_id":"another-request"}"#.as_slice(),
+                false,
+            ),
+            (
+                br#"{"recorded":true,"request_id":"supply-request"}"#.as_slice(),
+                true,
+            ),
+        ] {
+            let (address, server) = batch_response_server(body).await;
+            let client = PlatformHttpClient::new(None, Duration::from_secs(1), 4096).unwrap();
+            let uploader =
+                PlatformUsageUploader::new(client, format!("http://{address}/usage/report"));
+            let mut payload = report("supply-request");
+            payload.supply_reservation_id = "reservation-1".into();
+            assert_eq!(uploader.upload(&payload).await.is_ok(), accepted);
+            server.abort();
+        }
     }
 
     #[tokio::test]

@@ -48,6 +48,12 @@ pub(super) fn funding_error(
     snapshot: &ApiKeySnapshot,
 ) -> Option<(StatusCode, &'static str, &'static str)> {
     let config = &snapshot.config;
+    // Workspace supply admission atomically reserves administrator-allocated
+    // USD budgets in Control Plane. Legacy wallet and rolling spend snapshots
+    // must not reject a request before its fixed-period budget is checked.
+    if config.workspace_supply_enabled {
+        return None;
+    }
     if config.status == ApiKeyStatus::QuotaExceeded {
         return Some((
             StatusCode::PAYMENT_REQUIRED,

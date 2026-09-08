@@ -487,7 +487,11 @@ impl AdmittedExecution {
             let attempt_started = Instant::now();
             let attempt = match self.replayable.attempt(
                 self.provider_target(),
-                (index > 0).then_some(model.as_str()),
+                if !self.snapshot.config.supply_upstream_model.is_empty() {
+                    Some(self.snapshot.config.supply_upstream_model.as_str())
+                } else {
+                    (index > 0).then_some(model.as_str())
+                },
             ) {
                 Ok(attempt) => attempt,
                 Err(_) => {

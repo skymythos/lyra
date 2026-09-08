@@ -44,6 +44,8 @@ pub(crate) struct ApiKeyConfigWire {
     pub user_id: String,
     #[serde(default)]
     pub api_key_id: String,
+    #[serde(default)]
+    pub workspace_supply_enabled: bool,
     pub upstream_base_url: String,
     pub upstream_api_key: String,
     #[serde(default)]
@@ -146,6 +148,9 @@ pub(crate) struct ApiKeyConfig {
     pub balance_positive: bool,
     pub user_id: String,
     pub api_key_id: String,
+    pub workspace_supply_enabled: bool,
+    pub supply_reservation_id: String,
+    pub supply_upstream_model: String,
     pub upstream_base_url: String,
     pub upstream_api_key: ProviderCredential,
     pub authorized_models: Vec<String>,
@@ -317,6 +322,9 @@ pub(crate) struct WorkspaceRuntime {
 pub(crate) struct ProviderCredential(Zeroizing<String>);
 
 impl ProviderCredential {
+    pub(crate) fn new(value: String) -> Self {
+        Self(Zeroizing::new(value))
+    }
     pub(crate) fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -408,14 +416,22 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
 
     fn try_from(wire: ApiKeyConfigWire) -> Result<Self, Self::Error> {
         let workspace_id = required(wire.workspace_id, SnapshotValidationError::EmptyWorkspaceId)?;
-        let upstream_base_url = required(
-            wire.upstream_base_url,
-            SnapshotValidationError::EmptyUpstreamBaseUrl,
-        )?;
-        let upstream_api_key = required(
-            wire.upstream_api_key,
-            SnapshotValidationError::EmptyUpstreamApiKey,
-        )?;
+        let upstream_base_url = if wire.workspace_supply_enabled {
+            wire.upstream_base_url
+        } else {
+            required(
+                wire.upstream_base_url,
+                SnapshotValidationError::EmptyUpstreamBaseUrl,
+            )?
+        };
+        let upstream_api_key = if wire.workspace_supply_enabled {
+            wire.upstream_api_key
+        } else {
+            required(
+                wire.upstream_api_key,
+                SnapshotValidationError::EmptyUpstreamApiKey,
+            )?
+        };
         if wire.generation <= 0 {
             return Err(SnapshotValidationError::InvalidGeneration);
         }
@@ -453,6 +469,9 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
             balance_positive: wire.balance_positive,
             user_id: normalize(wire.user_id),
             api_key_id: normalize(wire.api_key_id),
+            workspace_supply_enabled: wire.workspace_supply_enabled,
+            supply_reservation_id: String::new(),
+            supply_upstream_model: String::new(),
             upstream_base_url,
             upstream_api_key: ProviderCredential(Zeroizing::new(upstream_api_key)),
             authorized_models: normalize_models(wire.authorized_models),
@@ -602,6 +621,7 @@ pub(crate) fn valid_snapshot(
     ApiKeySnapshot::try_from(ApiKeySnapshotWire {
         apikey_id: id,
         config: ApiKeyConfigWire {
+            workspace_supply_enabled: false,
             status: "active".into(),
             workspace_id: workspace_id.into(),
             member_id: String::new(),
@@ -691,6 +711,7 @@ mod tests {
         ApiKeySnapshotWire {
             apikey_id: 42,
             config: ApiKeyConfigWire {
+                workspace_supply_enabled: false,
                 status: "active".into(),
                 workspace_id: "workspace-7".into(),
                 member_id: String::new(),

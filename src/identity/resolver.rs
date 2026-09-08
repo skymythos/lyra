@@ -712,6 +712,7 @@ mod tests {
         ApiKeySnapshotWire {
             apikey_id,
             config: ApiKeyConfigWire {
+                workspace_supply_enabled: false,
                 status: "active".into(),
                 workspace_id: "workspace".into(),
                 member_id: String::new(),

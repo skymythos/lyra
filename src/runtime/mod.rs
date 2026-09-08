@@ -166,6 +166,10 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             gateway_metrics.clone(),
             token_metrics.clone(),
         )
+        .with_supply(crate::gateway::supply::SupplyClient::from_report_url(
+            platform.clone(),
+            config.usage_report_url.as_deref().unwrap_or_default(),
+        ))
         .with_drain(drain.clone()),
     );
     let application = server::handler(move |request| {

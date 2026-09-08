@@ -429,15 +429,29 @@ enum DecodeError {
 }
 
 fn parse_config(raw: &HashMap<String, String>) -> Result<ApiKeyConfigWire, DecodeError> {
+    let supply = if raw.contains_key("workspace_supply_enabled") {
+        required_bool(raw, "workspace_supply_enabled")?
+    } else {
+        false
+    };
     Ok(ApiKeyConfigWire {
+        workspace_supply_enabled: supply,
         status: required_text(raw, "status")?,
         workspace_id: required_text(raw, "workspace_id")?,
         member_id: optional_text(raw, "member_id"),
         balance_positive: required_bool(raw, "balance_positive")?,
         user_id: optional_text(raw, "user_id"),
         api_key_id: optional_text(raw, "api_key_id"),
-        upstream_base_url: required_text(raw, "upstream_base_url")?,
-        upstream_api_key: required_text(raw, "upstream_api_key")?,
+        upstream_base_url: if supply {
+            optional_text(raw, "upstream_base_url")
+        } else {
+            required_text(raw, "upstream_base_url")?
+        },
+        upstream_api_key: if supply {
+            optional_text(raw, "upstream_api_key")
+        } else {
+            required_text(raw, "upstream_api_key")?
+        },
         authorized_models: split_csv(raw.get("authorized_models").map(String::as_str)),
         authorized_models_present: raw.contains_key("authorized_models"),
         allowed_models: split_csv(raw.get("allowed_models").map(String::as_str)),

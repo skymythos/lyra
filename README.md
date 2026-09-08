@@ -128,3 +128,14 @@ opening a contribution.
 This project is licensed under **GNU AGPL version 3 only** (`AGPL-3.0-only`).
 See the unmodified [LICENSE](LICENSE) and the [bilingual licensing guide](LICENSING.md).
 Third-party dependencies retain their respective licenses.
+
+
+## Workspace provider accounts
+
+The matching Control Plane can manage Workspace model offers and provider balances. When the trusted API-key snapshot has `workspace_supply_enabled=true`, Gateway requires an authenticated supply reservation before executing inference. It derives `/inner/api/v1/workspace-supply/reserve` from the configured standard usage-report endpoint, preserving its origin and path prefix. Missing or rejected reservations fail closed; Gateway never falls back to the legacy upstream for an enabled Workspace.
+
+Control Plane chooses a compatible provider by priority and available funds, and freezes its purchase prices. Gateway uses the returned target and upstream model only on that request's snapshot, bounds the provider's output, and persists `supply_reservation_id` with the native usage report. Control Plane owns normalization, monetary settlement and reconciliation. A replayed reservation cannot trigger another execution. Unknown outcomes retain reserved funds for reconciliation.
+
+Each reservation currently covers one inference call. Gateway-managed multi-call WebSearch and legacy model fallback chains are not used on this path; supplier selection occurs in Control Plane before execution. Existing Workspaces without the feature flag retain their legacy routing behavior. Use matching Control Plane and Gateway releases for this feature. The open-source contract has no customer retail price, wallet debit, recharge, payment, or subscription flow.
+
+Supply requests require UUID request IDs (omit `X-Request-ID` to let Gateway generate one). Admission uses the JSON body byte length as a conservative input bound, so large requests can be rejected before any provider procurement balance or applicable USD allocation is reserved.

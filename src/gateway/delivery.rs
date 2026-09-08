@@ -348,6 +348,7 @@ impl Finalizer {
         if self
             .reporter
             .submit(UsageReport {
+                supply_reservation_id: self.snapshot.config.supply_reservation_id.clone(),
                 schema_version: USAGE_REPORT_SCHEMA_VERSION,
                 apikey_id: self.snapshot.apikey_id,
                 request_id: std::mem::take(&mut self.metadata.request_id),

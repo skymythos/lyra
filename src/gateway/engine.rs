@@ -65,6 +65,7 @@ pub(crate) struct GatewayEngine<S> {
     trusted_xff_hops: usize,
     platform_callback_token: Arc<str>,
     web_search: Option<Arc<dyn SearchBackend>>,
+    supply: Option<super::supply::SupplyClient>,
     observability: Observability,
 }
 
@@ -82,6 +83,7 @@ where
         token_metrics: Arc<TokenMetricsPool>,
     ) -> Self {
         Self {
+            supply: None,
             resolver,
             quota,
             provider,
@@ -96,6 +98,12 @@ where
                 drain: None,
             },
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_supply(mut self, supply: Option<super::supply::SupplyClient>) -> Self {
+        self.supply = supply;
+        self
     }
 
     #[must_use]
@@ -228,7 +236,7 @@ where
             metadata.client_ip = client_ip;
         }
         let auth_started = Instant::now();
-        let snapshot = match self.resolver.resolve(&credential).await {
+        let mut snapshot = match self.resolver.resolve(&credential).await {
             Ok(snapshot) => {
                 self.observability
                     .metrics
@@ -421,11 +429,54 @@ where
                     ),
             );
         }
+        if snapshot.config.workspace_supply_enabled {
+            let error = if managed_search {
+                Some(super::supply::SupplyError(
+                    StatusCode::BAD_REQUEST,
+                    "supply_managed_search_not_supported",
+                ))
+            } else if let Some(supply) = &self.supply {
+                supply
+                    .reserve(
+                        &mut snapshot,
+                        &metadata.request_id,
+                        &requested_model,
+                        &path,
+                        &mut replayable,
+                    )
+                    .await
+                    .err()
+            } else {
+                Some(super::supply::SupplyError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "supply_reservation_unavailable",
+                ))
+            };
+            if let Some(error) = error {
+                self.quota.rollback(&permit);
+                self.quota.release(&permit);
+                return with_request_id(
+                    protocol_error(
+                        &path,
+                        error.0,
+                        error.1,
+                        error.message(),
+                        &metadata.request_id,
+                    ),
+                    &metadata.request_id,
+                );
+            }
+        }
         let admission_metrics = self
             .observability
             .metrics
             .track_quota_admission(&snapshot.config.workspace_id, &snapshot.config.api_key_id)
             .map(Arc::new);
+        let fallbacks = if snapshot.config.workspace_supply_enabled {
+            Vec::new()
+        } else {
+            fallbacks
+        };
         execution::execute(
             execution::ExecutionRuntime {
                 provider: self.provider.clone(),

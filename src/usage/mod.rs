@@ -222,6 +222,8 @@ impl ToolFacts {
 /// The field names and omission rules intentionally match Go's `usage.Report`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct UsageReport {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub supply_reservation_id: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub schema_version: i64,
     pub apikey_id: i64,
