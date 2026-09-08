@@ -13,7 +13,7 @@ status: stable
 - [x] Replace customer retail, wallet, and top-up wording with the open-source allocation contract in paired READMEs.
 - [x] Move local preview and historical deployment details to ignored local handoff records.
 - [x] Preserve portable domain decisions and verification boundaries in Context-KG.
-- [ ] Complete release identity, open-source checks, commit, and push on `main`.
+- [x] Complete release identity, open-source checks, commit, and push on `main`.
 
 ### Review
 
@@ -28,7 +28,7 @@ Admission reserves the worst-case frozen provider-offer cost in applicable alloc
 - [x] 在成对 README 中以开源额度契约替换用户零售、钱包和充值表述。
 - [x] 将本地预览和历史部署细节移至已忽略的本地交接记录。
 - [x] 在 Context-KG 保留可发布的领域决策与验证边界。
-- [ ] 在 `main` 完成发布身份、开源检查、提交和推送。
+- [x] 在 `main` 完成发布身份、开源检查、提交和推送。
 
 ### 验收
 
