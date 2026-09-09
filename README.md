@@ -2,140 +2,97 @@
 
 [简体中文](README.zh-CN.md)
 
-AI Gateway is a Rust HTTP gateway for OpenAI Chat Completions and Responses,
-Anthropic Messages, and Gemini-compatible provider traffic. It resolves API-key
-identity and routing data from Redis, applies distributed quota coordination,
-forwards requests to the configured provider, and persists usage reports for
-delivery to an external usage endpoint.
+AI Gateway combines a Rust inference gateway and a Go control plane with an
+embedded React console in one repository. It is licensed under **AGPL-3.0-only**.
 
-## What is included
-
-- API-key identity resolution from Redis and a short-lived in-process cache.
-- Workspace and API-key RPM, TPM, concurrency, and spend-limit enforcement
-  coordinated through Redis.
-- OpenAI, Anthropic, and Gemini request and streaming response handling.
-- Managed web search for all three protocols when the requested model's Redis
-  projection enables it and the referenced provider is present in the Redis
-  provider registry.
-- Provider fallback, request metrics, OpenTelemetry integration, and Prometheus
-  metrics on a separate listener.
-- A durable local usage outbox with retryable reporting to the configured usage
-  endpoint.
-
-The gateway is one component of a larger system. Redis must contain valid
-identity and routing projections, and a compatible service must receive usage
-reports. This repository does not include a control plane, a billing service,
-or a production deployment.
-
-## Requirements
-
-- Rust 1.94.0, as pinned by `rust-toolchain.toml`.
-- A C++20 build toolchain, CMake, and Clang/libclang when compiling on Linux.
-- A reachable Redis instance.
-- A compatible usage-report endpoint.
-- A stable gateway instance ID.
-
-## Build and local startup
-
-Build the gateway from the repository root:
-
-```bash
-cargo build --release --bin tclaw-gateway
+```text
+gateway/                 Rust traffic handling, protocols and durable usage delivery
+control-plane/           Go identity, configuration, supply and settlement
+  console/               React console embedded in the Go server
+deploy/                  Compose deployment and local dependency overrides
+scripts/                 Environment initialization, native development and smoke checks
+tools/mock-llm-provider/  Local protocol test upstream
+Cargo.toml               Shared Rust workspace and release profile
+Makefile                 Product-wide build, test and deployment commands
 ```
 
-Start it by supplying the required runtime configuration. Replace the example
-addresses with services you operate; the usage endpoint must accept the
-gateway's usage-report contract.
+PostgreSQL belongs to the control plane. The gateway reads identity and routing
+projections from Redis and calls authenticated internal reservation and usage
+APIs. Component boundaries and existing business rules remain intact.
 
-```bash
-export REDIS_ADDR=127.0.0.1:6379
-export PLATFORM_USAGE_REPORT_URL=http://127.0.0.1:18889/usage/report
-export GATEWAY_INSTANCE_ID=local-gateway-1
+## Quick deployment
 
-cargo run --release --bin tclaw-gateway -- \
-  --addr 127.0.0.1:8080 \
-  --metrics.addr 127.0.0.1:9090
+Install Docker with Compose v2 or newer, Make, and Python 3.11 or newer. From
+this repository root:
+
+```sh
+make up
+make smoke
 ```
 
-`REDIS_PASSWORD`, `REDIS_DB`, and `REDIS_TLS` configure Redis authentication,
-database selection, and TLS. The process requires `REDIS_ADDR` unless an
-alternate runtime-secret source is configured. It also requires
-`PLATFORM_USAGE_REPORT_URL` and `GATEWAY_INSTANCE_ID`; `POD_NAME` and `POD_UID`
-can provide the instance ID in an orchestrated environment.
+The first command generates an ignored `.env` once, builds both images, initializes
+the schema on an empty PostgreSQL volume, and waits for all four services to become
+healthy. Later runs preserve secrets and data. The first image build downloads
+toolchains and dependencies and can take several minutes.
 
-The proxy listener exposes `/health` and `/ready`. Prometheus metrics are only
-served at `http://<metrics-address>/metrics`; they are deliberately unavailable
-on the proxy listener.
+- Console and management API: <http://127.0.0.1:18888>
+- Inference gateway: <http://127.0.0.1:8080>
+- Status, logs, stop: `make status`, `make logs`, `make down`.
 
-Requests use `Authorization: Bearer <key>` or `X-API-Key: <key>`. A request can
-only succeed after its credential and provider route have been projected into
-Redis. The repository's tests show the expected projection shape, but test
-fixtures are not a production provisioning API.
+Ports bind to loopback by default. PostgreSQL, Redis, internal control APIs and
+metrics are not published by the deployment. `make down` preserves named volumes.
+Keep `.env`, especially its encryption keys, together with your backups.
 
-## Container image
+The smoke check covers process health, generated console assets, and authentication
+rejection. To make real model calls, provision accounts, keys and an allowed HTTPS
+provider with procurement funds. Email delivery requires an external dispatcher;
+the console does not ship with default administrator credentials. See the
+[deployment guide](docs/deployment.md) for server, TLS, upgrade and Kubernetes guidance.
 
-Build a local image with the public Rust and Debian base images:
+## Native development
 
-```bash
-docker build -t ai-gateway:local .
+Use Go 1.26.5 (the module minimum is recorded in `control-plane/go.mod`), Rust
+1.94.0, Node.js 24+, Python 3.11+, Make, and a C++20 toolchain with CMake and
+Clang/libclang. The Rust toolchain is pinned at the root. Docker is needed for
+dependencies and container-backed tests, but not for `make build` itself.
+
+```sh
+make doctor
+make build
+make dev
 ```
 
-Run it with the same required configuration and durable directories mounted for
-the usage outbox:
+`make build` compiles the console before embedding it into
+`control-plane/bin/server`, and builds `target/debug/tclaw-gateway` and the Rust
+test tools. `make release` builds the optimized gateway. Each language retains
+its native lockfile; there is one Go module, one npm package and one Rust workspace.
 
-```bash
-docker run --rm \
-  -p 8080:8080 -p 9090:9090 \
-  -e REDIS_ADDR=host.docker.internal:6379 \
-  -e PLATFORM_USAGE_REPORT_URL=http://host.docker.internal:18889/usage/report \
-  -e GATEWAY_INSTANCE_ID=local-gateway-1 \
-  -v ai-gateway-data:/var/lib/ai-gateway \
-  ai-gateway:local
+`make dev` starts PostgreSQL and Redis in containers and runs the Go server,
+Rust gateway and Vite on the host. Vite serves <http://127.0.0.1:5173> and proxies
+API calls to the Go server. Ctrl-C stops only the development processes; the
+dependency containers and usage outbox remain available. Stop the full container
+deployment before native development to free the application ports.
+
+Use `make dev-control-plane`, `make dev-gateway` or `make dev-console` for a single
+component. Go and Rust changes require a process restart; Vite reloads frontend
+changes. Edit the generated `.env` to change ports. Separate checkouts need distinct
+Compose project names, ports and gateway instance IDs.
+
+## Verification
+
+```sh
+make verify
+make up
+make smoke
 ```
 
-The image runs the `tclaw-gateway` binary as an unprivileged user. The named
-volume preserves the image's writable directory ownership. For Linux hosts,
-choose addresses that are reachable from the container; the
-`host.docker.internal` example is primarily for Docker Desktop environments.
+Verification runs frontend lint/tests/type checking, Go formatting/vet/tests,
+Rust formatting/Clippy/tests, and repository checks. Rust integration tests need
+a working Docker daemon. Service-specific integration tests may require their
+own fixtures; a health check does not prove provider calls or settlement.
 
-## Testing and checks
-
-```bash
-python3 -B tools/test_open_source.py
-python3 tools/check_open_source.py
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
-```
-
-The integration tests use containers and therefore need a working Docker
-daemon. The open-source check detects Chinese characters in source comments and
-verifies paired documentation, the official license, package license metadata,
-and commit subjects and bodies. Use `--base-ref <base-commit>` to check a change
-range; without it, all existing commits are checked. Character checks supplement
-manual review of English prose and translation equivalence.
-
-`tools/mock-llm-provider` provides a local mock upstream for protocol and load
-tests. See its [bilingual guide](tools/mock-llm-provider/README.md).
-
-## Contributing
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before
-opening a contribution.
-
-## License
-
-This project is licensed under **GNU AGPL version 3 only** (`AGPL-3.0-only`).
-See the unmodified [LICENSE](LICENSE) and the [bilingual licensing guide](LICENSING.md).
-Third-party dependencies retain their respective licenses.
-
-
-## Workspace provider accounts
-
-The matching Control Plane can manage Workspace model offers and provider balances. When the trusted API-key snapshot has `workspace_supply_enabled=true`, Gateway requires an authenticated supply reservation before executing inference. It derives `/inner/api/v1/workspace-supply/reserve` from the configured standard usage-report endpoint, preserving its origin and path prefix. Missing or rejected reservations fail closed; Gateway never falls back to the legacy upstream for an enabled Workspace.
-
-Control Plane chooses a compatible provider by priority and available funds, and freezes its purchase prices. Gateway uses the returned target and upstream model only on that request's snapshot, bounds the provider's output, and persists `supply_reservation_id` with the native usage report. Control Plane owns normalization, monetary settlement and reconciliation. A replayed reservation cannot trigger another execution. Unknown outcomes retain reserved funds for reconciliation.
-
-Each reservation currently covers one inference call. Gateway-managed multi-call WebSearch and legacy model fallback chains are not used on this path; supplier selection occurs in Control Plane before execution. Existing Workspaces without the feature flag retain their legacy routing behavior. Use matching Control Plane and Gateway releases for this feature. The open-source contract has no customer retail price, wallet debit, recharge, payment, or subscription flow.
-
-Supply requests require UUID request IDs (omit `X-Request-ID` to let Gateway generate one). Admission uses the JSON body byte length as a conservative input bound, so large requests can be rejected before any provider procurement balance or applicable USD allocation is reserved.
+Component guides: [Gateway](gateway/README.md),
+[Control plane](control-plane/README.md),
+[Mock upstream](tools/mock-llm-provider/README.md).
+Contribution rules are in [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+Preserve the unmodified [LICENSE](LICENSE); see [LICENSING.md](LICENSING.md).

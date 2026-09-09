@@ -4,12 +4,14 @@
 .handoff
 .worktree
 .codegraph
-web/node_modules
+console/node_modules
+console/dist
+console/.react-router
 bin
 logs
 context-kg
 
 .env
-web/output
-web/*.tsbuildinfo
+console/output
+console/*.tsbuildinfo
 **/__pycache__

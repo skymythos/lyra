@@ -4,6 +4,8 @@
 
 ## English
 
+- Product commands run from the repository root. Rust code belongs in `gateway/`; Go code and its embedded console belong in `control-plane/` and `control-plane/console/`. Keep the root Cargo lockfile and release profile. Use `make build`, `make verify`, and `make up` for the complete product.
+
 - Use `avatr-ai <avatr@skymythos.ai>` as both author and committer. Load the project `.gitconfig` through repository-local `include.path`, and verify `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` before every commit.
 - Use the local SSH alias `github-enterprises` for this project's GitHub remotes. Confirm the intended repository before configuring `origin`.
 
@@ -24,6 +26,8 @@
 - Before pushing, run `python3 tools/check_open_source.py --base-ref <base-commit>` for every introduced commit, including merge messages. Review English prose and translation equivalence manually.
 
 ## 中文
+
+- 产品命令在仓库根目录执行。Rust 代码归属 `gateway/`，Go 代码及其内嵌控制台归属 `control-plane/` 和 `control-plane/console/`。保留根 Cargo 锁文件和 release profile；通过 `make build`、`make verify` 和 `make up` 操作完整产品。
 
 - Author 和 Committer 均使用 `avatr-ai <avatr@skymythos.ai>`。通过仓库本地 `include.path` 加载项目 `.gitconfig`，每次提交前使用 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 核验。
 - 本项目 GitHub 远端使用本机 SSH 别名 `github-enterprises`；配置 `origin` 前须明确目标仓库。

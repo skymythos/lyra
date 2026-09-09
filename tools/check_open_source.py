@@ -15,9 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LICENSE_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
 CJK = re.compile(r"[\u3400-\u9fff]")
-EXCLUDED_PARTS = {".git", ".codegraph", ".worktree", ".handoff", "target", "__pycache__"}
+EXCLUDED_PARTS = {".git", ".codegraph", ".worktree", ".handoff", "target", "__pycache__", "control-plane", "node_modules", "artifacts", ".local"}
 SOURCE_SUFFIXES = {".rs", ".py", ".sh", ".toml", ".yaml", ".yml"}
-DOC_PAIRS = (("README.md", "README.zh-CN.md"),)
+DOC_PAIRS = (("README.md", "README.zh-CN.md"), ("gateway/README.md", "gateway/README.zh-CN.md"), ("docs/deployment.md", "docs/deployment.zh-CN.md"))
 BILINGUAL_DOCS = (
     "CONTRIBUTING.md",
     "AGENTS.md",
@@ -84,10 +84,12 @@ def check_docs(errors: list[str]) -> None:
         if not english_path.is_file() or not chinese_path.is_file():
             errors.append(f"missing paired documentation: {english} and {chinese}")
             continue
-        if f"]({chinese})" not in english_path.read_text(encoding="utf-8"):
-            errors.append(f"{english} must link to {chinese}")
-        if f"]({english})" not in chinese_path.read_text(encoding="utf-8"):
-            errors.append(f"{chinese} must link to {english}")
+        chinese_link = os.path.relpath(chinese_path, english_path.parent)
+        english_link = os.path.relpath(english_path, chinese_path.parent)
+        if f"]({chinese_link})" not in english_path.read_text(encoding="utf-8"):
+            errors.append(f"{english} must link to {chinese_link}")
+        if f"]({english_link})" not in chinese_path.read_text(encoding="utf-8"):
+            errors.append(f"{chinese} must link to {english_link}")
     for document in BILINGUAL_DOCS:
         path = ROOT / document
         if not path.is_file():
@@ -130,7 +132,7 @@ def check_license(errors: list[str]) -> None:
     license_path = ROOT / "LICENSE"
     if not license_path.is_file() or hashlib.sha256(license_path.read_bytes()).hexdigest() != LICENSE_SHA256:
         errors.append("LICENSE must be the unmodified official AGPL v3 text")
-    for manifest in ("Cargo.toml", "tools/mock-llm-provider/Cargo.toml"):
+    for manifest in ("gateway/Cargo.toml", "tools/mock-llm-provider/Cargo.toml"):
         content = (ROOT / manifest).read_text().split("[package]", 1)[1]
         package = content.split("\n[", 1)[0]
         if not re.search(r'^license\s*=\s*"AGPL-3.0-only"\s*$', package, re.MULTILINE):
@@ -138,7 +140,7 @@ def check_license(errors: list[str]) -> None:
     for document in ("README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSING.md"):
         if "AGPL-3.0-only" not in (ROOT / document).read_text():
             errors.append(f"{document}: missing approved license identifier")
-    for dockerfile in ("Dockerfile", "tools/mock-llm-provider/Dockerfile"):
+    for dockerfile in ("gateway/Dockerfile", "tools/mock-llm-provider/Dockerfile"):
         content = (ROOT / dockerfile).read_text()
         if 'org.opencontainers.image.licenses="AGPL-3.0-only"' not in content or "COPY LICENSE " not in content:
             errors.append(f"{dockerfile}: missing license label or license copy")

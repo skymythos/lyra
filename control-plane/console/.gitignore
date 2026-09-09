@@ -1,0 +1,7 @@
+node_modules
+dist
+.playwright-cli
+*.tsbuildinfo
+output
+.react-router
+.env*

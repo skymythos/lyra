@@ -1,17 +1,20 @@
-FROM node:24-alpine AS web-build
-WORKDIR /web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci
-COPY web ./
+# syntax=docker/dockerfile:1
+FROM node:24-alpine AS console-build
+WORKDIR /console
+COPY console/package.json console/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY console ./
 RUN npm run build
 
-FROM golang:1.26-alpine AS build
+FROM golang:1.26.5-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
-COPY --from=web-build /web/dist ./web/dist
-RUN CGO_ENABLED=0 go build -trimpath -o /out/server ./cmd/server
+COPY --from=console-build /console/dist ./console/dist
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -o /out/server ./cmd/server
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates tzdata

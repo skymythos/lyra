@@ -5,3 +5,6 @@
 *.profraw
 *.profdata
 /.codegraph/
+/.env
+/.local/
+**/__pycache__/

@@ -10,7 +10,9 @@ The open-source edition excludes Lyra/VOHU orchestration, official modes, custom
 
 ## Local development
 
-Requirements: Go matching `go.mod`, Python 3, Docker with Compose. Ports 15432 and 16379 must be available. The Compose credentials are local development examples and its ports bind only to loopback.
+Prefer `make dev-control-plane` or `make dev` from the monorepo root; `make up` starts the complete container deployment. The legacy component Compose flow below is for isolated testing only and must not share ports with the root deployment. See the [root guide](../README.md).
+
+Requirements: Go matching `go.mod`, Node.js 24+, Python 3, Docker with Compose. Ports 15432 and 16379 must be available. The Compose credentials are local development examples and its ports bind only to loopback.
 
 ```sh
 docker compose up -d --wait
@@ -63,7 +65,7 @@ Open `http://127.0.0.1:18888/login` after starting the service. The existing pub
 
 Health and Token trends require a configured monitoring data source. Until it is connected, these pages show an explicit unavailable state and stop automatic retries; missing telemetry is never presented as zero usage.
 
-The frontend source is in `web/`. Run `npm ci --prefix web` and `npm run build --prefix web` after editing it, then `make build`. The built `web/dist/client` assets are embedded in the Go binary, so the running service needs no Node.js process. The Dockerfile builds the SPA before compiling Go. API paths never fall back to HTML. Kratos and Wire are replaced by Gin, GORM and explicit application composition with functional options for optional components.
+The frontend source is in `console/`. `make build` installs locked dependencies and builds the console before compiling Go. The built `console/dist/client` assets are embedded in the Go binary, so the running service needs no Node.js process. The Dockerfile builds the SPA before compiling Go. API paths never fall back to HTML. Kratos and Wire are replaced by Gin, GORM and explicit application composition with functional options for optional components.
 
 A provider account belongs to a Workspace and can serve multiple models. Each model-provider offer has its own upstream model name, priority, input/output limits and USD prices per million input, output and cached input tokens. These prices are procurement costs, not customer charges. Set `PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS` to the deployment-approved public HTTPS hostnames before adding providers. Credentials are encrypted and public APIs return only their configured state.
 

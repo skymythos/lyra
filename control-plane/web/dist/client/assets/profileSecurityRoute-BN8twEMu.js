@@ -1,1 +1,0 @@
-const c="/workspace/profile",a="/workspace/profile#account-linking";function u(n){return`${c}${n}#security`}function i(n,t){const e=n.indexOf("#"),s=e>=0?n.slice(0,e):n,r=e>=0?n.slice(e):"",o=t.toString();return`${s}${o?`?${o}`:""}${r}`}function l(n,t){return i(n===c?a:n,t)}export{a as P,c as a,u as l,l as o};

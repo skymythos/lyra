@@ -57,14 +57,14 @@ class PublicationChecks(unittest.TestCase):
         self.assertEqual(errors, [])
         with tempfile.TemporaryDirectory() as directory:
             original = checks.ROOT
-            for name in ["LICENSE", "Cargo.toml", "tools/mock-llm-provider/Cargo.toml", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSING.md", "Dockerfile", "tools/mock-llm-provider/Dockerfile"]:
+            for name in ["LICENSE", "gateway/Cargo.toml", "tools/mock-llm-provider/Cargo.toml", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSING.md", "gateway/Dockerfile", "tools/mock-llm-provider/Dockerfile"]:
                 target = Path(directory) / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(original / name, target)
             checks.ROOT = Path(directory)
             try:
                 (checks.ROOT / "LICENSE").write_text("Modified license")
-                manifest = checks.ROOT / "Cargo.toml"
+                manifest = checks.ROOT / "gateway/Cargo.toml"
                 manifest.write_text(manifest.read_text().replace("AGPL-3.0-only", "MIT"))
                 checks.check_license(errors)
                 self.assertEqual(len(errors), 2)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	consoleweb "github.com/apigo-labs/gateway-control-plane/console"
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
@@ -11,7 +12,6 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 	"github.com/apigo-labs/gateway-control-plane/internal/server"
 	"github.com/apigo-labs/gateway-control-plane/internal/service"
-	consoleweb "github.com/apigo-labs/gateway-control-plane/web"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )

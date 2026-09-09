@@ -10,7 +10,9 @@
 
 ## 本地开发
 
-需要与 `go.mod` 匹配的 Go、Python 3、Docker Compose，并确保 15432、16379 端口可用。Compose 的凭据仅为本地开发示例，端口仅绑定回环地址。
+推荐从大仓根目录执行 `make dev-control-plane` 或 `make dev`；`make up` 启动完整容器部署。以下旧的组件级 Compose 流程仅用于独立测试环境，勿与根部署共用端口。详见[根目录指南](../README.zh-CN.md)。
+
+需要与 `go.mod` 匹配的 Go、Node.js 24+、Python 3、Docker Compose，并确保 15432、16379 端口可用。Compose 的凭据仅为本地开发示例，端口仅绑定回环地址。
 
 ```sh
 docker compose up -d --wait
@@ -63,7 +65,7 @@ test -z "$(gofmt -l cmd internal pkg)"
 
 接口健康与 Token 趋势需要配置监控数据源。尚未接入时，页面明确展示不可用状态并停止自动重试，不把缺失监控数据展示为零用量。
 
-前端源码位于 `web/`。修改后执行 `npm ci --prefix web`、`npm run build --prefix web`，再执行 `make build`。构建后的 `web/dist/client` 资源嵌入 Go 二进制，运行时不需要 Node.js 进程；Dockerfile 先构建 SPA，再编译 Go。API 路径不会回退为 HTML。Gin、GORM 与显式应用组装替代 Kratos 和 Wire，可选组件使用 functional options。
+前端源码位于 `console/`。`make build` 自动安装锁文件依赖并先编译控制台，再编译 Go。构建后的 `console/dist/client` 资源嵌入 Go 二进制，运行时不需要 Node.js 进程；Dockerfile 先构建 SPA，再编译 Go。API 路径不会回退为 HTML。Gin、GORM 与显式应用组装替代 Kratos 和 Wire，可选组件使用 functional options。
 
 供应商账户属于 Workspace，可以服务多个模型。每个模型与供应商的报价关联独立配置上游模型名、优先级、输入/输出上限，以及每百万输入、输出和缓存输入 Token 的 USD 价格。这些是采购成本，不是用户收费价格。添加供应商前，通过 `PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS` 配置部署允许的公共 HTTPS 域名。凭据加密保存，公开接口只返回是否已配置。
 

@@ -1,0 +1,114 @@
+name: ${COMPOSE_PROJECT_NAME:-ai-gateway}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: controlplane
+      POSTGRES_DB: controlplane
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run make init first}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../control-plane/migrations/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "controlplane", "-d", "controlplane"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    logging: *logging
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Run make init first}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Run make init first}
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    logging: *logging
+
+  control-plane:
+    image: ${CONTROL_PLANE_IMAGE:-ai-gateway/control-plane:local}
+    build:
+      context: ../control-plane
+    restart: unless-stopped
+    environment:
+      PLATFORM_ENV: production
+      PLATFORM_AUTH_JWT_SECRET: ${PLATFORM_AUTH_JWT_SECRET:?Run make init first}
+      PLATFORM_AUTH_INTERNAL_API_TOKEN: ${PLATFORM_AUTH_INTERNAL_API_TOKEN:?Run make init first}
+      PLATFORM_AUTH_MFA_ENCRYPT_KEY: ${PLATFORM_AUTH_MFA_ENCRYPT_KEY:?Run make init first}
+      PLATFORM_CONFIG_ENCRYPT_KEY: ${PLATFORM_CONFIG_ENCRYPT_KEY:?Run make init first}
+      PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN: ${PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN:?Run make init first}
+      PLATFORM_DATA_DATABASE_PRIMARY_DSN: postgres://controlplane:${POSTGRES_PASSWORD}@postgres:5432/controlplane?sslmode=disable
+      PLATFORM_DATA_REDIS_ADDR: redis:6379
+      PLATFORM_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL: http://gateway:8080
+      PLATFORM_SERVER_PUBLIC_HTTP_ADDR: 0.0.0.0:18888
+      PLATFORM_SERVER_INTERNAL_HTTP_ADDR: 0.0.0.0:18889
+      PLATFORM_SERVER_CORS_ALLOWED_ORIGINS: ${CONSOLE_ORIGIN:-http://localhost:18888}
+      PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS: ${PROVIDER_UPSTREAM_ALLOWED_HOSTS:-}
+      TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${CONTROL_PLANE_PORT:-18888}:18888"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18888/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    stop_grace_period: 30s
+    logging: *logging
+
+  gateway:
+    image: ${GATEWAY_IMAGE:-ai-gateway/gateway:local}
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    restart: unless-stopped
+    environment:
+      ADDR: :8080
+      METRICS_ADDR: :9090
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      PLATFORM_GATEWAY_TOKEN: ${PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN}
+      PLATFORM_USAGE_REPORT_URL: http://control-plane:18889/inner/api/v1/gateway/usage/report
+      GATEWAY_INSTANCE_ID: ${GATEWAY_INSTANCE_ID:-compose-gateway-1}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
+    volumes:
+      - gateway-data:/var/lib/ai-gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    stop_grace_period: 45s
+    logging: *logging
+
+volumes:
+  postgres-data:
+  redis-data:
+  gateway-data:

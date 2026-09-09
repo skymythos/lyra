@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Run native development processes and clean up only their process groups."""
+
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+from init_env import ROOT, load_env
+
+
+def doctor() -> None:
+    commands = [
+        ["go", "version"], ["rustc", "--version"], ["cargo", "--version"],
+        ["node", "--version"], ["npm", "--version"], ["cmake", "--version"],
+        ["clang", "--version"], ["docker", "compose", "version"],
+        ["docker", "version", "--format", "{{.Server.Version}}"],
+    ]
+    for command in commands:
+        if not shutil.which(command[0]):
+            raise RuntimeError(f"Missing tool: {command[0]}")
+        result = subprocess.run(command, cwd=ROOT, check=True, text=True, capture_output=True)
+        print(f"{command[0]}: {result.stdout.splitlines()[0]}", flush=True)
+        if command[0] == "node" and int(result.stdout.strip().lstrip("v").split(".")[0]) < 24:
+            raise RuntimeError("Node.js 24 or newer is required")
+    print("Tool checks passed. Rust native dependencies also require libclang and a C++20 toolchain.")
+
+
+def runtime_env(values: dict[str, str]) -> dict[str, str]:
+    env = os.environ.copy()
+    env.update(values)
+    cp_port = values.get("CONTROL_PLANE_PORT", "18888")
+    inner_port = values.get("CONTROL_PLANE_INTERNAL_PORT", "18889")
+    gw_port = values.get("GATEWAY_PORT", "8080")
+    redis_addr = "127.0.0.1:" + values.get("REDIS_PORT", "16379")
+    env.update({
+        "PLATFORM_ENV": "local",
+        "PLATFORM_BOOTSTRAP_SECRET_ID": "",
+        "PLATFORM_DATA_DATABASE_PRIMARY_DSN": "postgres://controlplane:" + values["POSTGRES_PASSWORD"] + "@127.0.0.1:" + values.get("POSTGRES_PORT", "15432") + "/controlplane?sslmode=disable",
+        "PLATFORM_DATA_DATABASE_ANALYTICS_DSN": "",
+        "PLATFORM_DATA_REDIS_ADDR": redis_addr,
+        "PLATFORM_DATA_REDIS_PASSWORD": values["REDIS_PASSWORD"],
+        "PLATFORM_DATA_REDIS_DB": "0",
+        "PLATFORM_DATA_REDIS_TLS": "false",
+        "PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL": f"http://127.0.0.1:{gw_port}",
+        "PLATFORM_SERVER_PUBLIC_HTTP_ADDR": f"127.0.0.1:{cp_port}",
+        "PLATFORM_SERVER_INTERNAL_HTTP_ADDR": f"127.0.0.1:{inner_port}",
+        "PLATFORM_SERVER_STRIPE_WEBHOOK_HTTP_ADDR": "127.0.0.1:" + values.get("CONTROL_PLANE_WEBHOOK_PORT", "18890"),
+        "PLATFORM_SERVER_CORS_ALLOWED_ORIGINS": "http://localhost:" + values.get("VITE_PORT", "5173") + ",http://127.0.0.1:" + values.get("VITE_PORT", "5173"),
+        "ADDR": f"127.0.0.1:{gw_port}",
+        "METRICS_ADDR": "127.0.0.1:" + values.get("GATEWAY_METRICS_PORT", "9090"),
+        "REDIS_ADDR": redis_addr,
+        "REDIS_DB": "0",
+        "REDIS_TLS": "false",
+        "PLATFORM_GATEWAY_TOKEN": values["PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN"],
+        "PLATFORM_USAGE_REPORT_URL": f"http://127.0.0.1:{inner_port}/inner/api/v1/gateway/usage/report",
+        "USAGE_OUTBOX_DIR": str(ROOT / ".local/usage-outbox"),
+        "USAGE_BACKFILL_DIR": str(ROOT / ".local/usage-backfill"),
+        "VITE_DEV_PLATFORM_PROXY_TARGET": f"http://127.0.0.1:{cp_port}",
+    })
+    return env
+
+
+def run(component: str) -> int:
+    values = load_env()
+    env = runtime_env(values)
+    specs = {
+        "control-plane": ([str(ROOT / "control-plane/bin/server"), "-conf", "configs"], ROOT / "control-plane", ["CONTROL_PLANE_PORT", "CONTROL_PLANE_INTERNAL_PORT", "CONTROL_PLANE_WEBHOOK_PORT"]),
+        "gateway": ([str(ROOT / "target/debug/tclaw-gateway")], ROOT, ["GATEWAY_PORT", "GATEWAY_METRICS_PORT"]),
+        "console": (["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", values["VITE_PORT"], "--strictPort"], ROOT / "control-plane/console", ["VITE_PORT"]),
+    }
+    names = list(specs) if component == "all" else [component]
+    for name in names:
+        for key in specs[name][2]:
+            with socket.socket() as sock:
+                try:
+                    sock.bind(("127.0.0.1", int(values[key])))
+                except OSError as error:
+                    raise RuntimeError(f"Port {values[key]} is busy; stop its owner or change {key} in .env") from error
+    (ROOT / ".local").mkdir(exist_ok=True)
+    children = []
+
+    def interrupted(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        for name in names:
+            command, cwd, _ = specs[name]
+            children.append(subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True))
+            print(f"Started {name}", flush=True)
+        print(f"Console: http://127.0.0.1:{values['VITE_PORT']} | Control plane: http://127.0.0.1:{values['CONTROL_PLANE_PORT']} | Gateway: http://127.0.0.1:{values['GATEWAY_PORT']}", flush=True)
+        while all(child.poll() is None for child in children):
+            time.sleep(0.25)
+        raise RuntimeError("A development process exited; shutting down the remaining processes")
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        for child in children:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 15
+        for child in children:
+            try:
+                child.wait(timeout=max(0.1, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+
+
+if __name__ == "__main__":
+    try:
+        action = sys.argv[1] if len(sys.argv) > 1 else "all"
+        if action == "doctor":
+            doctor()
+        elif action in {"all", "control-plane", "gateway", "console"}:
+            sys.exit(run(action))
+        else:
+            raise RuntimeError("Expected doctor, all, control-plane, gateway or console")
+    except (RuntimeError, subprocess.CalledProcessError, OSError) as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,67 @@
+[package]
+name = "ai-gateway"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "AGPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "tclaw-gateway"
+path = "src/main.rs"
+
+[[bin]]
+name = "llm-gateway-load-test"
+path = "src/bin/llm_gateway_load_test.rs"
+
+[dependencies]
+async-trait = "0.1.89"
+base64 = "0.23.1"
+bytes = "1.12.1"
+chrono = { version = "0.4.42", default-features = false, features = ["clock", "serde", "std"] }
+chrono-tz = "0.10.4"
+clap = { version = "4.6.6", default-features = false, features = ["std", "derive", "env", "help", "usage", "error-context", "suggestions"] }
+futures-util = "0.3.31"
+http-body-util = "0.1.5"
+hyper = { version = "1.11.0", features = ["client", "server", "http1", "http2"] }
+hyper-rustls = { version = "0.27.9", default-features = false, features = ["aws-lc-rs", "native-tokio", "http1", "http2", "tls12"] }
+hyper-util = { version = "0.1.20", features = ["client-legacy", "server-auto", "server-graceful", "tokio", "http1", "http2"] }
+humantime = "2.3.0"
+parking_lot = "0.12.5"
+prometheus-client = "0.25.0"
+redis = { version = "1.5.0", default-features = false, features = ["cluster-async", "tokio-rustls-comp", "connection-manager"] }
+rustls = { version = "0.23.43", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["raw_value"] }
+sha2 = "0.11.0"
+thiserror = "2.0.20"
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "fs"] }
+tokio-util = { version = "0.7.18", features = ["rt"] }
+tower = { version = "0.5.3", features = ["util", "timeout", "retry", "limit", "load-shed"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "json", "registry", "ansi", "std"] }
+uuid = { version = "1.24.1", features = ["v7", "serde"] }
+url = "2.5.8"
+zeroize = "1.8.2"
+
+# Rust 1.94.0 cannot compile the latest AWS SDK releases (MSRV 1.94.1).
+aws-config = { version = "=1.8.10", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-secretsmanager = { version = "=1.108.0", default-features = false, features = ["default-https-client", "rt-tokio", "rustls"] }
+opentelemetry = { version = "0.31", features = ["trace"] }
+opentelemetry_sdk = { version = "0.31", features = ["trace", "rt-tokio"] }
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
+tracing-opentelemetry = "0.32"
+tracing-futures = "0.2"
+
+
+[target.'cfg(not(target_env = "musl"))'.dependencies]
+rocksdb = { version = "=0.25.0", default-features = false, features = ["bindgen-runtime", "lz4"] }
+
+[target.'cfg(target_env = "musl")'.dependencies]
+rocksdb = { version = "=0.25.0", default-features = false, features = ["bindgen-static", "lz4"] }
+
+[dev-dependencies]
+mock-llm-provider = { path = "../tools/mock-llm-provider" }
+tempfile = "3.27.0"
+testcontainers = { version = "0.28.0", default-features = false, features = ["aws-lc-rs"] }
+tokio = { version = "1.53.1", features = ["test-util", "process"] }

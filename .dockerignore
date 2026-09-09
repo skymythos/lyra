@@ -4,8 +4,10 @@
 !rust-toolchain.toml
 !.cargo/
 !.cargo/**
-!src/
-!src/**
+!gateway/
+!gateway/Cargo.toml
+!gateway/src/
+!gateway/src/**
 !tools/
 tools/*
 !tools/mock-llm-provider/

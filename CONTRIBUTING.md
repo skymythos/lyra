@@ -29,7 +29,8 @@ verify both before publishing. Set `origin` only to the confirmed target reposit
 
 ### Development requirements
 
-- Use Rust 1.94.0 from `rust-toolchain.toml`.
+- Use Rust 1.94.0 from `rust-toolchain.toml`, Go 1.26.5 and Node.js 24+.
+- Run product commands from the repository root; the console belongs to `control-plane/console/`.
 - Keep code comments in English.
 - Update English and Simplified Chinese documentation together. Paired README
   files must keep visible links to one another; bilingual documents must retain
@@ -42,10 +43,8 @@ verify both before publishing. Set `origin` only to the confirmed target reposit
 Run the applicable checks before opening a pull request:
 
 ```bash
-python3 tools/check_open_source.py
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
+make build
+make verify
 ```
 
 Integration tests require Docker. Describe any omitted check and its reason in
@@ -84,7 +83,8 @@ git var GIT_COMMITTER_IDENT
 
 ### 开发要求
 
-- 使用 `rust-toolchain.toml` 中的 Rust 1.94.0。
+- 使用 `rust-toolchain.toml` 中的 Rust 1.94.0、Go 1.26.5 和 Node.js 24+。
+- 在仓库根目录运行产品命令；控制台归属于 `control-plane/console/`。
 - 代码注释使用英文。
 - 同步更新英文和简体中文文档。成对的 README 必须保留彼此可见的链接；同一文件中的双语文档必须保留两个语言章节。
 - 不要添加私有端点、凭证、账号标识、部署记录或依赖特定环境的生产声明。
@@ -93,10 +93,8 @@ git var GIT_COMMITTER_IDENT
 提交 Pull Request 前执行适用的检查：
 
 ```bash
-python3 tools/check_open_source.py
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
+make build
+make verify
 ```
 
 集成测试需要 Docker。请在 Pull Request 中说明未执行的检查及原因。commit 标题和正文使用英文。

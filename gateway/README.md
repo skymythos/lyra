@@ -1,0 +1,141 @@
+# AI Gateway
+
+[简体中文](README.zh-CN.md)
+
+AI Gateway is a Rust HTTP gateway for OpenAI Chat Completions and Responses,
+Anthropic Messages, and Gemini-compatible provider traffic. It resolves API-key
+identity and routing data from Redis, applies distributed quota coordination,
+forwards requests to the configured provider, and persists usage reports for
+delivery to an external usage endpoint.
+
+## What is included
+
+- API-key identity resolution from Redis and a short-lived in-process cache.
+- Workspace and API-key RPM, TPM, concurrency, and spend-limit enforcement
+  coordinated through Redis.
+- OpenAI, Anthropic, and Gemini request and streaming response handling.
+- Managed web search for all three protocols when the requested model's Redis
+  projection enables it and the referenced provider is present in the Redis
+  provider registry.
+- Provider fallback, request metrics, OpenTelemetry integration, and Prometheus
+  metrics on a separate listener.
+- A durable local usage outbox with retryable reporting to the configured usage
+  endpoint.
+
+The gateway is one component of a larger system. Redis must contain valid
+identity and routing projections, and a compatible service must receive usage
+reports. The matching control plane and its embedded console are in `control-plane/`.
+Use the root Makefile and deployment guide to run both components together.
+
+## Requirements
+
+- Rust 1.94.0, as pinned by `rust-toolchain.toml`.
+- A C++20 build toolchain, CMake, and Clang/libclang when compiling on Linux.
+- A reachable Redis instance.
+- A compatible usage-report endpoint.
+- A stable gateway instance ID.
+
+## Build and local startup
+
+Build the gateway from the repository root:
+
+```bash
+cargo build --release --bin tclaw-gateway
+```
+
+Start it by supplying the required runtime configuration. Replace the example
+addresses with services you operate; the usage endpoint must accept the
+gateway's usage-report contract.
+
+```bash
+export REDIS_ADDR=127.0.0.1:6379
+export PLATFORM_USAGE_REPORT_URL=http://127.0.0.1:18889/inner/api/v1/gateway/usage/report
+export GATEWAY_INSTANCE_ID=local-gateway-1
+
+cargo run --release --bin tclaw-gateway -- \
+  --addr 127.0.0.1:8080 \
+  --metrics.addr 127.0.0.1:9090
+```
+
+`REDIS_PASSWORD`, `REDIS_DB`, and `REDIS_TLS` configure Redis authentication,
+database selection, and TLS. The process requires `REDIS_ADDR` unless an
+alternate runtime-secret source is configured. It also requires
+`PLATFORM_USAGE_REPORT_URL` and `GATEWAY_INSTANCE_ID`; `POD_NAME` and `POD_UID`
+can provide the instance ID in an orchestrated environment.
+
+The proxy listener exposes `/health` and `/ready`. Prometheus metrics are only
+served at `http://<metrics-address>/metrics`; they are deliberately unavailable
+on the proxy listener.
+
+Requests use `Authorization: Bearer <key>` or `X-API-Key: <key>`. A request can
+only succeed after its credential and provider route have been projected into
+Redis. The repository's tests show the expected projection shape, but test
+fixtures are not a production provisioning API.
+
+## Container image
+
+Build a local image with the public Rust and Debian base images:
+
+```bash
+docker build -f gateway/Dockerfile -t ai-gateway:local .
+```
+
+Run it with the same required configuration and durable directories mounted for
+the usage outbox:
+
+```bash
+docker run --rm \
+  -p 8080:8080 -p 9090:9090 \
+  -e REDIS_ADDR=host.docker.internal:6379 \
+  -e PLATFORM_USAGE_REPORT_URL=http://host.docker.internal:18889/inner/api/v1/gateway/usage/report \
+  -e GATEWAY_INSTANCE_ID=local-gateway-1 \
+  -v ai-gateway-data:/var/lib/ai-gateway \
+  ai-gateway:local
+```
+
+The image runs the `tclaw-gateway` binary as an unprivileged user. The named
+volume preserves the image's writable directory ownership. For Linux hosts,
+choose addresses that are reachable from the container; the
+`host.docker.internal` example is primarily for Docker Desktop environments.
+
+## Testing and checks
+
+```bash
+python3 -B tools/test_open_source.py
+python3 tools/check_open_source.py
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+```
+
+The integration tests use containers and therefore need a working Docker
+daemon. The open-source check detects Chinese characters in source comments and
+verifies paired documentation, the official license, package license metadata,
+and commit subjects and bodies. Use `--base-ref <base-commit>` to check a change
+range; without it, all existing commits are checked. Character checks supplement
+manual review of English prose and translation equivalence.
+
+`tools/mock-llm-provider` provides a local mock upstream for protocol and load
+tests. See its [bilingual guide](../tools/mock-llm-provider/README.md).
+
+## Contributing
+
+Read [CONTRIBUTING.md](../CONTRIBUTING.md) and [AGENTS.md](../AGENTS.md) before
+opening a contribution.
+
+## License
+
+This project is licensed under **GNU AGPL version 3 only** (`AGPL-3.0-only`).
+See the unmodified [LICENSE](../LICENSE) and the [bilingual licensing guide](../LICENSING.md).
+Third-party dependencies retain their respective licenses.
+
+
+## Workspace provider accounts
+
+The matching Control Plane can manage Workspace model offers and provider balances. When the trusted API-key snapshot has `workspace_supply_enabled=true`, Gateway requires an authenticated supply reservation before executing inference. It derives `/inner/api/v1/workspace-supply/reserve` from the configured standard usage-report endpoint, preserving its origin and path prefix. Missing or rejected reservations fail closed; Gateway never falls back to the legacy upstream for an enabled Workspace.
+
+Control Plane chooses a compatible provider by priority and available funds, and freezes its purchase prices. Gateway uses the returned target and upstream model only on that request's snapshot, bounds the provider's output, and persists `supply_reservation_id` with the native usage report. Control Plane owns normalization, monetary settlement and reconciliation. A replayed reservation cannot trigger another execution. Unknown outcomes retain reserved funds for reconciliation.
+
+Each reservation currently covers one inference call. Gateway-managed multi-call WebSearch and legacy model fallback chains are not used on this path; supplier selection occurs in Control Plane before execution. Existing Workspaces without the feature flag retain their legacy routing behavior. Use matching Control Plane and Gateway releases for this feature. The open-source contract has no customer retail price, wallet debit, recharge, payment, or subscription flow.
+
+Supply requests require UUID request IDs (omit `X-Request-ID` to let Gateway generate one). Admission uses the JSON body byte length as a conservative input bound, so large requests can be rejected before any provider procurement balance or applicable USD allocation is reserved.

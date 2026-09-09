@@ -2,109 +2,64 @@
 
 [English](README.md)
 
-AI Gateway 是一个 Rust HTTP 网关，处理兼容 OpenAI Chat Completions 和
-Responses、Anthropic Messages 以及 Gemini 的上游流量。它从 Redis 解析 API Key
-身份和路由数据，执行分布式配额协调，将请求转发给已配置的 Provider，并将用量报告持久化后交付给外部用量端点。
+AI Gateway 将 Rust 推理网关、Go 控制面和内嵌 React 控制台放在同一个仓库中，采用 **AGPL-3.0-only** 许可。
 
-## 包含的能力
-
-- 从 Redis 解析 API Key 身份，并提供短生命周期的进程内缓存。
-- 通过 Redis 协调 Workspace 和 API Key 级别的 RPM、TPM、并发和消费上限。
-- 处理 OpenAI、Anthropic 和 Gemini 请求及流式响应。
-- 当请求模型的 Redis 投影启用该能力，且 Redis Provider registry 中存在引用的 Provider 时，为三种协议提供托管 Web Search。
-- 支持 Provider fallback、请求指标、OpenTelemetry 集成，以及独立监听器上的 Prometheus 指标。
-- 通过可持久化的本地 usage outbox 向已配置的用量端点重试上报。
-
-网关是更大系统中的一个组件。Redis 必须存有有效的身份和路由投影，且需要兼容的服务接收用量报告。本仓库不包含控制面、计费服务或生产部署。
-
-## 运行要求
-
-- `rust-toolchain.toml` 固定的 Rust 1.94.0。
-- 在 Linux 上编译时需要 C++20 构建工具链、CMake 以及 Clang/libclang。
-- 可访问的 Redis 实例。
-- 兼容的用量上报端点。
-- 稳定的网关实例 ID。
-
-## 构建和本地启动
-
-在仓库根目录构建网关：
-
-```bash
-cargo build --release --bin tclaw-gateway
+```text
+gateway/                 Rust traffic handling, protocols and durable usage delivery
+control-plane/           Go identity, configuration, supply and settlement
+  console/               React console embedded in the Go server
+deploy/                  Compose deployment and local dependency overrides
+scripts/                 Environment initialization, native development and smoke checks
+tools/mock-llm-provider/  Local protocol test upstream
+Cargo.toml               Shared Rust workspace and release profile
+Makefile                 Product-wide build, test and deployment commands
 ```
 
-提供必填运行配置后启动。请将示例地址替换为你运行的服务；用量端点必须接受网关的用量上报契约。
+PostgreSQL 归控制面所有。网关从 Redis 读取身份与路由投影，通过鉴权的内部接口预留额度和回报用量。保留组件边界及现有业务规则。
 
-```bash
-export REDIS_ADDR=127.0.0.1:6379
-export PLATFORM_USAGE_REPORT_URL=http://127.0.0.1:18889/usage/report
-export GATEWAY_INSTANCE_ID=local-gateway-1
+## 快速部署
 
-cargo run --release --bin tclaw-gateway -- \
-  --addr 127.0.0.1:8080 \
-  --metrics.addr 127.0.0.1:9090
+安装 Docker、Compose v2 或更新版本、Make 和 Python 3.11 或更新版本。在仓库根目录运行：
+
+```sh
+make up
+make smoke
 ```
 
-`REDIS_PASSWORD`、`REDIS_DB` 和 `REDIS_TLS` 分别配置 Redis 认证、数据库和 TLS。除非配置了另一种运行时 secret 来源，否则进程需要 `REDIS_ADDR`；同时还需要 `PLATFORM_USAGE_REPORT_URL` 和 `GATEWAY_INSTANCE_ID`。在编排环境中，`POD_NAME` 和 `POD_UID` 可以提供实例 ID。
+第一条命令仅在首次运行时生成被 Git 忽略的 `.env`，构建两个镜像，在空 PostgreSQL 卷上初始化 Schema，并等待四个服务健康。后续运行保留密钥和数据。首次镜像构建需要下载工具链与依赖，可能耗时数分钟。
 
-代理监听器提供 `/health` 和 `/ready`。Prometheus 指标仅在
-`http://<metrics-address>/metrics` 提供；代理监听器上不会暴露指标。
+- 控制台与管理 API：<http://127.0.0.1:18888>
+- 推理网关：<http://127.0.0.1:8080>
+- 状态、日志、停止：`make status`、`make logs`、`make down`。
 
-请求使用 `Authorization: Bearer <key>` 或 `X-API-Key: <key>`。只有当凭证及其 Provider 路由已投影到 Redis 后，请求才会成功。仓库测试展示了预期投影形状，但测试 fixture 不是生产预配 API。
+端口默认绑定回环地址。部署不发布 PostgreSQL、Redis、控制面内部接口和指标端口。`make down` 保留命名卷。备份数据时一并妥善保存 `.env`，尤其是其中的加密密钥。
 
-## 容器镜像
+冒烟检查覆盖进程健康、生成的控制台资源与未鉴权请求拒绝。真实模型调用还需要创建账号、Key，配置允许的 HTTPS 供应商并分配采购资金。邮件投递需要外部投递器；控制台不提供默认管理员凭据。服务器部署、TLS、升级与 Kubernetes 方案见[部署指南](docs/deployment.zh-CN.md)。
 
-使用公开的 Rust 和 Debian 基础镜像构建本地镜像：
+## 本地开发
 
-```bash
-docker build -t ai-gateway:local .
+使用 Go 1.26.5（模块最低版本记录在 `control-plane/go.mod`）、Rust 1.94.0、Node.js 24+、Python 3.11+、Make，以及包含 CMake 和 Clang/libclang 的 C++20 工具链。Rust 工具链固定在根目录。依赖服务和容器测试需要 Docker，`make build` 本身无需 Docker。
+
+```sh
+make doctor
+make build
+make dev
 ```
 
-使用相同的必填配置运行，并挂载 usage outbox 的持久目录：
+`make build` 先编译控制台，再将其嵌入 `control-plane/bin/server`，并构建 `target/debug/tclaw-gateway` 及 Rust 测试工具。`make release` 构建优化后的网关。各语言保留原生锁文件；仓库只有一个 Go module、一个 npm package 和一个 Rust workspace。
 
-```bash
-docker run --rm \
-  -p 8080:8080 -p 9090:9090 \
-  -e REDIS_ADDR=host.docker.internal:6379 \
-  -e PLATFORM_USAGE_REPORT_URL=http://host.docker.internal:18889/usage/report \
-  -e GATEWAY_INSTANCE_ID=local-gateway-1 \
-  -v ai-gateway-data:/var/lib/ai-gateway \
-  ai-gateway:local
+`make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 网关和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器和用量 outbox 继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
+
+使用 `make dev-control-plane`、`make dev-gateway` 或 `make dev-console` 单独开发组件。Go 和 Rust 改动后需要重启进程，Vite 自动刷新前端。通过生成的 `.env` 调整端口；多个独立工作副本需要使用不同的 Compose 项目名、端口和网关实例 ID。
+
+## 验证
+
+```sh
+make verify
+make up
+make smoke
 ```
 
-镜像以非 root 用户运行 `tclaw-gateway` 二进制。命名卷会保留镜像中可写目录的所有权。Linux 主机请使用容器可访问的地址；`host.docker.internal` 示例主要适用于 Docker Desktop 环境。
+验证包含前端 lint、测试与类型检查，Go 格式、vet 与测试，Rust 格式、Clippy 与测试，以及仓库检查。Rust 集成测试需要可用的 Docker。组件专用集成测试可能需要独立夹具；健康检查不能证明真实供应商调用或结算成功。
 
-## 测试和检查
-
-```bash
-python3 -B tools/test_open_source.py
-python3 tools/check_open_source.py
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
-```
-
-集成测试会使用容器，因此需要可用的 Docker daemon。开源检查器会检测源码注释中的中文字符，并确认必需文档同时具备英文和简体中文形式。检查器同时验证许可正文、包许可证及 commit 标题和正文。使用 `--base-ref <base-commit>` 检查新增提交；不指定时检查全部已有提交。字符检查仅辅助人工英文和翻译审查。
-
-`tools/mock-llm-provider` 提供本地 mock 上游，用于协议和压测。请阅读其[双语说明](tools/mock-llm-provider/README.md)。
-
-## 参与贡献
-
-提交贡献前，请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [AGENTS.md](AGENTS.md)。
-
-## 许可证
-
-本项目采用 **GNU AGPL 第 3 版（仅此版本）**（`AGPL-3.0-only`）。
-参见未修改的 [LICENSE 正文](LICENSE) 及[双语许可说明](LICENSING.md)。
-第三方依赖保留各自许可证。
-
-
-## Workspace 供应商账户
-
-配套控制面可管理 Workspace 模型报价和供应商余额。可信 API Key 快照中的 `workspace_supply_enabled=true` 时，网关必须先通过鉴权接口预留供应商额度，再执行推理。网关从已配置的标准用量报告地址推导 `/inner/api/v1/workspace-supply/reserve`，保留源站与路径前缀。预留缺失或被拒绝时直接拒绝调用，已启用的 Workspace 不会回退到旧上游。
-
-控制面按优先级、协议和可用余额选择供应商并固定采购价格。网关仅在本次请求的快照上使用返回的目标和上游模型名，限制供应商输出，并将 `supply_reservation_id` 与原生用量报告一同持久化。控制面负责用量规范化、金额结算与对账。重复预留不会触发第二次执行；结果未知时保留预留额度等待对账。
-
-每份预留当前对应一次推理调用。此路径不使用网关管理的多次调用 WebSearch 或旧模型回退链；供应商选择在执行前由控制面完成。未启用该标志的 Workspace 保留既有路由行为。此功能需要配套的控制面与网关版本。开源契约不包含用户零售价、钱包扣款、充值、支付或订阅流程。
-
-供给请求要求 UUID 请求标识（不传 `X-Request-ID` 时由网关生成）。准入以 JSON 请求体字节数作为保守输入上界，因此较大请求可能在预留供应商采购余额或适用 USD 额度前被拒绝。
+组件文档：[网关](gateway/README.zh-CN.md)、[控制面](control-plane/README.zh-CN.md)、[模拟上游](tools/mock-llm-provider/README.md)。贡献规则见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [AGENTS.md](AGENTS.md)。保留未修改的 [LICENSE](LICENSE)，许可说明见 [LICENSING.md](LICENSING.md)。

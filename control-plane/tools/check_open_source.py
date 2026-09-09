@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LICENSE_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
 CJK = re.compile(r"[\u3400-\u9fff]")
-EXCLUDED_PARTS = {".git", ".codegraph", ".worktree", ".handoff", "target", "bin", "logs", "__pycache__"}
+EXCLUDED_PARTS = {".git", ".codegraph", ".worktree", ".handoff", "target", "bin", "logs", "__pycache__", "node_modules", "dist", ".react-router"}
 SOURCE_SUFFIXES = {".go", ".sql", ".py", ".sh", ".toml", ".yaml", ".yml"}
 DOC_PAIRS = (("README.md", "README.zh-CN.md"),)
 BILINGUAL_DOCS = (
