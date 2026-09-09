@@ -1,0 +1,25 @@
+/* Static brand layout; maintained with adjacent components. */
+.apigo-features-console-views-logsview-0-filterError{color:var(--colorPaletteRedForeground1);line-height:var(--lineHeightBase200);}
+.apigo-features-console-views-logsview-1-scrollViewport{position:relative;flex:1 1 auto;min-height:200px;max-height:none;overflow-x:auto;overflow-y:auto;}
+.apigo-features-console-views-logsview-2-table{min-width:1800px;}
+.apigo-features-console-views-logsview-3-headerCell{position:sticky;top:0;z-index:3;height:42px;padding-right:16px;padding-left:16px;vertical-align:middle;white-space:nowrap;color:var(--colorNeutralForeground1);background-color:var(--colorNeutralBackground2);font-size:var(--fontSizeBase200);font-weight:var(--fontWeightSemibold);}
+.apigo-features-console-views-logsview-4-row{background-color:var(--colorNeutralBackground1);}
+.apigo-features-console-views-logsview-4-row :hover{background-color:var(--colorNeutralBackground1Hover);}
+.apigo-features-console-views-logsview-4-row[aria-selected="true"]{background-color:var(--colorBrandBackground2);}
+.apigo-features-console-views-logsview-5-cell{height:48px;padding-right:16px;padding-left:16px;vertical-align:middle;overflow:hidden;color:var(--colorNeutralForeground1);font-size:var(--fontSizeBase300);font-weight:var(--fontWeightMedium);text-overflow:ellipsis;white-space:nowrap;}
+.apigo-features-console-views-logsview-6-numeric{text-align:right;}
+.apigo-features-console-views-logsview-7-numericHeader{display:block;width:100%;text-align:right;}
+.apigo-features-console-views-logsview-8-status{text-align:center;}
+.apigo-features-console-views-logsview-9-statusHeader{display:block;width:100%;text-align:center;}
+.apigo-features-console-views-logsview-10-requestActions{display:flex;align-items:center;gap:8px;min-width:0;}
+.apigo-features-console-views-logsview-11-requestLink{min-width:0;overflow:hidden;padding:0;color:var(--colorBrandForeground1);background-color:transparent;border-top-style:none;border-right-style:none;border-bottom-style:none;border-left-style:none;cursor:pointer;font-family:var(--font-mono);font-size:var(--fontSizeBase200);font-weight:var(--fontWeightSemibold);line-height:var(--lineHeightBase200);text-align:left;text-overflow:ellipsis;white-space:nowrap;}
+.apigo-features-console-views-logsview-11-requestLink :hover{color:var(--colorBrandForegroundLinkHover);text-decoration-line:underline;}
+.apigo-features-console-views-logsview-11-requestLink :focus-visible{outline-color:var(--colorStrokeFocus2);outline-offset:2px;outline-style:solid;outline-width:2px;}
+.apigo-features-console-views-logsview-12-modelCellContent{display:flex;align-items:center;gap:6px;min-width:0;}
+.apigo-features-console-views-logsview-13-modelText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.apigo-features-console-views-logsview-14-policyBadge{flex-shrink:0;}
+.apigo-features-console-views-logsview-15-policyLink{color:var(--colorBrandForegroundLink);font-family:var(--font-mono);text-decoration-line:underline;text-underline-offset:2px;}
+.apigo-features-console-views-logsview-15-policyLink :hover{color:var(--colorBrandForegroundLinkHover);}
+.apigo-features-console-views-logsview-15-policyLink :focus-visible{border-radius:var(--borderRadiusSmall);outline-color:var(--colorStrokeFocus2);outline-offset:2px;outline-style:solid;outline-width:2px;}
+.apigo-features-console-views-logsview-16-summaryValue{color:var(--colorNeutralForeground2);font-weight:var(--fontWeightMedium);}
+.apigo-features-console-views-logsview-17-selectedSummary{max-width:52%;overflow:hidden;color:var(--colorNeutralForeground2);font-weight:var(--fontWeightMedium);text-overflow:ellipsis;white-space:nowrap;}

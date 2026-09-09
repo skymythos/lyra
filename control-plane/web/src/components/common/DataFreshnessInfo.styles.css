@@ -1,0 +1,24 @@
+/* Static brand layout; maintained with adjacent components. */
+.apigo-components-common-datafreshnessinfo-0-trigger {
+  min-width: 24px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--colorNeutralForeground3);
+}
+.apigo-components-common-datafreshnessinfo-1-surface {
+  width: 336px;
+  max-width: calc(100vw - 32px);
+  padding: var(--spacingVerticalS) var(--spacingHorizontalM);
+}
+.apigo-components-common-datafreshnessinfo-2-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingVerticalXS);
+  line-height: var(--lineHeightBase300);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.apigo-components-common-datafreshnessinfo-3-title {
+  font-weight: var(--fontWeightSemibold);
+}

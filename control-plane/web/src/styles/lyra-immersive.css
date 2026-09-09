@@ -1,0 +1,592 @@
+/*
+ * Lyra's reading layer applies only on its dedicated route. It preserves Chat accessibility,
+ * keyboard, and streaming-state styles while moving input and collaboration details to a second layer.
+ */
+.chat-shell.lyra-chat-shell {
+  --lyra-reading-width: min(100%, 760px);
+  grid-template-columns: 232px minmax(0, 1fr);
+  --lyra-hairline: color-mix(in srgb, var(--border) 78%, transparent);
+  background: var(--bg);
+}
+
+.lyra-chat-shell .chat-sidebar {
+  width: 232px;
+  border-right-color: var(--lyra-hairline);
+  background: color-mix(in srgb, var(--surface-2) 88%, var(--bg));
+}
+
+.lyra-chat-shell .chat-side-brand {
+  gap: 8px;
+  padding: 18px 16px 14px;
+  border-bottom: 1px solid var(--lyra-hairline);
+}
+
+.lyra-chat-shell .chat-side-brand img {
+  width: 22px;
+  height: 22px;
+}
+
+.lyra-chat-shell .chat-side-brand-name {
+  font-size: 13px;
+  letter-spacing: -0.01em;
+}
+
+.lyra-chat-shell .chat-side-menu {
+  gap: 8px;
+  padding: 12px;
+}
+
+.lyra-chat-shell .chat-local-storage-note {
+  color: color-mix(in srgb, var(--muted) 82%, transparent);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.lyra-chat-shell .chat-side-item--primary {
+  min-height: 34px;
+  border: 1px solid var(--lyra-hairline);
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+}
+
+.lyra-chat-shell .chat-side-item--primary:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.lyra-chat-shell .chat-side-search {
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+}
+
+.lyra-chat-shell .chat-conv-list {
+  padding-inline: 8px;
+}
+
+.lyra-chat-shell .chat-conv-item {
+  border-radius: 7px;
+}
+
+.lyra-chat-shell .chat-local-storage {
+  gap: 9px;
+  padding: 12px;
+  border-top-color: var(--lyra-hairline);
+  background: transparent;
+}
+
+.lyra-chat-shell .chat-local-storage-actions {
+  gap: 2px;
+}
+
+.lyra-chat-shell .chat-local-storage-actions button {
+  padding: 4px 5px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.lyra-chat-shell .chat-main {
+  --chat-message-width: var(--lyra-reading-width);
+  background: var(--bg);
+}
+
+.lyra-chat-shell .chat-topbar {
+  min-height: 56px;
+  padding: 10px max(20px, calc((100cqw - 920px) / 2));
+  border-bottom-color: var(--lyra-hairline);
+  background: color-mix(in srgb, var(--bg) 94%, var(--surface));
+}
+
+.lyra-chat-shell .chat-topbar-controls {
+  align-items: center;
+  gap: 8px;
+}
+
+.lyra-chat-shell .chat-title-row {
+  margin-right: 8px;
+}
+
+.lyra-chat-shell .chat-title-row > div {
+  color: var(--fg) !important;
+  font-family: var(--font-display);
+  font-size: 13px !important;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.lyra-chat-shell .lyra-chat-mode {
+  min-height: 30px;
+  gap: 5px;
+  padding: 0 9px;
+  border-color: transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
+}
+
+.lyra-chat-shell .lyra-chat-mode:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  color: var(--fg);
+}
+
+.lyra-chat-shell .lyra-chat-mode[aria-pressed='true'],
+.lyra-chat-shell .lyra-chat-mode.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: var(--accent);
+}
+
+.lyra-chat-shell .lyra-chat-modes {
+  gap: 2px;
+}
+
+.lyra-chat-shell .lyra-manage-models {
+  margin-left: auto;
+}
+
+.lyra-chat-shell .lyra-session-composition {
+  gap: 8px;
+  padding: 10px 0 0;
+  border-top-color: var(--lyra-hairline);
+}
+
+.lyra-chat-shell .lyra-composition-row {
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.lyra-chat-shell .lyra-composition-chip,
+.lyra-chat-shell .lyra-composition-add-model select,
+.lyra-chat-shell .lyra-composition-synthesizer select {
+  border-radius: 7px;
+}
+
+.lyra-chat-shell .chat-messages {
+  gap: 0;
+  padding: clamp(32px, 5vw, 68px) max(24px, calc((100cqw - 920px) / 2)) 44px;
+  scroll-behavior: smooth;
+}
+
+.lyra-chat-shell .chat-msg {
+  width: var(--lyra-reading-width);
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 12px;
+  margin: 0 auto;
+  padding: 0 0 clamp(34px, 4.5vw, 58px);
+}
+
+.lyra-chat-shell .chat-msg + .chat-msg {
+  padding-top: 2px;
+}
+
+.lyra-chat-shell .chat-msg-avatar {
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.lyra-chat-shell .chat-msg-avatar img {
+  width: 13px;
+  height: 13px;
+}
+
+.lyra-chat-shell .chat-msg-head {
+  margin-bottom: 8px;
+}
+
+.lyra-chat-shell .chat-msg-name {
+  color: color-mix(in srgb, var(--fg) 88%, var(--muted));
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.lyra-chat-shell .chat-msg:not(.is-user) .chat-msg-content {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 15px;
+  line-height: 1.82;
+}
+
+.lyra-chat-shell .chat-msg.is-user {
+  padding-bottom: clamp(28px, 3.5vw, 44px);
+}
+
+.lyra-chat-shell .chat-msg.is-user .chat-msg-body {
+  max-width: min(580px, 88%);
+}
+
+.lyra-chat-shell .chat-msg.is-user .chat-msg-head {
+  margin-bottom: 5px;
+}
+
+.lyra-chat-shell .chat-msg.is-user .chat-msg-content {
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  border-radius: 9px 9px 3px 9px;
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  color: var(--fg);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.lyra-chat-shell .chat-msg.is-user .chat-msg-content .chat-inline-code {
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: inherit;
+}
+
+.lyra-chat-shell .chat-msg.is-user .chat-msg-content .chat-code {
+  background: color-mix(in srgb, var(--fg) 7%, var(--surface));
+  color: inherit;
+}
+
+.lyra-chat-shell .lyra-inline-progress {
+  gap: 8px;
+  margin: 0 0 9px;
+  padding-left: 1px;
+}
+
+.lyra-chat-shell .lyra-inline-progress > span {
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.lyra-chat-shell .lyra-inline-progress > span + span::before {
+  width: 2px;
+  height: 2px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  content: '';
+}
+
+.lyra-chat-shell .lyra-decision-trace {
+  margin: 0 0 14px;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+.lyra-chat-shell .lyra-decision-trace > summary {
+  justify-content: flex-start;
+  min-height: 26px;
+  gap: 8px;
+  padding: 0 0 0 10px;
+  color: var(--muted);
+}
+
+.lyra-chat-shell .lyra-decision-trace > summary:hover {
+  color: var(--fg);
+}
+
+.lyra-chat-shell .lyra-decision-title {
+  color: inherit;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.lyra-chat-shell .lyra-decision-route {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: color-mix(in srgb, var(--muted) 86%, transparent);
+  font-size: 10px;
+}
+
+.lyra-chat-shell .lyra-decision-route::before {
+  margin-right: 7px;
+  color: color-mix(in srgb, var(--muted) 55%, transparent);
+  content: '·';
+}
+
+.lyra-chat-shell .lyra-decision-body {
+  max-width: 62ch;
+  padding: 3px 0 2px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.lyra-chat-shell .chat-reasoning {
+  margin: 0 0 14px;
+  border-color: var(--lyra-hairline);
+}
+
+.lyra-chat-shell .chat-msg-actions {
+  margin-top: 12px;
+}
+
+.lyra-chat-shell .chat-msg-action {
+  padding: 2px 0;
+  border-radius: 0;
+  font-size: 11px;
+}
+
+.lyra-chat-shell .chat-response-meta {
+  margin-top: 14px;
+  border-top-color: var(--lyra-hairline);
+}
+
+.lyra-chat-shell .chat-sources {
+  margin-top: 14px;
+}
+
+.lyra-chat-shell .chat-sources-list a {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+}
+
+.lyra-chat-shell .chat-stream-error {
+  width: var(--lyra-reading-width);
+  margin: 0 auto;
+}
+
+.lyra-chat-shell .chat-empty {
+  max-width: 760px;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 0 22px;
+}
+
+.lyra-chat-shell .chat-empty::before {
+  width: 28px;
+  height: 2px;
+  background: var(--accent);
+  content: '';
+  opacity: 0.8;
+}
+
+.lyra-chat-shell .chat-empty-title {
+  max-width: 14ch;
+  color: var(--fg);
+  font-size: clamp(30px, 4.1vw, 46px);
+  text-align: left;
+  letter-spacing: -0.045em;
+  line-height: 1.08;
+}
+
+.lyra-chat-shell .chat-empty-sub {
+  max-width: 42ch;
+  text-align: left;
+}
+
+.lyra-chat-shell .chat-empty-composer {
+  max-width: 720px;
+  margin-top: 10px;
+}
+
+.lyra-chat-shell .chat-empty-composer.is-docked {
+  padding: 18px max(24px, calc((100cqw - 920px) / 2)) 24px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in srgb, var(--bg) 80%, transparent) 30%,
+    var(--bg) 70%
+  );
+}
+
+.lyra-chat-shell .chat-composer-dock {
+  padding: 18px max(24px, calc((100cqw - 920px) / 2)) 24px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in srgb, var(--bg) 78%, transparent) 30%,
+    var(--bg) 72%
+  );
+}
+
+.lyra-chat-shell .chat-composer-dock > .chat-composer,
+.lyra-chat-shell .chat-empty-composer.is-docked > .chat-composer {
+  max-width: 720px;
+}
+
+.lyra-chat-shell .chat-composer {
+  gap: 6px;
+  padding: 10px 12px 9px;
+  border-color: var(--lyra-hairline);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 92%, var(--bg));
+  box-shadow: 0 12px 30px -26px color-mix(in srgb, var(--fg) 54%, transparent);
+}
+
+.lyra-chat-shell .chat-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.lyra-chat-shell .chat-textarea {
+  min-height: 38px;
+  padding: 4px 5px;
+  font-size: 14px;
+}
+
+.lyra-chat-shell .chat-composer-bottom {
+  min-height: 32px;
+}
+
+.lyra-chat-shell .chat-tool-btn {
+  min-width: 30px;
+  height: 30px;
+  border-radius: 7px;
+}
+
+.lyra-chat-shell .chat-send {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.lyra-chat-shell .chat-send:hover:not(:disabled) {
+  box-shadow: none;
+}
+
+.lyra-chat-shell .chat-send:disabled {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  border: 1px solid var(--lyra-hairline);
+  opacity: 1;
+}
+
+.lyra-chat-shell .chat-tools-panel {
+  border-radius: 10px;
+  box-shadow: 0 20px 44px -24px color-mix(in srgb, var(--fg) 54%, transparent);
+}
+
+.dark .lyra-chat-shell .chat-sidebar,
+.dark .lyra-chat-shell .chat-topbar,
+.dark .lyra-chat-shell .chat-composer {
+  background: color-mix(in srgb, var(--surface) 86%, var(--bg));
+}
+
+@media (max-width: 760px) {
+  .chat-shell.lyra-chat-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lyra-chat-shell .chat-sidebar {
+    width: min(86vw, 320px);
+    background: var(--surface-2);
+  }
+
+  .lyra-chat-shell .chat-topbar {
+    min-height: 52px;
+    padding: 8px 12px 10px;
+  }
+
+  .lyra-chat-shell .chat-topbar-controls {
+    flex-direction: row;
+    gap: 5px;
+  }
+
+  .lyra-chat-shell .chat-title-row {
+    flex-basis: 100%;
+  }
+
+  .lyra-chat-shell .chat-title-row {
+    margin-right: 0;
+  }
+
+  .lyra-chat-shell .lyra-chat-modes {
+    width: auto;
+    flex: 1 1 auto;
+  }
+
+  .lyra-chat-shell .lyra-chat-mode {
+    min-height: 36px;
+  }
+
+  .lyra-chat-shell .lyra-manage-models {
+    margin-left: 0;
+  }
+
+  .lyra-chat-shell .lyra-session-composition {
+    padding-top: 8px;
+  }
+
+  .lyra-chat-shell .chat-messages {
+    padding: 32px 18px 28px;
+  }
+
+  .lyra-chat-shell .chat-msg {
+    grid-template-columns: 18px minmax(0, 1fr);
+    gap: 9px;
+    padding-bottom: 36px;
+  }
+
+  .lyra-chat-shell .chat-msg-avatar {
+    width: 18px;
+    height: 18px;
+  }
+
+  .lyra-chat-shell .chat-msg:not(.is-user) .chat-msg-content {
+    font-size: 14px;
+    line-height: 1.76;
+  }
+
+  .lyra-chat-shell .chat-msg.is-user .chat-msg-body {
+    max-width: 92%;
+  }
+
+  .lyra-chat-shell .chat-empty {
+    padding: 0 4px 16px;
+  }
+
+  .lyra-chat-shell .chat-empty-title {
+    font-size: 31px;
+  }
+
+  .lyra-chat-shell .chat-empty-composer.is-docked,
+  .lyra-chat-shell .chat-composer-dock {
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .lyra-chat-shell .chat-composer {
+    border-radius: 9px;
+  }
+
+  .lyra-chat-shell .chat-tool-btn,
+  .lyra-chat-shell .chat-send {
+    min-width: 40px;
+    height: 40px;
+  }
+
+  .lyra-chat-shell .chat-send {
+    width: 40px;
+  }
+
+  .lyra-chat-shell .lyra-decision-body {
+    padding-right: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lyra-chat-shell .chat-messages {
+    scroll-behavior: auto;
+  }
+
+  .lyra-chat-shell .lyra-chat-mode,
+  .lyra-chat-shell .chat-composer,
+  .lyra-chat-shell .chat-send {
+    transition: none;
+  }
+}

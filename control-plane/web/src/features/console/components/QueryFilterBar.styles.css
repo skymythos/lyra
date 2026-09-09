@@ -1,0 +1,36 @@
+/* Static brand layout; maintained with adjacent components. */
+.apigo-features-console-components-queryfilterbar-0-card{min-width:0;padding-block:var(--spacingVerticalM);}
+.apigo-features-console-components-queryfilterbar-1-form{display:flex;flex-direction:column;gap:var(--spacingVerticalM);}
+.apigo-features-console-components-queryfilterbar-2-inlineForm{display:flex;align-items:center;flex-direction:row;gap:var(--spacingHorizontalS);width:max-content;min-width:100%;}
+.apigo-features-console-components-queryfilterbar-3-controls{display:grid;grid-template-columns:minmax(260px, 1fr) auto auto auto;align-items:center;gap:var(--spacingHorizontalS);}
+@media (max-width: 980px){.apigo-features-console-components-queryfilterbar-3-controls{grid-template-columns:minmax(220px, 1fr) auto auto;}
+}
+@media (max-width: 680px){.apigo-features-console-components-queryfilterbar-3-controls{grid-template-columns:1fr auto;align-items:stretch;}
+}
+.apigo-features-console-components-queryfilterbar-4-inlineControls{display:flex;align-items:center;flex-wrap:nowrap;gap:var(--spacingHorizontalS);min-width:max-content;}
+.apigo-features-console-components-queryfilterbar-5-search{min-width:0;}
+@media (max-width: 680px){.apigo-features-console-components-queryfilterbar-5-search{grid-column-start:1px;grid-column-end:3px;}
+}
+.apigo-features-console-components-queryfilterbar-6-inlineSearch{width:clamp(220px, 25vw, 360px);min-width:220px;}
+@media (max-width: 1600px){.apigo-features-console-components-queryfilterbar-6-inlineSearch{width:220px;}
+}
+.apigo-features-console-components-queryfilterbar-7-time{min-width:220px;}
+@media (max-width: 980px){.apigo-features-console-components-queryfilterbar-7-time{grid-column-start:1px;grid-column-end:4px;grid-row-start:2px;}
+}
+@media (max-width: 680px){.apigo-features-console-components-queryfilterbar-7-time{grid-column-start:1px;grid-column-end:3px;min-width:0;}
+}
+.apigo-features-console-components-queryfilterbar-8-inlineTime{width:max-content;min-width:160px;flex-shrink:0;}
+.apigo-features-console-components-queryfilterbar-8-inlineTime > button{width:100%;height:32px;min-height:32px;}
+.apigo-features-console-components-queryfilterbar-9-inlineControl{height:32px;min-height:32px;box-sizing:border-box;flex-shrink:0;}
+.apigo-features-console-components-queryfilterbar-10-filterButton{white-space:nowrap;}
+.apigo-features-console-components-queryfilterbar-11-searchButton{white-space:nowrap;}
+.apigo-features-console-components-queryfilterbar-12-tagRow{display:flex;min-width:0;align-items:center;gap:var(--spacingHorizontalS);flex-wrap:wrap;}
+.apigo-features-console-components-queryfilterbar-13-inlineTagRow{flex-wrap:nowrap;min-width:max-content;}
+.apigo-features-console-components-queryfilterbar-14-tagLabel{color:var(--colorNeutralForeground3);flex-shrink:0;}
+.apigo-features-console-components-queryfilterbar-15-tagGroup{display:flex;min-width:0;flex:1 1 280px;gap:var(--spacingHorizontalXS);flex-wrap:wrap;}
+.apigo-features-console-components-queryfilterbar-16-tag{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.apigo-features-console-components-queryfilterbar-17-clearButton{margin-left:auto;}
+.apigo-features-console-components-queryfilterbar-18-surface{background-color:var(--colorNeutralBackground1);border:1px solid var(--colorNeutralStroke2);box-shadow:var(--shadow16);width:min(420px, calc(100vw - 32px));padding:0;}
+.apigo-features-console-components-queryfilterbar-19-panel{display:flex;flex-direction:column;gap:var(--spacingVerticalL);padding:var(--spacingHorizontalL);}
+.apigo-features-console-components-queryfilterbar-20-panelActions{display:flex;justify-content:flex-end;gap:var(--spacingHorizontalS);padding-top:var(--spacingVerticalS);border-top:1px solid var(--colorNeutralStroke2);}
+.apigo-features-console-components-queryfilterbar-21-drawerBody{display:flex;flex-direction:column;padding-bottom:var(--spacingVerticalXXL);}

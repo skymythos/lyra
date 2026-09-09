@@ -1,0 +1,2 @@
+# Preserve whitespace in generated bundles, including embedded string literals.
+web/dist/** -whitespace linguist-generated=true

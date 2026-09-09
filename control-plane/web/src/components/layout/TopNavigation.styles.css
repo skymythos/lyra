@@ -1,0 +1,195 @@
+/* Static brand layout; maintained with adjacent components. */
+.apigo-components-layout-topnavigation-0-provider {
+  background-color: transparent;
+}
+.apigo-components-layout-topnavigation-1-trigger {
+  position: relative;
+  min-width: 36px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--colorNeutralForeground2);
+  border-radius: var(--borderRadiusCircular);
+}
+.apigo-components-layout-topnavigation-2-countBadge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  pointer-events: none;
+  box-shadow: var(--shadow4);
+}
+.apigo-components-layout-topnavigation-3-surface {
+  width: 360px;
+  max-width: calc(100vw - 24px);
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--colorNeutralBackground1);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusXLarge);
+  box-shadow: var(--shadow16);
+}
+.apigo-components-layout-topnavigation-4-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacingHorizontalM);
+  min-height: 52px;
+  padding: var(--spacingVerticalS) var(--spacingHorizontalM);
+  border-bottom: 1px solid var(--colorNeutralStroke2);
+}
+.apigo-components-layout-topnavigation-5-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--spacingHorizontalS);
+  min-width: 0;
+}
+.apigo-components-layout-topnavigation-6-list {
+  max-height: 360px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.apigo-components-layout-topnavigation-7-item {
+  border-bottom: 1px solid var(--colorNeutralStroke2);
+}
+.apigo-components-layout-topnavigation-7-item:last-child {
+  border-bottom: 0;
+}
+.apigo-components-layout-topnavigation-8-itemButton {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 6px;
+  width: 100%;
+  gap: var(--spacingHorizontalM);
+  padding: var(--spacingVerticalM) var(--spacingHorizontalM);
+  border: 0;
+  color: inherit;
+  text-align: left;
+  background-color: transparent;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.apigo-components-layout-topnavigation-8-itemButton:focus-visible {
+  outline: 2px solid var(--colorStrokeFocus2);
+  outline-offset: -2px;
+}
+.apigo-components-layout-topnavigation-9-unreadItem {
+  background-color: var(--colorBrandBackground2);
+}
+.apigo-components-layout-topnavigation-10-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--borderRadiusMedium);
+}
+.apigo-components-layout-topnavigation-11-infoIcon {
+  color: var(--colorBrandForeground1);
+  background-color: var(--colorBrandBackground2);
+}
+.apigo-components-layout-topnavigation-12-warnIcon {
+  color: var(--colorStatusWarningForeground1);
+  background-color: var(--colorStatusWarningBackground1);
+}
+.apigo-components-layout-topnavigation-13-successIcon {
+  color: var(--colorStatusSuccessForeground1);
+  background-color: var(--colorStatusSuccessBackground1);
+}
+.apigo-components-layout-topnavigation-14-dangerIcon {
+  color: var(--colorStatusDangerForeground1);
+  background-color: var(--colorStatusDangerBackground1);
+}
+.apigo-components-layout-topnavigation-15-itemContent {
+  min-width: 0;
+}
+.apigo-components-layout-topnavigation-16-itemHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacingHorizontalM);
+}
+.apigo-components-layout-topnavigation-17-itemTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.apigo-components-layout-topnavigation-18-itemTime {
+  flex-shrink: 0;
+  color: var(--colorNeutralForeground3);
+}
+.apigo-components-layout-topnavigation-19-itemBody {
+  display: -webkit-box;
+  margin-top: var(--spacingVerticalXXS);
+  overflow: hidden;
+  color: var(--colorNeutralForeground2);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2px;
+}
+.apigo-components-layout-topnavigation-20-expandedItemBody {
+  display: block;
+  overflow: visible;
+  white-space: pre-line;
+  -webkit-line-clamp: unset;
+}
+.apigo-components-layout-topnavigation-21-itemDetailsAction {
+  padding: 0 var(--spacingHorizontalM) var(--spacingVerticalS) 76px;
+}
+.apigo-components-layout-topnavigation-22-unreadDot {
+  align-self: start;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: var(--borderRadiusCircular);
+  background-color: var(--colorBrandBackground);
+}
+.apigo-components-layout-topnavigation-23-empty {
+  padding: var(--spacingVerticalXXL) var(--spacingHorizontalM);
+  text-align: center;
+  color: var(--colorNeutralForeground3);
+}
+.apigo-components-layout-topnavigation-24-footer {
+  padding: var(--spacingVerticalXS);
+  border-top: 1px solid var(--colorNeutralStroke2);
+}
+.apigo-components-layout-topnavigation-25-footerButton {
+  width: 100%;
+  color: var(--colorBrandForeground1);
+}
+.apigo-components-layout-topnavigation-26-actionError {
+  display: block;
+  padding: var(--spacingVerticalXS) var(--spacingHorizontalM);
+  color: var(--colorStatusDangerForeground1);
+  background-color: var(--colorStatusDangerBackground1);
+}
+
+/* Shared responsive header rules reserve enough room for product navigation and account tools. */
+header[data-nav-layout] .site-navigation-search {
+  display: none;
+}
+header[data-nav-layout='site'] .site-navigation-item {
+  font-size: 13px;
+  font-weight: 500;
+  padding-inline: 12px;
+}
+header[data-nav-layout='site'] .site-navigation-item > span[aria-hidden='true'] {
+  height: 1px;
+  box-shadow: none;
+}
+@media (min-width: 1600px) {
+  header[data-nav-layout] .site-navigation-search {
+    display: block;
+  }
+}
+@media (min-width: 1080px) and (max-width: 1259px) {
+  header[data-nav-layout] nav {
+    display: none;
+  }
+  header[data-nav-layout] .site-navigation-menu-trigger {
+    display: inline-flex;
+  }
+  header[data-nav-layout] > .site-nav-glass {
+    display: block;
+  }
+}

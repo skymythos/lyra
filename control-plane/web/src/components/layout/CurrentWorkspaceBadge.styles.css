@@ -1,0 +1,37 @@
+/* Static brand layout; maintained with adjacent components. */
+.apigo-components-layout-currentworkspacebadge-0-root {
+  flex-shrink: 0;
+  max-width: 260px;
+  min-height: 26px;
+  padding-inline: var(--spacingHorizontalS);
+  font-weight: var(--fontWeightSemibold);
+}
+@media (max-width: 1023px) {
+  .apigo-components-layout-currentworkspacebadge-0-root {
+    max-width: 140px;
+  }
+}
+@media (max-width: 479px) {
+  .apigo-components-layout-currentworkspacebadge-0-root {
+    max-width: 88px;
+    padding-inline: var(--spacingHorizontalXS);
+  }
+}
+.apigo-components-layout-currentworkspacebadge-1-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.apigo-components-layout-currentworkspacebadge-2-consoleHeaderRoot {
+  flex-shrink: 0;
+  max-width: 220px;
+  min-height: 36px;
+  padding-inline: var(--spacingHorizontalM);
+  color: var(--colorBrandForeground1);
+  background-color: var(--colorBrandBackground2);
+  border: 1px solid var(--colorBrandStroke2);
+  border-radius: var(--borderRadiusMedium);
+  font-size: var(--fontSizeBase300);
+  font-weight: var(--fontWeightSemibold);
+}

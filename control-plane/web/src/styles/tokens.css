@@ -1,0 +1,200 @@
+/* ApiGo brand variables: approved color, typography, and density are fixed; runtime does not depend on a styling engine. */
+:root {
+  --borderRadiusCircular: 10000px;
+  --borderRadiusLarge: 10px;
+  --borderRadiusMedium: 6px;
+  --borderRadiusSmall: 2px;
+  --borderRadiusXLarge: 8px;
+  --colorBrandBackground: #6e3fd8;
+  --colorBrandBackground2: #e9defc;
+  --colorBrandBackground2Hover: #d8c6f9;
+  --colorBrandForeground1: #6e3fd8;
+  --colorBrandForegroundLink: #5e34bc;
+  --colorBrandForegroundLinkHover: #4f2ca0;
+  --colorBrandStroke1: #6e3fd8;
+  --colorBrandStroke2: #c7aff5;
+  --colorNeutralBackground1: #ffffff;
+  --colorNeutralBackground1Hover: #f5f5f5;
+  --colorNeutralBackground2: #fafafa;
+  --colorNeutralBackground2Hover: #f0f0f0;
+  --colorNeutralBackground3: #f5f5f5;
+  --colorNeutralBackgroundInverted: #292929;
+  --colorNeutralForeground1: #242424;
+  --colorNeutralForeground2: #424242;
+  --colorNeutralForeground3: #616161;
+  --colorNeutralForeground4: #707070;
+  --colorNeutralForegroundDisabled: #bdbdbd;
+  --colorNeutralForegroundInverted: #ffffff;
+  --colorNeutralForegroundInverted2: #ffffff;
+  --colorNeutralForegroundOnBrand: #ffffff;
+  --colorNeutralStroke1: #d1d1d1;
+  --colorNeutralStroke2: #e0e0e0;
+  --colorNeutralStroke3: #f0f0f0;
+  --colorPaletteBerryForeground1: #af33a1;
+  --colorPaletteBlueForeground2: #004377;
+  --colorPaletteDarkOrangeForeground1: #c43501;
+  --colorPaletteDarkOrangeForeground2: #7a2101;
+  --colorPaletteGoldForeground2: #6c5700;
+  --colorPaletteGreenForeground1: #0e700e;
+  --colorPaletteGreenForeground2: #094509;
+  --colorPaletteMarigoldForeground1: #d39300;
+  --colorPalettePinkForeground2: #80215d;
+  --colorPalettePurpleForeground2: #341a51;
+  --colorPaletteRedBackground2: #f1bbbc;
+  --colorPaletteRedBackground3: #d13438;
+  --colorPaletteRedForeground1: #bc2f32;
+  --colorPaletteSteelForeground2: #00333f;
+  --colorPaletteTealForeground2: #02494c;
+  --colorPaletteYellowForeground2: #817400;
+  --colorStatusDangerBackground1: #fdf3f4;
+  --colorStatusDangerBorder1: #eeacb2;
+  --colorStatusDangerForeground1: #b10e1c;
+  --colorStatusSuccessBackground1: #f1faf1;
+  --colorStatusSuccessBorder1: #9fd89f;
+  --colorStatusSuccessForeground1: #0e700e;
+  --colorStatusWarningBackground1: #fff9f5;
+  --colorStatusWarningBorder1: #fdcfb4;
+  --colorStatusWarningForeground1: #bc4b09;
+  --colorStrokeFocus2: #000000;
+  --colorTransparentBackground: transparent;
+  --curveEasyEase: cubic-bezier(0.33, 0, 0.67, 1);
+  --durationFast: 150ms;
+  --fontFamilyMonospace: var(--font-mono);
+  --fontSizeBase100: 12px;
+  --fontSizeBase200: 12px;
+  --fontSizeBase300: 14px;
+  --fontSizeBase600: 24px;
+  --fontSizeHero800: 32px;
+  --fontWeightMedium: 500;
+  --fontWeightRegular: 400;
+  --fontWeightSemibold: 600;
+  --lineHeightBase200: 16px;
+  --lineHeightBase300: 20px;
+  --lineHeightBase400: 22px;
+  --lineHeightBase600: 32px;
+  --lineHeightHero800: 40px;
+  --shadow16: 0 0 2px rgba(0, 0, 0, 0.12), 0 8px 16px rgba(0, 0, 0, 0.14);
+  --shadow4: 0 0 2px rgba(0, 0, 0, 0.12), 0 2px 4px rgba(0, 0, 0, 0.14);
+  --spacingHorizontalL: 16px;
+  --spacingHorizontalM: 12px;
+  --spacingHorizontalS: 8px;
+  --spacingHorizontalXS: 4px;
+  --spacingHorizontalXXL: 24px;
+  --spacingVerticalL: 16px;
+  --spacingVerticalM: 12px;
+  --spacingVerticalS: 8px;
+  --spacingVerticalSNudge: 6px;
+  --spacingVerticalXS: 4px;
+  --spacingVerticalXXL: 24px;
+  --spacingVerticalXXS: 2px;
+  --spacingVerticalXXXL: 32px;
+}
+.dark {
+  --colorBrandBackground: #5e34bc;
+  --colorBrandBackground2: #190d38;
+  --colorBrandBackground2Hover: #331d6b;
+  --colorBrandForeground1: #8a62e3;
+  --colorBrandForegroundLink: #8a62e3;
+  --colorBrandForegroundLinkHover: #9974e8;
+  --colorBrandStroke1: #8a62e3;
+  --colorBrandStroke2: #402485;
+  --colorNeutralBackground1: #292929;
+  --colorNeutralBackground1Hover: #3d3d3d;
+  --colorNeutralBackground2: #1f1f1f;
+  --colorNeutralBackground2Hover: #333333;
+  --colorNeutralBackground3: #141414;
+  --colorNeutralBackgroundInverted: #ffffff;
+  --colorNeutralForeground1: #ffffff;
+  --colorNeutralForeground2: #d6d6d6;
+  --colorNeutralForeground3: #adadad;
+  --colorNeutralForeground4: #999999;
+  --colorNeutralForegroundDisabled: #5c5c5c;
+  --colorNeutralForegroundInverted: #242424;
+  --colorNeutralForegroundInverted2: #242424;
+  --colorNeutralStroke1: #666666;
+  --colorNeutralStroke2: #525252;
+  --colorNeutralStroke3: #3d3d3d;
+  --colorPaletteBerryForeground1: #da7ed0;
+  --colorPaletteBlueForeground2: #a9d3f2;
+  --colorPaletteDarkOrangeForeground1: #e9835e;
+  --colorPaletteDarkOrangeForeground2: #f4bfab;
+  --colorPaletteGoldForeground2: #ecdfa5;
+  --colorPaletteGreenForeground1: #54b054;
+  --colorPaletteGreenForeground2: #9fd89f;
+  --colorPaletteMarigoldForeground1: #f2c661;
+  --colorPalettePinkForeground2: #f7c0e3;
+  --colorPalettePurpleForeground2: #c6b1de;
+  --colorPaletteRedBackground2: #751d1f;
+  --colorPaletteRedForeground1: #e37d80;
+  --colorPaletteSteelForeground2: #94c8d4;
+  --colorPaletteTealForeground2: #9bd9db;
+  --colorPaletteYellowForeground2: #fef7b2;
+  --colorStatusDangerBackground1: #3b0509;
+  --colorStatusDangerBorder1: #c50f1f;
+  --colorStatusDangerForeground1: #dc626d;
+  --colorStatusSuccessBackground1: #052505;
+  --colorStatusSuccessBorder1: #107c10;
+  --colorStatusSuccessForeground1: #54b054;
+  --colorStatusWarningBackground1: #4a1e04;
+  --colorStatusWarningBorder1: #f7630c;
+  --colorStatusWarningForeground1: #faa06b;
+  --colorStrokeFocus2: #ffffff;
+  --shadow16: 0 0 2px rgba(0, 0, 0, 0.24), 0 8px 16px rgba(0, 0, 0, 0.28);
+  --shadow4: 0 0 2px rgba(0, 0, 0, 0.24), 0 2px 4px rgba(0, 0, 0, 0.28);
+}
+
+:root {
+  --colorBrandBackgroundHover: #5e34bc;
+  --colorNeutralStrokeAccessible: #616161;
+  --shadow8: 0 0 2px rgba(0, 0, 0, 0.12), 0 4px 8px rgba(0, 0, 0, 0.14);
+  --shadow64: 0 0 8px rgba(0, 0, 0, 0.12), 0 32px 64px rgba(0, 0, 0, 0.14);
+}
+.dark {
+  --colorBrandBackgroundHover: #6e3fd8;
+  --colorNeutralStrokeAccessible: #adadad;
+  --shadow8: 0 0 2px rgba(0, 0, 0, 0.24), 0 4px 8px rgba(0, 0, 0, 0.28);
+  --shadow64: 0 0 8px rgba(0, 0, 0, 0.24), 0 32px 64px rgba(0, 0, 0, 0.28);
+}
+
+/* shadcn new-york neutrals and radii; the ApiGo primary color is the only brand override. */
+:root {
+  --ui-background: oklch(1 0 0);
+  --ui-foreground: oklch(0.145 0 0);
+  --ui-card: oklch(1 0 0);
+  --ui-card-foreground: oklch(0.145 0 0);
+  --ui-popover: oklch(1 0 0);
+  --ui-popover-foreground: oklch(0.145 0 0);
+  --ui-secondary: oklch(0.97 0 0);
+  --ui-secondary-foreground: oklch(0.205 0 0);
+  --ui-muted: oklch(0.97 0 0);
+  --ui-muted-foreground: oklch(0.556 0 0);
+  --ui-accent: oklch(0.97 0 0);
+  --ui-accent-foreground: oklch(0.205 0 0);
+  --ui-destructive: oklch(0.577 0.245 27.325);
+  --ui-border: oklch(0.922 0 0);
+  --ui-input: oklch(0.922 0 0);
+}
+.dark {
+  --ui-background: oklch(0.145 0 0);
+  --ui-foreground: oklch(0.985 0 0);
+  --ui-card: oklch(0.205 0 0);
+  --ui-card-foreground: oklch(0.985 0 0);
+  --ui-popover: oklch(0.205 0 0);
+  --ui-popover-foreground: oklch(0.985 0 0);
+  --ui-secondary: oklch(0.269 0 0);
+  --ui-secondary-foreground: oklch(0.985 0 0);
+  --ui-muted: oklch(0.269 0 0);
+  --ui-muted-foreground: oklch(0.708 0 0);
+  --ui-accent: oklch(0.269 0 0);
+  --ui-accent-foreground: oklch(0.985 0 0);
+  --ui-destructive: oklch(0.704 0.191 22.216);
+  --ui-border: oklch(1 0 0 / 10%);
+  --ui-input: oklch(1 0 0 / 15%);
+}
+:root,
+.dark {
+  --ui-primary: var(--colorBrandBackground);
+  --ui-primary-foreground: var(--colorNeutralForegroundOnBrand);
+  --ui-ring: var(--colorBrandStroke1);
+  --ui-radius: 0.625rem;
+}

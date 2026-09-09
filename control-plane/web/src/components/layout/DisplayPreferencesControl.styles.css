@@ -1,0 +1,6 @@
+/* Static brand layout; maintained with adjacent components. */
+.apigo-components-layout-displaypreferencescontrol-0-surface {
+  background-color: var(--colorNeutralBackground1);
+  border: 1px solid var(--colorNeutralStroke2);
+  box-shadow: var(--shadow16);
+}

@@ -1,0 +1,25 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: python3 tools/check_open_source.py --base-ref 0000000000000000000000000000000000000000
+      - run: test -z "$(gofmt -l cmd internal pkg)"
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go build ./cmd/server
+      - run: docker compose up -d --wait
+      - run: make migrate
+      - run: python3 tools/run_local_smoke.py
+      - if: always()
+        run: docker compose down -v

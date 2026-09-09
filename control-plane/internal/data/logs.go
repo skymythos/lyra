@@ -1,0 +1,288 @@
+package data
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/log"
+	"gorm.io/gorm"
+)
+
+type logsRepo struct {
+	data *Data
+	log  *log.Helper
+}
+
+// NewLogsRepo builds the call-log repository over the Workspace-specific
+// retained Usage table.
+func NewLogsRepo(data *Data, logger log.Logger) biz.LogsRepo {
+	return &logsRepo{data: data, log: log.NewHelper(logger)}
+}
+
+// logRow is the read projection used by Call Logs. Display names are joined at
+// query time so the physical Usage parents remain the only per-request facts.
+type logRow struct {
+	RequestID            string
+	Ts                   time.Time
+	ClientIP             *string
+	IsStream             *bool
+	RequestPath          *string
+	RouteTrace           []byte
+	MemberName           string
+	MemberID             int64
+	APIKeyName           string
+	APIKeyID             int64
+	Model                string
+	ResponseModel        *string
+	FirstTokenMs         int
+	DurationMs           int
+	OriginalCostUsdCents *int64
+	CostUsdCents         int64
+	OriginalCostUSD      *string
+	CostUSD              string
+	Settled              bool
+	BillingStatus        string
+	OK                   bool `gorm:"column:ok"`
+	ErrorCode            *string
+	IsFallback           bool
+	InputTokens          int
+	OutputTokens         int
+	CachedTokens         int
+	ReasoningTokens      int
+	CacheWrite5mTokens   int `gorm:"column:cache_write_5m_tokens"`
+	CacheWrite1hTokens   int `gorm:"column:cache_write_1h_tokens"`
+	BillingBreakdown     []byte
+	UpstreamRequestID    *string
+	Family               string
+	ProviderUsage        []byte
+	ToolFacts            []byte
+	ToolSuccessfulCalls  int64
+	ToolOriginalCostUSD  *string
+	ToolCostUSD          string
+	ToolBillingBreakdown []byte
+	ToolBillingStatus    string
+	ToolBillingSettledAt *time.Time
+}
+
+const logProjection = `
+	ur.request_id,
+	ur.ts,
+	ur.client_ip,
+	ur.is_stream,
+	ur.request_path,
+	ur.route_trace,
+	COALESCE(wm.name, u.name, '') AS member_name,
+	ur.member_id,
+	COALESCE(ak.name, '') AS api_key_name,
+	ur.api_key_id,
+	ur.model,
+	ur.response_model,
+	ur.first_token_ms,
+	ur.duration_ms,
+	ur.original_cost_usd_cents,
+	ur.cost_usd_cents,
+	ur.original_cost_usd::text AS original_cost_usd,
+	ur.cost_usd::text AS cost_usd,
+	ur.settled,
+	ur.billing_status,
+	ur.ok,
+	ur.error_code,
+	ur.is_fallback,
+	ur.input_tokens,
+	ur.output_tokens,
+	ur.cached_tokens,
+	ur.reasoning_tokens,
+	ur.cache_write_5m_tokens,
+	ur.cache_write_1h_tokens,
+	ur.billing_breakdown,
+	ur.upstream_request_id`
+
+const logDetailProjection = logProjection + `,
+	ur.family,
+	ur.provider_usage,
+	ur.tool_facts,
+	ur.tool_successful_calls,
+	ur.tool_original_cost_usd::text AS tool_original_cost_usd,
+	ur.tool_cost_usd::text AS tool_cost_usd,
+	ur.tool_billing_breakdown,
+	ur.tool_billing_status,
+	ur.tool_billing_settled_at`
+
+// Lists only need the policy summary for the badge. Keep the potentially
+// 16-KiB step array on the detail endpoint so large pages stay bounded.
+var logListProjection = strings.Replace(
+	logProjection,
+	"ur.route_trace,",
+	"CASE WHEN ur.route_trace IS NULL THEN NULL ELSE jsonb_set(ur.route_trace, '{steps}', '[]'::jsonb, true) END AS route_trace,",
+	1,
+)
+
+func (r *logsRepo) query(ctx context.Context, workspaceID int64, projection string) (*gorm.DB, error) {
+	db := r.data.analyticsDB().WithContext(ctx)
+	table, err := r.data.analyticsUsageTable(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return db.
+		Table(table + " AS ur").
+		Select(projection).
+		Joins("LEFT JOIN api_keys AS ak ON ak.id = ur.api_key_id").
+		Joins("LEFT JOIN workspace_members AS wm ON wm.id = ur.member_id").
+		Joins("LEFT JOIN users AS u ON u.id = ur.user_id"), nil
+}
+
+func toLogItem(m *logRow) (*biz.LogItem, error) {
+	it := &biz.LogItem{
+		RequestID:            m.RequestID,
+		Time:                 m.Ts,
+		ClientIP:             m.ClientIP,
+		IsStream:             m.IsStream,
+		RequestPath:          m.RequestPath,
+		MemberName:           m.MemberName,
+		MemberID:             m.MemberID,
+		APIKeyName:           m.APIKeyName,
+		APIKeyID:             m.APIKeyID,
+		Model:                m.Model,
+		FirstTokenMs:         m.FirstTokenMs,
+		DurationMs:           m.DurationMs,
+		OriginalCostUsdCents: m.OriginalCostUsdCents,
+		CostUsdCents:         m.CostUsdCents,
+		OriginalCostUSD:      m.OriginalCostUSD,
+		CostUSD:              m.CostUSD,
+		Settled:              m.Settled,
+		BillingStatus:        m.BillingStatus,
+		OK:                   m.OK,
+		IsFallback:           m.IsFallback,
+		InputTokens:          m.InputTokens,
+		OutputTokens:         m.OutputTokens,
+		CachedTokens:         m.CachedTokens,
+		ReasoningTokens:      m.ReasoningTokens,
+		CacheWrite5mTokens:   m.CacheWrite5mTokens,
+		CacheWrite1hTokens:   m.CacheWrite1hTokens,
+	}
+	if len(m.RouteTrace) > 0 {
+		var trace biz.RoutingTrace
+		if err := json.Unmarshal(m.RouteTrace, &trace); err != nil {
+			return nil, err
+		}
+		it.RoutingTrace = &trace
+	}
+	if m.ResponseModel != nil {
+		it.ResponseModel = *m.ResponseModel
+	}
+	if m.ErrorCode != nil {
+		it.ErrorCode = *m.ErrorCode
+	}
+	return it, nil
+}
+
+func (r *logsRepo) List(ctx context.Context, workspaceID int64, f biz.LogFilter, offset, limit int) ([]*biz.LogItem, int64, error) {
+	db, err := r.query(ctx, workspaceID, logListProjection)
+	if err != nil {
+		return nil, 0, err
+	}
+	db = db.Where("ur.workspace_id = ? AND ur.ts >= ? AND ur.ts < ?", workspaceID, f.From, f.To)
+	switch f.Status {
+	case "ok":
+		db = db.Where("ur.ok = true")
+	case "fail":
+		db = db.Where("ur.ok = false")
+	}
+	if f.MemberID != nil {
+		db = db.Where("ur.member_id = ?", *f.MemberID)
+	}
+	if f.APIKeyID != nil {
+		db = db.Where("ur.api_key_id = ?", *f.APIKeyID)
+	}
+	if f.Model != "" {
+		db = db.Where("ur.model = ?", f.Model)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		db = db.Where(`
+			ur.request_id::text LIKE ?
+			OR LOWER(COALESCE(wm.name, u.name, '')) LIKE ?
+			OR LOWER(COALESCE(ak.name, '')) LIKE ?
+			OR LOWER(ur.model) LIKE ?
+			OR LOWER(COALESCE(ur.client_ip::text, '')) LIKE ?
+			OR LOWER(COALESCE(ur.request_path, '')) LIKE ?
+			OR LOWER(COALESCE(ur.route_trace->>'policy_name', '')) LIKE ?`,
+			like, like, like, like, like, like, like)
+	}
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []logRow
+	if err := db.Order("ur.ts DESC").Offset(offset).Limit(limit).Scan(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	out := make([]*biz.LogItem, 0, len(rows))
+	for i := range rows {
+		item, err := toLogItem(&rows[i])
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, item)
+	}
+	return out, total, nil
+}
+
+func (r *logsRepo) Detail(ctx context.Context, workspaceID int64, memberID *int64, requestID string) (*biz.LogDetail, error) {
+	var m logRow
+	query, err := r.query(ctx, workspaceID, logDetailProjection)
+	if err != nil {
+		return nil, err
+	}
+	requestID = strings.TrimSpace(requestID)
+	query = query.Where("ur.workspace_id = ? AND ur.request_id = ?", workspaceID, requestID)
+	if memberID != nil {
+		query = query.Where("ur.member_id = ?", *memberID)
+	}
+	err = query.Take(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	item, err := toLogItem(&m)
+	if err != nil {
+		return nil, err
+	}
+	d := &biz.LogDetail{LogItem: *item}
+	if len(m.BillingBreakdown) > 0 {
+		if err := json.Unmarshal(m.BillingBreakdown, &d.Billing); err != nil {
+			return nil, err
+		}
+	}
+	if m.UpstreamRequestID != nil {
+		d.UpstreamRequestID = *m.UpstreamRequestID
+	}
+	d.Family = m.Family
+	if len(m.ProviderUsage) > 0 {
+		d.ProviderUsage = append([]byte(nil), m.ProviderUsage...)
+	}
+	if len(m.ToolFacts) > 0 {
+		d.ToolFacts = append([]byte(nil), m.ToolFacts...)
+	}
+	if m.ToolBillingStatus != "" && m.ToolBillingStatus != "not_applicable" {
+		d.ToolBilling = &biz.ToolBillingDetail{
+			Status: m.ToolBillingStatus, SuccessfulCalls: m.ToolSuccessfulCalls,
+			CostUSD: m.ToolCostUSD, SettledAt: m.ToolBillingSettledAt,
+		}
+		if m.ToolOriginalCostUSD != nil {
+			d.ToolBilling.OriginalCostUSD = *m.ToolOriginalCostUSD
+		}
+		if len(m.ToolBillingBreakdown) > 0 {
+			if err := json.Unmarshal(m.ToolBillingBreakdown, &d.ToolBilling.Billing); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return d, nil
+}

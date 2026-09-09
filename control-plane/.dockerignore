@@ -1,0 +1,15 @@
+.git
+.env-*
+.gitconfig
+.handoff
+.worktree
+.codegraph
+web/node_modules
+bin
+logs
+context-kg
+
+.env
+web/output
+web/*.tsbuildinfo
+**/__pycache__

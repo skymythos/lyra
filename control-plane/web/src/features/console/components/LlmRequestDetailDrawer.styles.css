@@ -1,0 +1,241 @@
+/* Static brand layout; maintained with adjacent components. */
+.apigo-features-console-components-llmrequestdetaildrawer-0-policyLink {
+  color: var(--colorBrandForegroundLink);
+  font-family: var(--font-mono);
+  text-decoration-line: underline;
+  text-underline-offset: 2px;
+}
+.apigo-features-console-components-llmrequestdetaildrawer-0-policyLink :hover {
+  color: var(--colorBrandForegroundLinkHover);
+}
+.apigo-features-console-components-llmrequestdetaildrawer-0-policyLink :focus-visible {
+  border-radius: var(--borderRadiusSmall);
+  outline-color: var(--colorStrokeFocus2);
+  outline-offset: 2px;
+  outline-style: solid;
+  outline-width: 2px;
+}
+
+/* Put request results first; use sections and receipt-like details inside the drawer to avoid horizontal scrolling. */
+.request-detail-drawer {
+  container-type: inline-size;
+}
+.request-detail-header {
+  flex-shrink: 0;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--colorNeutralStroke2);
+}
+.request-detail-heading-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.request-detail-heading {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+.request-detail-heading h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.request-detail-heading-row > button {
+  flex-shrink: 0;
+}
+.request-detail-muted {
+  color: var(--colorNeutralForeground3);
+}
+.request-detail-identity {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  margin-top: 2px;
+}
+.request-detail-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--colorNeutralForeground3);
+}
+.request-detail-identity > button {
+  flex-shrink: 0;
+}
+.request-detail-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.request-detail-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.request-detail-field {
+  min-width: 0;
+}
+.request-detail-field dt {
+  color: var(--colorNeutralForeground3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.request-detail-field dd {
+  margin: 5px 0 0;
+  color: var(--colorNeutralForeground1);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.request-detail-field--muted dd {
+  color: var(--colorNeutralForeground3);
+}
+.request-detail-kpis {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr 0.8fr;
+  gap: 16px;
+  margin: 0;
+  padding: 16px;
+  background: var(--colorNeutralBackground2);
+  border-radius: var(--borderRadiusMedium);
+}
+.request-detail-kpis dd {
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.request-detail-kpis small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--colorNeutralForeground3);
+}
+.request-detail-section,
+.request-detail-billing {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--colorNeutralStroke2);
+}
+.request-detail-section h3 {
+  margin: 0;
+}
+.request-detail-section-heading {
+  display: grid;
+  gap: 4px;
+}
+.request-detail-metadata {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+  margin: 16px 0 0;
+}
+.request-detail-tokens {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin: 16px 0 0;
+}
+.request-detail-tokens dd {
+  font-size: 16px;
+  font-weight: 600;
+}
+.request-detail-receipt {
+  margin: 16px 0 0;
+}
+.request-detail-receipt-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.65fr);
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--colorNeutralStroke2);
+}
+.request-detail-receipt-row dt,
+.request-detail-receipt-row dd {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+}
+.request-detail-receipt-row dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.request-detail-receipt-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.request-detail-receipt-meta,
+.request-detail-rate-note {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--colorNeutralForeground3);
+}
+.request-detail-receipt-row strong {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+}
+.request-detail-billing-totals {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0 0;
+  font-size: 12px;
+  color: var(--colorNeutralForeground3);
+}
+.request-detail-billing-totals > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+}
+.request-detail-billing-totals dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.request-detail-billing-total {
+  padding-top: 8px;
+  color: var(--colorNeutralForeground1);
+  font-size: 14px;
+  font-weight: 600;
+}
+.request-detail-empty-route {
+  margin: 24px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--colorNeutralStroke2);
+  font-size: 12px;
+  color: var(--colorNeutralForeground3);
+}
+.request-detail-failure {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-left: 2px solid var(--colorStatusDangerForeground1);
+  background: var(--colorNeutralBackground2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.request-detail-failure p {
+  margin: 0;
+}
+.request-detail-failure code {
+  font-size: 12px;
+  color: var(--colorStatusDangerForeground1);
+}
+
+@container (max-width: 520px) {
+  .request-detail-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .request-detail-tokens {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .request-detail-metadata {
+    gap: 16px;
+  }
+}
