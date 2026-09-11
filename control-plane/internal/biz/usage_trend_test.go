@@ -79,24 +79,12 @@ func TestCompleteTrendPointsUsesMondayUTCWeekBuckets(t *testing.T) {
 }
 
 func TestUsageTrendReturnsCompleteSeriesForSuccessfulEmptyQuery(t *testing.T) {
-	wsRepo := newWorkspaceTestRepo()
-	wsRepo.roles[[2]int64{7, 9}] = RoleMember
-	ws := NewWorkspaceUsecase(wsRepo, nil, nil, nil, nil, log.NewStdLogger(io.Discard))
-	rng := UsageRange{
-		From: time.Date(2026, time.July, 27, 16, 46, 0, 0, time.UTC),
-		To:   time.Date(2026, time.July, 28, 16, 46, 0, 0, time.UTC),
-	}
-
-	points, unit, err := NewUsageUsecase(
-		&scopeUsageRepo{},
-		ws,
-		nil,
-		log.NewStdLogger(io.Discard),
-	).Trend(context.Background(), 7, 9, rng, "day", "requests")
+	rng := UsageRange{From: time.Date(2026, time.July, 27, 16, 46, 0, 0, time.UTC), To: time.Date(2026, time.July, 28, 16, 46, 0, 0, time.UTC)}
+	points, unit, err := NewUsageUsecase(&modelMetricsUsageRepo{}, NewIdentityUsecase(routingIdentityRepo{RoleMember}), nil, log.NewStdLogger(io.Discard)).Trend(context.Background(), 7, rng, "day", "requests")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if unit != "count" || len(points) != 2 {
-		t.Fatalf("Trend() unit=%q points=%+v, want count and two zero day buckets", unit, points)
+		t.Fatalf("Trend() unit=%q points=%+v", unit, points)
 	}
 }

@@ -4,16 +4,14 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 const (
-	namespace                 = "gateway_control_plane"
-	subsystem                 = "billing_finalized"
-	backgroundWorkerSubsystem = "background_workers"
+	namespace = "gateway_control_plane"
+	subsystem = "billing_finalized"
 )
 
 // PlatformMetrics owns a process-local registry for Prometheus pull scraping.
@@ -32,15 +30,6 @@ type PlatformMetrics struct {
 	acknowledgements    *prometheus.CounterVec
 	consumerLastSuccess prometheus.Gauge
 	lastSettled         prometheus.Gauge
-
-	workerActiveMembers  prometheus.Gauge
-	workerMembershipOpen prometheus.Gauge
-	workerRefreshes      *prometheus.CounterVec
-	workerChanges        prometheus.Counter
-	workerRuns           *prometheus.CounterVec
-	workerItems          *prometheus.CounterVec
-	workerDuration       *prometheus.HistogramVec
-	workerLastSuccess    *prometheus.GaugeVec
 }
 
 func NewPlatformMetrics() *PlatformMetrics {
@@ -87,39 +76,6 @@ func NewPlatformMetrics() *PlatformMetrics {
 			Namespace: namespace, Subsystem: subsystem, Name: "last_settled_timestamp_seconds",
 			Help: "Unix timestamp of the latest billing.finalized event that created a new settlement.",
 		}),
-		workerActiveMembers: prometheus.NewGauge(prometheus.GaugeOpts{
-			Namespace: namespace, Subsystem: backgroundWorkerSubsystem, Name: "active_members",
-			Help: "Active Platform process members in this process's latest healthy Redis view.",
-		}),
-		workerMembershipOpen: prometheus.NewGauge(prometheus.GaugeOpts{
-			Namespace: namespace, Subsystem: backgroundWorkerSubsystem, Name: "membership_fail_open",
-			Help: "Whether this process currently executes Workspace workers in fail-open mode.",
-		}),
-		workerRefreshes: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: namespace, Subsystem: backgroundWorkerSubsystem, Name: "membership_refresh_total",
-			Help: "Redis membership refresh attempts by bounded result.",
-		}, []string{"result"}),
-		workerChanges: prometheus.NewCounter(prometheus.CounterOpts{
-			Namespace: namespace, Subsystem: backgroundWorkerSubsystem, Name: "membership_changes_total",
-			Help: "Membership-view or fail-open ownership transitions observed by this process.",
-		}),
-		workerRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: namespace, Subsystem: backgroundWorkerSubsystem, Name: "runs_total",
-			Help: "Workspace-scoped worker runs by bounded worker, trigger and outcome.",
-		}, []string{"worker", "trigger", "outcome"}),
-		workerItems: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: namespace, Subsystem: backgroundWorkerSubsystem, Name: "items_total",
-			Help: "Workspace-scoped worker item totals by bounded worker and result.",
-		}, []string{"worker", "result"}),
-		workerDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: namespace, Subsystem: backgroundWorkerSubsystem, Name: "run_duration_seconds",
-			Help:    "Workspace-scoped worker run duration.",
-			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 15, 60},
-		}, []string{"worker"}),
-		workerLastSuccess: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Namespace: namespace, Subsystem: backgroundWorkerSubsystem, Name: "last_success_timestamp_seconds",
-			Help: "Unix timestamp of the latest successful or no-work run by Workspace-scoped worker.",
-		}, []string{"worker"}),
 	}
 	m.registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -134,14 +90,6 @@ func NewPlatformMetrics() *PlatformMetrics {
 		m.acknowledgements,
 		m.consumerLastSuccess,
 		m.lastSettled,
-		m.workerActiveMembers,
-		m.workerMembershipOpen,
-		m.workerRefreshes,
-		m.workerChanges,
-		m.workerRuns,
-		m.workerItems,
-		m.workerDuration,
-		m.workerLastSuccess,
 	)
 	m.initializeClosedLabelSeries()
 	return m
@@ -162,61 +110,6 @@ func (m *PlatformMetrics) initializeClosedLabelSeries() {
 		for _, result := range []string{"success", "failure"} {
 			m.acknowledgements.WithLabelValues(action, result)
 		}
-	}
-	for _, result := range []string{"success", "failure"} {
-		m.workerRefreshes.WithLabelValues(result)
-	}
-	for _, worker := range []string{"usage_aggregator", "subscription_expiry", "stripe_customer_backfill", "unknown"} {
-		m.workerLastSuccess.WithLabelValues(worker)
-		m.workerDuration.WithLabelValues(worker)
-		for _, result := range []string{"scanned", "owned", "skipped", "processed", "produced", "noop", "failed"} {
-			m.workerItems.WithLabelValues(worker, result)
-		}
-	}
-}
-
-func (m *PlatformMetrics) SetWorkerMembership(activeMembers int, failOpen bool) {
-	if m == nil {
-		return
-	}
-	if activeMembers < 0 {
-		activeMembers = 0
-	}
-	m.workerActiveMembers.Set(float64(activeMembers))
-	m.workerMembershipOpen.Set(boolFloat(failOpen))
-}
-
-func (m *PlatformMetrics) ObserveWorkerMembershipRefresh(result string) {
-	if m != nil {
-		m.workerRefreshes.WithLabelValues(operationResult(result)).Inc()
-	}
-}
-
-func (m *PlatformMetrics) ObserveWorkerMembershipChange() {
-	if m != nil {
-		m.workerChanges.Inc()
-	}
-}
-
-func (m *PlatformMetrics) ObserveWorkspaceWorkerRun(run biz.WorkspaceWorkerRun) {
-	if m == nil {
-		return
-	}
-	worker := workspaceWorkerName(run.Worker)
-	trigger := workspaceWorkerTrigger(run.Trigger)
-	outcome := workspaceWorkerOutcome(run.Outcome)
-	m.workerRuns.WithLabelValues(worker, trigger, outcome).Inc()
-	for result, value := range map[string]int{
-		"scanned": run.Scanned, "owned": run.Owned, "skipped": run.Skipped,
-		"processed": run.Processed, "produced": run.Produced, "noop": run.Noop, "failed": run.Failed,
-	} {
-		if value > 0 {
-			m.workerItems.WithLabelValues(worker, result).Add(float64(value))
-		}
-	}
-	m.workerDuration.WithLabelValues(worker).Observe(run.Duration.Seconds())
-	if outcome == "success" || outcome == "no_work" {
-		m.workerLastSuccess.WithLabelValues(worker).SetToCurrentTime()
 	}
 }
 
@@ -332,31 +225,4 @@ func operationResult(value string) string {
 		return value
 	}
 	return "failure"
-}
-
-func workspaceWorkerName(value string) string {
-	switch value {
-	case "usage_aggregator", "subscription_expiry", "stripe_customer_backfill":
-		return value
-	default:
-		return "unknown"
-	}
-}
-
-func workspaceWorkerTrigger(value string) string {
-	switch value {
-	case "startup", "schedule", "membership_change", "manual":
-		return value
-	default:
-		return "manual"
-	}
-}
-
-func workspaceWorkerOutcome(value string) string {
-	switch value {
-	case "success", "no_work", "partial_failure", "failure":
-		return value
-	default:
-		return "failure"
-	}
 }

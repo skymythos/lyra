@@ -136,9 +136,6 @@ pub(super) fn strip_internal_headers(headers: &mut HeaderMap) {
         "x-tidemind-quota-apikey-rpm-limit",
         "x-tidemind-quota-apikey-tpm-limit",
         "x-tidemind-quota-apikey-concurrency-limit",
-        "x-tidemind-quota-workspace-rpm-limit",
-        "x-tidemind-quota-workspace-tpm-limit",
-        "x-tidemind-quota-workspace-concurrency-limit",
     ] {
         headers.remove(name);
     }

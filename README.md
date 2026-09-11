@@ -20,6 +20,9 @@ PostgreSQL belongs to the control plane. The gateway reads identity and routing
 projections from Redis and calls authenticated internal reservation and usage
 APIs. Component boundaries and existing business rules remain intact.
 
+The [platform console guide](docs/platform-console.md#english) describes fixed personal
+keys, logical models and provider bindings, usage records, billing periods, and monitoring.
+
 ## Quick deployment
 
 Install Docker with Compose v2 or newer, Make, and Python 3.11 or newer. From
@@ -34,6 +37,13 @@ The first command generates an ignored `.env` once, builds both images, initiali
 the schema on an empty PostgreSQL volume, and waits for all four services to become
 healthy. Later runs preserve secrets and data. The first image build downloads
 toolchains and dependencies and can take several minutes.
+
+The canonical PostgreSQL schema is for a fresh installation and contains no sample
+accounts or payment, subscription, top-up, refund, or invoice definitions. Legal
+documents, news, announcements, pricing discounts, and invitation workflows are
+excluded. One ordinary `usage_records` table stores usage for the single instance, attributed
+to `user_id` and API key. Password authentication, provider procurement, spending limits, and usage settlement remain. The schema does not
+migrate an existing commercial database.
 
 - Console and management API: <http://127.0.0.1:18888>
 - Inference gateway: <http://127.0.0.1:8080>
@@ -70,7 +80,7 @@ its native lockfile; there is one Go module, one npm package and one Rust worksp
 `make dev` starts PostgreSQL and Redis in containers and runs the Go server,
 Rust gateway and Vite on the host. Vite serves <http://127.0.0.1:5173> and proxies
 API calls to the Go server. Ctrl-C stops only the development processes; the
-dependency containers and usage outbox remain available. Stop the full container
+dependency containers and the gateway local usage-delivery queue remain available. Stop the full container
 deployment before native development to free the application ports.
 
 Use `make dev-control-plane`, `make dev-gateway` or `make dev-console` for a single

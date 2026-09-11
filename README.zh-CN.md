@@ -17,6 +17,8 @@ Makefile                 Product-wide build, test and deployment commands
 
 PostgreSQL 归控制面所有。网关从 Redis 读取身份与路由投影，通过鉴权的内部接口预留额度和回报用量。保留组件边界及现有业务规则。
 
+[平台控制台指南](docs/platform-console.md#中文)介绍固定个人 Key、逻辑模型与供应商绑定、用量记录、日月账单和监控。
+
 ## 快速部署
 
 安装 Docker、Compose v2 或更新版本、Make 和 Python 3.11 或更新版本。在仓库根目录运行：
@@ -27,6 +29,8 @@ make smoke
 ```
 
 第一条命令仅在首次运行时生成被 Git 忽略的 `.env`，构建两个镜像，在空 PostgreSQL 卷上初始化 Schema，并等待四个服务健康。后续运行保留密钥和数据。首次镜像构建需要下载工具链与依赖，可能耗时数分钟。
+
+唯一的 PostgreSQL Schema 用于全新安装，不包含示例账号及支付、订阅、充值、退款或发票定义；法律文档、资讯、公告、价格折扣与邀请流程也已排除。单实例的用量统一写入 `usage_records`，按 UTC 日期分区，并归属到 `user_id` 与 API Key。保留密码认证、供应商采购、花费上限与用量结算，不负责迁移已有商业版数据库。
 
 - 控制台与管理 API：<http://127.0.0.1:18888>
 - 推理网关：<http://127.0.0.1:8080>
@@ -48,7 +52,7 @@ make dev
 
 `make build` 先编译控制台，再将其嵌入 `control-plane/bin/server`，并构建 `target/debug/tclaw-gateway` 及 Rust 测试工具。`make release` 构建优化后的网关。各语言保留原生锁文件；仓库只有一个 Go module、一个 npm package 和一个 Rust workspace。
 
-`make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 网关和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器和用量 outbox 继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
+`make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 网关和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器和网关本地用量送达队列继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
 
 使用 `make dev-control-plane`、`make dev-gateway` 或 `make dev-console` 单独开发组件。Go 和 Rust 改动后需要重启进程，Vite 自动刷新前端。通过生成的 `.env` 调整端口；多个独立工作副本需要使用不同的 Compose 项目名、端口和网关实例 ID。
 

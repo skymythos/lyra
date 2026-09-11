@@ -11,26 +11,24 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 	"github.com/apigo-labs/gateway-control-plane/pkg/crypto"
 )
 
 // CatalogService exposes the public model-catalog handlers (§10).
 type CatalogService struct {
-	uc         *biz.CatalogUsecase
-	access     workspaceCatalogAccess
-	keys       biz.KeyLookupPort
-	workspaces biz.WorkspaceCatalogLookupPort
-	subs       biz.SubscriptionLookupPort
-	discounts  biz.DiscountLookupPort
-	rateLim    RateLimiter
-	now        func() time.Time
+	uc       *biz.CatalogUsecase
+	access   catalogAccess
+	keys     biz.KeyLookupPort
+	identity *biz.IdentityUsecase
+	platform biz.PlatformRepo
+	rateLim  RateLimiter
+	now      func() time.Time
 }
 
-type workspaceCatalogAccess interface {
-	AuthorizedVirtualModels(context.Context, int64, biz.ModelFilter) ([]*biz.CatalogModel, error)
-	AuthorizedVirtualModel(context.Context, int64, string) (*biz.CatalogModel, error)
+type catalogAccess interface {
+	AuthorizedVirtualModels(context.Context, biz.ModelFilter) ([]*biz.CatalogModel, error)
+	AuthorizedVirtualModel(context.Context, string) (*biz.CatalogModel, error)
 }
 
 // RateLimiter is a per-key/window token check (§0.7 basic model).
@@ -39,55 +37,32 @@ type RateLimiter interface {
 }
 
 // NewCatalogService constructs the catalog service.
-func NewCatalogService(uc *biz.CatalogUsecase, access *biz.ModelAccessResolver, keys biz.KeyLookupPort, workspaces biz.WorkspaceCatalogLookupPort, subs biz.SubscriptionLookupPort, discounts biz.DiscountLookupPort, rl RateLimiter) *CatalogService {
-	var catalogAccess workspaceCatalogAccess
+func NewCatalogService(uc *biz.CatalogUsecase, access *biz.ModelAccessResolver, keys biz.KeyLookupPort, identity *biz.IdentityUsecase, platform biz.PlatformRepo, rl RateLimiter) *CatalogService {
+	var catalogAccess catalogAccess
 	if access != nil {
 		catalogAccess = access
 	}
-	return &CatalogService{uc: uc, access: catalogAccess, keys: keys, workspaces: workspaces, subs: subs, discounts: discounts, rateLim: rl, now: time.Now}
+	return &CatalogService{uc: uc, access: catalogAccess, keys: keys, identity: identity, platform: platform, rateLim: rl, now: time.Now}
 }
 
 type catalogViewerScope struct {
-	workspaceID int64
-	timezone    string
-	scoped      bool
+	timezone string
+	scoped   bool
 }
 
 func (s *CatalogService) viewerScope(ctx transporthttp.Context) catalogViewerScope {
-	wsEnc := strings.TrimSpace(ctx.Query().Get("workspace_id"))
-	if wsEnc == "" || s.workspaces == nil {
-		return catalogViewerScope{}
-	}
 	userID, err := userIDFromCtx(ctx)
-	if err != nil || userID <= 0 {
+	if err != nil || s.identity == nil || s.platform == nil {
 		return catalogViewerScope{}
 	}
-	wsID, err := idcodec.Decode(idcodec.PrefixWorkspace, wsEnc)
-	if err != nil {
+	if _, err := s.identity.Resolve(ctx, userID); err != nil {
 		return catalogViewerScope{}
 	}
-	if _, ok, err := s.workspaces.MemberRole(ctx, userID, wsID); err != nil || !ok {
+	settings, err := s.platform.GetSettings(ctx)
+	if err != nil || settings == nil {
 		return catalogViewerScope{}
 	}
-	timezone, _ := s.workspaces.WorkspaceTimezone(ctx, wsID)
-	return catalogViewerScope{workspaceID: wsID, timezone: timezone, scoped: true}
-}
-
-// applyViewerPricing rewrites model pricing for a previously resolved
-// Workspace member scope. Anonymous and non-member callers keep official prices.
-func (s *CatalogService) applyViewerPricing(ctx transporthttp.Context, models []*biz.CatalogModel, scope catalogViewerScope) []*biz.CatalogModel {
-	if !scope.scoped || s.discounts == nil {
-		return models
-	}
-	rules, lerr := s.discounts.RulesForWorkspace(ctx, scope.workspaceID)
-	if lerr != nil || len(rules) == 0 {
-		return models
-	}
-	out := make([]*biz.CatalogModel, len(models))
-	for i, m := range models {
-		out[i] = biz.ApplyDiscountToModel(m, biz.ResolveDiscount(rules, m))
-	}
-	return out
+	return catalogViewerScope{timezone: settings.Timezone, scoped: true}
 }
 
 func mergeCatalogModels(public, virtual []*biz.CatalogModel) []*biz.CatalogModel {
@@ -117,10 +92,6 @@ func setPricingCacheControl(ctx transporthttp.Context, scoped bool) {
 	} else {
 		ctx.Response().Header().Set("Cache-Control", "public, max-age=300")
 	}
-}
-
-func workspaceCatalogRequested(ctx transporthttp.Context) bool {
-	return strings.TrimSpace(ctx.Query().Get("workspace_id")) != ""
 }
 
 type modelView struct {
@@ -219,11 +190,11 @@ func toTimeRangePriceViews(prices []biz.CatalogTimeRangePrice) []timeRangePriceV
 	return views
 }
 
-// applyWorkspaceTimeDisplay keeps the model's pricing fields authoritative and
-// adds a Workspace-local presentation projection. The model's IANA timezone is
-// converted to UTC first, then from UTC to the Workspace IANA timezone. The
+// applyPlatformTimeDisplay keeps the model's pricing fields authoritative and
+// adds a Platform-local presentation projection. The model's IANA timezone is
+// converted to UTC first, then from UTC to the Platform IANA timezone. The
 // upstream utc_offset is only a response snapshot and is never used for math.
-func (s *CatalogService) applyWorkspaceTimeDisplay(view modelView, timezone string) modelView {
+func (s *CatalogService) applyPlatformTimeDisplay(view modelView, timezone string) modelView {
 	timezone = strings.TrimSpace(timezone)
 	if timezone == "" {
 		return view
@@ -378,18 +349,17 @@ func (s *CatalogService) List(ctx transporthttp.Context) error {
 	}
 	scope := s.viewerScope(ctx)
 	if scope.scoped && s.access != nil {
-		virtual, err := s.access.AuthorizedVirtualModels(ctx, scope.workspaceID, filter)
+		virtual, err := s.access.AuthorizedVirtualModels(ctx, filter)
 		if err != nil {
 			return fail(ctx, err)
 		}
 		models = mergeCatalogModels(models, virtual)
 	}
-	models = s.applyViewerPricing(ctx, models, scope)
 	views := make([]modelView, 0, len(models))
 	for _, m := range models {
-		views = append(views, s.applyWorkspaceTimeDisplay(toModelView(m), scope.timezone))
+		views = append(views, s.applyPlatformTimeDisplay(toModelView(m), scope.timezone))
 	}
-	setPricingCacheControl(ctx, scope.scoped || workspaceCatalogRequested(ctx))
+	setPricingCacheControl(ctx, scope.scoped)
 	return success(ctx, map[string]any{"items": views, "total": len(views)})
 }
 
@@ -435,7 +405,7 @@ func (s *CatalogService) Detail(ctx transporthttp.Context) error {
 	var m *biz.CatalogModel
 	var err error
 	if scope.scoped && s.access != nil {
-		m, err = s.access.AuthorizedVirtualModel(ctx, scope.workspaceID, slug)
+		m, err = s.access.AuthorizedVirtualModel(ctx, slug)
 		if err != nil {
 			return fail(ctx, err)
 		}
@@ -446,8 +416,7 @@ func (s *CatalogService) Detail(ctx transporthttp.Context) error {
 			return fail(ctx, err)
 		}
 	}
-	m = s.applyViewerPricing(ctx, []*biz.CatalogModel{m}, scope)[0]
-	view := s.applyWorkspaceTimeDisplay(toModelView(m), scope.timezone)
+	view := s.applyPlatformTimeDisplay(toModelView(m), scope.timezone)
 	resp := map[string]any{
 		"slug":              view.Slug,
 		"family":            view.Family,
@@ -488,12 +457,12 @@ func (s *CatalogService) Detail(ctx transporthttp.Context) error {
 		resp["deprecated"] = true
 		resp["sunset_at"] = view.SunsetAt
 	}
-	setPricingCacheControl(ctx, scope.scoped || workspaceCatalogRequested(ctx))
+	setPricingCacheControl(ctx, scope.scoped)
 	return success(ctx, resp)
 }
 
 // Performance handles GET /api/v1/models/performance. It keeps the expensive,
-// anonymous aggregate metrics independent from workspace-scoped catalog pricing.
+// anonymous aggregate metrics independent from platform-scoped catalog pricing.
 func (s *CatalogService) Performance(ctx transporthttp.Context) error {
 	slug, err := s.performanceSlug(ctx)
 	if err != nil {
@@ -596,8 +565,8 @@ func (s *CatalogService) Top(ctx transporthttp.Context) error {
 }
 
 // ByAPIKey handles POST /api/v1/models/by_api_key (§10.5). Callers submit a
-// raw API key; the response lists workspace-scoped available models plus
-// (for the workspace owner) subscription plan context. Rate-limited to 10
+// raw API key; the response lists platform-scoped available models plus
+// (for the platform owner) subscription plan context. Rate-limited to 10
 // calls per 5 minutes per key; excess responses are indistinguishable from
 // an invalid-key error to avoid key-existence enumeration.
 func (s *CatalogService) ByAPIKey(ctx transporthttp.Context) error {
@@ -620,30 +589,23 @@ func (s *CatalogService) ByAPIKey(ctx transporthttp.Context) error {
 			return fail(ctx, apierr.New(apierr.InvalidCredentials, "invalid api key"))
 		}
 	}
-	res, err := s.uc.ByAPIKey(ctx, key, s.keys, s.workspaces, s.subs, s.discounts, crypto.HashAPIKey)
+	res, err := s.uc.ByAPIKey(ctx, key, s.keys, crypto.HashAPIKey)
 	if err != nil {
 		return fail(ctx, err)
 	}
 	views := make([]modelView, 0, len(res.AvailableModels))
 	displayTimezone := ""
-	if s.workspaces != nil {
-		displayTimezone, _ = s.workspaces.WorkspaceTimezone(ctx, res.WorkspaceID)
+	if s.platform != nil {
+		if settings, err := s.platform.GetSettings(ctx); err == nil && settings != nil {
+			displayTimezone = settings.Timezone
+		}
 	}
 	for _, m := range res.AvailableModels {
-		views = append(views, s.applyWorkspaceTimeDisplay(toModelView(m), displayTimezone))
+		views = append(views, s.applyPlatformTimeDisplay(toModelView(m), displayTimezone))
 	}
 	resp := map[string]any{
 		"api_key_prefix":   res.APIKeyPrefix,
-		"billing_type":     res.BillingType,
 		"available_models": views,
-	}
-	if res.PlanContext != nil {
-		resp["plan_context"] = map[string]any{
-			"tier":                 res.PlanContext.Tier,
-			"monthly_credit_limit": res.PlanContext.MonthlyCreditLimit,
-			"credits_used":         res.PlanContext.CreditsUsed,
-			"credits_used_exact":   res.PlanContext.CreditsUsedExact,
-		}
 	}
 	return success(ctx, resp)
 }

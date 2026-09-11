@@ -104,5 +104,5 @@ func spaContentSecurityPolicy(content []byte) string {
 			inline = false
 		}
 	}
-	return "default-src 'self'; script-src " + strings.Join(scripts, " ") + " https://js.stripe.com https://*.js.stripe.com https://checkout.stripe.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://*.stripe.com https://*.link.com; connect-src 'self' https://challenges.cloudflare.com https://api.stripe.com https://checkout.stripe.com https://link.com https://*.link.com; frame-src https://challenges.cloudflare.com https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com https://checkout.stripe.com https://link.com https://*.link.com; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+	return "default-src 'self'; script-src " + strings.Join(scripts, " ") + "; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
 }

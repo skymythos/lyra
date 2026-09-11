@@ -86,7 +86,7 @@
   --color-warn: oklch(64% 0.13 75);
   --color-danger: oklch(58% 0.2 25);
 
-  /* Legacy aliases — keep so retained components (SectionHeading, legal pages) still resolve.
+  /* Legacy aliases — keep so retained components still resolve.
      They now map to the ApiGo palette so old utility classes inherit the new look. */
   --color-abyss-950: oklch(14% 0.02 285);
   --color-abyss-900: oklch(20% 0.02 285);

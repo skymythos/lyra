@@ -5,15 +5,13 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/apigo-labs/gateway-control-plane/pkg/stripe"
 	"github.com/google/uuid"
 )
 
 const (
-	CtxTraceID         contextKey = "trace_id"
-	CtxRequestID       contextKey = "request_id"
-	CtxStripeRequestID contextKey = "stripe_request_id"
-	CtxClientIP        contextKey = "client_ip"
+	CtxTraceID   contextKey = "trace_id"
+	CtxRequestID contextKey = "request_id"
+	CtxClientIP  contextKey = "client_ip"
 )
 
 func TraceIDFromContext(ctx context.Context) string {
@@ -25,11 +23,6 @@ func TraceIDFromContext(ctx context.Context) string {
 // deliberately independent from the OpenTelemetry trace ID.
 func RequestIDFromContext(ctx context.Context) string {
 	v, _ := ctx.Value(CtxRequestID).(string)
-	return v
-}
-
-func StripeRequestIDFromContext(ctx context.Context) string {
-	v, _ := ctx.Value(CtxStripeRequestID).(string)
 	return v
 }
 
@@ -61,10 +54,6 @@ func RequestMetadataFilterWithTrustedProxies(trustedProxyCIDRs string) func(http
 			}
 			w.Header().Set("X-Trace-Id", traceID)
 			w.Header().Set("X-Request-Id", requestID)
-
-			if stripeReqID := resolveStripeRequestID(r); stripeReqID != "" {
-				ctx = context.WithValue(ctx, CtxStripeRequestID, stripeReqID)
-			}
 
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -99,25 +88,6 @@ func resolveTraceID(r *http.Request) string {
 		}
 	}
 	return uuid.NewString()
-}
-
-func resolveStripeRequestID(r *http.Request) string {
-	if !isStripeRequest(r) {
-		return ""
-	}
-	for _, key := range []string{"Request-Id", "Request-ID", "Stripe-Request-Id", "Stripe-Request-ID"} {
-		if value := strings.TrimSpace(r.Header.Get(key)); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func isStripeRequest(r *http.Request) bool {
-	if strings.TrimSpace(r.Header.Get(stripe.HeaderWebhookSignature)) != "" {
-		return true
-	}
-	return strings.Contains(r.URL.Path, "/webhooks/stripe")
 }
 
 func traceIDFromTraceParent(value string) string {

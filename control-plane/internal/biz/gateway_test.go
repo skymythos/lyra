@@ -13,12 +13,12 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 )
 
 type gatewayTestRepo struct {
-	enqueued []*OutboxEvent
-	err      error
+	reports []*GatewayReportInput
+	err     error
+	mutate  func(*GatewayReportInput)
 }
 
 type gatewayKeyLookupStub struct{ key *APIKey }
@@ -38,72 +38,81 @@ func (s *gatewayCatalogStub) Get(_ context.Context, slug string) (*CatalogModel,
 	return nil, apierr.New(apierr.ResourceNotFound, "model not found")
 }
 
-type gatewayDiscountStub struct {
-	rules []DiscountRule
-}
-
-func (s gatewayDiscountStub) RulesForWorkspace(context.Context, int64) ([]DiscountRule, error) {
-	return s.rules, nil
-}
-
 var _ GatewayRepo = (*gatewayTestRepo)(nil)
 
-func (r *gatewayTestRepo) EnqueueUsage(_ context.Context, e *OutboxEvent) error {
+func (r *gatewayTestRepo) ReportUsage(_ context.Context, report *GatewayReportInput) error {
 	if r.err != nil {
 		return r.err
 	}
-	r.enqueued = append(r.enqueued, e)
+	if r.mutate != nil {
+		r.mutate(report)
+	}
+	r.reports = append(r.reports, report)
 	return nil
 }
 
-func (r *gatewayTestRepo) EnqueueUsageBatch(_ context.Context, events []*OutboxEvent) ([]error, error) {
-	if r.err != nil {
-		return nil, r.err
+func TestProcessUsageReturnsSynchronousSupplySettlement(t *testing.T) {
+	repo := &gatewayTestRepo{mutate: func(report *GatewayReportInput) {
+		report.CostUSD = "0.123456789012345678"
+		report.OriginalCostUSD = "0.2"
+		report.CostUsdCents = 12
+	}}
+	uc := NewGatewayUsecase(repo, gatewayKeyLookupStub{key: &APIKey{ID: 7, UserID: 9}}, nil, log.NewStdLogger(io.Discard))
+	result, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
+		SchemaVersion: 3, DeliveryStatus: "completed", APIKeyID: 7,
+		RequestID: "71111111-1111-1111-1111-111111111111", UpstreamRequestID: "provider:req",
+		SupplyReservationID: "reservation", Model: "model", Family: "openai", Status: "success",
+		Usage: map[string]any{"input_tokens": float64(1)},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	r.enqueued = append(r.enqueued, events...)
-	return make([]error, len(events)), nil
+	if !result.Settled || result.CostUSD != "0.123456789012345678" || result.OriginalCostUSD != "0.2" || result.CostUSDCents != 12 {
+		t.Fatalf("result=%+v", result)
+	}
+}
+
+func (r *gatewayTestRepo) ReportUsageBatch(_ context.Context, reports []*GatewayReportInput) []error {
+	errs := make([]error, len(reports))
+	if r.err != nil {
+		for i := range errs {
+			errs[i] = r.err
+		}
+		return errs
+	}
+	r.reports = append(r.reports, reports...)
+	return errs
 }
 
 func newGatewayUC(repo *gatewayTestRepo) *GatewayUsecase {
-	return NewGatewayUsecase(repo, nil, nil, nil, log.NewStdLogger(io.Discard))
+	return NewGatewayUsecase(repo, nil, nil, log.NewStdLogger(io.Discard))
 }
 
-func TestReportUsageEnqueuesPendingOfficialBillingFact(t *testing.T) {
+func TestReportUsagePersistsPendingOfficialBillingFact(t *testing.T) {
 	repo := &gatewayTestRepo{}
 	uc := newGatewayUC(repo)
 	const upstreamRequestID = "002012345678901234567"
 	err := uc.ReportUsage(context.Background(), GatewayReportInput{
-		RequestID: "11111111-1111-1111-1111-111111111111", WorkspaceID: 2,
-		UpstreamRequestID: upstreamRequestID, OK: true, BillingType: "credit_balance",
-		DiscountSnapshot: []DiscountRule{{TargetType: DiscountTargetAll, TargetKey: "*", DiscountOffPercent: money.DecimalFromInt64(50)}},
-	})
+		RequestID:         "11111111-1111-1111-1111-111111111111",
+		UpstreamRequestID: upstreamRequestID, OK: true})
 	if err != nil {
 		t.Fatalf("ReportUsage error = %v", err)
 	}
-	if len(repo.enqueued) != 1 {
-		t.Fatalf("expected 1 outbox event, got %d", len(repo.enqueued))
+	if len(repo.reports) != 1 {
+		t.Fatalf("expected 1 report, got %d", len(repo.reports))
 	}
-	var payload GatewayReportInput
-	if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-		t.Fatalf("payload not valid json: %v", err)
-	}
+	payload := *repo.reports[0]
 	if payload.CostUsdCents != 0 || payload.OriginalCostUsdCents != nil || payload.Billing != nil {
 		t.Fatalf("gateway must not price pending official usage: %+v", payload)
 	}
 	if payload.UpstreamRequestID != upstreamRequestID {
 		t.Fatalf("payload upstream request id mismatch: %q", payload.UpstreamRequestID)
 	}
-	if repo.enqueued[0].Event != LegacyUsageReportedEvent {
-		t.Fatalf("usage event = %q", repo.enqueued[0].Event)
-	}
-	if len(payload.DiscountSnapshot) != 1 || payload.DiscountSnapshot[0].DiscountOffPercent.String() != "50" {
-		t.Fatalf("discount snapshot mismatch: %+v", payload.DiscountSnapshot)
-	}
 }
 
 func TestReportUsageRequiresRequestID(t *testing.T) {
 	uc := newGatewayUC(&gatewayTestRepo{})
-	err := uc.ReportUsage(context.Background(), GatewayReportInput{WorkspaceID: 2})
+	err := uc.ReportUsage(context.Background(), GatewayReportInput{})
 	if apierr.From(err).Code != apierr.ValidationFailed {
 		t.Fatalf("expected VALIDATION_FAILED for missing request_id")
 	}
@@ -112,30 +121,27 @@ func TestReportUsageRequiresRequestID(t *testing.T) {
 func TestReportUsageRejectsOversizedUpstreamRequestID(t *testing.T) {
 	uc := newGatewayUC(&gatewayTestRepo{})
 	err := uc.ReportUsage(context.Background(), GatewayReportInput{
-		RequestID: "11111111-1111-1111-1111-111111111111", UpstreamRequestID: strings.Repeat("上", 600),
-		WorkspaceID: 2, CostUSD: "0",
+		RequestID: "11111111-1111-1111-1111-111111111111", UpstreamRequestID: strings.Repeat("上", 600), CostUSD: "0",
 	})
 	if apierr.From(err).Code != apierr.ValidationFailed {
 		t.Fatalf("ReportUsage error = %v, want validation failure", err)
 	}
 }
 
-func TestValidateUsageOutboxPayloadV2BillingFollowsResourceStatus(t *testing.T) {
+func TestValidateUsageFactV2BillingFollowsResourceStatus(t *testing.T) {
 	valid := &GatewayReportInput{
 		RequestID:           "11111111-1111-1111-1111-111111111111",
-		WorkspaceID:         2,
-		BillingType:         "credit_balance",
 		ReportSchemaVersion: 2,
 		ResourceStatus:      "success",
 		DeliveryStatus:      "cancelled_by_client",
 		OK:                  true,
 	}
-	if err := ValidateUsageOutboxPayload(LegacyUsageReportedEvent, valid); err != nil {
+	if err := validateUsageFact(valid); err != nil {
 		t.Fatalf("valid v2 report rejected: %v", err)
 	}
 	invalid := *valid
 	invalid.OK = false
-	if err := ValidateUsageOutboxPayload(LegacyUsageReportedEvent, &invalid); err == nil {
+	if err := validateUsageFact(&invalid); err == nil {
 		t.Fatal("resource success with non-billable outcome must be rejected")
 	}
 }
@@ -155,14 +161,9 @@ func TestProcessUsageDefersPricingAndPersistsFallbackEffectiveModel(t *testing.T
 	}}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance"}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		catalog,
-		gatewayDiscountStub{rules: []DiscountRule{
-			{WorkspaceID: 2, TargetType: DiscountTargetModel, TargetKey: "gpt-primary", DiscountOffPercent: money.DecimalFromInt64(90)},
-			{WorkspaceID: 2, TargetType: DiscountTargetModel, TargetKey: "gpt-fallback", DiscountOffPercent: money.DecimalFromInt64(50)},
-		}},
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	stream := true
 	result, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		SchemaVersion: 3, DeliveryStatus: "completed",
@@ -197,16 +198,13 @@ func TestProcessUsageDefersPricingAndPersistsFallbackEffectiveModel(t *testing.T
 		}`),
 		ToolFacts: json.RawMessage(`{"version":1,"entries":[{"tool_type":"web_search","model_call_count":1,"provider_attempts":[{"provider":"aliyun_websearch","attempted_count":1,"succeeded_count":1,"provider_usage":[{"costCredits":1}]}]}]}`),
 	})
-	if err != nil || result.Settled || result.OriginalCostUSDCents != 0 || result.CostUSDCents != 0 || len(repo.enqueued) != 1 {
-		t.Fatalf("result=%+v err=%v enqueued=%d", result, err, len(repo.enqueued))
+	if err != nil || !result.Settled || result.OriginalCostUSDCents != 1 || result.CostUSDCents != 1 || len(repo.reports) != 1 {
+		t.Fatalf("result=%+v err=%v enqueued=%d", result, err, len(repo.reports))
 	}
 	if len(catalog.looked) != 1 || catalog.looked[0] != "gpt-fallback" {
 		t.Fatalf("gateway report must attribute the final model through the catalog, lookups=%v", catalog.looked)
 	}
-	var payload GatewayReportInput
-	if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
+	payload := *repo.reports[0]
 	if payload.ClientIP != "2001:db8::1" || payload.IsStream == nil || !*payload.IsStream || payload.RequestPath != "/v1/responses" {
 		t.Fatalf("call metadata=%+v", payload)
 	}
@@ -233,11 +231,8 @@ func TestProcessUsageDefersPricingAndPersistsFallbackEffectiveModel(t *testing.T
 	if !payload.IsFallback {
 		t.Fatal("successful rewritten request must be marked as fallback")
 	}
-	if payload.Billing != nil || payload.CostUSD != "0" || payload.CostUsdCents != 0 || payload.OriginalCostUsdCents != nil || payload.ToolBillingStatus != "waiting_bill" || len(payload.ToolPricingSnapshot) == 0 {
-		t.Fatalf("v3 gateway report must defer tool pricing until MQ: %+v", payload)
-	}
-	if len(payload.DiscountSnapshot) != 2 {
-		t.Fatalf("discount snapshot=%+v, want request-time rules", payload.DiscountSnapshot)
+	if !payload.RetailPriceUnavailable || payload.Billing == nil || payload.CostUSD != "0.01" || payload.CostUsdCents != 1 || payload.OriginalCostUsdCents == nil || *payload.OriginalCostUsdCents != 1 || payload.ToolBillingStatus != "settled" || len(payload.ToolPricingSnapshot) == 0 {
+		t.Fatalf("v3 gateway report must synchronously settle the independent tool charge: %+v", payload)
 	}
 }
 
@@ -248,11 +243,9 @@ func TestProcessUsagePersistsCanonicalCatalogFamilyWhileParsingReportedDialect(t
 	}}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance"}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		catalog,
-		gatewayDiscountStub{},
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 
 	_, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "31111111-1111-4111-8111-111111111111", UpstreamRequestID: "apigo:glm-anthropic-messages",
@@ -263,13 +256,10 @@ func TestProcessUsagePersistsCanonicalCatalogFamilyWhileParsingReportedDialect(t
 			"cache_read_input_tokens": float64(12),
 		},
 	})
-	if err != nil || len(repo.enqueued) != 1 {
-		t.Fatalf("ProcessUsage error=%v enqueued=%d", err, len(repo.enqueued))
+	if err != nil || len(repo.reports) != 1 {
+		t.Fatalf("ProcessUsage error=%v enqueued=%d", err, len(repo.reports))
 	}
-	var payload GatewayReportInput
-	if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
+	payload := *repo.reports[0]
 	if payload.Family != "Zhipu AI" || payload.Vendor != "Zhipu AI" {
 		t.Fatalf("catalog attribution family=%q vendor=%q, want Zhipu AI", payload.Family, payload.Vendor)
 	}
@@ -295,11 +285,9 @@ func TestProcessUsageRejectsEffectiveModelTraceMismatch(t *testing.T) {
 	}}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance"}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		catalog,
-		gatewayDiscountStub{},
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	_, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "req-model-mismatch", Model: "gpt-primary",
 		ResponseModel: "gpt-fallback", Family: "openai", Status: "success",
@@ -321,8 +309,8 @@ func TestProcessUsageRejectsEffectiveModelTraceMismatch(t *testing.T) {
 	if !errors.As(err, &reportErr) || reportErr.Code != "invalid_request" {
 		t.Fatalf("error=%T %+v, want invalid_request", err, err)
 	}
-	if len(repo.enqueued) != 0 {
-		t.Fatalf("enqueued=%d, want 0", len(repo.enqueued))
+	if len(repo.reports) != 0 {
+		t.Fatalf("enqueued=%d, want 0", len(repo.reports))
 	}
 }
 
@@ -336,11 +324,9 @@ func TestProcessUsageRejectsUnknownEffectiveModelEvenWhenResponseModelMatchesCat
 	}}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance"}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		catalog,
-		gatewayDiscountStub{},
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	_, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "11111111-1111-1111-1111-111111111112", UpstreamRequestID: "apigo:req-unknown", Model: "gpt-missing",
 		ResponseModel: "gpt-primary", Family: "openai", Status: "success",
@@ -352,19 +338,17 @@ func TestProcessUsageRejectsUnknownEffectiveModelEvenWhenResponseModelMatchesCat
 	if len(catalog.looked) != 1 || catalog.looked[0] != "gpt-missing" {
 		t.Fatalf("lookups=%v, want [gpt-missing]", catalog.looked)
 	}
-	if len(repo.enqueued) != 0 {
-		t.Fatalf("enqueued=%d, want 0 for unknown effective model", len(repo.enqueued))
+	if len(repo.reports) != 0 {
+		t.Fatalf("enqueued=%d, want 0 for unknown effective model", len(repo.reports))
 	}
 }
 
 func TestProcessUsageRejectsEmptyEffectiveModel(t *testing.T) {
 	uc := NewGatewayUsecase(
 		&gatewayTestRepo{},
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		&gatewayCatalogStub{},
-		gatewayDiscountStub{},
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	_, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "req-empty-model", Family: "openai", Status: "success",
 		Usage: map[string]any{"input_tokens": float64(1)},
@@ -388,11 +372,9 @@ func TestProcessUsageUsesReportedProviderDialectAndCatalogAttribution(t *testing
 	}}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance"}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		catalog,
-		gatewayDiscountStub{},
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	result, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "22111111-1111-1111-1111-111111111111", UpstreamRequestID: "apigo:req-provider", Model: "third-party-fallback",
 		ResponseModel: "deepseek-chat-202607", Family: "openai", Status: "success",
@@ -401,13 +383,10 @@ func TestProcessUsageUsesReportedProviderDialectAndCatalogAttribution(t *testing
 			"completion_tokens": float64(1_000_000),
 		},
 	})
-	if err != nil || result.Settled || result.CostUSDCents != 0 || len(repo.enqueued) != 1 {
-		t.Fatalf("result=%+v err=%v enqueued=%d", result, err, len(repo.enqueued))
+	if err != nil || result.Settled || result.CostUSDCents != 0 || len(repo.reports) != 1 {
+		t.Fatalf("result=%+v err=%v enqueued=%d", result, err, len(repo.reports))
 	}
-	var payload GatewayReportInput
-	if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
+	payload := *repo.reports[0]
 	if payload.Model != "third-party-fallback" || payload.Family != "DeepSeek" || payload.Vendor != "DeepSeek" {
 		t.Fatalf("payload attribution=%+v", payload)
 	}
@@ -416,45 +395,38 @@ func TestProcessUsageUsesReportedProviderDialectAndCatalogAttribution(t *testing
 	}
 }
 
-func TestProcessUsageV3DefersWebSearchPricingUntilOfficialLLMBill(t *testing.T) {
+func TestProcessUsageV3SettlesWebSearchFromFrozenPlatformPrice(t *testing.T) {
 	repo := &gatewayTestRepo{}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance"}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		&gatewayCatalogStub{models: map[string]*CatalogModel{"gpt-test": {Slug: "gpt-test", Family: "openai"}}},
-		gatewayDiscountStub{},
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	result, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		SchemaVersion: 3, DeliveryStatus: "completed",
 		APIKeyID: 1, RequestID: "23111111-1111-1111-1111-111111111111", UpstreamRequestID: "apigo:req-tool",
 		Model: "gpt-test", Family: "openai", Status: "success",
 		ToolFacts: json.RawMessage(`{"version":1,"entries":[{"tool_type":"web_search","model_call_count":2,"provider_attempts":[{"provider":"firecrawl","attempted_count":2,"succeeded_count":1}]}]}`),
 	})
-	if err != nil || result.Settled || result.CostUSD != "0" || result.CostUSDCents != 0 {
+	if err != nil || !result.Settled || result.CostUSD != "0.01" || result.CostUSDCents != 1 {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	var payload GatewayReportInput
-	if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload.ReportSchemaVersion != 3 || payload.ToolBillingStatus != "waiting_bill" || payload.ToolSuccessfulCalls != 1 || payload.ToolCostUSD != "0" || payload.CostUSD != "0" || payload.Billing != nil || len(payload.ToolPricingSnapshot) == 0 {
+	payload := *repo.reports[0]
+	if payload.ReportSchemaVersion != 3 || payload.ToolBillingStatus != "settled" || payload.ToolSuccessfulCalls != 1 || payload.ToolCostUSD != "0.01" || payload.CostUSD != "0.01" || payload.Billing == nil || len(payload.ToolPricingSnapshot) == 0 {
 		t.Fatalf("payload=%+v", payload)
 	}
 }
 
-func TestValidateUsageOutboxPayloadV3WithoutToolsSurvivesJSONRoundTrip(t *testing.T) {
+func TestValidateUsageFactV3WithoutToolsSurvivesJSONRoundTrip(t *testing.T) {
 	in := GatewayReportInput{
 		RequestID:           "23999999-9999-4999-8999-999999999999",
 		ReportSchemaVersion: 3,
 		ResourceStatus:      "success",
 		DeliveryStatus:      "cancelled_by_client",
 		UpstreamRequestID:   "apigo:req-no-tools",
-		WorkspaceID:         2,
-		BillingType:         "credit_balance",
 		OK:                  true,
 	}
-	if err := ValidateUsageOutboxPayload(LegacyUsageReportedEvent, &in); err != nil {
+	if err := validateUsageFact(&in); err != nil {
 		t.Fatalf("initial validation: %v", err)
 	}
 	payload, err := json.Marshal(in)
@@ -465,7 +437,7 @@ func TestValidateUsageOutboxPayloadV3WithoutToolsSurvivesJSONRoundTrip(t *testin
 	if err := json.Unmarshal(payload, &replayed); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateUsageOutboxPayload(LegacyUsageReportedEvent, &replayed); err != nil {
+	if err := validateUsageFact(&replayed); err != nil {
 		t.Fatalf("outbox round-trip validation: %v", err)
 	}
 	if replayed.ToolSuccessfulCalls != 0 || replayed.ToolBillingStatus != "not_applicable" || len(replayed.ToolPricingSnapshot) != 0 {
@@ -477,38 +449,31 @@ func TestProcessUsageV3KeepsSuccessfulWebSearchBillableWhenLLMFailed(t *testing.
 	repo := &gatewayTestRepo{}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance"}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		nil,
-		nil,
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	result, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		SchemaVersion: 3, DeliveryStatus: "interrupted", APIKeyID: 1,
 		RequestID: "23511111-1111-1111-1111-111111111111", UpstreamRequestID: "apigo:req-tool-only",
 		Family: "openai", Status: "upstream_error",
 		ToolFacts: json.RawMessage(`{"version":1,"entries":[{"tool_type":"web_search","model_call_count":1,"provider_attempts":[{"provider":"firecrawl","attempted_count":1,"succeeded_count":1}]}]}`),
 	})
-	if err != nil || result.Settled || len(repo.enqueued) != 1 {
-		t.Fatalf("result=%+v err=%v enqueued=%d", result, err, len(repo.enqueued))
+	if err != nil || !result.Settled || result.CostUSD != "0.01" || len(repo.reports) != 1 {
+		t.Fatalf("result=%+v err=%v enqueued=%d", result, err, len(repo.reports))
 	}
-	var payload GatewayReportInput
-	if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload.OK || payload.ToolBillingStatus != "waiting_bill" || payload.ToolSuccessfulCalls != 1 || payload.CostUSD != "0" {
-		t.Fatalf("tool-only pending payload=%+v", payload)
+	payload := *repo.reports[0]
+	if payload.OK || payload.ToolBillingStatus != "settled" || payload.ToolSuccessfulCalls != 1 || payload.CostUSD != "0.01" {
+		t.Fatalf("tool-only settled payload=%+v", payload)
 	}
 }
 
-func TestValidateUsageOutboxPayloadDerivesLegacyWebSearchCharge(t *testing.T) {
+func TestValidateUsageFactDerivesLegacyWebSearchCharge(t *testing.T) {
 	in := GatewayReportInput{
-		RequestID:   "24111111-1111-1111-1111-111111111111",
-		WorkspaceID: 2,
-		BillingType: "credit_balance",
-		OK:          true,
-		ToolFacts:   json.RawMessage(`{"version":1,"entries":[{"tool_type":"web_search","model_call_count":1,"provider_attempts":[{"provider":"firecrawl","attempted_count":1,"succeeded_count":1}]}]}`),
+		RequestID: "24111111-1111-1111-1111-111111111111",
+		OK:        true,
+		ToolFacts: json.RawMessage(`{"version":1,"entries":[{"tool_type":"web_search","model_call_count":1,"provider_attempts":[{"provider":"firecrawl","attempted_count":1,"succeeded_count":1}]}]}`),
 	}
-	if err := ValidateUsageOutboxPayload(LegacyUsageReportedEvent, &in); err != nil {
+	if err := validateUsageFact(&in); err != nil {
 		t.Fatal(err)
 	}
 	if in.ToolBillingStatus != "settled" || in.ToolSuccessfulCalls != 1 || in.ToolCostUSD != "0.01" || in.CostUSD != "0.01" || in.CostUsdCents != 1 || in.OriginalCostUsdCents == nil || *in.OriginalCostUsdCents != 1 || in.Billing == nil {
@@ -516,16 +481,14 @@ func TestValidateUsageOutboxPayloadDerivesLegacyWebSearchCharge(t *testing.T) {
 	}
 }
 
-func TestValidateUsageOutboxPayloadRejectsMismatchedWebSearchCharge(t *testing.T) {
+func TestValidateUsageFactRejectsMismatchedWebSearchCharge(t *testing.T) {
 	in := GatewayReportInput{
 		RequestID:           "25111111-1111-1111-1111-111111111111",
-		WorkspaceID:         2,
-		BillingType:         "credit_balance",
 		OK:                  true,
 		ToolFacts:           json.RawMessage(`{"version":1,"entries":[{"tool_type":"web_search","model_call_count":1,"provider_attempts":[{"provider":"firecrawl","attempted_count":1,"succeeded_count":1}]}]}`),
 		ToolSuccessfulCalls: 2,
 	}
-	if err := ValidateUsageOutboxPayload(LegacyUsageReportedEvent, &in); err == nil {
+	if err := validateUsageFact(&in); err == nil {
 		t.Fatal("mismatched legacy charge was accepted")
 	}
 }
@@ -540,11 +503,9 @@ func TestProcessUsageDoesNotClassifyInitialPolicyRewriteAsFallback(t *testing.T)
 	}}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance"}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		catalog,
-		gatewayDiscountStub{},
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	_, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "23111111-1111-1111-1111-111111111111", UpstreamRequestID: "apigo:req-routed", Model: "gpt-routed",
 		Family: "openai", Status: "success",
@@ -560,13 +521,10 @@ func TestProcessUsageDoesNotClassifyInitialPolicyRewriteAsFallback(t *testing.T)
 		}`),
 		Usage: map[string]any{"input_tokens": float64(1_000_000)},
 	})
-	if err != nil || len(repo.enqueued) != 1 {
-		t.Fatalf("err=%v enqueued=%d", err, len(repo.enqueued))
+	if err != nil || len(repo.reports) != 1 {
+		t.Fatalf("err=%v enqueued=%d", err, len(repo.reports))
 	}
-	var payload GatewayReportInput
-	if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
+	payload := *repo.reports[0]
 	if payload.IsFallback {
 		t.Fatal("an initial policy rewrite without a failed upstream attempt is not fallback")
 	}
@@ -616,11 +574,9 @@ func TestProcessUsageRejectsOversizedProviderUsage(t *testing.T) {
 	]`)}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		&gatewayCatalogStub{models: map[string]*CatalogModel{"gpt-a": model}},
-		gatewayDiscountStub{},
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	_, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "req-oversized", Model: "gpt-a",
 		Family: "openai", Status: "success",
@@ -634,8 +590,8 @@ func TestProcessUsageRejectsOversizedProviderUsage(t *testing.T) {
 	if !ok || reportErr.HTTPStatus != 400 || reportErr.Code != "invalid_request" {
 		t.Fatalf("error=%T %+v, want invalid_request", err, err)
 	}
-	if len(repo.enqueued) != 0 {
-		t.Fatalf("oversized provider usage must not be enqueued: %d", len(repo.enqueued))
+	if len(repo.reports) != 0 {
+		t.Fatalf("oversized provider usage must not be enqueued: %d", len(repo.reports))
 	}
 }
 
@@ -804,11 +760,9 @@ func TestProcessUsageFailureKeepsTokenAuditButZerosAllCosts(t *testing.T) {
 	repo := &gatewayTestRepo{}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		nil,
-		nil,
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	result, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "24111111-1111-1111-1111-111111111111", Model: "gpt-test", Family: "openai", Status: "http_5xx",
 		Usage: map[string]any{"input_tokens": float64(1_000_000)},
@@ -819,10 +773,7 @@ func TestProcessUsageFailureKeepsTokenAuditButZerosAllCosts(t *testing.T) {
 	if result.OriginalCostUSDCents != 0 || result.CostUSDCents != 0 {
 		t.Fatalf("result costs = %+v, want zero", result)
 	}
-	var payload GatewayReportInput
-	if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
+	payload := *repo.reports[0]
 	if payload.InputTokens != 1_000_000 || payload.Billing != nil || payload.Vendor != "openai" {
 		t.Fatalf("failed-call payload = %+v", payload)
 	}
@@ -833,11 +784,9 @@ func TestProcessUsagePreservesUpstreamFailureRequestMetadataAndExactProviderUsag
 	repo := &gatewayTestRepo{}
 	uc := NewGatewayUsecase(
 		repo,
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		nil,
-		nil,
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	const exactUsage = `{"input_tokens":17,"output_tokens":3,"provider_sequence":9007199254740993}`
 	_, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "00000000-0000-4000-8000-000000000430",
@@ -852,13 +801,10 @@ func TestProcessUsagePreservesUpstreamFailureRequestMetadataAndExactProviderUsag
 	if err != nil {
 		t.Fatalf("ProcessUsage error = %v", err)
 	}
-	if len(repo.enqueued) != 1 {
-		t.Fatalf("enqueued=%d, want 1", len(repo.enqueued))
+	if len(repo.reports) != 1 {
+		t.Fatalf("enqueued=%d, want 1", len(repo.reports))
 	}
-	var payload GatewayReportInput
-	if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-		t.Fatal(err)
-	}
+	payload := *repo.reports[0]
 	if payload.Model != "gpt-provider-429" || payload.ResponseModel != "gpt-provider-429-20260817" ||
 		payload.IsStream == nil || !*payload.IsStream || payload.RequestPath != "/v1/responses" ||
 		payload.Family != "openai" || payload.OK || payload.ErrorCode != "http_429" {
@@ -879,13 +825,9 @@ func TestProcessUsagePersistsGatewayRejectionsAndCacheHitsWithoutPricing(t *test
 			repo := &gatewayTestRepo{}
 			uc := NewGatewayUsecase(
 				repo,
-				gatewayKeyLookupStub{key: &APIKey{
-					WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance",
-				}},
+				gatewayKeyLookupStub{key: &APIKey{}},
 				nil,
-				nil,
-				log.NewStdLogger(io.Discard),
-			)
+				log.NewStdLogger(io.Discard))
 			result, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 				APIKeyID:  1,
 				RequestID: fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1),
@@ -894,13 +836,10 @@ func TestProcessUsagePersistsGatewayRejectionsAndCacheHitsWithoutPricing(t *test
 			if err != nil {
 				t.Fatalf("ProcessUsage error = %v", err)
 			}
-			if result.OriginalCostUSDCents != 0 || result.CostUSDCents != 0 || len(repo.enqueued) != 1 {
-				t.Fatalf("result/repo = %+v/%#v", result, repo.enqueued)
+			if result.OriginalCostUSDCents != 0 || result.CostUSDCents != 0 || len(repo.reports) != 1 {
+				t.Fatalf("result/repo = %+v/%#v", result, repo.reports)
 			}
-			var payload GatewayReportInput
-			if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-				t.Fatal(err)
-			}
+			payload := *repo.reports[0]
 			wantOK := status == "cache_hit"
 			wantErrorCode := status
 			if payload.OK != wantOK || payload.ErrorCode != wantErrorCode || payload.Billing != nil {
@@ -913,17 +852,15 @@ func TestProcessUsagePersistsGatewayRejectionsAndCacheHitsWithoutPricing(t *test
 func TestProcessUsageRejectsTimestampOutsidePartitionLifecycle(t *testing.T) {
 	uc := NewGatewayUsecase(
 		&gatewayTestRepo{},
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal}},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		nil,
-		nil,
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	for _, tc := range []struct {
 		name string
 		ts   time.Time
 		code string
 	}{
-		{name: "expired", ts: time.Now().UTC().AddDate(0, 0, -(PersonalUsageRetentionDays + 2)), code: "usage_outside_retention"},
+		{name: "expired", ts: time.Now().UTC().AddDate(0, 0, -(UsageReportMaxAgeDays + 2)), code: "usage_report_too_old"},
 		{name: "future", ts: time.Now().UTC().Add(10 * time.Minute), code: "invalid_usage_timestamp"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -958,11 +895,9 @@ func TestProcessUsageUsesGatewayTimestampAndFallsBackOnlyWhenMissing(t *testing.
 			repo := &gatewayTestRepo{}
 			uc := NewGatewayUsecase(
 				repo,
-				gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal}},
+				gatewayKeyLookupStub{key: &APIKey{}},
 				nil,
-				nil,
-				log.NewStdLogger(io.Discard),
-			)
+				log.NewStdLogger(io.Discard))
 			before := time.Now().UTC()
 			_, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 				APIKeyID:  1,
@@ -974,13 +909,10 @@ func TestProcessUsageUsesGatewayTimestampAndFallsBackOnlyWhenMissing(t *testing.
 			if err != nil {
 				t.Fatalf("ProcessUsage error = %v", err)
 			}
-			if len(repo.enqueued) != 1 {
-				t.Fatalf("events = %#v", repo.enqueued)
+			if len(repo.reports) != 1 {
+				t.Fatalf("events = %#v", repo.reports)
 			}
-			var payload GatewayReportInput
-			if err := json.Unmarshal(repo.enqueued[0].Payload, &payload); err != nil {
-				t.Fatal(err)
-			}
+			payload := *repo.reports[0]
 			if payload.Ts.Location() != time.UTC {
 				t.Fatalf("Ts location = %v, want UTC", payload.Ts.Location())
 			}
@@ -997,17 +929,15 @@ func TestProcessUsageUsesGatewayTimestampAndFallsBackOnlyWhenMissing(t *testing.
 
 func TestProcessUsageMapsTransactionalRetentionRace(t *testing.T) {
 	uc := NewGatewayUsecase(
-		&gatewayTestRepo{err: ErrUsageOutsideRetention},
-		gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal}},
+		&gatewayTestRepo{err: ErrUsageReportTooOld},
+		gatewayKeyLookupStub{key: &APIKey{}},
 		nil,
-		nil,
-		log.NewStdLogger(io.Discard),
-	)
+		log.NewStdLogger(io.Discard))
 	_, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
 		APIKeyID: 1, RequestID: "25111111-1111-1111-1111-111111111111", Status: "http_5xx",
 	})
 	reportErr, ok := err.(*GatewayReportError)
-	if !ok || reportErr.HTTPStatus != 400 || reportErr.Code != "usage_outside_retention" {
+	if !ok || reportErr.HTTPStatus != 400 || reportErr.Code != "usage_report_too_old" {
 		t.Fatalf("ProcessUsage error = %#v", err)
 	}
 }
@@ -1106,7 +1036,7 @@ func TestProcessUsageRejectsInvalidCallMetadata(t *testing.T) {
 }
 
 func TestProcessUsageRequiresCatalogAttributionForSuccessfulUsage(t *testing.T) {
-	key := gatewayKeyLookupStub{key: &APIKey{WorkspaceID: 2, WorkspaceType: WorkspaceTypePersonal, BillingType: "credit_balance"}}
+	key := gatewayKeyLookupStub{key: &APIKey{}}
 	raw := GatewayRawReport{
 		APIKeyID: 1, RequestID: "11111111-1111-1111-1111-111111111113", UpstreamRequestID: "apigo:req-no-catalog", Model: "missing", Family: "openai", Status: "success",
 		Usage: map[string]any{"input_tokens": float64(1)},
@@ -1120,10 +1050,10 @@ func TestProcessUsageRequiresCatalogAttributionForSuccessfulUsage(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &gatewayTestRepo{}
-			uc := NewGatewayUsecase(repo, key, tc.catalog, gatewayDiscountStub{}, log.NewStdLogger(io.Discard))
+			uc := NewGatewayUsecase(repo, key, tc.catalog, log.NewStdLogger(io.Discard))
 			_, err := uc.ProcessUsage(context.Background(), raw)
-			if err == nil || len(repo.enqueued) != 0 {
-				t.Fatalf("err=%v enqueued=%d, want attribution failure without enqueue", err, len(repo.enqueued))
+			if err == nil || len(repo.reports) != 0 {
+				t.Fatalf("err=%v enqueued=%d, want attribution failure without enqueue", err, len(repo.reports))
 			}
 		})
 	}
@@ -1131,7 +1061,7 @@ func TestProcessUsageRequiresCatalogAttributionForSuccessfulUsage(t *testing.T) 
 
 func TestBillingBreakdownPreservesGenericCallPricingFields(t *testing.T) {
 	var breakdown BillingBreakdown
-	raw := []byte(`{"currency":"USD","discount_off_percent":"20","items":[{"item_id":"web_search","quantity":2,"unit":"calls","price_unit":"1K_calls","pricing_type":"platform_fixed","unit_price_usd":10,"unit_price_usd_exact":"10","original_cost_usd":0.02,"cost_usd":0.02,"original_cost_usd_exact":"0.02","cost_usd_exact":"0.02"}]}`)
+	raw := []byte(`{"currency":"USD","items":[{"item_id":"web_search","quantity":2,"unit":"calls","price_unit":"1K_calls","pricing_type":"platform_fixed","unit_price_usd":10,"unit_price_usd_exact":"10","original_cost_usd":0.02,"cost_usd":0.02,"original_cost_usd_exact":"0.02","cost_usd_exact":"0.02"}]}`)
 	if err := json.Unmarshal(raw, &breakdown); err != nil {
 		t.Fatal(err)
 	}

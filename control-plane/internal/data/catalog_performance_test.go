@@ -21,9 +21,6 @@ type catalogModelHealthStub struct {
 	windows    []biz.ModelHealthWindow
 }
 
-func (*catalogModelHealthStub) QueryWorkspaceModels(context.Context, int64, biz.ModelHealthWindow) ([]biz.ModelHealthRaw, error) {
-	return nil, nil
-}
 func (s *catalogModelHealthStub) QueryPublicModel(context.Context, string, biz.ModelHealthWindow) (*biz.ModelHealthRaw, error) {
 	return s.raw, s.summaryErr
 }

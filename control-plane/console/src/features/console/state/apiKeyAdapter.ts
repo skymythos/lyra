@@ -1,14 +1,13 @@
 import type { ApiKey } from '../../../api/types'
 
-import type { LegacyApiKey } from './legacyWorkspace'
+import type { LegacyApiKey } from './platformConsoleState'
 
 export function toLegacyKey(k: ApiKey): LegacyApiKey {
   return {
     id: k.id,
     name: k.name,
     ownerName: k.owner_name ?? '',
-    memberId: k.member_id,
-    billing_type: k.billing_type,
+    memberId: k.user_id,
     use: k.use ?? '',
     daySpendUsd: k.day_spend_usd,
     d7SpendUsd: k.d7_spend_usd,

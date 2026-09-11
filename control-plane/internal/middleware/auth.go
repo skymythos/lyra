@@ -117,7 +117,7 @@ func JWTAuthFilter(jwtSecret string, validator AccessSessionValidator) func(http
 // OptionalJWTAuthFilter validates a JWT when one is present and injects the
 // user/org/role/plan into the context, but does NOT reject requests without a
 // (valid) token. Used on public endpoints that personalise their response for
-// logged-in callers (e.g. workspace-scoped model pricing) while still serving
+// logged-in callers (e.g. platform-scoped model pricing) while still serving
 // anonymous callers the default/official view.
 func OptionalJWTAuthFilter(jwtSecret string, validator AccessSessionValidator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {

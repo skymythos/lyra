@@ -10,7 +10,6 @@ func validBootstrap() *Bootstrap {
 		Auth: &Auth{
 			JWTSecret:        "a-real-strong-secret",
 			InternalAPIToken: "inner-token",
-			MFAEncryptKey:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		},
 		Data: &Data{
 			Database:        &Database{PrimaryDSN: "postgres://u:p@127.0.0.1:5432/db?sslmode=disable"},
@@ -56,15 +55,6 @@ func TestValidateStrictEnvRejectsWeakJWTSecret(t *testing.T) {
 	_, err := Validate(bc, "tst")
 	if err == nil || !strings.Contains(err.Error(), "placeholder") {
 		t.Fatalf("Validate(tst) with weak jwt secret error = %v", err)
-	}
-}
-
-func TestValidateStrictEnvRejectsInvalidMFAEncryptKey(t *testing.T) {
-	bc := validBootstrap()
-	bc.Auth.MFAEncryptKey = strings.Repeat("z", 64)
-	_, err := Validate(bc, "pro")
-	if err == nil || !strings.Contains(err.Error(), "auth.mfa_encrypt_key") {
-		t.Fatalf("Validate(pro) error = %v, want mfa key validation", err)
 	}
 }
 

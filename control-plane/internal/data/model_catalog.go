@@ -27,7 +27,7 @@ import (
 //
 // When BaseURL or APIKey is empty the source publishes the built-in local
 // catalog. Refresh implements biz.CatalogSyncer and is driven by
-// biz.CatalogSyncWorker; it reads the live snapshot on every call so admin
+// startup and explicit reload; it reads the live snapshot on every call so admin
 // reload takes effect.
 type ModelCatalogSource struct {
 	live                     *live.Live
@@ -51,7 +51,7 @@ type catalogSnapshot struct {
 }
 
 // NewModelCatalogSource builds the in-memory catalog source. The initial
-// snapshot is empty; the sync worker fills it on startup.
+// snapshot is populated by explicit startup initialization.
 func NewModelCatalogSource(l *live.Live, logger log.Logger) *ModelCatalogSource {
 	s := &ModelCatalogSource{
 		live:  l,
@@ -89,24 +89,6 @@ func (s *ModelCatalogSource) settings() (baseURL, apiKey string, timeout time.Du
 		assumeTextOutput = *snap.ModelCatalog.AssumeTextOutputWhenMissing
 	}
 	return
-}
-
-// RefreshInterval returns the current live cadence, defaulting to 15 minutes
-// for blank or invalid operator input.
-func (s *ModelCatalogSource) RefreshInterval() time.Duration {
-	const fallback = 15 * time.Minute
-	if s.live == nil {
-		return fallback
-	}
-	snap := s.live.Snapshot()
-	if snap == nil {
-		return fallback
-	}
-	interval, err := time.ParseDuration(strings.TrimSpace(snap.ModelCatalog.RefreshInterval))
-	if err != nil || interval <= 0 {
-		return fallback
-	}
-	return interval
 }
 
 // Refresh fetches the Resource Center catalog, maps it, and atomically swaps
@@ -346,7 +328,7 @@ func (s *ModelCatalogSource) setCatalogSyncDiagnostics(rows []biz.CatalogInvalid
 }
 
 // CatalogSyncDiagnostics returns a defensive copy of the latest primary
-// mapping diagnostics so worker-side notification formatting cannot mutate it.
+// mapping diagnostics so callers cannot mutate the stored snapshot.
 func (s *ModelCatalogSource) CatalogSyncDiagnostics() biz.CatalogSyncDiagnostics {
 	current := s.diagnostics.Load()
 	if current == nil {

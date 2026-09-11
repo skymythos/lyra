@@ -49,9 +49,9 @@ func toBizVirtualModel(row *VirtualModel) *biz.VirtualModel {
 	}
 }
 
-func toBizWorkspaceModelEntitlement(row *WorkspaceModelEntitlement) biz.WorkspaceModelEntitlement {
-	return biz.WorkspaceModelEntitlement{
-		ID: row.ID, WorkspaceID: row.WorkspaceID, ModelSlug: row.ModelSlug, Effect: row.Effect,
+func toBizModelEntitlement(row *ModelEntitlement) biz.ModelEntitlement {
+	return biz.ModelEntitlement{
+		ID: row.ID, ModelSlug: row.ModelSlug, Effect: row.Effect,
 		Source: row.Source, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 }
@@ -80,58 +80,52 @@ func (r *modelAccessRepo) GetVirtualModel(ctx context.Context, slug string) (*bi
 	return toBizVirtualModel(&row), nil
 }
 
-func (r *modelAccessRepo) ListEntitlements(ctx context.Context, workspaceID int64) ([]biz.WorkspaceModelEntitlement, error) {
-	var rows []WorkspaceModelEntitlement
-	if err := r.data.primaryDB().WithContext(ctx).Where("workspace_id = ?", workspaceID).
+func (r *modelAccessRepo) ListEntitlements(ctx context.Context) ([]biz.ModelEntitlement, error) {
+	var rows []ModelEntitlement
+	if err := r.data.primaryDB().WithContext(ctx).
 		Order("model_slug, source").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make([]biz.WorkspaceModelEntitlement, 0, len(rows))
+	out := make([]biz.ModelEntitlement, 0, len(rows))
 	for i := range rows {
-		out = append(out, toBizWorkspaceModelEntitlement(&rows[i]))
+		out = append(out, toBizModelEntitlement(&rows[i]))
 	}
 	return out, nil
 }
 
-func (r *modelAccessRepo) WorkspaceExists(ctx context.Context, workspaceID int64) (bool, error) {
-	var count int64
-	err := r.data.primaryDB().WithContext(ctx).Model(&Workspace{}).Where("id = ?", workspaceID).Count(&count).Error
-	return count == 1, err
-}
-
-func (r *modelAccessRepo) UpsertEntitlement(ctx context.Context, item biz.WorkspaceModelEntitlement) (*biz.WorkspaceModelEntitlement, error) {
+func (r *modelAccessRepo) UpsertEntitlement(ctx context.Context, item biz.ModelEntitlement) (*biz.ModelEntitlement, error) {
 	now := time.Now().UTC()
-	row := &WorkspaceModelEntitlement{
-		ID: idcodec.New(), WorkspaceID: item.WorkspaceID, ModelSlug: item.ModelSlug,
+	row := &ModelEntitlement{
+		ID: idcodec.New(), ModelSlug: item.ModelSlug,
 		Effect: item.Effect, Source: item.Source, CreatedAt: now, UpdatedAt: now,
 	}
-	var stored WorkspaceModelEntitlement
+	var stored ModelEntitlement
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "model_slug"}, {Name: "source"}},
+			Columns:   []clause.Column{{Name: "model_slug"}, {Name: "source"}},
 			DoUpdates: clause.Assignments(map[string]any{"effect": item.Effect, "updated_at": now}),
 		}).Create(row).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("workspace_id = ? AND model_slug = ? AND source = ?", item.WorkspaceID, item.ModelSlug, item.Source).
+		if err := tx.Where("model_slug = ? AND source = ?", item.ModelSlug, item.Source).
 			First(&stored).Error; err != nil {
 			return err
 		}
-		return enqueueModelEntitlementProjection(tx, item.WorkspaceID)
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	out := toBizWorkspaceModelEntitlement(&stored)
+	out := toBizModelEntitlement(&stored)
 	return &out, nil
 }
 
-func (r *modelAccessRepo) DeleteEntitlement(ctx context.Context, workspaceID int64, modelSlug, source string) error {
+func (r *modelAccessRepo) DeleteEntitlement(ctx context.Context, modelSlug, source string) error {
 	return r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("workspace_id = ? AND model_slug = ? AND source = ?", workspaceID, modelSlug, source).
-			Delete(&WorkspaceModelEntitlement{}).Error; err != nil {
+		if err := tx.Where("model_slug = ? AND source = ?", modelSlug, source).
+			Delete(&ModelEntitlement{}).Error; err != nil {
 			return err
 		}
-		return enqueueModelEntitlementProjection(tx, workspaceID)
+		return nil
 	})
 }

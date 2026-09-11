@@ -10,15 +10,15 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func TestAPIKeySpendReaderUsesWorkspaceTimezoneProjection(t *testing.T) {
+func TestAPIKeySpendReaderUsesPlatformTimezoneProjection(t *testing.T) {
 	server := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 	ctx := context.Background()
 	instant := time.Date(2026, 8, 3, 16, 30, 0, 0, time.UTC) // Shanghai 2026-08-04 00:30
 
-	rdb.HSet(ctx, "rl:apikey:8:cfg", "workspace_id", 7, apikeycache.SpendTimezoneField, "America/New_York", apikeycache.CfgFieldGen, 1)
-	rdb.HSet(ctx, apikeycache.KeyWorkspaceSpendProjection(7), apikeycache.WorkspaceSpendTimezoneField, "Asia/Shanghai", apikeycache.SpendProjectionVersionField, 2)
+	rdb.HSet(ctx, "rl:apikey:8:cfg", apikeycache.SpendTimezoneField, "America/New_York", apikeycache.CfgFieldGen, 1)
+	rdb.HSet(ctx, apikeycache.KeyPlatformSpendProjection(), apikeycache.PlatformSpendTimezoneField, "Asia/Shanghai", apikeycache.SpendProjectionVersionField, 2)
 	currentKey, _ := apikeycache.KeySpendDayInTimezone(8, instant, "Asia/Shanghai")
 	previousKey, _ := apikeycache.KeySpendDateInTimezone(8, "2026-08-03", "Asia/Shanghai")
 	rdb.HSet(ctx, currentKey, apikeycache.SpendFieldCents, 3)
@@ -42,7 +42,7 @@ func TestAPIKeySpendReaderFallsBackToLegacyUTCWithoutTimezoneField(t *testing.T)
 	t.Cleanup(func() { _ = rdb.Close() })
 	ctx := context.Background()
 	instant := time.Date(2026, 8, 3, 16, 30, 0, 0, time.UTC)
-	rdb.HSet(ctx, "rl:apikey:8:cfg", "workspace_id", 7, apikeycache.CfgFieldGen, 1)
+	rdb.HSet(ctx, "rl:apikey:8:cfg", apikeycache.CfgFieldGen, 1)
 	rdb.HSet(ctx, apikeycache.KeySpendDay(8, instant), apikeycache.SpendFieldCents, 7)
 
 	reader := &apiKeySpendReader{rdb: rdb, now: func() time.Time { return instant }}

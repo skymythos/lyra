@@ -18,7 +18,6 @@ func TestHTTPStatusMapping(t *testing.T) {
 		// business errors stay 200
 		ValidationFailed:    http.StatusOK,
 		InsufficientBalance: http.StatusOK,
-		WorkspaceForbidden:  http.StatusOK,
 		KeyNameTaken:        http.StatusOK,
 	}
 	for code, want := range cases {

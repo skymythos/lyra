@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::identity::{
     ApiKeyConfigWire, ApiKeyId, ApiKeySnapshotWire, FallbackChainWire, FallbackMode, IdentityStore,
-    IdentityStoreError, SpendWire, WorkspaceRuntimeWire,
+    IdentityStoreError, SpendWire,
 };
 
 const BY_HASH_PREFIX: &str = "rl:apikey:by_hash:";
@@ -24,8 +24,7 @@ const WEB_SEARCH_RUNTIME_KEY: &str = "rl:gateway:websearch:cfg";
 const WEB_SEARCH_PROVIDERS_FIELD: &str = "providers_json";
 const SPEND_FIELD: &str = "spent_cents";
 const SPEND_PROJECTION_VERSION_FIELD: &str = "spend_projection_version";
-const WORKSPACE_SPEND_TIMEZONE_FIELD: &str = "timezone";
-const WORKSPACE_QUOTA_PROBE_FIELD: &str = "quota_probe_enabled";
+const PLATFORM_SPEND_TIMEZONE_FIELD: &str = "timezone";
 const GENERATION_FIELD: &str = "generation";
 const ROLLING_D7_DAYS: usize = 7;
 const ROLLING_D30_DAYS: usize = 30;
@@ -75,27 +74,6 @@ impl Backend {
             Self::Cluster(connection) => {
                 let mut connection = connection.clone();
                 command.query_async(&mut connection).await
-            }
-        }
-    }
-
-    pub(super) async fn atomic_commands<T: FromRedisValue>(
-        &self,
-        commands: Vec<redis::Cmd>,
-    ) -> redis::RedisResult<T> {
-        let mut pipeline = redis::pipe();
-        pipeline.atomic();
-        for command in commands {
-            pipeline.add_command(command);
-        }
-        match self {
-            Self::Standalone(connection) => {
-                let mut connection = connection.clone();
-                pipeline.query_async(&mut connection).await
-            }
-            Self::Cluster(connection) => {
-                let mut connection = connection.clone();
-                pipeline.query_async(&mut connection).await
             }
         }
     }
@@ -298,7 +276,7 @@ impl RedisIdentityStore {
             }
             let mut config = parse_config(&raw_cfg).map_err(|_| IdentityStoreError)?;
 
-            let projection_key = workspace_spend_projection_key(&config.workspace_id);
+            let projection_key = platform_spend_projection_key();
             let projection: HashMap<String, String> = self
                 .backend
                 .command(redis::cmd("HGETALL").arg(&projection_key))
@@ -311,7 +289,7 @@ impl RedisIdentityStore {
                     .map_err(|_| IdentityStoreError)?;
                 // Go treats an absent/empty projection timezone as legacy UTC
                 // during the rolling upgrade, even when the version is active.
-                let timezone = optional_text(&projection, WORKSPACE_SPEND_TIMEZONE_FIELD);
+                let timezone = optional_text(&projection, PLATFORM_SPEND_TIMEZONE_FIELD);
                 validate_timezone(&timezone).map_err(|_| IdentityStoreError)?;
                 config.spend_projection_version = version;
                 config.spend_timezone = timezone;
@@ -363,28 +341,6 @@ impl RedisIdentityStore {
         }
         Err(IdentityStoreError)
     }
-
-    pub(crate) async fn workspace_runtime(
-        &self,
-        workspace_id: &str,
-    ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
-        let raw: HashMap<String, String> = self
-            .backend
-            .command(redis::cmd("HGETALL").arg(workspace_runtime_key(workspace_id)))
-            .await
-            .map_err(store_error)?;
-        if raw.is_empty() {
-            return Ok(None);
-        }
-        let generation =
-            required_positive_i64(&raw, GENERATION_FIELD).map_err(|_| IdentityStoreError)?;
-        let quota_probe_enabled =
-            required_bool(&raw, WORKSPACE_QUOTA_PROBE_FIELD).map_err(|_| IdentityStoreError)?;
-        Ok(Some(WorkspaceRuntimeWire {
-            quota_probe_enabled,
-            generation,
-        }))
-    }
 }
 
 #[async_trait]
@@ -411,13 +367,6 @@ impl IdentityStore for RedisIdentityStore {
         // must never silently acquire an outbound HTTP side effect.
         Ok(None)
     }
-
-    async fn load_workspace_runtime(
-        &self,
-        workspace_id: &str,
-    ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
-        self.workspace_runtime(workspace_id).await
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -429,18 +378,15 @@ enum DecodeError {
 }
 
 fn parse_config(raw: &HashMap<String, String>) -> Result<ApiKeyConfigWire, DecodeError> {
-    let supply = if raw.contains_key("workspace_supply_enabled") {
-        required_bool(raw, "workspace_supply_enabled")?
+    let supply = if raw.contains_key("supply_enabled") {
+        required_bool(raw, "supply_enabled")?
     } else {
         false
     };
     Ok(ApiKeyConfigWire {
-        workspace_supply_enabled: supply,
+        supply_enabled: supply,
         status: required_text(raw, "status")?,
-        workspace_id: required_text(raw, "workspace_id")?,
-        member_id: optional_text(raw, "member_id"),
-        balance_positive: required_bool(raw, "balance_positive")?,
-        user_id: optional_text(raw, "user_id"),
+        user_id: required_text(raw, "user_id")?,
         api_key_id: optional_text(raw, "api_key_id"),
         upstream_base_url: if supply {
             optional_text(raw, "upstream_base_url")
@@ -469,9 +415,6 @@ fn parse_config(raw: &HashMap<String, String>) -> Result<ApiKeyConfigWire, Decod
         apikey_rpm_limit: required_i64(raw, "apikey_rpm_limit")?,
         apikey_tpm_limit: required_i64(raw, "apikey_tpm_limit")?,
         apikey_concurrency_limit: required_i64(raw, "apikey_concurrency_limit")?,
-        workspace_rpm_limit: required_i64(raw, "workspace_rpm_limit")?,
-        workspace_tpm_limit: required_i64(raw, "workspace_tpm_limit")?,
-        workspace_concurrency_limit: required_i64(raw, "workspace_concurrency_limit")?,
         day_limit_cents: optional_i64(raw, "day_limit_cents")?,
         d7_limit_cents: optional_i64(raw, "d7_limit_cents")?,
         d30_limit_cents: optional_i64(raw, "d30_limit_cents")?,
@@ -691,12 +634,8 @@ fn cfg_key(apikey_id: ApiKeyId) -> String {
     format!("rl:apikey:{apikey_id}:cfg")
 }
 
-fn workspace_runtime_key(workspace_id: &str) -> String {
-    format!("rl:workspace:{{{workspace_id}}}:cfg")
-}
-
-fn workspace_spend_projection_key(workspace_id: &str) -> String {
-    format!("rl:workspace:{{{workspace_id}}}:spend_projection")
+fn platform_spend_projection_key() -> String {
+    "rl:platform:spend_projection".into()
 }
 
 fn store_error(_: redis::RedisError) -> IdentityStoreError {
@@ -751,11 +690,11 @@ mod tests {
     #[test]
     fn rejects_partial_or_malformed_cfg_without_echoing_secrets() {
         let mut raw = valid_config();
-        raw.remove("workspace_tpm_limit");
+        raw.remove("apikey_tpm_limit");
         assert!(matches!(parse_config(&raw), Err(DecodeError::Missing)));
 
         let mut raw = valid_config();
-        raw.insert("balance_positive".into(), "1".into());
+        raw.insert("supply_enabled".into(), "invalid".into());
         assert!(matches!(parse_config(&raw), Err(DecodeError::Invalid)));
 
         let mut raw = valid_config();
@@ -833,8 +772,7 @@ mod tests {
     fn valid_config() -> HashMap<String, String> {
         [
             ("status", "active"),
-            ("workspace_id", "workspace"),
-            ("balance_positive", "true"),
+            ("user_id", "42"),
             ("upstream_base_url", "https://provider.example"),
             ("upstream_api_key", "provider-key"),
             ("allowed_models", "alpha, beta"),
@@ -844,9 +782,6 @@ mod tests {
             ("apikey_rpm_limit", "1"),
             ("apikey_tpm_limit", "2"),
             ("apikey_concurrency_limit", "3"),
-            ("workspace_rpm_limit", "4"),
-            ("workspace_tpm_limit", "5"),
-            ("workspace_concurrency_limit", "6"),
             ("generation", "9"),
         ]
         .into_iter()

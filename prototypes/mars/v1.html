@@ -1,0 +1,2137 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Mars · 供应商控制台</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        --bg: #f7f8fa;
+        --paper: #fff;
+        --text: #23242e;
+        --muted: #8a8c9b;
+        --line: #ececf1;
+        --accent: #7054df;
+        --soft: #f1edfe;
+        --green: #2a8a6e;
+        --red: #bb5757;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          "PingFang SC",
+          sans-serif;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+      button {
+        cursor: pointer;
+        border: 1px solid #e2e3ea;
+        background: #fff;
+        border-radius: 7px;
+        padding: 9px 14px;
+        color: inherit;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        transition:
+          background 0.15s,
+          transform 0.15s;
+      }
+      button:hover {
+        background: #f6f4fd;
+        border-color: #c9bff0;
+      }
+      button:active {
+        transform: translateY(1px);
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button:focus-visible,
+      a:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: 3px solid #b9a9f3;
+        outline-offset: 2px;
+      }
+      .primary {
+        background: var(--accent);
+        color: white;
+        border-color: var(--accent);
+      }
+      .primary:hover {
+        background: #6144cf;
+      }
+      .plain {
+        border: 0;
+        background: transparent;
+      }
+      .link {
+        color: var(--accent);
+        padding: 5px 7px;
+        background: transparent;
+        border: 0;
+      }
+      .danger {
+        color: var(--red);
+      }
+      svg {
+        flex-shrink: 0;
+      }
+      .layout {
+        display: flex;
+        min-height: 100vh;
+      }
+      aside {
+        width: 220px;
+        position: fixed;
+        inset: 0 auto 0 0;
+        background: #fafafd;
+        border-right: 1px solid var(--line);
+        display: flex;
+        flex-direction: column;
+        padding: 31px 17px;
+        z-index: 10;
+      }
+      .brand {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        padding: 0 12px 36px;
+        font-size: 29px;
+        font-weight: 720;
+        letter-spacing: -1.2px;
+      }
+      .brand small {
+        font-size: 9px;
+        letter-spacing: 1px;
+        font-weight: 500;
+        color: var(--muted);
+        display: block;
+        margin-top: 2px;
+      }
+      .brandmark {
+        width: 31px;
+        height: 31px;
+        border-radius: 50%;
+        background: var(--accent);
+        position: relative;
+        overflow: hidden;
+      }
+      .brandmark:before,
+      .brandmark:after {
+        content: "";
+        position: absolute;
+        background: #fafafd;
+        width: 8px;
+        height: 34px;
+        transform: rotate(30deg);
+        top: 5px;
+        left: 7px;
+      }
+      .brandmark:after {
+        left: 21px;
+        top: -6px;
+      }
+      .navlabel {
+        font-size: 10px;
+        letter-spacing: 1.7px;
+        color: #a0a1ae;
+        padding: 0 14px;
+        margin: 17px 0 10px;
+      }
+      nav button,
+      .bottom button {
+        width: 100%;
+        border: 0;
+        background: none;
+        justify-content: flex-start;
+        padding: 12px 14px;
+        color: #727483;
+        margin-bottom: 5px;
+        font-size: 13px;
+      }
+      nav button.active,
+      .bottom button.active {
+        background: #ede9fc;
+        color: #6b50d4;
+        font-weight: 600;
+      }
+      nav button:hover,
+      .bottom button:hover {
+        background: #f0eef8;
+      }
+      nav button svg {
+        margin-right: 5px;
+      }
+      .bottom {
+        margin-top: auto;
+      }
+      .sidebarfoot {
+        border-top: 1px solid var(--line);
+        padding: 22px 12px 0;
+        margin-top: 18px;
+        font-size: 11px;
+        color: #9597a4;
+        display: flex;
+        justify-content: space-between;
+      }
+      .online {
+        width: 6px;
+        height: 6px;
+        background: #6ca891;
+        border-radius: 50%;
+        display: inline-block;
+        margin-right: 5px;
+      }
+      main {
+        margin-left: 220px;
+        flex: 1;
+        min-width: 0;
+      }
+      .topbar {
+        height: 76px;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 40px;
+        background: #fff;
+      }
+      .crumb {
+        color: #a1a2ad;
+        font-size: 12px;
+      }
+      .crumb b {
+        font-weight: 500;
+        color: #575966;
+        margin-left: 13px;
+      }
+      .topactions {
+        display: flex;
+        align-items: center;
+        gap: 17px;
+      }
+      .demo {
+        font-size: 11px;
+        background: #f6f4fb;
+        color: #8d80ae;
+        padding: 5px 8px;
+        border-radius: 4px;
+      }
+      .role {
+        border: 0;
+        background: transparent;
+        color: #636573;
+        font-size: 12px;
+        max-width: 146px;
+      }
+      .avatar {
+        width: 29px;
+        height: 29px;
+        border-radius: 50%;
+        background: #ece7fa;
+        color: #7866ab;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+      }
+      #content {
+        max-width: 1530px;
+        margin: auto;
+        padding: 36px 40px 40px;
+        animation: appear 0.24s ease;
+      }
+      .heading {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 15px;
+        margin-bottom: 28px;
+      }
+      h1 {
+        font-size: 25px;
+        font-weight: 650;
+        letter-spacing: -0.8px;
+        margin: 0 0 9px;
+      }
+      h2 {
+        font-size: 16px;
+        font-weight: 600;
+        margin: 0;
+      }
+      h3 {
+        font-size: 14px;
+        margin: 0 0 7px;
+      }
+      p {
+        color: #9394a1;
+        font-size: 12px;
+        line-height: 1.8;
+        margin: 0;
+      }
+      .actions {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+      }
+      .onboard {
+        border: 1px solid #e0d9f5;
+        background: #f3f0fc;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        gap: 23px;
+        padding: 27px 30px;
+        margin-bottom: 29px;
+        position: relative;
+        overflow: hidden;
+      }
+      .apigo {
+        width: 53px;
+        height: 53px;
+        background: #fff;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 27px;
+        font-weight: 800;
+        color: #7054df;
+        box-shadow: 0 4px 12px #cfc6ec44;
+      }
+      .onboard h2 {
+        font-size: 17px;
+        margin-bottom: 7px;
+      }
+      .onboard p {
+        color: #9a8eaf;
+      }
+      .onboard .primary {
+        margin-left: auto;
+        white-space: nowrap;
+      }
+      .eyebrow {
+        color: #a390c5;
+        font-size: 9px;
+        letter-spacing: 1.5px;
+        margin-bottom: 8px;
+      }
+      .summary {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        margin: 0 0 29px;
+        padding: 4px 0;
+      }
+      .stat {
+        border-right: 1px solid #e4e5ec;
+        padding: 3px 26px;
+      }
+      .stat:first-child {
+        padding-left: 0;
+      }
+      .stat:last-child {
+        border: 0;
+      }
+      .stat label {
+        font-size: 12px;
+        color: #90929f;
+      }
+      .stat strong {
+        font-size: 27px;
+        letter-spacing: -0.6px;
+        display: block;
+        font-weight: 570;
+        margin: 12px 0 7px;
+        font-variant-numeric: tabular-nums;
+      }
+      .stat small {
+        font-size: 10px;
+        color: #9598a3;
+      }
+      .stat strong span {
+        font-size: 13px;
+        color: #a2a2ad;
+        font-weight: 400;
+      }
+      .panel {
+        background: var(--paper);
+        border: 1px solid #e8e9ef;
+        border-radius: 9px;
+        overflow: hidden;
+      }
+      .toolbar {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 18px 20px;
+        border-bottom: 1px solid var(--line);
+        gap: 10px;
+      }
+      .tabs {
+        display: flex;
+        gap: 20px;
+        align-items: center;
+      }
+      .tabs button {
+        border: 0;
+        background: none;
+        padding: 6px 0;
+        font-size: 12px;
+        color: #9494a2;
+      }
+      .tabs button.selected {
+        color: #5a447d;
+        font-weight: 600;
+      }
+      .count {
+        background: #f1eff6;
+        color: #9b94ab;
+        font-size: 10px;
+        padding: 2px 5px;
+        margin-left: 5px;
+        border-radius: 3px;
+      }
+      .search {
+        border: 1px solid var(--line);
+        background: #fff;
+        display: flex;
+        align-items: center;
+        border-radius: 6px;
+        padding: 0 10px;
+        color: #9a9baa;
+      }
+      .search input {
+        border: 0;
+        padding: 8px;
+        outline: 0;
+        width: 180px;
+        font-size: 11px;
+      }
+      .tablewrap {
+        overflow-x: auto;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      th {
+        background: #fbfbfd;
+        color: #9b9ca8;
+        font-size: 10px;
+        font-weight: 500;
+        text-align: left;
+        padding: 13px 20px;
+      }
+      td {
+        padding: 22px 20px;
+        border-top: 1px solid #f0f0f5;
+        color: #616371;
+      }
+      td strong {
+        color: #434550;
+        font-weight: 550;
+      }
+      td small {
+        display: block;
+        font-size: 10px;
+        color: #a6a7b1;
+        margin-top: 6px;
+      }
+      .providername {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .logo {
+        width: 34px;
+        height: 34px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 600;
+        font-size: 18px;
+        background: #fff;
+        color: #303340;
+      }
+      .logo.google {
+        color: #658dd8;
+      }
+      .logo.api {
+        background: #f4f0ff;
+        color: #7b5ae3;
+        border-color: #e9e0fc;
+      }
+      .tag {
+        font-size: 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 7px;
+        border-radius: 4px;
+        background: #f2f5f4;
+        color: var(--green);
+      }
+      .tag:before {
+        content: "";
+        width: 4px;
+        height: 4px;
+        background: currentColor;
+        border-radius: 50%;
+      }
+      .tag.warn {
+        background: #faf5ea;
+        color: #b38d4d;
+      }
+      .tag.off {
+        background: #f4f3f6;
+        color: #96939f;
+      }
+      .protocol {
+        font-size: 10px;
+        color: #9693a5;
+        background: #f6f5f9;
+        padding: 4px 6px;
+        border-radius: 4px;
+        margin: 0 3px 3px 0;
+        display: inline-block;
+      }
+      .mono {
+        font-family: "SFMono-Regular", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+      }
+      .balance {
+        font-size: 14px;
+        color: #50515e;
+      }
+      .tablefoot {
+        padding: 16px 20px;
+        color: #a0a1ad;
+        font-size: 10px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        justify-content: space-between;
+      }
+      .note {
+        margin-top: 20px;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        font-size: 11px;
+        color: #a0a1ad;
+        line-height: 1.8;
+      }
+      .healthbars {
+        display: flex;
+        gap: 3px;
+        margin: 5px 0;
+      }
+      .healthbars i {
+        width: 4px;
+        height: 17px;
+        border-radius: 2px;
+        background: #b1d4c4;
+      }
+      .healthbars i.bad {
+        background: #e2bf83;
+      }
+      .healthbars i.empty {
+        background: #e6e6ed;
+      }
+      .footline {
+        margin-top: 35px;
+        display: flex;
+        justify-content: space-between;
+        color: #adaeba;
+        font-size: 10px;
+      }
+      .grid2 {
+        display: grid;
+        grid-template-columns: 1.5fr 1fr;
+        gap: 22px;
+      }
+      .panelbody {
+        padding: 25px;
+      }
+      .sectionrow {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 20px 0;
+        border-bottom: 1px solid var(--line);
+        gap: 18px;
+      }
+      .sectionrow:last-child {
+        border-bottom: 0;
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .bigkey {
+        padding: 25px 0;
+        font-size: 16px;
+        color: #5e596e;
+        overflow-wrap: anywhere;
+      }
+      .formrow {
+        margin: 20px 0;
+      }
+      .formrow label {
+        display: block;
+        font-size: 12px;
+        color: #626271;
+        margin-bottom: 9px;
+      }
+      .formrow input,
+      .formrow select {
+        width: 100%;
+        border: 1px solid #dedfe8;
+        padding: 11px 12px;
+        border-radius: 6px;
+        background: #fff;
+        color: #444451;
+      }
+      .formrow input[type="checkbox"] {
+        width: auto;
+        accent-color: var(--accent);
+      }
+      .formrow small {
+        display: block;
+        color: #a0a0ad;
+        font-size: 11px;
+        margin-top: 8px;
+        line-height: 1.7;
+      }
+      .fieldgrid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+      }
+      .callout {
+        background: #f7f5fc;
+        border: 1px solid #eee8fb;
+        border-radius: 7px;
+        padding: 14px 16px;
+        color: #9285ac;
+        font-size: 11px;
+        line-height: 1.8;
+      }
+      .checklist {
+        display: flex;
+        gap: 15px;
+        flex-wrap: wrap;
+        margin: 12px 0;
+      }
+      .checklist label {
+        font-size: 12px;
+        color: #757183;
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .checklist input {
+        accent-color: var(--accent);
+      }
+      .empty {
+        text-align: center;
+        padding: 55px 20px;
+        color: var(--muted);
+      }
+      .empty svg {
+        color: #a291d8;
+        margin-bottom: 15px;
+      }
+      .chart {
+        width: 100%;
+        height: auto;
+        display: block;
+        margin-top: 20px;
+      }
+      .legend {
+        display: flex;
+        gap: 20px;
+        color: #9693a3;
+        font-size: 11px;
+      }
+      .legend i {
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        margin-right: 6px;
+      }
+      .overlay {
+        position: fixed;
+        inset: 0;
+        background: #23203245;
+        backdrop-filter: blur(3px);
+        z-index: 50;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 25px;
+        animation: appear 0.15s;
+      }
+      .dialog {
+        width: 800px;
+        max-width: 100%;
+        max-height: 92vh;
+        background: #fff;
+        border-radius: 13px;
+        box-shadow: 0 25px 100px #25203630;
+        overflow: auto;
+        animation: up 0.2s ease;
+      }
+      .dialoghead {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 23px 27px;
+        border-bottom: 1px solid var(--line);
+      }
+      .dialoghead h2 {
+        font-size: 18px;
+      }
+      .dialogbody {
+        padding: 23px 28px;
+      }
+      .dialogfoot {
+        padding: 18px 28px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        background: #fdfdff;
+      }
+      .steps {
+        display: flex;
+        gap: 24px;
+        margin-bottom: 26px;
+        color: #b3b0bf;
+        font-size: 11px;
+      }
+      .steps .current {
+        color: var(--accent);
+      }
+      .steps b {
+        display: inline-flex;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        background: #f1edf8;
+        align-items: center;
+        justify-content: center;
+        margin-right: 7px;
+        font-size: 10px;
+      }
+      .modelpick {
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        overflow: hidden;
+      }
+      .modelpick label {
+        display: flex;
+        align-items: center;
+        gap: 13px;
+        padding: 15px 17px;
+        border-bottom: 1px solid var(--line);
+        font-size: 12px;
+      }
+      .modelpick label:last-child {
+        border: 0;
+      }
+      .modelpick label:hover {
+        background: #faf9fe;
+      }
+      .modelpick input {
+        accent-color: var(--accent);
+      }
+      .modelpick small {
+        color: #aaa7b2;
+        display: block;
+        font-size: 10px;
+        margin-top: 5px;
+      }
+      .modelpick .price {
+        margin-left: auto;
+        color: #85808e;
+        font-size: 11px;
+      }
+      .successmark {
+        width: 56px;
+        height: 56px;
+        border-radius: 50%;
+        background: #efebfa;
+        color: var(--accent);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin: 10px auto 18px;
+        font-size: 24px;
+      }
+      .center {
+        text-align: center;
+      }
+      .error {
+        color: var(--red);
+        font-size: 12px;
+        margin: 10px 0;
+        min-height: 16px;
+      }
+      .drawer {
+        margin-left: auto;
+        width: 620px;
+        height: 100%;
+        max-height: 100%;
+        border-radius: 12px 0 0 12px;
+      }
+      .overlay:has(.drawer) {
+        padding: 0;
+      }
+      .drawer .dialogbody {
+        padding: 25px;
+      }
+      .activity {
+        padding: 16px 0;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        justify-content: space-between;
+        font-size: 12px;
+        gap: 15px;
+      }
+      .activity small {
+        display: block;
+        color: var(--muted);
+        font-size: 10px;
+        margin-top: 5px;
+      }
+      #toast {
+        position: fixed;
+        bottom: 26px;
+        left: calc(50% + 100px);
+        transform: translateX(-50%);
+        background: #34313f;
+        color: #fff;
+        padding: 12px 20px;
+        font-size: 12px;
+        border-radius: 8px;
+        z-index: 100;
+        box-shadow: 0 5px 30px #3332;
+        display: none;
+        max-width: 90vw;
+      }
+      .costbox {
+        background: #f8f7fb;
+        padding: 15px;
+        margin: 16px 0;
+        border-radius: 7px;
+        line-height: 2;
+        color: #827a96;
+        font-size: 12px;
+      }
+      .mobilebrand {
+        display: none;
+      }
+      input[type="checkbox"] {
+        accent-color: var(--accent);
+      }
+      @keyframes appear {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+      @keyframes up {
+        from {
+          opacity: 0;
+          transform: translateY(10px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+      @media (min-width: 1500px) {
+        #content {
+          padding-top: 46px;
+        }
+        .onboard {
+          padding: 32px;
+        }
+        .summary {
+          margin-top: 35px;
+          margin-bottom: 35px;
+        }
+        td {
+          padding-top: 27px;
+          padding-bottom: 27px;
+        }
+      }
+      @media (max-width: 1100px) {
+        aside {
+          width: 185px;
+        }
+        main {
+          margin-left: 185px;
+        }
+        .topbar {
+          padding: 0 25px;
+        }
+        #content {
+          padding: 28px 25px;
+        }
+        .stat {
+          padding: 3px 17px;
+        }
+        .onboard {
+          padding: 24px 20px;
+          gap: 15px;
+        }
+        td,
+        th {
+          padding-left: 15px;
+          padding-right: 15px;
+        }
+        .grid2 {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (max-width: 760px) {
+        aside {
+          width: 64px;
+          padding: 24px 7px;
+        }
+        .brand {
+          padding: 0 9px 26px;
+        }
+        .brand > div:last-child,
+        .navlabel,
+        nav button span,
+        .bottom button span,
+        .sidebarfoot {
+          display: none;
+        }
+        nav button,
+        .bottom button {
+          padding: 12px;
+          justify-content: center;
+        }
+        nav button svg {
+          margin: 0;
+        }
+        .brandmark {
+          width: 28px;
+          min-width: 28px;
+        }
+        main {
+          margin-left: 64px;
+        }
+        .topbar {
+          height: 65px;
+          padding: 0 16px;
+        }
+        .topactions {
+          gap: 8px;
+        }
+        .topactions .avatar,
+        .crumb {
+          display: none;
+        }
+        .mobilebrand {
+          display: block;
+          font-weight: 600;
+        }
+        .demo {
+          font-size: 9px;
+        }
+        #content {
+          padding: 24px 16px;
+        }
+        .heading {
+          align-items: flex-start;
+          flex-wrap: wrap;
+        }
+        h1 {
+          font-size: 23px;
+        }
+        .heading .actions {
+          width: 100%;
+        }
+        .onboard {
+          flex-wrap: wrap;
+          gap: 14px;
+          padding: 20px;
+        }
+        .onboard > div:nth-child(2) {
+          flex: 1;
+          min-width: 150px;
+        }
+        .onboard .primary {
+          width: 100%;
+          margin: 0;
+        }
+        .onboard p {
+          font-size: 10px;
+        }
+        .summary {
+          grid-template-columns: repeat(2, 1fr);
+          gap: 22px 0;
+        }
+        .stat {
+          padding-left: 16px;
+        }
+        .stat:nth-child(3) {
+          padding-left: 0;
+        }
+        .stat:nth-child(2) {
+          border: 0;
+        }
+        .stat strong {
+          font-size: 24px;
+        }
+        .toolbar {
+          flex-wrap: wrap;
+          padding: 14px;
+        }
+        .search {
+          width: 100%;
+        }
+        .search input {
+          width: 100%;
+        }
+        .fieldgrid {
+          grid-template-columns: 1fr;
+          gap: 0;
+        }
+        .dialogbody {
+          padding: 20px;
+        }
+        .dialoghead {
+          padding: 18px;
+        }
+        .dialogfoot {
+          padding: 16px;
+        }
+        .overlay {
+          padding: 12px;
+        }
+        .steps {
+          gap: 12px;
+          font-size: 10px;
+        }
+        .steps b {
+          margin-right: 3px;
+        }
+        .modelpick .price {
+          display: none;
+        }
+        .footline {
+          gap: 10px;
+          line-height: 1.8;
+        }
+        #toast {
+          left: 50%;
+        }
+        .drawer {
+          width: 100%;
+          border-radius: 0;
+        }
+        .panelbody {
+          padding: 20px;
+        }
+        .sectionrow {
+          flex-wrap: wrap;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="layout">
+      <aside>
+        <div class="brand">
+          <div class="brandmark"></div>
+          <div>Mars<small>AI GATEWAY</small></div>
+        </div>
+        <div class="navlabel">平台</div>
+        <nav id="nav"></nav>
+        <div class="bottom" id="bottom"></div>
+        <div class="sidebarfoot">
+          <span><i class="online"></i>开源版本</span><span>v0.1</span>
+        </div>
+      </aside>
+      <main>
+        <header class="topbar">
+          <div class="crumb">
+            控制台 <b>／ <span id="crumb">供应商</span></b>
+          </div>
+          <span class="mobilebrand">Mars</span>
+          <div class="topactions">
+            <span class="demo">交互原型 · 模拟数据</span
+            ><select class="role" id="role" aria-label="演示身份">
+              <option value="admin">管理员视角</option>
+              <option value="member">普通成员视角</option></select
+            ><span class="avatar" id="avatar">管</span>
+          </div>
+        </header>
+        <div id="content"></div>
+      </main>
+    </div>
+    <div id="modal"></div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script>
+      const $ = (s) => document.querySelector(s),
+        money = (n, d = 2) =>
+          "$" +
+          Number(n).toLocaleString("en-US", {
+            minimumFractionDigits: d,
+            maximumFractionDigits: d,
+          }),
+        esc = (s) =>
+          String(s).replace(
+            /[&<>"']/g,
+            (c) =>
+              ({
+                "&": "&amp;",
+                "<": "&lt;",
+                ">": "&gt;",
+                '"': "&quot;",
+                "'": "&#39;",
+              })[c],
+          );
+      const paths = {
+        overview: "M3 12h4l3-8 4 16 3-8h4",
+        providers: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
+        models: "m12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5",
+        keys: "M14 3a7 7 0 1 1-5 12L3 21H1v-4l6-6a7 7 0 0 1 7-8z M16 7h.01",
+        logs: "M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4",
+        settings:
+          "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2",
+        profile: "M20 21a8 8 0 0 0-16 0 M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8",
+        plus: "M12 5v14 M5 12h14",
+        arrow: "M5 12h14 M14 7l5 5-5 5",
+        search: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6",
+        refresh: "M20 7a9 9 0 1 0 1 9 M20 2v6h-6",
+        check: "m5 12 4 4L20 5",
+        close: "m6 6 12 12 M6 18 18 6",
+        copy: "M8 8h12v13H8z M16 8V3H3v13h5",
+        info: "M12 8h.01 M12 11v6 M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20",
+        external: "M14 3h7v7 M10 14 21 3 M10 3H3v18h18v-7",
+      };
+      function icon(n, size = 17) {
+        return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[n] || paths.info}"/></svg>`;
+      }
+      const catalog = [
+        {
+          id: "kimi-k2.5",
+          name: "Kimi K2.5",
+          vendor: "Moonshot",
+          p: ["chat.completions"],
+          ctx: "256K",
+          input: 0.6,
+          output: 3,
+          cache: 0.1,
+        },
+        {
+          id: "gemini-2.5-pro",
+          name: "Gemini 2.5 Pro",
+          vendor: "Google",
+          p: ["chat.completions", "generateContent"],
+          ctx: "1M",
+          input: 1.25,
+          output: 10,
+          cache: 0.125,
+        },
+        {
+          id: "claude-sonnet-4-5",
+          name: "Claude Sonnet 4.5",
+          vendor: "Anthropic",
+          p: ["messages", "chat.completions"],
+          ctx: "200K",
+          input: 3,
+          output: 15,
+          cache: 0.3,
+        },
+        {
+          id: "gpt-4.1",
+          name: "GPT-4.1",
+          vendor: "OpenAI",
+          p: ["chat.completions", "responses"],
+          ctx: "1M",
+          input: 2,
+          output: 8,
+          cache: 0.5,
+        },
+      ];
+      const protocolCapabilities = {
+        "chat.completions": "chat_completions",
+        responses: "responses",
+        messages: "anthropic_messages",
+        generateContent: "gemini_generate_content",
+      };
+      // This fixture follows the enterprise response shape; prices and model identities are illustrative.
+      const demoModelsResponse = {
+        object: "list",
+        data: catalog.map((m) => ({
+          id: m.id,
+          object: "model",
+          created: 0,
+          owned_by: "apigo.ai",
+          capabilities: Object.fromEntries(
+            Object.entries(protocolCapabilities).map(([p, c]) => [
+              c,
+              m.p.includes(p),
+            ]),
+          ),
+          context_window: m.ctx === "1M" ? 1000000 : parseInt(m.ctx) * 1000,
+          pricing_headline: {
+            input_usd_per_1m: m.input,
+            output_usd_per_1m: m.output,
+            cached_input_usd_per_1m: m.cache,
+          },
+          price_items: null,
+          time_range_prices: null,
+        })),
+      };
+      // Public capabilities, not internal api_protocols, determine selectable protocols.
+      for (const model of catalog) {
+        const wire = demoModelsResponse.data.find((m) => m.id === model.id);
+        model.p = Object.entries(protocolCapabilities)
+          .filter(([, key]) => wire.capabilities[key] === true)
+          .map(([protocol]) => protocol);
+      }
+      const initial = () => ({
+        providers: [
+          {
+            id: "moonshot",
+            name: "Moonshot",
+            vendor: "Moonshot",
+            mark: "M",
+            balance: 420.5,
+            initial: 500,
+            enabled: true,
+            models: [{ ...catalog[0], p: ["chat.completions"], rate: 1.2 }],
+            health: 99.9,
+            cost: 79.5,
+          },
+          {
+            id: "google",
+            name: "Google AI",
+            vendor: "Google",
+            mark: "G",
+            balance: 186.2,
+            initial: 250,
+            enabled: true,
+            models: [{ ...catalog[1], p: ["generateContent"], rate: 1.2 }],
+            health: 99.2,
+            cost: 63.8,
+          },
+        ],
+        logs: [
+          {
+            id: "req_demo_001",
+            user: "member",
+            name: "演示成员",
+            model: "kimi-k2.5",
+            provider: "moonshot",
+            ms: 824,
+            status: 200,
+            input: 1000,
+            output: 500,
+            cached: 0,
+            cost: 0.0021,
+            charge: 0.00252,
+            time: "14:28:06",
+          },
+          {
+            id: "req_demo_002",
+            user: "admin",
+            name: "演示管理员",
+            model: "gemini-2.5-pro",
+            provider: "google",
+            ms: 1360,
+            status: 200,
+            input: 2000,
+            output: 600,
+            cached: 500,
+            cost: 0.0079375,
+            charge: 0.009525,
+            time: "14:27:52",
+          },
+          {
+            id: "req_demo_003",
+            user: "member",
+            name: "演示成员",
+            model: "gemini-2.5-pro",
+            provider: "google",
+            ms: 3020,
+            status: 429,
+            input: 0,
+            output: 0,
+            cached: 0,
+            cost: 0,
+            charge: 0,
+            time: "14:27:34",
+          },
+        ],
+        retention: 7,
+        limits: { admin: 200, member: 50 },
+        names: { admin: "演示管理员", member: "演示成员" },
+        ledger: [],
+        revoked: { admin: false, member: false },
+        mfa: { admin: false, member: false },
+      });
+      let state;
+      try {
+        state =
+          JSON.parse(localStorage.getItem("mars-prototype-v1")) || initial();
+      } catch {
+        state = initial();
+      }
+      if (typeof state.mfa !== "object")
+        state.mfa = { admin: false, member: false };
+      if (typeof state.revoked !== "object")
+        state.revoked = { admin: false, member: false };
+      let role = "admin",
+        page = "providers",
+        filter = "all",
+        query = "",
+        wizard = null,
+        opener = null;
+      function save() {
+        try {
+          localStorage.setItem("mars-prototype-v1", JSON.stringify(state));
+        } catch {
+          toast("浏览器未允许保存，当前操作仅在本次页面有效");
+        }
+      }
+      function toast(t) {
+        $("#toast").textContent = t;
+        $("#toast").style.display = "block";
+        clearTimeout(window.toastTimer);
+        window.toastTimer = setTimeout(
+          () => ($("#toast").style.display = "none"),
+          3200,
+        );
+      }
+      const titles = {
+        overview: "监控大盘",
+        providers: "供应商",
+        models: "模型与定价",
+        keys: "API Key",
+        logs: "调用日志",
+        settings: "平台设置",
+        profile: "个人信息",
+      };
+      function navigate(p) {
+        if (role === "member" && !["keys", "logs", "profile"].includes(p))
+          p = "keys";
+        page = p;
+        query = "";
+        filter = "all";
+        render();
+      }
+      function render() {
+        const nav =
+          role === "admin"
+            ? ["overview", "providers", "models", "keys", "logs"]
+            : ["keys", "logs"];
+        $("#nav").innerHTML = nav
+          .map(
+            (n) =>
+              `<button data-nav="${n}" class="${page === n ? "active" : ""}" title="${titles[n]}">${icon(n)}<span>${titles[n]}</span></button>`,
+          )
+          .join("");
+        $("#bottom").innerHTML = (
+          role === "admin" ? ["settings", "profile"] : ["profile"]
+        )
+          .map(
+            (n) =>
+              `<button data-nav="${n}" class="${page === n ? "active" : ""}" title="${titles[n]}">${icon(n)}<span>${titles[n]}</span></button>`,
+          )
+          .join("");
+        $("#crumb").textContent = titles[page];
+        $("#avatar").textContent = role === "admin" ? "管" : "员";
+        $("#content").innerHTML = views[page]();
+        document
+          .querySelectorAll("[data-nav]")
+          .forEach((b) => (b.onclick = () => navigate(b.dataset.nav)));
+        bindPage();
+      }
+      const heading = (title, desc, action = "") =>
+        `<div class="heading"><div><h1>${title}</h1><p>${desc}</p></div><div class="actions">${action}</div></div>`;
+      const footer = () =>
+        `<div class="footline"><span>Mars · 让团队的 AI 调用井然有序</span><span>所有金额为 USD · 示例模型与价格，仅供体验</span></div>`;
+      const btn = (text, action, primary = false, ico = "") =>
+        `<button class="${primary ? "primary" : ""}" data-action="${action}">${ico ? icon(ico) : ""}${text}</button>`;
+      const badge = (p) =>
+        `<span class="tag ${!p.enabled ? "off" : p.balance < 50 ? "warn" : ""}">${!p.enabled ? "已停用" : p.balance < 50 ? "余额不足预警" : "已启用"}</span>`;
+      function bars(p) {
+        return `<div class="healthbars">${Array.from({ length: 22 }, (_, i) => `<i class="${!p.enabled ? "empty" : p.health < 99.5 && i === 16 ? "bad" : ""}"></i>`).join("")}</div>`;
+      }
+      const allModels = () =>
+        state.providers.flatMap((p) =>
+          p.models.map((m) => ({ ...m, provider: p })),
+        );
+      const views = {
+        providers() {
+          let ps = state.providers.filter(
+            (p) =>
+              (filter === "all" ||
+                (filter === "on" ? p.enabled : !p.enabled)) &&
+              p.name.toLowerCase().includes(query.toLowerCase()),
+          );
+          return (
+            heading(
+              "供应商",
+              "连接模型服务，统一管理团队的 AI 供给。",
+              btn("添加供应商", "add", false, "plus"),
+            ) +
+            `<section class="onboard"><div class="apigo">a<span style="font-size:18px">↗</span></div><div><div class="eyebrow">APIGO CONNECT</div><h2>一个 ApiGo 账户，接入多个模型</h2><p>自动获取可用模型、协议与采购价格，选好即可接入。</p></div>${btn(state.providers.some((p) => p.id === "apigo") ? "管理 ApiGo" : "一键接入 ApiGo", state.providers.some((p) => p.id === "apigo") ? "detail:apigo" : "connect", true, "arrow")}</section><div class="summary"><div class="stat"><label>已连接供应商</label><strong>${state.providers.length} <span>家</span></strong><small>${state.providers.filter((p) => p.enabled).length} 家已启用</small></div><div class="stat"><label>已绑定模型</label><strong>${new Set(allModels().map((m) => m.id)).size} <span>个</span></strong><small>跨供应商统一模型入口</small></div><div class="stat"><label>可用采购余额</label><strong>${money(state.providers.reduce((s, p) => s + p.balance, 0))}</strong><small>按采购成本扣减</small></div><div class="stat"><label>累计采购成本</label><strong>${money(state.providers.reduce((s, p) => s + p.cost, 0))}</strong><small>与员工结算金额独立核算</small></div></div><section class="panel"><div class="toolbar"><div class="tabs">${[
+              ["all", "全部供应商"],
+              ["on", "已启用"],
+              ["off", "已停用"],
+            ]
+              .map(
+                ([v, t]) =>
+                  `<button data-filter="${v}" class="${filter === v ? "selected" : ""}">${t}${v === "all" ? `<span class="count">${state.providers.length}</span>` : ""}</button>`,
+              )
+              .join(
+                "",
+              )}</div><label class="search">${icon("search", 14)}<input id="search" placeholder="搜索供应商…" value="${esc(query)}" aria-label="搜索供应商"></label></div><div class="tablewrap"><table><thead><tr><th>供应商名称</th><th>状态</th><th>模型 / 支持协议</th><th>可用余额</th><th>近 24 小时健康状况</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr><td><div class="providername"><div class="logo ${p.id === "apigo" ? "api" : p.id === "google" ? "google" : ""}">${esc(p.mark)}</div><div><strong>${esc(p.name)}</strong><small>${p.id === "apigo" ? "ApiGo 聚合服务" : "厂商直连"}</small></div></div></td><td>${badge(p)}</td><td><strong>${p.models.length} 个模型</strong><small>${[...new Set(p.models.flatMap((m) => m.p))].join(" · ")}</small></td><td><span class="balance mono">${money(p.balance)}</span><small>本地采购账本</small></td><td>${bars(p)}<small>${p.enabled ? p.health + "% 成功率 · 示例" : "已暂停接收新请求"}</small></td><td><button class="link" data-action="detail:${p.id}">管理 ${icon("arrow", 13)}</button></td></tr>`).join("") || '<tr><td colspan="6" class="empty">没有匹配的供应商</td></tr>'}</tbody></table></div><div class="tablefoot"><span>共 ${ps.length} 家供应商</span><span>健康指标为演示数据</span></div></section><div class="note">${icon("info", 14)}供应商密钥用于上游访问，成员使用自己的 Mars API Key，采购余额由管理员录入并对账。</div>` +
+            footer()
+          );
+        },
+        models() {
+          return (
+            heading(
+              "模型与定价",
+              "同一模型可绑定多个供应商；采购价与员工结算价独立管理。",
+              btn("绑定模型", "bind", true, "plus"),
+            ) +
+            `<div class="panel"><div class="toolbar"><h2>已绑定模型 <span class="count">${allModels().length}</span></h2><span class="muted" style="font-size:11px">USD / 1M Tokens · 输入 / 输出 / 缓存读取</span></div><div class="tablewrap"><table><thead><tr><th>模型</th><th>供应商 / 协议</th><th>采购成本价</th><th>员工结算价</th><th></th></tr></thead><tbody>${allModels()
+              .map(
+                (m) =>
+                  `<tr><td><strong>${esc(m.name)}</strong><small class="mono">${esc(m.id)} · ${m.ctx}</small></td><td>${esc(m.provider.name)}<small>${m.p.map((p) => `<span class="protocol">${p}</span>`).join("")}</small></td><td class="mono">${money(m.input, 3)} / ${money(m.output, 3)} / ${money(m.cache, 3)}<small>${m.provider.id === "apigo" ? "来自目录报价 · 演示" : "管理员录入 · 演示"}</small></td><td class="mono">${money(m.input * m.rate, 3)} / ${money(m.output * m.rate, 3)} / ${money(m.cache * m.rate, 3)}<small>采购价格 × ${m.rate.toFixed(2)}</small></td><td><button class="link" data-action="price:${m.provider.id}:${m.id}">配置</button></td></tr>`,
+              )
+              .join(
+                "",
+              )}</tbody></table></div></div><div class="note">${icon("info", 14)}ApiGo 的分时、阶梯及缓存细分报价应完整保留；这里展示基础价格示例，未知价格不按零价导入。</div>` +
+            footer()
+          );
+        },
+        keys() {
+          const users = role === "admin" ? ["admin", "member"] : ["member"];
+          return (
+            heading(
+              role === "admin" ? "API Key" : "我的 API Key",
+              role === "admin"
+                ? "每位成员拥有一个固定的个人密钥，限额由管理员统一配置。"
+                : "你的个人密钥已自动生成，可复制使用；限额由管理员管理。",
+            ) +
+            users
+              .map(
+                (u) =>
+                  `<section class="panel" style="margin-bottom:20px"><div class="toolbar"><div class="providername"><span class="avatar">${u === "admin" ? "管" : "员"}</span><div><h3>${esc(state.names[u])}${u === role ? ' <span class="muted">（我）</span>' : ""}</h3><p>${u === "admin" ? "管理员" : "普通成员"} · 固定个人密钥</p></div></div><span class="tag">已启用</span></div><div class="panelbody"><div class="sectionrow" style="padding-top:0"><div class="mono">mars_demo_${u}_••••••••••••</div><div class="actions">${u === role ? btn("复制密钥", "copy:" + u, false, "copy") : ""}${btn("查看详情", "key:" + u)}</div></div><div class="sectionrow"><div><h3>每日结算限额</h3><p>今日已使用 ${money(
+                    state.logs
+                      .filter((l) => l.user === u)
+                      .reduce((s, l) => s + l.charge, 0),
+                    4,
+                  )}</p></div><div class="actions"><strong class="mono">${money(state.limits[u])}</strong>${role === "admin" ? btn("编辑限额", "limit:" + u) : '<span class="muted" style="font-size:11px">仅管理员可修改</span>'}</div></div></div></section>`,
+              )
+              .join("") +
+            `<div class="note">${icon("info", 14)}个人密钥不会因切换供应商而改变。接入地址使用统一 Mars 网关，供应商密钥对成员不可见。</div>` +
+            footer()
+          );
+        },
+        logs() {
+          let ls = state.logs.filter(
+            (l) =>
+              (role === "admin" || l.user === role) &&
+              (filter === "all" || String(l.status).startsWith(filter)) &&
+              (!query ||
+                [l.id, l.model, l.name].some((v) =>
+                  v.toLowerCase().includes(query.toLowerCase()),
+                )),
+          );
+          return (
+            heading(
+              "调用日志",
+              `${role === "admin" ? "全部成员" : "仅我的请求"} · 保留最近 ${state.retention} 天`,
+              role === "admin"
+                ? btn("模拟一次调用", "simulate", true, "plus")
+                : "",
+            ) +
+            `<section class="panel"><div class="toolbar"><div class="tabs">${[
+              ["all", "全部请求"],
+              ["2", "成功"],
+              ["4", "失败"],
+            ]
+              .map(
+                ([v, t]) =>
+                  `<button data-filter="${v}" class="${filter === v ? "selected" : ""}">${t}</button>`,
+              )
+              .join(
+                "",
+              )}</div><label class="search">${icon("search", 14)}<input id="search" value="${esc(query)}" placeholder="搜索模型、成员、请求 ID" aria-label="搜索调用日志"></label></div><div class="tablewrap"><table><thead><tr><th>请求 / 时间</th>${role === "admin" ? "<th>成员</th>" : ""}<th>模型</th><th>状态</th><th>耗时</th><th>结算金额</th><th></th></tr></thead><tbody>${ls.map((l) => `<tr><td class="mono">${esc(l.id)}<small>${esc(l.time)} · 今日</small></td>${role === "admin" ? `<td>${esc(state.names[l.user])}</td>` : ""}<td>${esc(l.model)}${role === "admin" ? `<small>${esc(state.providers.find((p) => p.id === l.provider)?.name || "供应商")}</small>` : ""}</td><td><span class="tag ${l.status !== 200 ? "warn" : ""}">${l.status} ${l.status === 200 ? "成功" : "限流"}</span></td><td class="mono">${(l.ms / 1000).toFixed(2)} s</td><td class="mono">${money(l.charge, 5)}</td><td><button class="link" data-action="log:${l.id}">详情</button></td></tr>`).join("") || `<tr><td colspan="7" class="empty">没有匹配的调用记录</td></tr>`}</tbody></table></div><div class="tablefoot"><span>${ls.length} 条记录</span><span>按请求完成时间排序</span></div></section>` +
+            footer()
+          );
+        },
+        overview() {
+          return (
+            heading(
+              "监控大盘",
+              "查看团队调用表现与各供应商运行状况。",
+              `<select id="range" aria-label="监控时间范围"><option>近 24 小时</option><option>近 7 天</option></select>`,
+            ) +
+            `<div class="summary"><div class="stat"><label>总请求量</label><strong id="requests">12,846</strong><small>统计范围内的全部请求</small></div><div class="stat"><label>请求成功率</label><strong>99.72<span> %</span></strong><small>成功请求 / 总请求</small></div><div class="stat"><label>P95 请求耗时</label><strong id="p95">2.38<span> s</span></strong><small>从接收请求到响应完成</small></div><div class="stat"><label>缓存命中率</label><strong>36.8<span> %</span></strong><small>缓存读取 Tokens / 输入 Tokens</small></div></div><div class="grid2"><section class="panel"><div class="toolbar"><h2>请求耗时</h2><span class="muted" style="font-size:11px">秒</span></div><div class="panelbody"><div class="legend"><span><i style="background:#7358dc"></i>P99 · 4.86s</span><span><i style="background:#ad9bdc"></i>P95 · 2.38s</span><span><i style="background:#d6cceb"></i>P50 · 0.82s</span></div><svg class="chart" viewBox="0 0 600 260" role="img" aria-label="示例 P99、P95、P50 请求耗时趋势"><g stroke="#efedf3" stroke-dasharray="3 5"><path d="M35 25H580M35 80H580M35 135H580M35 190H580"/></g><g fill="#aaa5b7" font-size="10"><text x="5" y="28">6.0</text><text x="5" y="83">4.0</text><text x="5" y="138">2.0</text><text x="5" y="193">0.0</text><text x="35" y="228">00:00</text><text x="170" y="228">06:00</text><text x="315" y="228">12:00</text><text x="460" y="228">18:00</text></g><path id="p99path" d="M35 90 62 100 89 76 116 92 143 60 170 65 197 40 224 72 251 85 278 50 305 81 332 65 359 83 386 72 413 85 440 40 467 57 494 65 521 59 548 80 580 58" fill="none" stroke="#7358dc" stroke-width="2.5" stroke-linejoin="round"/><path d="M35 130 62 136 89 120 116 128 143 110 170 124 197 114 224 127 251 137 278 118 305 131 332 121 359 132 386 124 413 137 440 112 467 119 494 130 521 122 548 136 580 125" fill="none" stroke="#ad9bdc" stroke-width="2"/><path d="M35 173 62 176 89 167 116 171 143 163 170 175 197 168 224 174 251 176 278 166 305 172 332 167 359 177 386 172 413 175 440 167 467 171 494 174 521 168 548 177 580 169" fill="none" stroke="#d6cceb" stroke-width="2"/></svg></div></section><section class="panel"><div class="toolbar"><h2>供应商健康状况</h2><span class="tag">示例监控</span></div><div class="panelbody">${state.providers.map((p) => `<div class="sectionrow"><div><h3>${esc(p.name)}</h3>${bars(p)}<p>${p.enabled ? "已启用" : "已停用"}</p></div><div class="mono">${p.enabled ? p.health + "%" : "—"}</div></div>`).join("")}</div></section></div><div class="note">${icon("info", 14)}大盘使用独立的示例指标；调用日志中的模拟请求用于体验成本结算，不改变历史趋势。</div>` +
+            footer()
+          );
+        },
+        settings() {
+          return (
+            heading("平台设置", "管理整个 Mars 平台的日志留存策略。") +
+            `<section class="panel" style="max-width:850px"><div class="toolbar"><h2>日志保留</h2><span class="tag off">管理员权限</span></div><form id="retentionform" class="panelbody"><div class="formrow"><label for="days">调用日志保留天数</label><input id="days" type="number" value="${state.retention}" min="1" max="365" required style="max-width:220px"><small>默认 7 天，可配置 1–365 天；到期调用明细自动清理。</small></div><div class="callout">缩短时长将影响可查询的历史调用明细。原型仅保存配置，不会执行真实数据清理。</div><div style="margin-top:24px"><button class="primary" type="submit">保存配置</button></div></form></section><section class="panel" style="max-width:850px;margin-top:24px"><div class="panelbody"><div class="sectionrow"><div><h3>重新体验原型</h3><p>清除本页面的模拟接入、价格与余额记录，恢复初始状态。</p></div>${btn("重置演示", "reset")}</div></div></section>` +
+            footer()
+          );
+        },
+        profile() {
+          return (
+            heading("个人信息", "管理你的基本资料与登录安全。") +
+            `<div class="grid2"><section class="panel"><div class="toolbar"><h2>基本信息</h2><span class="avatar">${role === "admin" ? "管" : "员"}</span></div><form id="profileform" class="panelbody"><div class="formrow"><label for="name">姓名</label><input id="name" value="${esc(state.names[role])}" maxlength="30" required></div><div class="formrow"><label for="email">邮箱</label><input id="email" value="${role}@example.com" readonly><small>已验证 · 演示邮箱</small></div><button class="primary">保存信息</button></form></section><section class="panel"><div class="toolbar"><h2>登录安全</h2></div><div class="panelbody"><div class="sectionrow"><div><h3>登录密码</h3><p>定期更新以保障账户安全</p></div>${btn("修改", "password")}</div><div class="sectionrow"><div><h3>双重验证</h3><p>${state.mfa[role] ? "已开启（演示）" : "尚未开启"}</p></div>${btn(state.mfa[role] ? "查看" : "开启", "mfa")}</div></div></section></div><section class="panel" style="margin-top:24px"><div class="toolbar"><h2>登录设备</h2></div><div class="panelbody"><div class="sectionrow"><div><h3>当前浏览器</h3><p>当前会话 · 刚刚活跃</p></div><span class="tag">当前设备</span></div>${!state.revoked[role] ? `<div class="sectionrow"><div><h3>另一台桌面设备</h3><p>示例会话 · 2 天前活跃</p></div>${btn("退出登录", "revoke")}</div>` : ""}</div></section>` +
+            footer()
+          );
+        },
+      };
+      function bindPage() {
+        document
+          .querySelectorAll("[data-action]")
+          .forEach((b) => (b.onclick = () => action(b.dataset.action)));
+        document.querySelectorAll("[data-filter]").forEach(
+          (b) =>
+            (b.onclick = () => {
+              filter = b.dataset.filter;
+              render();
+            }),
+        );
+        if ($("#search"))
+          $("#search").oninput = (e) => {
+            const at = e.target.selectionStart;
+            query = e.target.value;
+            render();
+            $("#search").focus();
+            $("#search").setSelectionRange(at, at);
+          };
+        if ($("#retentionform"))
+          $("#retentionform").onsubmit = (e) => {
+            e.preventDefault();
+            state.retention = Number($("#days").value);
+            save();
+            toast("日志保留时长已保存为 " + state.retention + " 天");
+          };
+        if ($("#profileform"))
+          $("#profileform").onsubmit = (e) => {
+            e.preventDefault();
+            if (!$("#name").value.trim()) return;
+            state.names[role] = $("#name").value.trim();
+            save();
+            render();
+            toast("个人信息已保存");
+          };
+        if ($("#range"))
+          $("#range").onchange = (e) => {
+            const seven = e.target.selectedIndex === 1;
+            $("#requests").textContent = seven ? "89,922" : "12,846";
+            toast("已切换至" + e.target.value + "的示例监控");
+            $("#p99path").style.transform = seven ? "translateY(8px)" : "none";
+          };
+      }
+      function openModal(title, body, foot = "", drawer = false) {
+        opener = document.activeElement;
+        $("#modal").innerHTML =
+          `<div class="overlay"><section class="dialog ${drawer ? "drawer" : ""}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="dialoghead"><h2 id="modal-title">${title}</h2><button class="plain" id="closemodal" aria-label="关闭">${icon("close")}</button></div><div class="dialogbody">${body}</div>${foot ? `<div class="dialogfoot">${foot}</div>` : ""}</section></div>`;
+        document.body.style.overflow = "hidden";
+        $(".layout").inert = true;
+        $("#closemodal").onclick = closeModal;
+        $(".overlay").onclick = (e) => {
+          if (e.target.classList.contains("overlay")) closeModal();
+        };
+        $("#closemodal").focus();
+        document
+          .querySelectorAll("#modal [data-action]")
+          .forEach((b) => (b.onclick = () => action(b.dataset.action)));
+      }
+      function closeModal() {
+        wizard = null;
+        $("#modal").innerHTML = "";
+        document.body.style.overflow = "";
+        $(".layout").inert = false;
+        opener?.focus();
+      }
+      document.addEventListener("keydown", (e) => {
+        if (!$("#modal").innerHTML) return;
+        if (e.key === "Escape") closeModal();
+        if (e.key === "Tab") {
+          let els = [
+            ...$("#modal").querySelectorAll("button,input,select,a"),
+          ].filter((x) => !x.disabled && x.offsetParent !== null);
+          let first = els[0],
+            last = els.at(-1);
+          if (e.shiftKey && document.activeElement === first) {
+            last.focus();
+            e.preventDefault();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            first.focus();
+            e.preventDefault();
+          }
+        }
+      });
+      function startConnect() {
+        wizard = {
+          step: 1,
+          ids: catalog.map((m) => m.id),
+          balance: 1000,
+          rate: 1.2,
+        };
+        showWizard();
+      }
+      function showWizard() {
+        let w = wizard;
+        const steps = `<div class="steps">${["连接账户", "选择模型", "完成接入"].map((n, i) => `<span class="${w.step === i + 1 ? "current" : ""}"><b>${i + 1}</b>${n}</span>`).join("")}</div>`;
+        if (w.step === 1) {
+          openModal(
+            "接入 ApiGo",
+            steps +
+              `<div class="callout">使用示例凭证体验目录同步。本原型不会发送网络请求，请勿输入真实密钥。</div><div class="formrow"><label for="apiurl">ApiGo 接入地址</label><input id="apiurl" value="https://api.apigo.ai" readonly><small>目录路径 /v1/models · Bearer 鉴权 · 地址为演示预设</small></div><div class="formrow"><label for="apikey">供应商 API Key</label><input id="apikey" type="password" placeholder="点击下方填入演示密钥" autocomplete="off"><button class="link" id="filldemo" style="margin-top:6px">填入演示密钥</button></div><div class="formrow"><label for="scenario">体验连接结果</label><select id="scenario"><option value="ok">成功：发现 4 个模型</option><option value="auth">失败：密钥无效（401）</option><option value="empty">成功：没有授权模型</option></select></div><div id="connectionerror" class="error" role="alert"></div>`,
+            `<span class="muted" style="font-size:11px">供应商密钥不会展示给普通成员</span><button class="primary" id="fetchmodels">连接并获取模型 ${icon("arrow", 14)}</button>`,
+          );
+          $("#filldemo").onclick = () =>
+            ($("#apikey").value = "apigo-demo-only");
+          $("#fetchmodels").onclick = () => {
+            if ($("#apikey").value !== "apigo-demo-only") {
+              $("#connectionerror").textContent =
+                "请使用“填入演示密钥”，本页面不接收真实凭证。";
+              return;
+            }
+            if ($("#scenario").value !== "ok") {
+              $("#connectionerror").textContent =
+                $("#scenario").value === "auth"
+                  ? "鉴权失败（401）：请检查密钥后重试。"
+                  : "连接成功，但此密钥没有可用模型。请先在 ApiGo 配置模型授权。";
+              return;
+            }
+            w.step = 2;
+            showWizard();
+          };
+        } else if (w.step === 2) {
+          openModal(
+            "选择要接入的模型",
+            steps +
+              `<p style="margin-bottom:16px">已发现 4 个授权模型。协议、上下文与采购报价随目录同步。</p><div class="modelpick">${catalog.map((m) => `<label><input type="checkbox" value="${m.id}" ${w.ids.includes(m.id) ? "checked" : ""}><span><strong>${m.name}</strong><small>${m.id} · ${m.ctx} · ${m.p.join(" / ")}</small></span><span class="price">${money(m.input)} / ${money(m.output)} 每百万 Tokens</span></label>`).join("")}</div><div class="fieldgrid"><div class="formrow"><label for="initialbalance">录入可用采购余额（USD）</label><input id="initialbalance" type="number" min="0" step=".01" value="${w.balance}"><small>由管理员手动录入，不从 /v1/models 获取。</small></div><div class="formrow"><label for="rate">员工结算价倍率</label><input id="rate" type="number" min="0" max="100" step=".01" value="${w.rate}"><small>采购价 × 倍率，接入后可按模型调整。</small></div></div><div class="callout">采购价格为目录基础报价示例，员工结算价单独保存。多协议绑定归属于同一个 ApiGo 账户，共用一份采购余额。</div><div id="connectionerror" class="error" role="alert"></div>`,
+            `<button id="back">上一步</button><button class="primary" id="importmodels">确认接入 <span id="selectcount">${w.ids.length}</span> 个模型</button>`,
+          );
+          const update = () => {
+            $("#selectcount").textContent = $$(
+              ".modelpick input:checked",
+            ).length;
+          };
+          $$(".modelpick input").forEach((x) => (x.onchange = update));
+          $("#back").onclick = () => {
+            w.ids = $$(".modelpick input:checked").map((i) => i.value);
+            w.balance = Number($("#initialbalance").value);
+            w.rate = Number($("#rate").value);
+            w.step = 1;
+            showWizard();
+          };
+          $("#importmodels").onclick = () => {
+            let ids = $$(".modelpick input:checked").map((i) => i.value),
+              balance = Number($("#initialbalance").value),
+              rate = Number($("#rate").value);
+            if (
+              !ids.length ||
+              !$("#initialbalance").value ||
+              !$("#rate").value ||
+              !Number.isFinite(balance) ||
+              balance < 0 ||
+              !Number.isFinite(rate) ||
+              rate < 0 ||
+              rate > 100
+            ) {
+              $("#connectionerror").textContent =
+                "至少选择一个模型，并填写有效的非负余额和倍率（0–100）。";
+              return;
+            }
+            state.providers.push({
+              id: "apigo",
+              name: "ApiGo",
+              vendor: "ApiGo",
+              mark: "a↗",
+              balance,
+              initial: balance,
+              enabled: true,
+              models: catalog
+                .filter((m) => ids.includes(m.id))
+                .map((m) => ({ ...m, rate })),
+              health: 100,
+              cost: 0,
+            });
+            state.ledger.unshift({
+              provider: "apigo",
+              label: "初始余额录入",
+              amount: balance,
+              after: balance,
+            });
+            w.ids = ids;
+            w.step = 3;
+            save();
+            render();
+            showWizard();
+          };
+        } else {
+          openModal(
+            "ApiGo 已接入",
+            steps +
+              `<div class="center"><div class="successmark">${icon("check", 28)}</div><h2>${w.ids.length} 个模型已绑定</h2><p style="margin:10px 0 25px">成员现在可以使用固定的个人 API Key 访问这些模型。</p></div><div class="costbox">目录同步　<span style="color:var(--green)">完成（模拟）</span><br>模型与协议　${w.ids.length} 个模型已配置<br>调用验证　尚未测试，可继续运行模拟调用</div><p>真实接入时还需验证网关到供应商的请求链路。</p>`,
+            `<button id="done">返回供应商</button><button class="primary" id="testnow">模拟一次调用 ${icon("arrow", 14)}</button>`,
+          );
+          $("#done").onclick = () => {
+            closeModal();
+            navigate("providers");
+          };
+          $("#testnow").onclick = () => {
+            closeModal();
+            simulate("apigo");
+          };
+        }
+      }
+      const $$ = (s) => [...document.querySelectorAll(s)];
+      function providerDetail(id) {
+        const p = state.providers.find((p) => p.id === id);
+        if (!p) return;
+        openModal(
+          esc(p.name) + " · 供应商详情",
+          `<div class="sectionrow" style="padding-top:0"><div>${badge(p)}<p style="margin-top:8px">${p.id === "apigo" ? "聚合服务 · 多协议共享账户余额" : "厂商直连"}</p></div><button id="toggle" class="${p.enabled ? "" : "primary"}">${p.enabled ? "停用供应商" : "启用供应商"}</button></div><div class="summary" style="grid-template-columns:1fr 1fr;margin-top:25px"><div class="stat"><label>可用采购余额</label><strong>${money(p.balance)}</strong></div><div class="stat"><label>累计采购成本</label><strong>${money(p.cost, 4)}</strong></div></div><div class="actions">${btn("录入新增余额", "credit:" + id, false, "plus")}${btn("模拟调用", "simulate:" + id, true)}${p.id === "apigo" ? btn("同步目录", "sync:" + id, false, "refresh") : ""}</div><div class="note">${icon("info", 14)}余额来自本地采购账本，需要与供应商账单定期核对。</div><h3 style="margin-top:29px">模型与协议</h3>${p.models.map((m) => `<div class="activity"><div>${esc(m.name)}<small>${m.p.join(" · ")}</small></div><button class="link" data-action="price:${p.id}:${m.id}">定价</button></div>`).join("")}<div style="margin-top:16px">${btn("绑定模型", "bind:" + id, false, "plus")}</div><h3 style="margin-top:30px">余额流水</h3>${
+            state.ledger
+              .filter((l) => l.provider === id)
+              .slice(0, 8)
+              .map(
+                (l) =>
+                  `<div class="activity"><div>${esc(l.label)}<small>余额 ${money(l.after, 5)}</small></div><span class="mono">${l.amount >= 0 ? "+" : "−"}${money(Math.abs(l.amount), 5)}</span></div>`,
+              )
+              .join("") || '<p style="padding:15px 0">尚无本次体验的流水</p>'
+          }`,
+          "",
+          true,
+        );
+        $("#toggle").onclick = () => {
+          p.enabled = !p.enabled;
+          save();
+          render();
+          providerDetail(id);
+          toast(
+            p.enabled
+              ? "供应商已启用"
+              : "供应商已停用，新请求将不再使用此供应商",
+          );
+        };
+      }
+      function simpleForm(title, body, submit, onSubmit) {
+        openModal(
+          title,
+          `<form id="simpleform">${body}<div class="error" id="formerror" role="alert"></div><button type="submit" class="primary">${submit}</button></form>`,
+        );
+        $("#simpleform").onsubmit = (e) => {
+          e.preventDefault();
+          onSubmit();
+        };
+      }
+      function simulate(preferred) {
+        let choices = allModels().filter(
+          (m) =>
+            m.provider.enabled && (!preferred || m.provider.id === preferred),
+        );
+        if (!choices.length) {
+          toast("请先启用供应商并绑定模型");
+          return;
+        }
+        simpleForm(
+          "模拟一次模型调用",
+          `<div class="callout">使用演示成员的固定 API Key。完成后按采购价扣供应商余额，按结算价计入成员用量。</div><div class="formrow"><label for="callmodel">模型与供应商</label><select id="callmodel">${choices.map((m, i) => `<option value="${i}">${esc(m.name)} · ${esc(m.provider.name)}</option>`).join("")}</select></div><div class="formrow"><label for="callprotocol">调用协议</label><select id="callprotocol"></select></div><div class="fieldgrid"><div class="formrow"><label for="inputtokens">输入 Tokens</label><input id="inputtokens" type="number" min="1" max="100000" step="1" value="1000" required></div><div class="formrow"><label for="outputtokens">输出 Tokens</label><input id="outputtokens" type="number" min="1" max="10000" step="1" value="500" required></div></div><p>本次无缓存读取。只修改模拟账本，不发送真实模型请求。</p>`,
+          "运行模拟调用",
+          () => {
+            const m = choices[Number($("#callmodel").value)],
+              p = m.provider,
+              inp = Number($("#inputtokens").value),
+              out = Number($("#outputtokens").value),
+              cost = (inp * m.input + out * m.output) / 1e6,
+              charge = cost * m.rate,
+              used = state.logs
+                .filter((l) => l.user === "member")
+                .reduce((s, l) => s + l.charge, 0);
+            if (cost > p.balance) {
+              $("#formerror").textContent =
+                "供应商可用余额不足，请先录入新增余额。";
+              return;
+            }
+            if (used + charge > state.limits.member) {
+              $("#formerror").textContent =
+                "演示成员已达到每日结算限额，请由管理员调整。";
+              return;
+            }
+            p.balance -= cost;
+            p.cost += cost;
+            let id = "req_demo_" + Date.now().toString().slice(-7);
+            state.logs.unshift({
+              id,
+              user: "member",
+              name: state.names.member,
+              model: m.id,
+              provider: p.id,
+              ms: 864,
+              status: 200,
+              input: inp,
+              output: out,
+              cached: 0,
+              cost,
+              charge,
+              protocol: $("#callprotocol").value,
+              time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+            });
+            state.ledger.unshift({
+              provider: p.id,
+              label: "调用扣款 · " + m.name,
+              amount: -cost,
+              after: p.balance,
+            });
+            save();
+            render();
+            openModal(
+              "模拟调用成功",
+              `<div class="successmark">${icon("check", 27)}</div><div class="center"><h2>${esc(m.name)}</h2><p>请求已完成，余额与成员用量已更新。</p></div><div class="costbox">供应商采购扣款　${money(cost, 6)}<br>员工结算金额　　${money(charge, 6)}<br>供应商剩余余额　${money(p.balance, 6)}</div><p class="mono">${id}</p>`,
+              `<button id="backprovider">查看供应商</button><button class="primary" id="gotolog">查看调用日志</button>`,
+            );
+            $("#gotolog").onclick = () => {
+              closeModal();
+              navigate("logs");
+            };
+            $("#backprovider").onclick = () => providerDetail(p.id);
+          },
+        );
+        const protocols = () =>
+          ($("#callprotocol").innerHTML = choices[
+            Number($("#callmodel").value)
+          ].p
+            .map((p) => `<option>${p}</option>`)
+            .join(""));
+        $("#callmodel").onchange = protocols;
+        protocols();
+      }
+      function bindModel(providerId) {
+        simpleForm(
+          "绑定供应商模型",
+          `<div class="formrow"><label for="bindprovider">供应商账户</label><select id="bindprovider">${state.providers.map((p) => `<option value="${p.id}" ${p.id === providerId ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div><div class="formrow"><label for="bindmodel">选择模型</label><select id="bindmodel"></select></div><div class="formrow"><label>支持的调用协议</label><div id="bindprotocols" class="checklist"></div><small>仅选择此供应商已声明支持的协议；协议随模型绑定。</small></div><div class="formrow"><label for="bindrate">员工结算价倍率</label><input id="bindrate" type="number" value="1.2" min="0" max="100" step=".01" required></div>`,
+          "保存绑定",
+          () => {
+            const p = state.providers.find(
+                (p) => p.id === $("#bindprovider").value,
+              ),
+              m = catalog.find((m) => m.id === $("#bindmodel").value),
+              protocols = $$("#bindprotocols input:checked").map(
+                (x) => x.value,
+              );
+            if (!m || !protocols.length) {
+              $("#formerror").textContent =
+                "请选择尚未绑定的模型和至少一个协议。";
+              return;
+            }
+            p.models.push({
+              ...m,
+              p: protocols,
+              rate: Number($("#bindrate").value),
+            });
+            save();
+            closeModal();
+            render();
+            toast("模型与协议绑定已保存");
+          },
+        );
+        let available = [];
+        const changeModel = () => {
+          const p = state.providers.find(
+              (p) => p.id === $("#bindprovider").value,
+            ),
+            m = available.find((m) => m.id === $("#bindmodel").value);
+          const prot = m
+            ? p.vendor === "Google"
+              ? ["generateContent"]
+              : p.vendor === "Moonshot"
+                ? ["chat.completions"]
+                : p.vendor === "Anthropic"
+                  ? ["messages"]
+                  : m.p
+            : [];
+          $("#bindprotocols").innerHTML = prot
+            .map(
+              (x) =>
+                `<label><input type="checkbox" value="${x}" checked>${x}</label>`,
+            )
+            .join("");
+        };
+        const changeProvider = () => {
+          const p = state.providers.find(
+            (p) => p.id === $("#bindprovider").value,
+          );
+          available = catalog.filter(
+            (m) =>
+              (p.vendor === "ApiGo" ||
+                m.vendor === p.vendor ||
+                p.vendor === "Custom") &&
+              !p.models.some((b) => b.id === m.id),
+          );
+          $("#bindmodel").innerHTML = available.length
+            ? available
+                .map((m) => `<option value="${m.id}">${m.name}</option>`)
+                .join("")
+            : '<option value="">没有尚未绑定的模型</option>';
+          changeModel();
+        };
+        $("#bindprovider").onchange = changeProvider;
+        $("#bindmodel").onchange = changeModel;
+        changeProvider();
+      }
+      function action(a) {
+        const [type, id, modelid] = a.split(":");
+        if (
+          role === "member" &&
+          !["copy", "key", "log", "password", "mfa", "revoke"].includes(type)
+        ) {
+          toast("此操作需要管理员权限");
+          return;
+        }
+        if (type === "connect") startConnect();
+        else if (type === "detail") providerDetail(id);
+        else if (type === "simulate") simulate(id);
+        else if (type === "bind") bindModel(id);
+        else if (type === "copy") {
+          navigator.clipboard
+            ?.writeText("mars_demo_" + id + "_not_a_real_key")
+            .then(() => toast("演示密钥已复制"))
+            .catch(() => toast("复制失败，请在密钥详情中手动复制"));
+          if (!navigator.clipboard)
+            toast("当前环境不支持复制，请在详情中手动复制");
+        } else if (type === "add") {
+          openModal(
+            "添加供应商",
+            `<p style="margin-bottom:22px">选择接入方式</p><button id="chooseapigo" style="width:100%;justify-content:space-between;padding:20px"><span><strong>ApiGo</strong><br><small class="muted">自动同步模型、协议与采购报价</small></span>${icon("arrow")}</button><button id="choosedirect" style="width:100%;justify-content:space-between;padding:20px;margin-top:14px"><span><strong>其他供应商</strong><br><small class="muted">厂商直连或兼容服务，手动配置模型</small></span>${icon("arrow")}</button>`,
+          );
+          $("#chooseapigo").onclick = () =>
+            state.providers.some((p) => p.id === "apigo")
+              ? providerDetail("apigo")
+              : startConnect();
+          $("#choosedirect").onclick = () =>
+            simpleForm(
+              "接入其他供应商",
+              `<div class="formrow"><label for="vendor">供应商类型</label><select id="vendor"><option value="Moonshot">Moonshot / Kimi</option><option value="Google">Google / Gemini</option><option value="Anthropic">Anthropic / Claude</option><option value="OpenAI">OpenAI</option><option value="Custom">自定义兼容服务</option></select></div><div class="formrow"><label for="pname">账户名称</label><input id="pname" placeholder="例如：团队备用供应商" required maxlength="40"></div><div class="formrow"><label for="endpoint">接入地址（示例）</label><input id="endpoint" type="url" value="https://provider.example.com" required></div><div class="formrow"><label>供应商凭证</label><input value="demo-credential-only" readonly><small>原型只使用演示凭证，不保存真实密钥。</small></div><div class="formrow"><label for="pbalance">初始可用余额（USD）</label><input id="pbalance" type="number" min="0" step=".01" value="100" required></div>`,
+              "创建并绑定模型",
+              () => {
+                const name = $("#pname").value.trim(),
+                  vendor = $("#vendor").value;
+                if (!name) {
+                  $("#formerror").textContent = "请输入账户名称";
+                  return;
+                }
+                const pid = "provider" + Date.now();
+                state.providers.push({
+                  id: pid,
+                  name,
+                  vendor,
+                  mark: vendor[0],
+                  endpoint: $("#endpoint").value,
+                  balance: Number($("#pbalance").value),
+                  initial: Number($("#pbalance").value),
+                  enabled: true,
+                  models: [],
+                  health: 100,
+                  cost: 0,
+                });
+                state.ledger.unshift({
+                  provider: pid,
+                  label: "初始余额录入",
+                  amount: Number($("#pbalance").value),
+                  after: Number($("#pbalance").value),
+                });
+                save();
+                render();
+                bindModel(pid);
+              },
+            );
+        } else if (type === "credit") {
+          let p = state.providers.find((p) => p.id === id);
+          simpleForm(
+            "录入新增采购余额",
+            `<p>${esc(p.name)} 当前余额 ${money(p.balance, 4)}</p><div class="formrow"><label for="credit">新增金额（USD）</label><input id="credit" type="number" min=".01" step=".01" required placeholder="0.00"></div><div class="callout">用于记录已在供应商侧充值的金额，不会向供应商发起付款。</div>`,
+            "录入余额",
+            () => {
+              let n = Number($("#credit").value);
+              p.balance += n;
+              state.ledger.unshift({
+                provider: id,
+                label: "新增余额录入",
+                amount: n,
+                after: p.balance,
+              });
+              save();
+              render();
+              providerDetail(id);
+              toast("新增余额已记入采购账本");
+            },
+          );
+        } else if (type === "price") {
+          const p = state.providers.find((p) => p.id === id),
+            m = p.models.find((m) => m.id === modelid);
+          simpleForm(
+            esc(m.name) + " · 定价配置",
+            `<p>${esc(p.name)} · USD / 1M Tokens</p><div class="fieldgrid"><div class="formrow"><label for="inprice">采购输入价</label><input id="inprice" type="number" min="0" step="any" value="${m.input}" required ${id === "apigo" ? "readonly" : ""}></div><div class="formrow"><label for="outprice">采购输出价</label><input id="outprice" type="number" min="0" step="any" value="${m.output}" required ${id === "apigo" ? "readonly" : ""}></div></div><div class="formrow"><label for="cacheprice">采购缓存读取价</label><input id="cacheprice" type="number" min="0" step="any" value="${m.cache}" required ${id === "apigo" ? "readonly" : ""}></div><div class="formrow"><label for="pricerate">员工结算价倍率</label><input id="pricerate" type="number" min="0" max="100" step=".01" value="${m.rate}" required><small>输入、输出、缓存读取均按此倍率核算。现有调用保留请求时价格。</small></div><div class="callout">${id === "apigo" ? "采购报价来自 ApiGo 目录，员工结算价由管理员独立设置。" : "采购报价由管理员维护；修改仅影响后续请求。"}</div>`,
+            "保存定价",
+            () => {
+              m.input = Number($("#inprice").value);
+              m.output = Number($("#outprice").value);
+              m.cache = Number($("#cacheprice").value);
+              m.rate = Number($("#pricerate").value);
+              save();
+              closeModal();
+              render();
+              toast("定价已保存，后续调用生效");
+            },
+          );
+        } else if (type === "sync") {
+          openModal(
+            "同步 ApiGo 模型目录",
+            `<div class="successmark">${icon("check", 27)}</div><h2 class="center">模拟目录已是最新</h2><div class="costbox">发现模型　4 个<br>新增或变更报价　0 项<br>员工结算价　保持现有设置<br>余额　独立维护，目录不返回余额</div><p>目录变更需先预览并确认；未返回的协议或报价不会自动补全。</p>`,
+            `<button class="primary" id="syncdone">完成</button>`,
+          );
+          $("#syncdone").onclick = closeModal;
+        } else if (type === "limit") {
+          simpleForm(
+            "编辑每日结算限额",
+            `<p>${esc(state.names[id])} · 固定个人密钥</p><div class="formrow"><label for="limit">每日限额（USD）</label><input id="limit" type="number" min="0" step=".01" value="${state.limits[id]}" required></div><p>按员工结算价累计；达到限额后拒绝新请求。</p>`,
+            "保存限额",
+            () => {
+              state.limits[id] = Number($("#limit").value);
+              save();
+              closeModal();
+              render();
+              toast("成员限额已更新");
+            },
+          );
+        } else if (type === "key") {
+          if (role !== "admin" && id !== role) return;
+          openModal(
+            "个人 API Key 详情",
+            `<h3>${esc(state.names[id])}</h3><p>固定个人密钥 · 已启用</p><div class="bigkey mono">${id === role ? "mars_demo_" + id + "_not_a_real_key" : "mars_demo_" + id + "_••••••••••••"}</div><div class="sectionrow"><span>每日结算限额</span><strong>${money(state.limits[id])}</strong></div><div class="sectionrow"><span>网关接入地址（示例）</span><code>https://mars.example.com/v1</code></div><div class="callout" style="margin-top:20px">通过这个密钥调用已启用模型，无需获取或替换供应商密钥。</div>`,
+            id === role ? btn("复制密钥", "copy:" + id, true, "copy") : "",
+          );
+        } else if (type === "log") {
+          const l = state.logs.find((l) => l.id === id);
+          if (!l || (role === "member" && l.user !== role)) return;
+          openModal(
+            "调用详情",
+            `<p class="mono">${l.id}</p><div class="sectionrow"><span>模型</span><strong>${esc(l.model)}</strong></div><div class="sectionrow"><span>调用状态</span><span class="tag ${l.status === 200 ? "" : "warn"}">${l.status}</span></div><div class="sectionrow"><span>请求耗时</span><strong>${l.ms} ms</strong></div><div class="sectionrow"><span>输入 / 输出 / 缓存读取</span><strong>${l.input} / ${l.output} / ${l.cached}</strong></div>${role === "admin" ? `<div class="sectionrow"><span>采购成本</span><strong>${money(l.cost, 6)}</strong></div>` : ""}<div class="sectionrow"><span>员工结算金额</span><strong>${money(l.charge, 6)}</strong></div><div class="callout" style="margin-top:20px">${l.status === 200 ? "本记录按调用时的价格快照核算。" : "上游返回限流，示例请求未产生 Token 费用。"}</div>`,
+            "",
+            true,
+          );
+        } else if (type === "reset") {
+          openModal(
+            "重置演示数据",
+            `<p>恢复两家示例供应商与默认 7 天留存，清除本次体验的接入、配置和调用记录。</p>`,
+            `<button id="cancelreset">取消</button><button class="primary" id="confirmreset">确认重置</button>`,
+          );
+          $("#cancelreset").onclick = closeModal;
+          $("#confirmreset").onclick = () => {
+            state = initial();
+            save();
+            closeModal();
+            navigate("providers");
+            toast("已恢复初始演示数据");
+          };
+        } else if (type === "password") {
+          simpleForm(
+            "修改密码（演示）",
+            `<div class="callout">只校验输入，不会保存密码或更改真实账户。请使用虚构密码。</div><div class="formrow"><label for="newpassword">新密码</label><input id="newpassword" type="password" minlength="8" required autocomplete="new-password"></div><div class="formrow"><label for="confirmpassword">确认密码</label><input id="confirmpassword" type="password" minlength="8" required autocomplete="new-password"></div>`,
+            "确认修改",
+            () => {
+              if ($("#newpassword").value !== $("#confirmpassword").value) {
+                $("#formerror").textContent = "两次密码不一致";
+                return;
+              }
+              closeModal();
+              toast("演示校验通过，真实密码未更改");
+            },
+          );
+        } else if (type === "mfa") {
+          openModal(
+            "双重验证（演示）",
+            `<div class="callout">此处体验开启后的状态，不会绑定真实验证器。</div><div class="formrow"><label for="mfademo">输入示例验证码 123456</label><input id="mfademo" inputmode="numeric" maxlength="6"></div><div id="mfaerror" class="error"></div>`,
+            `<button class="primary" id="mfaconfirm">验证并开启</button>`,
+          );
+          $("#mfaconfirm").onclick = () => {
+            if ($("#mfademo").value !== "123456") {
+              $("#mfaerror").textContent = "请输入示例验证码 123456";
+              return;
+            }
+            state.mfa[role] = true;
+            save();
+            closeModal();
+            render();
+            toast("双重验证已开启（演示）");
+          };
+        } else if (type === "revoke") {
+          state.revoked[role] = true;
+          save();
+          render();
+          toast("示例设备已退出登录");
+        }
+      }
+      $("#role").onchange = (e) => {
+        role = e.target.value;
+        closeModal();
+        navigate(role === "admin" ? "providers" : "keys");
+        toast(
+          role === "member"
+            ? "已切换为普通成员，仅展示个人密钥、日志与资料"
+            : "已切换为管理员，可管理全局配置",
+        );
+      };
+      render();
+    </script>
+  </body>
+</html>

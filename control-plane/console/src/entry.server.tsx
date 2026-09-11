@@ -31,7 +31,7 @@ export default function handleRequest(
           if (
             failed ||
             status >= 400 ||
-            /^\/(?:workspace|console|auth|login|invite|enterprise\/(?:apply|register))(?:\/|$)/.test(
+            /^\/(?:workspace|console|auth|login|enterprise\/(?:apply|register))(?:\/|$)/.test(
               new URL(request.url).pathname
             )
           )

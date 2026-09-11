@@ -6,9 +6,20 @@ import {
 } from '@/components/ui/icons'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 
-import { Badge, MessageBar, MessageBarBody, Spinner, Table, TableBody, TableCell, TableCellLayout, TableHeader, TableHeaderCell, TableRow, Text } from '@/components/ui/display'
+import {
+  MessageBar,
+  MessageBarBody,
+  Spinner,
+  Table,
+  TableBody,
+  TableCell,
+  TableCellLayout,
+  TableHeader,
+  TableHeaderCell,
+  TableRow,
+  Text
+} from '@/components/ui/display'
 import { Tab, TabList } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Dropdown, Option } from '@/components/ui/select'
@@ -40,18 +51,14 @@ import {
   resolveDateTimeRangePreset,
   type DateTimeRangeValue
 } from '@/features/console/components/dateTimeRange'
-import { ProgressBar } from '@/features/console/components/ProgressBar'
 import { TablePager } from '@/features/console/components/TablePager'
 import { TokenTrendPanel } from '@/features/console/components/TokenTrendPanel'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
 import { useCatalogModels } from '@/hooks/useCatalog'
 import { formatNumber, formatPercent, formatUsd, formatUsdPrecise } from '@/lib/formatCurrency'
-import { niceTrendMax } from '@/lib/trendPresentation'
-import { workspacePermissions } from '@/lib/workspacePermissions'
-import { useWorkspace } from '@/state/WorkspaceContext'
+import { useConsoleState } from '@/features/console/state/platformConsoleState'
 
-import { budgetMonitoringView } from './usageBudgetState'
 import { usageCacheMetric } from './usageCacheMetric'
 import {
   DEFAULT_USAGE_FILTERS,
@@ -59,30 +66,27 @@ import {
   type UsageGroup
 } from './usageFilterState'
 import { usageSplitQuery } from './usageQueryState'
-import { usageSpendTrendPoints } from './usageTrendPresentation'
 
 type Group = UsageGroup
 
-// The legacy monthly budget is not an administrator-enforced quota contract.
-const legacyBudgetMonitoringAvailable = false
-
 const GROUP_LABEL: Record<Group, { zh: string; en: string }> = {
-  member: { zh: '按成员', en: 'By member' },
+  user: { zh: '按成员', en: 'By member' },
   key: { zh: '按 API Key', en: 'By API key' },
   model: { zh: '按模型', en: 'By model' }
 }
 
-const useUsageFilterStyles = () => ({
-  "groupTabs": "apigo-features-console-views-usageview-0-groupTabs",
-  "headerControl": "apigo-features-console-views-usageview-1-headerControl",
-  "search": "apigo-features-console-views-usageview-2-search",
-  "model": "apigo-features-console-views-usageview-3-model",
-  "apiKey": "apigo-features-console-views-usageview-4-apiKey",
-  "timeRange": "apigo-features-console-views-usageview-5-timeRange",
-  "action": "apigo-features-console-views-usageview-6-action",
-  "resetLabel": "apigo-features-console-views-usageview-7-resetLabel",
-  "resetAction": "apigo-features-console-views-usageview-8-resetAction"
-} as const)
+const useUsageFilterStyles = () =>
+  ({
+    groupTabs: 'apigo-features-console-views-usageview-0-groupTabs',
+    headerControl: 'apigo-features-console-views-usageview-1-headerControl',
+    search: 'apigo-features-console-views-usageview-2-search',
+    model: 'apigo-features-console-views-usageview-3-model',
+    apiKey: 'apigo-features-console-views-usageview-4-apiKey',
+    timeRange: 'apigo-features-console-views-usageview-5-timeRange',
+    action: 'apigo-features-console-views-usageview-6-action',
+    resetLabel: 'apigo-features-console-views-usageview-7-resetLabel',
+    resetAction: 'apigo-features-console-views-usageview-8-resetAction'
+  }) as const
 
 function UsageFilterBar({
   apiKeyId,
@@ -383,9 +387,8 @@ function SplitTable({
 
 export default function UsageView() {
   const { copy } = useI18n()
-  const { workspace, loading: workspaceLoading } = useWorkspace()
+  const { permissions, loading: ready, sessionKey } = useConsoleState()
   const modelsQuery = useCatalogModels()
-  const navigate = useNavigate()
   const [query, setQuery] = useState<string>(DEFAULT_USAGE_FILTERS.query)
   const [timeRange, setTimeRange] = useState(() =>
     resolveDateTimeRangePreset(DEFAULT_USAGE_FILTERS.timeRangePreset)
@@ -397,49 +400,45 @@ export default function UsageView() {
   const [tokenModel, setTokenModel] = useState<string>(DEFAULT_USAGE_FILTERS.model)
   const [tokenApiKeyId, setTokenApiKeyId] = useState<string>(DEFAULT_USAGE_FILTERS.apiKeyId)
   const [scopeState, setScopeState] = useState<{
-    workspaceId: string
+    platformScope: string | null
     selection: AnalyticsScopeSelection
-  }>({ workspaceId: '', selection: { scope: 'workspace', memberId: '' } })
+  }>({ platformScope: '', selection: { scope: 'instance', userId: '' } })
 
   const lang = copy('zh', 'en') as 'zh' | 'en'
-  const workspaceId = workspace?.id ?? ''
-  const permissions = workspace
-    ? workspacePermissions(workspace)
-    : workspacePermissions({ type: 'personal', role: 'owner' })
+  const platformScope = sessionKey
   const scopeSelection: AnalyticsScopeSelection =
-    scopeState.workspaceId === workspaceId
+    scopeState.platformScope === platformScope
       ? scopeState.selection
-      : { scope: permissions.canViewTeamUsage ? 'workspace' : 'self', memberId: '' }
+      : { scope: permissions.canViewTeamUsage ? 'instance' : 'self', userId: '' }
   const scopeQuery = analyticsScopeQuery(scopeSelection)
   const scopeMembersQuery = useQuery({
-    queryKey: ['member/list', workspaceId, 'analytics-scope-options'],
-    queryFn: () => listAllAnalyticsMembers(workspaceId),
-    enabled: Boolean(workspaceId) && permissions.canViewTeamUsage,
+    queryKey: ['member/list', platformScope, 'analytics-scope-options'],
+    queryFn: () => listAllAnalyticsMembers(),
+    enabled: ready && permissions.canViewTeamUsage,
     staleTime: 60_000
   })
   const effectiveGroup: Group =
-    (!permissions.canViewTeamUsage || scopeSelection.scope !== 'workspace') && group === 'member'
+    (!permissions.canViewTeamUsage || scopeSelection.scope !== 'instance') && group === 'member'
       ? 'model'
       : group
 
   const summaryQuery = useQuery({
-    queryKey: ['usage/summary', workspaceId, scopeSelection, timeRange.from, timeRange.to],
+    queryKey: ['usage/summary', platformScope, scopeSelection, timeRange.from, timeRange.to],
     queryFn: () => {
       const requestRange = resolveDateTimeRangeForRequest(timeRange)
       return apis.usageSummary({
-        workspace_id: workspaceId,
         ...scopeQuery,
         range: 'custom',
         from: requestRange.from,
         to: requestRange.to
       })
     },
-    enabled: Boolean(workspaceId)
+    enabled: ready
   })
   const trendQuery = useQuery({
     queryKey: [
       'usage/trend',
-      workspaceId,
+      platformScope,
       scopeSelection,
       timeRange.from,
       timeRange.to,
@@ -448,7 +447,6 @@ export default function UsageView() {
     queryFn: () => {
       const requestRange = resolveDateTimeRangeForRequest(timeRange)
       return apis.usageTrend({
-        workspace_id: workspaceId,
         ...scopeQuery,
         range: 'custom',
         from: requestRange.from,
@@ -457,12 +455,12 @@ export default function UsageView() {
         metric: 'cost_usd'
       })
     },
-    enabled: Boolean(workspaceId)
+    enabled: ready
   })
   const splitQuery = useQuery({
     queryKey: [
       'usage/split',
-      workspaceId,
+      platformScope,
       scopeSelection,
       timeRange.from,
       timeRange.to,
@@ -475,7 +473,6 @@ export default function UsageView() {
       const requestRange = resolveDateTimeRangeForRequest(timeRange)
       return apis.usageSplit({
         ...usageSplitQuery({
-          workspaceId,
           range: 'custom',
           from: requestRange.from,
           to: requestRange.to,
@@ -487,30 +484,9 @@ export default function UsageView() {
         ...scopeQuery
       })
     },
-    enabled: Boolean(workspaceId)
-  })
-  const guardsQuery = useQuery({
-    queryKey: ['usage/guards', workspaceId],
-    queryFn: () => apis.usageGuards(workspaceId),
-    enabled: legacyBudgetMonitoringAvailable && Boolean(workspaceId) && permissions.canManageWorkspace
-  })
-  const tokenApiKeysQuery = useQuery({
-    queryKey: ['apikey/list', workspaceId, 'token-trend-options'],
-    queryFn: () =>
-      apis.apikeyList({ workspace_id: workspaceId, page: 1, page_size: 100, status: 'all' }),
-    enabled: Boolean(workspaceId)
+    enabled: ready
   })
 
-  const criticalQueries = [summaryQuery, trendQuery, splitQuery]
-  const isInitialLoading =
-    workspaceLoading || criticalQueries.some(item => item.isLoading && item.data == null)
-  const failedQuery = criticalQueries.find(item => item.isError)
-  const isRefreshing = criticalQueries.some(item => item.isFetching) && !isInitialLoading
-  const trendData = usageSpendTrendPoints(trendQuery.data?.points ?? [], lang, copy('时间', 'Time'))
-  const trendMax = niceTrendMax(trendData.map(point => point.values.spend))
-  const trendTicks = [0, 0.25, 0.5, 0.75, 1].map(ratio => trendMax * ratio)
-  const trendUnit = trendQuery.data?.unit ?? 'USD'
-  const budget = budgetMonitoringView(guardsQuery.data)
   const tokenTrendRequest = tokenTrendRequestForTimeRange(timeRange)
 
   const retry = () => {
@@ -542,9 +518,9 @@ export default function UsageView() {
               members={scopeMembersQuery.data ?? []}
               selection={scopeSelection}
               onChange={selection => {
-                setScopeState({ workspaceId, selection })
+                setScopeState({ platformScope, selection })
                 setGroup(current =>
-                  selection.scope !== 'workspace' && current === 'member' ? 'model' : current
+                  selection.scope !== 'instance' && current === 'member' ? 'model' : current
                 )
                 setTokenApiKeyId('')
                 setPage(1)
@@ -553,12 +529,10 @@ export default function UsageView() {
             <UsageFilterBar
               apiKeyId={tokenApiKeyId}
               apiKeys={
-                scopeSelection.scope === 'workspace' ? (tokenApiKeysQuery.data?.items ?? []) : []
+                scopeSelection.scope === 'instance' ? (tokenApiKeysQuery.data?.items ?? []) : []
               }
               apiKeysLoading={tokenApiKeysQuery.isLoading}
-              canViewTeamUsage={
-                permissions.canViewTeamUsage && scopeSelection.scope === 'workspace'
-              }
+              canViewTeamUsage={permissions.canViewTeamUsage && scopeSelection.scope === 'instance'}
               copy={copy}
               effectiveGroup={effectiveGroup}
               isRefreshing={isRefreshing}
@@ -637,137 +611,6 @@ export default function UsageView() {
               />
             </div>
 
-            {legacyBudgetMonitoringAvailable && permissions.canManageWorkspace ? (
-              <ConsolePanel>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: 16
-                  }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <Text size={300} weight="semibold">
-                      {copy('月度消费预算', 'Monthly spend budget')}
-                    </Text>
-                    <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-                      {copy(
-                        '本页只读展示预算与通知进度；设置由账单页面统一管理。',
-                        'This page shows budget and notification progress as read-only. Manage settings from Billing.'
-                      )}
-                    </Text>
-                  </div>
-                  <Button
-                    appearance="secondary"
-                    disabled={guardsQuery.isLoading}
-                    onClick={() => navigate('/workspace/billing#budget-monitoring')}>
-                    {copy('管理消费预算', 'Manage spend budget')}
-                  </Button>
-                </div>
-
-                {guardsQuery.isError ? (
-                  <MessageBar intent="error" style={{ marginTop: 16 }}>
-                    <MessageBarBody>
-                      {copy(
-                        '月度消费预算暂时无法加载，不影响其他用量数据。',
-                        'The monthly spend budget is unavailable. Other usage data is unaffected.'
-                      )}
-                      <Button
-                        appearance="transparent"
-                        size="small"
-                        onClick={() => void guardsQuery.refetch()}>
-                        {copy('重试', 'Retry')}
-                      </Button>
-                    </MessageBarBody>
-                  </MessageBar>
-                ) : guardsQuery.isLoading ? (
-                  <div
-                    aria-busy="true"
-                    aria-label={copy('正在加载月度消费预算', 'Loading monthly spend budget')}
-                    className="workspace-metrics workspace-metrics--three mt-4">
-                    {[0, 1, 2].map(item => (
-                      <div className="workspace-metric space-y-3" key={item}>
-                        <SkeletonLine className="w-1/2" />
-                        <SkeletonBlock className="h-7 w-3/4" />
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 12,
-                      marginTop: 18
-                    }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        alignItems: 'baseline',
-                        gap: 8
-                      }}>
-                      <Text size={500} weight="semibold" style={mono}>
-                        {formatUsd(guardsQuery.data?.month_spend_usd ?? 0)}
-                      </Text>
-                      {budget.configured ? (
-                        <Text size={300} style={{ color: tokens.colorNeutralForeground3 }}>
-                          {copy(
-                            `/ ${formatUsd(guardsQuery.data!.monthly_budget_usd!)}，剩余 ${formatUsd(budget.remaining)}`,
-                            `/ ${formatUsd(guardsQuery.data!.monthly_budget_usd!)} · ${formatUsd(budget.remaining)} remaining`
-                          )}
-                        </Text>
-                      ) : (
-                        <Badge appearance="tint" color="subtle">
-                          {copy('未设置消费预算', 'No spend budget set')}
-                        </Badge>
-                      )}
-                    </div>
-                    {budget.configured ? (
-                      <>
-                        <ProgressBar
-                          label={copy('月度消费预算使用进度', 'Monthly spend budget usage')}
-                          percent={budget.percent}
-                          tone={budget.notificationStage === 'below_80' ? 'accent' : 'warn'}
-                          valueText={formatPercent(budget.percent, 0)}
-                        />
-                        <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-                          {budget.notificationStage === 'reached_100'
-                            ? copy(
-                                '已达到 100% 预算通知档位。',
-                                'The 100% budget notification level has been reached.'
-                              )
-                            : budget.notificationStage === 'reached_80'
-                              ? copy(
-                                  '已达到 80% 预算通知档位。',
-                                  'The 80% budget notification level has been reached.'
-                                )
-                              : copy(
-                                  '本月消费达到预算的 80% 和 100% 时分别通知一次。',
-                                  'One notification is sent at 80% and another at 100% of the monthly budget.'
-                                )}
-                        </Text>
-                        <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-                          {budget.estimatedDays == null
-                            ? copy(
-                                '当前数据不足以预测预算耗尽时间。',
-                                'Not enough data to estimate budget exhaustion.'
-                              )
-                            : budget.estimatedDays === 0
-                              ? copy('本月预算已达到。', 'The monthly budget has been reached.')
-                              : copy(
-                                  `按最近消费速度，预计 ${budget.estimatedDays} 天后达到预算。`,
-                                  `At the recent spend rate, the budget is estimated to be reached in ${budget.estimatedDays} days.`
-                                )}
-                        </Text>
-                      </>
-                    ) : null}
-                  </div>
-                )}
-              </ConsolePanel>
-            ) : null}
-
             <ConsolePanel>
               <div
                 style={{
@@ -838,7 +681,7 @@ export default function UsageView() {
             <ConsolePanel>
               <TokenTrendPanel
                 analyticsScope={scopeSelection.scope}
-                memberId={scopeSelection.scope === 'member' ? scopeSelection.memberId : undefined}
+                userId={scopeSelection.scope === 'user' ? scopeSelection.userId : undefined}
                 apiKeyId={tokenApiKeyId || undefined}
                 model={tokenModel || undefined}
                 from={tokenTrendRequest.from}
@@ -852,7 +695,7 @@ export default function UsageView() {
                 range={tokenTrendRequest.range}
                 title={copy('Token 趋势', 'Token trend')}
                 to={tokenTrendRequest.to}
-                workspaceId={workspaceId}
+                platformScope={platformScope}
               />
             </ConsolePanel>
 

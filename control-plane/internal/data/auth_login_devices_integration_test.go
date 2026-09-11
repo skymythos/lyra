@@ -5,6 +5,7 @@ package data
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -31,7 +32,7 @@ func TestLoginDevicePersistencePostgres(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = admin.Exec(`DROP SCHEMA IF EXISTS "` + schema + `" CASCADE`).Error })
 
-	db, err := gorm.Open(postgres.Open(withSearchPath(t, dsn, schema)), &gorm.Config{
+	db, err := gorm.Open(postgres.Open(loginDevicesSearchPathDSN(t, dsn, schema)), &gorm.Config{
 		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
 	})
 	if err != nil {
@@ -53,7 +54,6 @@ CREATE TABLE sessions (
 	}
 	if err := db.Exec(`
 ALTER TABLE sessions ADD COLUMN device_key_hash varchar(64);
-ALTER TABLE sessions ADD COLUMN mfa_authenticated boolean NOT NULL DEFAULT false;
 CREATE TABLE user_login_devices (
   id bigint PRIMARY KEY,
   user_id bigint NOT NULL,
@@ -125,4 +125,16 @@ CREATE TABLE user_login_devices (
 	if !devices[0].LastLoginAt.Equal(lastLoginAt) {
 		t.Fatalf("refresh changed last_login_at: got %s want %s", devices[0].LastLoginAt, lastLoginAt)
 	}
+}
+
+func loginDevicesSearchPathDSN(t *testing.T, dsn, schema string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set("options", "-c search_path="+schema)
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }

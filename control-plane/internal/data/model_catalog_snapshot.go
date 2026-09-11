@@ -46,7 +46,7 @@ func (s *postgresModelCatalogSnapshotStore) Load(ctx context.Context) ([]*biz.Ca
 	if result.Error != gorm.ErrRecordNotFound {
 		return nil, result.Error
 	}
-	return s.loadLegacyModels(ctx)
+	return nil, nil
 }
 
 func decodePersistedModelCatalog(payload []byte) ([]*biz.CatalogModel, error) {
@@ -83,61 +83,6 @@ VALUES (?, ?::jsonb, now())
 ON CONFLICT (id) DO UPDATE
 SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
 		modelCatalogSnapshotID, string(payload)).Error
-}
-
-func (s *postgresModelCatalogSnapshotStore) loadLegacyModels(ctx context.Context) ([]*biz.CatalogModel, error) {
-	var rows []Model
-	if err := s.db.WithContext(ctx).Order("publish_timestamp DESC, slug ASC").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	models := make([]*biz.CatalogModel, 0, len(rows))
-	for _, row := range rows {
-		model, err := legacyCatalogModel(row)
-		if err != nil {
-			return nil, err
-		}
-		models = append(models, model)
-	}
-	return models, nil
-}
-
-func legacyCatalogModel(row Model) (*biz.CatalogModel, error) {
-	model := &biz.CatalogModel{
-		Slug: row.Slug, Name: row.Slug, Family: row.Family,
-		ContextWindow: row.ContextWindow, Status: row.Status,
-		PublishTimestamp: row.PublishTimestamp, BillingUnit: row.BillingUnit,
-		PricingHeadline: append(json.RawMessage(nil), row.PricingHeadline...),
-		PriceItems:      append(json.RawMessage(nil), row.PriceItems...),
-		PricingTimeZone: "UTC", PricingUTCOffset: "+00:00",
-	}
-	for raw, target := range map[string]*[]string{
-		"capabilities":    &model.Capabilities,
-		"modality_input":  &model.ModalityInput,
-		"modality_output": &model.ModalityOutput,
-	} {
-		var payload []byte
-		switch raw {
-		case "capabilities":
-			payload = row.Capabilities
-		case "modality_input":
-			payload = row.ModalityInput
-		case "modality_output":
-			payload = row.ModalityOutput
-		}
-		if err := json.Unmarshal(payload, target); err != nil {
-			return nil, fmt.Errorf("decode legacy model %s %s: %w", row.Slug, raw, err)
-		}
-	}
-	model.APIProtocols = biz.APIProtocolsForModel(model.Slug, model.Family, nil)
-	if row.DeprecatedAt != nil {
-		value := row.DeprecatedAt.UTC().Unix()
-		model.DeprecatedAt = &value
-	}
-	if row.SunsetAt != nil {
-		value := row.SunsetAt.UTC().Unix()
-		model.SunsetAt = &value
-	}
-	return model, nil
 }
 
 func normalizeLegacyCatalogPricingMetadata(model *biz.CatalogModel) {

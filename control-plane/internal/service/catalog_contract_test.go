@@ -23,8 +23,8 @@ type catalogContractRepo struct {
 	onList func(biz.ModelFilter)
 }
 
-type catalogContractWorkspaceRepo struct {
-	biz.WorkspaceRepo
+type catalogContractPlatformRepo struct {
+	biz.PlatformRepo
 	allowed       bool
 	timezone      string
 	timezoneCalls int
@@ -38,20 +38,18 @@ func (r catalogContractKeyRepo) GetBySecretHash(context.Context, string) (*biz.A
 	return r.key, nil
 }
 
-func (r *catalogContractWorkspaceRepo) MemberRole(context.Context, int64, int64) (string, bool, error) {
-	if !r.allowed {
-		return "", false, nil
-	}
-	return biz.RoleMember, true, nil
-}
-
-func (r *catalogContractWorkspaceRepo) WorkspaceTimezone(context.Context, int64) (string, error) {
+func (r *catalogContractPlatformRepo) GetSettings(context.Context) (*biz.PlatformSettings, error) {
 	r.timezoneCalls++
-	return r.timezone, nil
+	return &biz.PlatformSettings{Timezone: r.timezone}, nil
 }
 
-func (r *catalogContractWorkspaceRepo) MemberRoleByID(context.Context, int64, int64) (string, bool, error) {
-	return biz.RoleMember, true, nil
+type catalogContractIdentityRepo struct{ allowed bool }
+
+func (r catalogContractIdentityRepo) ResolveUserIdentity(_ context.Context, userID int64) (*biz.UserIdentity, error) {
+	if !r.allowed {
+		return nil, nil
+	}
+	return &biz.UserIdentity{UserID: userID, Role: biz.RoleMember}, nil
 }
 
 type catalogContractPerformanceRepo struct {
@@ -106,7 +104,7 @@ func TestCatalogListExposesFamilyWithoutVendor(t *testing.T) {
 	uc := biz.NewCatalogUsecase(catalogContractRepo{models: []*biz.CatalogModel{{
 		Slug: "claude-test", Family: "Anthropic", Status: "live",
 	}}}, nil, log.DefaultLogger)
-	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
+	svc := NewCatalogService(uc, nil, nil, nil, nil, nil)
 	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
@@ -145,7 +143,7 @@ func TestCatalogListExposesTimeRangePricingContract(t *testing.T) {
 			PriceItems:      json.RawMessage(`[{"id":"input","price":0.3,"unit":"/1M"}]`),
 		}},
 	}}}, nil, log.DefaultLogger)
-	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
+	svc := NewCatalogService(uc, nil, nil, nil, nil, nil)
 	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
@@ -185,8 +183,7 @@ func TestCatalogListExposesTimeRangePricingContract(t *testing.T) {
 	}
 }
 
-func TestCatalogListProjectsUTCPriceRangesIntoAuthorizedWorkspaceTimezone(t *testing.T) {
-	workspaceID := int64(42)
+func TestCatalogListProjectsUTCPriceRangesIntoAuthenticatedPlatformTimezone(t *testing.T) {
 	userID := int64(7)
 	uc := biz.NewCatalogUsecase(catalogContractRepo{models: []*biz.CatalogModel{{
 		Slug: "gpt-utc", Family: "OpenAI", Status: "live", PricingTimeZone: "UTC", PricingUTCOffset: "+00:00",
@@ -196,13 +193,13 @@ func TestCatalogListProjectsUTCPriceRangesIntoAuthorizedWorkspaceTimezone(t *tes
 			PriceItems:      json.RawMessage(`[{"id":"input","price":0.3,"unit":"/1M"}]`),
 		}},
 	}}}, nil, log.DefaultLogger)
-	workspaces := &catalogContractWorkspaceRepo{allowed: true, timezone: "Asia/Shanghai"}
-	svc := NewCatalogService(uc, nil, nil, workspaces, nil, nil, nil)
+	platform := &catalogContractPlatformRepo{allowed: true, timezone: "Asia/Shanghai"}
+	svc := NewCatalogService(uc, nil, nil, biz.NewIdentityUsecase(catalogContractIdentityRepo{allowed: platform.allowed}), platform, nil)
 	svc.now = func() time.Time { return time.Date(2026, time.August, 28, 12, 0, 0, 0, time.UTC) }
 	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
-	path := "/api/v1/models/list?workspace_id=" + idcodec.Encode(idcodec.PrefixWorkspace, workspaceID)
+	path := "/api/v1/models/list"
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req = req.WithContext(context.WithValue(req.Context(), middleware.CtxUserID, idcodec.Encode(idcodec.PrefixUser, userID)))
 	res := httptest.NewRecorder()
@@ -246,42 +243,42 @@ func TestCatalogListProjectsUTCPriceRangesIntoAuthorizedWorkspaceTimezone(t *tes
 	if !reflect.DeepEqual(display.Weekdays, []int{1, 2}) || display.StartMinute != 420 || display.EndMinute != 600 {
 		t.Fatalf("display range = %+v", display)
 	}
-	if workspaces.timezoneCalls != 1 {
-		t.Fatalf("timezone calls = %d, want 1", workspaces.timezoneCalls)
+	if platform.timezoneCalls != 1 {
+		t.Fatalf("timezone calls = %d, want 1", platform.timezoneCalls)
 	}
 }
 
-func TestCatalogListDoesNotExposeWorkspaceTimezoneWithoutMembership(t *testing.T) {
+func TestCatalogListDoesNotExposePlatformTimezoneWithoutActiveIdentity(t *testing.T) {
 	uc := biz.NewCatalogUsecase(catalogContractRepo{models: []*biz.CatalogModel{{
 		Slug: "gpt-utc", Family: "OpenAI", Status: "live", PricingTimeZone: "UTC", PricingUTCOffset: "+00:00",
 	}}}, nil, log.DefaultLogger)
-	workspaces := &catalogContractWorkspaceRepo{timezone: "Asia/Shanghai"}
-	svc := NewCatalogService(uc, nil, nil, workspaces, nil, nil, nil)
+	platform := &catalogContractPlatformRepo{timezone: "Asia/Shanghai"}
+	svc := NewCatalogService(uc, nil, nil, biz.NewIdentityUsecase(catalogContractIdentityRepo{allowed: platform.allowed}), platform, nil)
 	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/models/list?workspace_id="+idcodec.Encode(idcodec.PrefixWorkspace, 42), nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/models/list", nil)
 	req = req.WithContext(context.WithValue(req.Context(), middleware.CtxUserID, idcodec.Encode(idcodec.PrefixUser, 7)))
 	res := httptest.NewRecorder()
 	srv.ServeHTTP(res, req)
 	if res.Code != http.StatusOK || strings.Contains(res.Body.String(), "display_time_zone") {
-		t.Fatalf("unauthorized response leaked Workspace timezone: status=%d body=%s", res.Code, res.Body.String())
+		t.Fatalf("unauthenticated response leaked platform timezone: status=%d body=%s", res.Code, res.Body.String())
 	}
-	if workspaces.timezoneCalls != 0 {
-		t.Fatalf("unauthorized timezone calls = %d, want 0", workspaces.timezoneCalls)
+	if platform.timezoneCalls != 0 {
+		t.Fatalf("unauthorized timezone calls = %d, want 0", platform.timezoneCalls)
 	}
 }
 
-func TestCatalogByAPIKeyUsesOwningWorkspaceTimezoneForUTCDisplay(t *testing.T) {
+func TestCatalogByAPIKeyUsesPlatformTimezoneForUTCDisplay(t *testing.T) {
 	uc := biz.NewCatalogUsecase(catalogContractRepo{models: []*biz.CatalogModel{{
 		Slug: "gpt-utc", Family: "OpenAI", Status: "live", PricingTimeZone: "UTC", PricingUTCOffset: "+00:00",
 		TimeRangePrices: []biz.CatalogTimeRangePrice{{Weekdays: []int{1}, StartMinute: 60, EndMinute: 180}},
 	}}}, nil, log.DefaultLogger)
-	workspaces := &catalogContractWorkspaceRepo{timezone: "America/New_York"}
+	platform := &catalogContractPlatformRepo{timezone: "America/New_York"}
 	keys := catalogContractKeyRepo{key: &biz.APIKey{
-		WorkspaceID: 42, MemberID: 9, SecretPrefix: "sk-test", BillingType: "credit_balance", Status: biz.APIKeyActive,
+		UserID: 9, SecretPrefix: "sk-test", Status: biz.APIKeyActive,
 	}}
-	svc := NewCatalogService(uc, nil, keys, workspaces, nil, nil, nil)
+	svc := NewCatalogService(uc, nil, keys, nil, platform, nil)
 	svc.now = func() time.Time { return time.Date(2026, time.July, 15, 12, 0, 0, 0, time.UTC) }
 	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").POST("/models/by_api_key", svc.ByAPIKey)
@@ -318,7 +315,7 @@ func TestCatalogByAPIKeyUsesOwningWorkspaceTimezoneForUTCDisplay(t *testing.T) {
 	}
 }
 
-func TestWorkspaceTimeDisplayUsesOffsetAtResponseTime(t *testing.T) {
+func TestPlatformTimeDisplayUsesOffsetAtResponseTime(t *testing.T) {
 	base := modelView{TimeZone: "UTC", TimeRangePrices: []timeRangePriceView{{
 		Weekdays: []int{1}, StartMinute: 60, EndMinute: 180,
 	}}}
@@ -334,7 +331,7 @@ func TestWorkspaceTimeDisplayUsesOffsetAtResponseTime(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &CatalogService{now: func() time.Time { return tc.now }}
-			got := svc.applyWorkspaceTimeDisplay(base, "America/New_York")
+			got := svc.applyPlatformTimeDisplay(base, "America/New_York")
 			if got.DisplayUTCOffset != tc.wantOffset || got.DisplayTimeRangePrices == nil || len(*got.DisplayTimeRangePrices) != 1 {
 				t.Fatalf("projection = %+v", got)
 			}
@@ -346,14 +343,14 @@ func TestWorkspaceTimeDisplayUsesOffsetAtResponseTime(t *testing.T) {
 	}
 }
 
-func TestWorkspaceTimeDisplayProjectsNonUTCModelScheduleThroughUTC(t *testing.T) {
+func TestPlatformTimeDisplayProjectsNonUTCModelScheduleThroughUTC(t *testing.T) {
 	svc := &CatalogService{now: func() time.Time {
 		return time.Date(2026, time.July, 15, 12, 0, 0, 0, time.UTC)
 	}}
 	base := modelView{TimeZone: "Asia/Shanghai", UTCOffset: "+09:00", TimeRangePrices: []timeRangePriceView{{
 		Weekdays: []int{1}, StartMinute: 60, EndMinute: 180,
 	}}}
-	got := svc.applyWorkspaceTimeDisplay(base, "America/New_York")
+	got := svc.applyPlatformTimeDisplay(base, "America/New_York")
 	if got.DisplayTimeZone != "America/New_York" || got.DisplayUTCOffset != "-04:00" || got.DisplayTimeRangePrices == nil || len(*got.DisplayTimeRangePrices) != 1 {
 		t.Fatalf("projection = %+v", got)
 	}
@@ -366,7 +363,7 @@ func TestWorkspaceTimeDisplayProjectsNonUTCModelScheduleThroughUTC(t *testing.T)
 	}
 }
 
-func TestWorkspaceTimeDisplayUsesBothIANATimezonesAtResponseTime(t *testing.T) {
+func TestPlatformTimeDisplayUsesBothIANATimezonesAtResponseTime(t *testing.T) {
 	base := modelView{TimeZone: "America/New_York", UTCOffset: "+00:00", TimeRangePrices: []timeRangePriceView{{
 		Weekdays: []int{1}, StartMinute: 60, EndMinute: 180,
 	}}}
@@ -381,7 +378,7 @@ func TestWorkspaceTimeDisplayUsesBothIANATimezonesAtResponseTime(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &CatalogService{now: func() time.Time { return tc.now }}
-			got := svc.applyWorkspaceTimeDisplay(base, "Asia/Shanghai")
+			got := svc.applyPlatformTimeDisplay(base, "Asia/Shanghai")
 			if got.DisplayUTCOffset != "+08:00" || got.DisplayTimeRangePrices == nil || len(*got.DisplayTimeRangePrices) != 1 {
 				t.Fatalf("projection = %+v", got)
 			}
@@ -407,7 +404,7 @@ func TestCatalogListEmitsEmptyTimeRangePricesWhenUnconfigured(t *testing.T) {
 	uc := biz.NewCatalogUsecase(catalogContractRepo{models: []*biz.CatalogModel{{
 		Slug: "gpt-default", Family: "OpenAI", Status: "live", PricingTimeZone: "UTC", PricingUTCOffset: "+00:00",
 	}}}, nil, log.DefaultLogger)
-	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
+	svc := NewCatalogService(uc, nil, nil, nil, nil, nil)
 	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/list", svc.List)
 
@@ -427,7 +424,7 @@ func TestCatalogSummaryExposesOnlyLiveModelTotal(t *testing.T) {
 		{Slug: "gpt-live", Family: "OpenAI", Status: "live"},
 		{Slug: "claude-live", Family: "Anthropic", Status: "live"},
 	}, onList: func(got biz.ModelFilter) { filter = got }}, nil, log.DefaultLogger)
-	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
+	svc := NewCatalogService(uc, nil, nil, nil, nil, nil)
 	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/summary", svc.Summary)
 
@@ -465,7 +462,7 @@ func TestCatalogDetailCanSkipPerformanceWithoutBreakingDefaultContract(t *testin
 	uc := biz.NewCatalogUsecase(catalogContractRepo{models: []*biz.CatalogModel{{
 		Slug: "claude-test", Family: "Anthropic", Status: "live",
 	}}}, performanceRepo, log.DefaultLogger)
-	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
+	svc := NewCatalogService(uc, nil, nil, nil, nil, nil)
 	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/detail", svc.Detail)
 
@@ -521,7 +518,7 @@ func TestCatalogPerformanceIsIndependentAndPubliclyCacheable(t *testing.T) {
 	uc := biz.NewCatalogUsecase(catalogContractRepo{models: []*biz.CatalogModel{{
 		Slug: "claude-test", Family: "Anthropic", Status: "live",
 	}}}, performanceRepo, log.DefaultLogger)
-	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
+	svc := NewCatalogService(uc, nil, nil, nil, nil, nil)
 	srv := transporthttp.NewServer()
 	srv.Route("/api/v1").GET("/models/performance", svc.Performance)
 
@@ -554,7 +551,7 @@ func TestCatalogPerformanceIsIndependentAndPubliclyCacheable(t *testing.T) {
 func TestCatalogPerformancePartsAreIndependentAndOneDayTrends(t *testing.T) {
 	performanceRepo := &catalogContractPerformanceRepo{performance: &biz.CatalogPerformance{ObservedRequests: 12}}
 	uc := biz.NewCatalogUsecase(catalogContractRepo{models: []*biz.CatalogModel{{Slug: "claude-test", Family: "Anthropic", Status: "live"}}}, performanceRepo, log.DefaultLogger)
-	svc := NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
+	svc := NewCatalogService(uc, nil, nil, nil, nil, nil)
 	srv := transporthttp.NewServer()
 	route := srv.Route("/api/v1/models/performance")
 	route.GET("/summary", svc.PerformanceSummary)

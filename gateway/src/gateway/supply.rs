@@ -1,4 +1,4 @@
-//! Workspace-owned supply reservations. Prices and monetary decisions stay in
+//! Platform supply reservations. Prices and monetary decisions stay in
 //! Control Plane; only the frozen target and reservation identity cross here.
 use crate::provider::transport::ReplayableRequest;
 use crate::{adapters::platform_http::PlatformHttpClient, identity::ApiKeySnapshot};
@@ -24,6 +24,10 @@ struct Envelope {
 #[derive(Deserialize)]
 struct Reservation {
     reservation_id: String,
+    provider_id: String,
+    offer_id: String,
+    attempt: u32,
+    affinity_version: i64,
     #[serde(default)]
     replayed: bool,
     protocol: String,
@@ -48,9 +52,7 @@ impl SupplyError {
             "insufficient_supplier_balance" => {
                 "No compatible supplier has sufficient available balance"
             }
-            "supplier_permission_denied" => {
-                "This API key cannot use the requested Workspace supply"
-            }
+            "supplier_permission_denied" => "This API key cannot use the requested platform supply",
             "supply_model_unavailable" => "No compatible supplier is configured for this model",
             "supply_request_already_reserved" | "supply_request_conflict" => {
                 "This request already has a supplier reservation; use a new request ID for a new inference"
@@ -59,15 +61,15 @@ impl SupplyError {
                 "The request exceeds the configured supplier token limit"
             }
             "supply_managed_search_not_supported" => {
-                "Workspace supply currently supports one inference per reservation; managed multi-call WebSearch is unavailable"
+                "Platform supply currently supports one inference per reservation; managed multi-call WebSearch is unavailable"
             }
             "supply_requires_single_completion" => {
-                "Workspace supply supports one completion per request"
+                "Platform supply supports one completion per request"
             }
             "supply_request_id_must_be_uuid" => {
-                "Workspace supply requires a UUID request ID; omit X-Request-ID to generate one"
+                "Platform supply requires a UUID request ID; omit X-Request-ID to generate one"
             }
-            "invalid_supply_request" => "The request is invalid for Workspace supply",
+            "invalid_supply_request" => "The request is invalid for Platform supply",
             _ => "Supplier reservation could not be confirmed; no inference was sent",
         }
     }
@@ -80,7 +82,7 @@ impl SupplyClient {
             return None;
         }
         let prefix = url.path().strip_suffix("/gateway/usage/report")?.to_owned();
-        url.set_path(&format!("{prefix}/workspace-supply/reserve"));
+        url.set_path(&format!("{prefix}/supply/reserve"));
         url.set_query(None);
         url.set_fragment(None);
         Some(Self {
@@ -96,6 +98,91 @@ impl SupplyClient {
         model: &str,
         path: &str,
         replayable: &mut ReplayableRequest,
+    ) -> Result<(), SupplyError> {
+        self.reserve_attempt(snapshot, request_id, model, path, replayable, None)
+            .await
+    }
+
+    /// A prepared reservation cannot authorize an upstream call until its
+    /// current affinity generation is atomically claimed by Control Plane.
+    pub(super) async fn claim(
+        &self,
+        snapshot: &ApiKeySnapshot,
+        request_id: &str,
+    ) -> Result<(), SupplyError> {
+        let url = self
+            .reserve_url
+            .strip_suffix("/reserve")
+            .ok_or(SupplyError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "supply_dispatch_unavailable",
+            ))?;
+        let response = self
+            .client
+            .post_json(
+                &format!("{url}/claim"),
+                &json!({
+                    "apikey_id":snapshot.apikey_id,
+                    "request_id":request_id,
+                    "reservation_id":snapshot.config.supply_reservation_id,
+                    "affinity_version":snapshot.config.supply_affinity_version,
+                }),
+                Some(request_id),
+            )
+            .await
+            .map_err(|_| {
+                SupplyError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "supply_dispatch_unavailable",
+                )
+            })?;
+        let envelope = serde_json::from_slice::<Value>(&response.body).ok();
+        if !response.status.is_success()
+            || !envelope
+                .as_ref()
+                .is_some_and(|body| body["code"] == 0 && body["data"]["claimed"] == true)
+        {
+            return Err(SupplyError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "supply_dispatch_unavailable",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn retry(
+        &self,
+        snapshot: &mut ApiKeySnapshot,
+        request_id: &str,
+        model: &str,
+        path: &str,
+        replayable: &mut ReplayableRequest,
+        previous_status: StatusCode,
+    ) -> Result<(), SupplyError> {
+        if snapshot.config.supply_reservation_id.is_empty()
+            || !matches!(previous_status.as_u16(), 429 | 503)
+        {
+            return Err(SupplyError(StatusCode::BAD_REQUEST, "invalid_supply_retry"));
+        }
+        self.reserve_attempt(
+            snapshot,
+            request_id,
+            model,
+            path,
+            replayable,
+            Some(previous_status),
+        )
+        .await
+    }
+
+    async fn reserve_attempt(
+        &self,
+        snapshot: &mut ApiKeySnapshot,
+        request_id: &str,
+        model: &str,
+        path: &str,
+        replayable: &mut ReplayableRequest,
+        previous_status: Option<StatusCode>,
     ) -> Result<(), SupplyError> {
         if uuid::Uuid::parse_str(request_id).is_err() {
             return Err(SupplyError(
@@ -118,11 +205,25 @@ impl SupplyClient {
         let protocol = super::request_protocol(path);
         let requested_output = crate::usage::estimate_output_budget(replayable.body());
         let input_bound = i64::try_from(replayable.body().len()).unwrap_or(i64::MAX);
-        let response = self.client.post_json(&self.reserve_url, &json!({
-            "workspace_id": snapshot.config.workspace_id.parse::<i64>().map_err(|_| SupplyError(StatusCode::BAD_GATEWAY, "invalid_workspace_identity"))?,
+        let mut payload = json!({
             "apikey_id": snapshot.apikey_id, "request_id": request_id, "model": model,
             "protocol": protocol, "max_output_tokens": requested_output, "input_bound": input_bound,
-        }), Some(request_id)).await.map_err(|_| SupplyError(StatusCode::SERVICE_UNAVAILABLE, "supply_reservation_unavailable"))?;
+            "require_affinity": request_requires_affinity(replayable.body()),
+        });
+        if let Some(status) = previous_status {
+            payload["previous_reservation_id"] = json!(snapshot.config.supply_reservation_id);
+            payload["previous_status"] = json!(status.as_u16());
+        }
+        let response = self
+            .client
+            .post_json(&self.reserve_url, &payload, Some(request_id))
+            .await
+            .map_err(|_| {
+                SupplyError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "supply_reservation_unavailable",
+                )
+            })?;
         if !response.status.is_success() {
             let status = match response.status.as_u16() {
                 400 | 403 | 404 | 409 | 422 | 402 => response.status,
@@ -174,6 +275,20 @@ impl SupplyClient {
             _ => false,
         };
         if reservation.reservation_id.is_empty()
+            || reservation
+                .provider_id
+                .parse::<u64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .is_none()
+            || reservation
+                .offer_id
+                .parse::<u64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .is_none()
+            || reservation.attempt != snapshot.config.supply_attempt.saturating_add(1)
+            || reservation.affinity_version <= 0
             || reservation.api_key.is_empty()
             || reservation.base_url.is_empty()
             || reservation.upstream_model.is_empty()
@@ -202,8 +317,67 @@ impl SupplyClient {
             crate::identity::ProviderCredential::new(reservation.api_key);
         snapshot.config.supply_reservation_id = reservation.reservation_id;
         snapshot.config.supply_upstream_model = reservation.upstream_model;
+        snapshot.config.supply_provider_id = reservation.provider_id;
+        snapshot.config.supply_offer_id = reservation.offer_id;
+        snapshot.config.supply_attempt = reservation.attempt;
+        snapshot.config.supply_affinity_version = reservation.affinity_version;
         Ok(())
     }
+}
+
+/// Existing upstream resources require a previously established supplier.
+pub(super) fn request_requires_affinity(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|value| has_provider_state(&value, false))
+}
+
+fn has_provider_state(value: &Value, include_creation: bool) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            (matches!(
+                key.as_str(),
+                "previous_response_id"
+                    | "conversation"
+                    | "cachedContent"
+                    | "cached_content"
+                    | "file_id"
+                    | "file_uri"
+                    | "fileUri"
+                    | "container"
+                    | "assistant_id"
+                    | "thread_id"
+            ) && !value.is_null())
+                || (include_creation
+                    && matches!(key.as_str(), "background" | "store")
+                    && value == &Value::Bool(true))
+                || has_provider_state(value, include_creation)
+        }),
+        Value::Array(values) => values
+            .iter()
+            .any(|value| has_provider_state(value, include_creation)),
+        _ => false,
+    }
+}
+
+/// Provider-owned state and hosted tools cannot be moved to another supplier.
+pub(super) fn request_can_failover(body: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    if has_provider_state(&value, true) {
+        return false;
+    }
+    value
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_none_or(|tools| {
+            tools.iter().all(|tool| {
+                tool.get("type").and_then(Value::as_str) == Some("function")
+                    || (tool.get("type").is_none() && tool.get("input_schema").is_some())
+                    || (tool.get("type").is_none()
+                        && tool.get("functionDeclarations").is_some()
+                        && tool.as_object().is_some_and(|object| object.len() == 1))
+            })
+        })
 }
 
 fn set_output_limit(body: &mut Value, path: &str, ceiling: i64, requested: i64) {
@@ -270,10 +444,7 @@ mod tests {
                 let response = response.clone();
                 let tx = tx.clone();
                 async move {
-                    assert_eq!(
-                        request.uri().path(),
-                        "/inner/api/v1/workspace-supply/reserve"
-                    );
+                    assert_eq!(request.uri().path(), "/inner/api/v1/supply/reserve");
                     assert_eq!(request.headers()["authorization"], "Bearer fixture-token");
                     let payload = request.into_body().collect().await.unwrap().to_bytes();
                     tx.lock()
@@ -309,7 +480,7 @@ mod tests {
     }
 
     fn reservation_fixture() -> Value {
-        json!({"code":0,"data": {"reservation_id":"fixture-reservation", "protocol":"openai", "base_url":"https://upstream.example", "api_key":"fixture-credential", "upstream_model":"upstream-model", "max_input_tokens":128000,"max_output_tokens":4096}})
+        json!({"code":0,"data": {"reservation_id":"fixture-reservation", "provider_id":"1", "offer_id":"2", "attempt":1, "affinity_version":1, "protocol":"openai", "base_url":"https://upstream.example", "api_key":"fixture-credential", "upstream_model":"upstream-model", "max_input_tokens":128000,"max_output_tokens":4096}})
     }
     fn request_fixture() -> ReplayableRequest {
         let (parts, _) = hyper::Request::builder()
@@ -325,7 +496,7 @@ mod tests {
         )
     }
     #[tokio::test]
-    async fn freezes_target_on_request_clone_and_sends_trusted_workspace() {
+    async fn freezes_target_on_request_clone_and_sends_trusted_platform() {
         let (client, captured) = reserve_fixture(StatusCode::OK, reservation_fixture()).await;
         let original = crate::identity::valid_snapshot(7, "12", 1, 0);
         let mut snapshot = original.clone();
@@ -343,7 +514,6 @@ mod tests {
                 .is_ok()
         );
         let body = captured.await.unwrap();
-        assert_eq!(body["workspace_id"], 12);
         assert_eq!(body["apikey_id"], 7);
         assert_eq!(body["protocol"], "openai_chat_completions");
         assert_eq!(snapshot.config.supply_reservation_id, "fixture-reservation");
@@ -419,4 +589,28 @@ mod tests {
             assert!(snapshot.config.supply_reservation_id.is_empty());
         }
     }
+}
+#[test]
+fn provider_state_requires_existing_binding_and_disallows_failover() {
+    for body in [
+        json!({"previous_response_id":"resp-1"}),
+        json!({"conversation":"conv-1"}),
+        json!({"input":[{"file_id":"file-1"}]}),
+        json!({"cachedContent":"cached-1"}),
+    ] {
+        let bytes = serde_json::to_vec(&body).unwrap();
+        assert!(request_requires_affinity(&bytes));
+        assert!(!request_can_failover(&bytes));
+    }
+    for body in [
+        json!({"background":true}),
+        json!({"tools":[{"type":"web_search"}]}),
+    ] {
+        let bytes = serde_json::to_vec(&body).unwrap();
+        assert!(!request_requires_affinity(&bytes));
+        assert!(!request_can_failover(&bytes));
+    }
+    assert!(request_can_failover(
+        br#"{"tools":[{"type":"function","function":{"name":"weather"}}]}"#
+    ));
 }

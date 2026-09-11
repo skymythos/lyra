@@ -3,8 +3,8 @@ import type { ReactNode } from 'react'
 import { I18nProvider, type Locale } from '@/i18n/I18nProvider'
 import { installDevFetchDelay } from '@/lib/devFetchDelay'
 import { AuthProvider } from '@/state/AuthContext'
+import { PlatformProvider } from '@/state/PlatformContext'
 import { QueryProvider } from '@/state/QueryProvider'
-import { WorkspaceProvider } from '@/state/WorkspaceContext'
 import { ThemeProvider } from '@/theme/ThemeProvider'
 
 interface ProviderProps {
@@ -20,7 +20,7 @@ export function Provider({ children, initialLocale }: ProviderProps) {
       <I18nProvider initialLocale={initialLocale}>
         <QueryProvider>
           <AuthProvider>
-            <WorkspaceProvider>{children}</WorkspaceProvider>
+            <PlatformProvider>{children}</PlatformProvider>
           </AuthProvider>
         </QueryProvider>
       </I18nProvider>

@@ -38,9 +38,9 @@ func (*modelToolBindingServiceCatalog) Top(context.Context, string, int) ([]*biz
 
 type modelToolBindingServiceCache struct{}
 
-func (*modelToolBindingServiceCache) OnAPIKeyChange(context.Context, int64)         {}
-func (*modelToolBindingServiceCache) OnWorkspaceChange(context.Context, int64)      {}
-func (*modelToolBindingServiceCache) RefreshWorkspace(context.Context, int64) error { return nil }
+func (*modelToolBindingServiceCache) OnAPIKeyChange(context.Context, int64) {}
+func (*modelToolBindingServiceCache) OnPlatformChange(context.Context)      {}
+func (*modelToolBindingServiceCache) RefreshPlatform(context.Context) error { return nil }
 func (*modelToolBindingServiceCache) HydrateBySecretHash(context.Context, string) (int64, bool, error) {
 	return 0, false, nil
 }

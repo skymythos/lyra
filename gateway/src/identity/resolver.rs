@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use super::{
     ApiKeyId, ApiKeySnapshot, ApiKeySnapshotWire, Credential, IdentityStore, IdentityStoreError,
-    ShardedL1, SnapshotValidationError, WorkspaceRuntime,
+    ShardedL1, SnapshotValidationError,
 };
 
 const MAX_HYDRATE_COOLDOWNS: usize = 4_096;
@@ -179,30 +179,6 @@ impl<S: IdentityStore> Resolver<S> {
         Err(ResolveError::StoreUnavailable)
     }
 
-    pub(crate) async fn workspace_runtime(
-        &self,
-        workspace_id: &str,
-    ) -> Result<Option<WorkspaceRuntime>, ResolveError> {
-        if let Some(runtime) = self.cache.get_workspace_runtime(workspace_id) {
-            return Ok(Some(runtime));
-        }
-        let Some(wire) = self
-            .store
-            .load_workspace_runtime(workspace_id)
-            .await
-            .map_err(map_store_error)?
-        else {
-            return Ok(None);
-        };
-        let runtime = WorkspaceRuntime::try_from(wire).map_err(map_validation_error)?;
-        // As with snapshots above, a generation fence may reject this value
-        // from L1 while the freshly fenced Redis read remains valid for the
-        // request that loaded it. Cache admission is therefore best effort.
-        self.cache
-            .set_workspace_runtime(workspace_id.to_owned(), runtime.clone());
-        Ok(Some(runtime))
-    }
-
     async fn hydrate(&self, key_hash: [u8; 32]) -> Result<i64, ResolveError> {
         let now = (self.now)();
         {
@@ -243,14 +219,11 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::identity::{
-        ApiKeyConfigWire, ApiKeySnapshotWire, L1Ttls, SpendWire, WorkspaceRuntimeWire,
-    };
+    use crate::identity::{ApiKeyConfigWire, ApiKeySnapshotWire, L1Ttls, SpendWire};
 
     struct Store {
         id: Option<i64>,
         hydrated: Option<i64>,
-        workspace_runtime: Option<WorkspaceRuntimeWire>,
         hydrate_calls: AtomicUsize,
     }
 
@@ -297,13 +270,6 @@ mod tests {
             self.hydrate_calls.fetch_add(1, Ordering::SeqCst);
             Ok(None)
         }
-
-        async fn load_workspace_runtime(
-            &self,
-            _: &str,
-        ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
-            Ok(None)
-        }
     }
 
     #[async_trait]
@@ -325,13 +291,6 @@ mod tests {
 
         async fn hydrate_apikey_id(&self, _: [u8; 32]) -> Result<Option<i64>, IdentityStoreError> {
             self.hydrate_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(None)
-        }
-
-        async fn load_workspace_runtime(
-            &self,
-            _: &str,
-        ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
             Ok(None)
         }
     }
@@ -356,13 +315,6 @@ mod tests {
         async fn hydrate_apikey_id(&self, _: [u8; 32]) -> Result<Option<i64>, IdentityStoreError> {
             Ok(None)
         }
-
-        async fn load_workspace_runtime(
-            &self,
-            _: &str,
-        ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
-            Ok(None)
-        }
     }
 
     #[async_trait]
@@ -380,13 +332,6 @@ mod tests {
         }
 
         async fn hydrate_apikey_id(&self, _: [u8; 32]) -> Result<Option<i64>, IdentityStoreError> {
-            Ok(None)
-        }
-
-        async fn load_workspace_runtime(
-            &self,
-            _: &str,
-        ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
             Ok(None)
         }
     }
@@ -407,13 +352,6 @@ mod tests {
         async fn hydrate_apikey_id(&self, _: [u8; 32]) -> Result<Option<i64>, IdentityStoreError> {
             self.hydrate_calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.hydrated)
-        }
-
-        async fn load_workspace_runtime(
-            &self,
-            _: &str,
-        ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
-            Ok(self.workspace_runtime.clone())
         }
     }
 
@@ -445,13 +383,6 @@ mod tests {
             self.snapshot_available.store(true, Ordering::SeqCst);
             Ok(Some(7))
         }
-
-        async fn load_workspace_runtime(
-            &self,
-            _: &str,
-        ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
-            Ok(None)
-        }
     }
 
     #[tokio::test]
@@ -459,7 +390,6 @@ mod tests {
         let store = Arc::new(Store {
             id: Some(7),
             hydrated: None,
-            workspace_runtime: None,
             hydrate_calls: AtomicUsize::new(0),
         });
         let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(30))));
@@ -637,7 +567,6 @@ mod tests {
         let store = Arc::new(Store {
             id: Some(7),
             hydrated: None,
-            workspace_runtime: None,
             hydrate_calls: AtomicUsize::new(0),
         });
         let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(30))));
@@ -654,37 +583,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn returns_fresh_workspace_runtime_when_invalidation_rejects_l1_population() {
-        let store = Arc::new(Store {
-            id: None,
-            hydrated: None,
-            workspace_runtime: Some(WorkspaceRuntimeWire {
-                quota_probe_enabled: true,
-                generation: 2,
-            }),
-            hydrate_calls: AtomicUsize::new(0),
-        });
-        let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(30))));
-        cache.invalidate_workspace_runtime("workspace", 2);
-        let resolver = Resolver::new(store, cache.clone(), Duration::from_secs(30));
-
-        let runtime = resolver
-            .workspace_runtime("workspace")
-            .await
-            .expect("a fresh Redis runtime remains valid for this request")
-            .expect("workspace runtime");
-
-        assert!(runtime.quota_probe_enabled);
-        assert_eq!(runtime.generation, 2);
-        assert!(cache.get_workspace_runtime("workspace").is_none());
-    }
-
-    #[tokio::test]
     async fn claims_hydrate_before_await_and_enforces_cooldown() {
         let store = Arc::new(Store {
             id: None,
             hydrated: Some(9),
-            workspace_runtime: None,
             hydrate_calls: AtomicUsize::new(0),
         });
         let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(30))));
@@ -712,12 +614,9 @@ mod tests {
         ApiKeySnapshotWire {
             apikey_id,
             config: ApiKeyConfigWire {
-                workspace_supply_enabled: false,
+                supply_enabled: false,
                 status: "active".into(),
-                workspace_id: "workspace".into(),
-                member_id: String::new(),
-                balance_positive: true,
-                user_id: String::new(),
+                user_id: "42".into(),
                 api_key_id: apikey_id.to_string(),
                 upstream_base_url: "https://provider.example".into(),
                 upstream_api_key: "provider-key".into(),
@@ -738,9 +637,6 @@ mod tests {
                 apikey_rpm_limit: 0,
                 apikey_tpm_limit: 0,
                 apikey_concurrency_limit: 0,
-                workspace_rpm_limit: 0,
-                workspace_tpm_limit: 0,
-                workspace_concurrency_limit: 0,
                 day_limit_cents: 0,
                 d7_limit_cents: 0,
                 d30_limit_cents: 0,

@@ -5,22 +5,12 @@ import { Avatar, Text } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
 import { AppThemeSurface } from '@/components/providers/AppThemeSurface'
 import {
-  Menu,
-  MenuDivider,
-  MenuGroup,
-  MenuGroupHeader,
-  MenuItem,
-  MenuList,
-  MenuPopover,
-  MenuTrigger
-} from '@/components/ui/menu'
-import { OverlayDrawer } from '@/components/ui/dialog'
+  OverlayDrawer
+} from '@/components/ui/dialog'
 import { Tooltip } from '@/components/ui/tooltip'
 import { mergeClasses } from '@/components/ui/utils'
 import { tokens } from '@/components/ui/tokens'
 import {
-  ChevronUpDown20Regular,
-  Checkmark16Filled,
   Dismiss24Regular,
   Navigation24Regular,
   SignOut20Regular
@@ -37,32 +27,18 @@ import {
   Network,
   Receipt,
   ScrollText,
-  User,
-  UserRound,
-  UserRoundPlus
+  User
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Outlet, Link as RouterLink, useLocation, useNavigate } from 'react-router-dom'
 
 import { getUserPrimaryIdentifier, useAuth } from '@/state/AuthContext'
-import { useWorkspace as useWorkspaceState } from '@/state/WorkspaceContext'
 import { useI18n } from '@/i18n/I18nProvider'
-import { useWorkspace } from '@/features/console/state/legacyWorkspace'
+import { usePlatform } from '@/state/PlatformContext'
 import {
-  workspaceNavigationGroups,
-  workspaceNavigationItemIsActive,
-  type WorkspaceNavigationGroupId,
-  type WorkspaceNavigationItemId
+  workspaceNavigationItemIsActive
 } from '@/lib/workspaceNavigation'
 import { ConsoleDisplayPreferences } from '@/components/layout/DisplayPreferencesControl'
-import { WorkspaceCreateDialog } from '@/features/console/components/WorkspaceCreateDialog'
-import { NotificationBell } from '@/components/layout/TopNavigation'
-import {
-  groupWorkspacesByType,
-  workspaceDisplayLabel,
-  workspaceGroupLabel,
-  workspaceSidebarSecondaryLabel
-} from '@/components/layout/currentWorkspacePresentation'
 import { ConsolePageSkeleton } from '@/features/console/components/ConsoleLoadingSkeleton'
 
 interface NavItem {
@@ -73,7 +49,7 @@ interface NavItem {
 }
 
 interface NavGroupDefinition {
-  id: WorkspaceNavigationGroupId
+  id: string
   title: string
   items: NavItem[]
 }
@@ -121,10 +97,10 @@ const useStyles = () =>
       'apigo-features-console-layout-consolelayout-36-sectionContentFillViewport'
   }) as const
 
-function useWorkspaceNavGroups(): NavGroupDefinition[] {
+function usePlatformNavGroups(): NavGroupDefinition[] {
   const { copy } = useI18n()
-  const { workspace } = useWorkspace()
-  const items: Record<WorkspaceNavigationItemId, NavItem> = {
+  const { isAdmin } = usePlatform()
+  const items = {
     overview: {
       to: '/workspace/overview',
       label: copy('总览', 'Overview'),
@@ -142,7 +118,7 @@ function useWorkspaceNavGroups(): NavGroupDefinition[] {
     },
     models: {
       to: '/workspace/models',
-      label: copy('供应模型', 'Supply models'),
+      label: copy('全局模型', 'Global models'),
       icon: <Boxes className="h-4 w-4" />
     },
     'provider-ledger': {
@@ -176,19 +152,14 @@ function useWorkspaceNavGroups(): NavGroupDefinition[] {
       icon: <History className="h-4 w-4" />
     },
     company: {
-      to: '/workspace/company',
-      label: copy('企业信息', 'Company'),
+      to: '/workspace/members',
+      label: copy('成员管理', 'Members'),
       icon: <Building2 className="h-4 w-4" />
     },
     billing: {
       to: '/workspace/billing',
-      label: copy('账单流水', 'Billing'),
+      label: copy('消费账单', 'Usage billing'),
       icon: <Receipt className="h-4 w-4" />
-    },
-    invitations: {
-      to: '/workspace/invitations',
-      label: copy('我的邀请', 'My invitations'),
-      icon: <UserRoundPlus className="h-4 w-4" />
     },
     profile: {
       to: '/workspace/profile',
@@ -196,136 +167,23 @@ function useWorkspaceNavGroups(): NavGroupDefinition[] {
       icon: <User className="h-4 w-4" />
     }
   }
-  const titles: Record<WorkspaceNavigationGroupId, string> = {
-    workbench: copy('工作台', 'Workbench'),
-    access: copy('接入与策略', 'Access & policies'),
-    monitoring: copy('监控与用量', 'Monitoring & usage'),
-    enterprise: copy('企业管理', 'Enterprise management'),
-    account: copy('账户', 'Account'),
-    personal: copy('个人', 'Personal')
+  const groups: NavGroupDefinition[] = [
+    { id: 'access', title: copy('接入', 'Access'), items: isAdmin ? [items.overview, items['api-keys'], items.models] : [items['api-keys'], items.models] },
+    {
+      id: 'monitoring',
+      title: copy('监控', 'Monitoring'),
+      items: isAdmin ? [items.health, items.logs, items.billing] : [items.logs, items.billing]
+    },
+    { id: 'personal', title: copy('个人', 'Personal'), items: [items.profile] }
+  ]
+  if (isAdmin) {
+    groups.splice(1, 0, {
+      id: 'platform',
+      title: copy('平台管理', 'Platform management'),
+      items: [items.company, items.providers, items['provider-ledger']]
+    })
   }
-
-  return workspaceNavigationGroups(workspace).map(group => ({
-    id: group.id,
-    title: titles[group.id],
-    items: group.items.map(id => items[id])
-  }))
-}
-
-function WorkspaceSwitcher({ onPick }: { onPick?: () => void }) {
-  const styles = useStyles()
-  const { copy, locale } = useI18n()
-  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false)
-  const { workspaces, workspace, setActiveWorkspace } = useWorkspace()
-  const secondaryLabel = workspaceSidebarSecondaryLabel(workspace, locale)
-  const workspaceGroups = groupWorkspacesByType(workspaces)
-  const hasEnterpriseWorkspace = workspaces.some(candidate => candidate.type === 'enterprise')
-
-  return (
-    <>
-      <Menu positioning="below-start">
-        <MenuTrigger disableButtonEnhancement>
-          <button
-            className={styles.switcher}
-            type="button"
-            aria-label={copy('切换 Workspace', 'Switch workspace')}>
-            <span style={{ display: 'flex', minWidth: 0, alignItems: 'center', gap: 10 }}>
-              <span
-                className={styles.gradChip}
-                style={{ background: 'var(--grad)', height: 32, width: 32, fontSize: 14 }}>
-                {workspace.type === 'enterprise' ? 'T' : 'P'}
-              </span>
-              <span className={styles.switcherText}>
-                <Text weight="semibold" size={300} className={styles.truncate}>
-                  {workspaceDisplayLabel(workspace, locale)}
-                </Text>
-                {secondaryLabel ? (
-                  <Text
-                    size={100}
-                    className={styles.truncate}
-                    style={{
-                      color: tokens.colorNeutralForeground4
-                    }}>
-                    {secondaryLabel}
-                  </Text>
-                ) : null}
-              </span>
-            </span>
-            <ChevronUpDown20Regular
-              style={{ flexShrink: 0, color: tokens.colorNeutralForeground3 }}
-            />
-          </button>
-        </MenuTrigger>
-        <MenuPopover>
-          <MenuList>
-            {workspaceGroups.map(group => (
-              <MenuGroup key={group.type}>
-                <MenuGroupHeader>
-                  <span className={styles.workspaceGroupHeader}>
-                    {group.type === 'personal' ? (
-                      <UserRound aria-hidden="true" size={14} />
-                    ) : (
-                      <Building2 aria-hidden="true" size={14} />
-                    )}
-                    <span>{workspaceGroupLabel(group.type, locale)}</span>
-                  </span>
-                </MenuGroupHeader>
-                {group.workspaces.map(ws => (
-                  <MenuItem
-                    key={ws.id}
-                    icon={
-                      <span
-                        className={styles.gradChip}
-                        style={{ background: 'var(--grad)', height: 22, width: 22, fontSize: 10 }}>
-                        {ws.type === 'enterprise' ? 'T' : 'P'}
-                      </span>
-                    }
-                    secondaryContent={
-                      ws.id === workspace.id ? (
-                        <Checkmark16Filled color={tokens.colorBrandForeground1} />
-                      ) : undefined
-                    }
-                    onClick={() => {
-                      setActiveWorkspace(ws.id)
-                      onPick?.()
-                    }}>
-                    <span style={{ display: 'flex', flexDirection: 'column' }}>
-                      <Text size={300} weight="semibold">
-                        {workspaceDisplayLabel(ws, locale)}
-                      </Text>
-                      <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
-                        {copy(
-                          `${ws.role.toUpperCase()} · 工作空间`,
-                          `${ws.role.toUpperCase()} · workspace`
-                        )}
-                      </Text>
-                    </span>
-                  </MenuItem>
-                ))}
-              </MenuGroup>
-            ))}
-            {!hasEnterpriseWorkspace ? (
-              <>
-                <MenuDivider />
-                <MenuItem
-                  icon={<Building2 aria-hidden="true" size={16} />}
-                  onClick={() => {
-                    onPick?.()
-                    setCreateWorkspaceOpen(true)
-                  }}>
-                  {copy('创建 Enterprise Workspace', 'Create an Enterprise Workspace')}
-                </MenuItem>
-              </>
-            ) : null}
-          </MenuList>
-        </MenuPopover>
-      </Menu>
-      <WorkspaceCreateDialog
-        open={createWorkspaceOpen}
-        onClose={() => setCreateWorkspaceOpen(false)}
-      />
-    </>
-  )
+  return groups
 }
 
 function NavGroup({
@@ -378,7 +236,7 @@ function SidebarBody({
 }) {
   const styles = useStyles()
   const { copy } = useI18n()
-  const workspaceNavGroups = useWorkspaceNavGroups()
+  const platformNavGroups = usePlatformNavGroups()
   const { user, logout } = useAuth()
   const navigate = useNavigate()
 
@@ -390,10 +248,8 @@ function SidebarBody({
 
   return (
     <div className={mergeClasses(styles.sidebar, className)}>
-      <WorkspaceSwitcher onPick={onSelect} />
-
       <div className={styles.navScroll}>
-        {workspaceNavGroups.map(group => (
+        {platformNavGroups.map(group => (
           <NavGroup key={group.id} items={group.items} title={group.title} onSelect={onSelect} />
         ))}
       </div>
@@ -427,9 +283,6 @@ function SidebarBody({
                 {user ? getUserPrimaryIdentifier(user) : ''}
               </Text>
             </div>
-            <span className="hidden min-[1080px]:contents">
-              <NotificationBell positioning="after-top" />
-            </span>
             <Tooltip content={copy('登出', 'Logout')} relationship="label">
               <Button
                 appearance="subtle"
@@ -448,7 +301,7 @@ function SidebarBody({
 export function ConsoleLayout() {
   const styles = useStyles()
   const { copy } = useI18n()
-  const { activeWorkspaceId, loading } = useWorkspaceState()
+  const { loading } = usePlatform()
   const location = useLocation()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [lastPath, setLastPath] = useState(location.pathname)
@@ -475,7 +328,7 @@ export function ConsoleLayout() {
     <AppThemeSurface className="console-theme-surface" style={{ backgroundColor: 'transparent' }}>
       <div className={styles.root}>
         <div className={styles.mobileBar}>
-          <RouterLink aria-label="ApiGo Workspace" className={styles.brand} to="/">
+          <RouterLink aria-label="ApiGo" className={styles.brand} to="/workspace/api-keys">
             <img
               alt="ApiGo"
               style={{ height: 20, width: 'auto' }}
@@ -484,7 +337,6 @@ export function ConsoleLayout() {
             />
           </RouterLink>
           <div className={styles.mobileActions}>
-            <NotificationBell positioning="below-end" />
             <Button
               appearance="subtle"
               icon={<Navigation24Regular />}
@@ -524,12 +376,12 @@ export function ConsoleLayout() {
             {loading ? (
               <div className={styles.sectionContent}>
                 <ConsolePageSkeleton
-                  label={copy('正在加载工作空间', 'Loading workspace')}
+                  label={copy('正在加载控制台', 'Loading console')}
                   variant={skeletonVariant}
                 />
               </div>
             ) : (
-              <Outlet key={activeWorkspaceId} />
+              <Outlet />
             )}
           </main>
         </div>

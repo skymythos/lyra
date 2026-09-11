@@ -4,7 +4,16 @@ import { Check, Copy } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
-import { Badge, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text } from '@/components/ui/display'
+import {
+  Badge,
+  Table,
+  TableBody,
+  TableCell,
+  TableHeader,
+  TableHeaderCell,
+  TableRow,
+  Text
+} from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
 import { Dropdown, Option } from '@/components/ui/select'
 import { Field } from '@/components/ui/forms'
@@ -25,12 +34,10 @@ import { resolveDateTimeRangeFromUrl } from '@/features/console/components/dateT
 import { TablePager } from '@/features/console/components/TablePager'
 import { DataFreshnessInfo } from '@/components/common/DataFreshnessInfo'
 import { DataTableViewport } from '@/components/table/DataTable'
-import {
-  dataTableClassName
-} from '@/components/table/dataTableStyles'
+import { dataTableClassName } from '@/components/table/dataTableStyles'
 import { Toast } from '@/features/console/components/Toast'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
-import { toLegacyLog, useWorkspace } from '@/features/console/state/legacyWorkspace'
+import { toLegacyLog, useConsoleState } from '@/features/console/state/platformConsoleState'
 import {
   readEnumQueryParam,
   readQueryParam,
@@ -58,26 +65,26 @@ const mono: React.CSSProperties = {
   fontFamily: 'var(--font-mono)'
 }
 
-const useLogsTableStyles = () => ({
-  "filterError": "apigo-features-console-views-logsview-0-filterError",
-  "scrollViewport": "apigo-features-console-views-logsview-1-scrollViewport",
-  "table": "apigo-features-console-views-logsview-2-table",
-  "headerCell": "apigo-features-console-views-logsview-3-headerCell",
-  "row": "apigo-features-console-views-logsview-4-row",
-  "cell": "apigo-features-console-views-logsview-5-cell",
-  "numeric": "apigo-features-console-views-logsview-6-numeric",
-  "numericHeader": "apigo-features-console-views-logsview-7-numericHeader",
-  "status": "apigo-features-console-views-logsview-8-status",
-  "statusHeader": "apigo-features-console-views-logsview-9-statusHeader",
-  "requestActions": "apigo-features-console-views-logsview-10-requestActions",
-  "requestLink": "apigo-features-console-views-logsview-11-requestLink",
-  "modelCellContent": "apigo-features-console-views-logsview-12-modelCellContent",
-  "modelText": "apigo-features-console-views-logsview-13-modelText",
-  "policyBadge": "apigo-features-console-views-logsview-14-policyBadge",
-  "policyLink": "apigo-features-console-views-logsview-15-policyLink",
-  "summaryValue": "apigo-features-console-views-logsview-16-summaryValue",
-  "selectedSummary": "apigo-features-console-views-logsview-17-selectedSummary"
-} as const)
+const useLogsTableStyles = () =>
+  ({
+    filterError: 'apigo-features-console-views-logsview-0-filterError',
+    scrollViewport: 'apigo-features-console-views-logsview-1-scrollViewport',
+    table: 'apigo-features-console-views-logsview-2-table',
+    headerCell: 'apigo-features-console-views-logsview-3-headerCell',
+    row: 'apigo-features-console-views-logsview-4-row',
+    cell: 'apigo-features-console-views-logsview-5-cell',
+    numeric: 'apigo-features-console-views-logsview-6-numeric',
+    numericHeader: 'apigo-features-console-views-logsview-7-numericHeader',
+    status: 'apigo-features-console-views-logsview-8-status',
+    statusHeader: 'apigo-features-console-views-logsview-9-statusHeader',
+    requestActions: 'apigo-features-console-views-logsview-10-requestActions',
+    requestLink: 'apigo-features-console-views-logsview-11-requestLink',
+    modelCellContent: 'apigo-features-console-views-logsview-12-modelCellContent',
+    modelText: 'apigo-features-console-views-logsview-13-modelText',
+    policyBadge: 'apigo-features-console-views-logsview-14-policyBadge',
+    summaryValue: 'apigo-features-console-views-logsview-16-summaryValue',
+    selectedSummary: 'apigo-features-console-views-logsview-17-selectedSummary'
+  }) as const
 
 function compactRequestId(id: string): string {
   if (id.length <= 22) return id
@@ -93,7 +100,7 @@ function logsDraftFromSearchParams(params: URLSearchParams): LogsFilterDraft {
   return {
     query: readQueryParam(params, 'q'),
     status: readEnumQueryParam(params, 'status', ['all', 'ok', 'fail'], 'all'),
-    memberId: readQueryParam(params, 'member_id'),
+    userId: readQueryParam(params, 'user_id'),
     keyId: readQueryParam(params, 'key_id'),
     model: readQueryParam(params, 'model'),
     time: timeRange.preset === '30d' ? 'custom' : timeRange.preset,
@@ -105,7 +112,7 @@ function logsDraftFromSearchParams(params: URLSearchParams): LogsFilterDraft {
 export default function LogsView() {
   const styles = useLogsTableStyles()
   const { copy } = useI18n()
-  const { workspace, permissions } = useWorkspace()
+  const { platform, permissions, ready, sessionKey } = useConsoleState()
   const modelsQuery = useCatalogModels()
   const {
     applied: urlFilters,
@@ -116,7 +123,7 @@ export default function LogsView() {
   const appliedFilters = useMemo(() => {
     const resolved = resolveLogsFilters(urlFilters)
     const filters = resolved.ok ? resolved.filters : initialAppliedLogsFilters
-    return { ...filters, memberId: undefined }
+    return { ...filters, userId: undefined }
   }, [urlFilters])
   const [queryRevision, setQueryRevision] = useState(0)
   const [filterError, setFilterError] = useState<LogsFilterValidationError | null>(null)
@@ -129,28 +136,28 @@ export default function LogsView() {
   const [copied, setCopied] = useState<string | null>(null)
   const [pageSize, setPageSize] = useState(20)
   const [scopeState, setScopeState] = useState<{
-    workspaceId: string
+    platformScope: string | null
     selection: AnalyticsScopeSelection
-  }>({ workspaceId: '', selection: { scope: 'workspace', memberId: '' } })
+  }>({ platformScope: '', selection: { scope: 'instance', userId: '' } })
   const scopeSelection: AnalyticsScopeSelection =
-    scopeState.workspaceId === workspace.id
+    scopeState.platformScope === sessionKey
       ? scopeState.selection
-      : { scope: permissions.canViewTeamUsage ? 'workspace' : 'self', memberId: '' }
+      : { scope: permissions.canViewTeamUsage ? 'instance' : 'self', userId: '' }
   const scopeQuery = analyticsScopeQuery(scopeSelection)
 
-  const pageScope = `${workspace.id}:${logsFilterScope(appliedFilters, queryRevision)}`
+  const pageScope = `${sessionKey}:${logsFilterScope(appliedFilters, queryRevision)}`
   const [pageState, setPageState] = useState({ scope: pageScope, page: 1 })
   const page = pageState.scope === pageScope ? pageState.page : 1
   const setPage = (nextPage: number) => setPageState({ scope: pageScope, page: nextPage })
   const logsQuery = useQuery({
     queryKey: [
       'logs/list',
-      workspace.id,
+      sessionKey,
       permissions.scope,
       scopeSelection,
       appliedFilters.query,
       appliedFilters.status,
-      appliedFilters.memberId,
+      appliedFilters.userId,
       appliedFilters.keyId,
       appliedFilters.model,
       appliedFilters.time,
@@ -162,10 +169,10 @@ export default function LogsView() {
     ],
     queryFn: () =>
       apis.logsList({
-        ...logsListQueryInput(workspace.id, appliedFilters, page, pageSize),
+        ...logsListQueryInput(appliedFilters, page, pageSize),
         ...scopeQuery
       }),
-    enabled: Boolean(workspace.id)
+    enabled: ready
   })
   const pagedLogs = useMemo(
     () => (logsQuery.data?.items ?? []).map(toLegacyLog),
@@ -177,14 +184,13 @@ export default function LogsView() {
   // Note: do NOT reset selectedId on drawer close — selection persists per spec.
 
   const detailQuery = useQuery({
-    queryKey: ['logs/detail', workspace.id, scopeSelection, drawerId],
+    queryKey: ['logs/detail', sessionKey, scopeSelection, drawerId],
     queryFn: () =>
       apis.logsDetail({
-        workspace_id: workspace.id,
         request_id: drawerId!,
         ...scopeQuery
       }),
-    enabled: Boolean(drawerId)
+    enabled: ready && Boolean(drawerId)
   })
 
   function openLog(id: string) {
@@ -234,7 +240,7 @@ export default function LogsView() {
           {
             q: result.filters.query,
             status: result.filters.status,
-            member_id: result.filters.memberId,
+            user_id: result.filters.userId,
             key_id: result.filters.keyId,
             model: result.filters.model,
             range: result.filters.time,
@@ -270,14 +276,14 @@ export default function LogsView() {
           }
         ]
       : []),
-    ...(appliedFilters.memberId
+    ...(appliedFilters.userId
       ? [
           {
-            id: 'memberId',
+            id: 'userId',
             label: copy('成员', 'Member'),
             value:
-              workspace.members?.find(member => member.id === appliedFilters.memberId)?.name ??
-              appliedFilters.memberId
+              platform.members?.find(member => member.id === appliedFilters.userId)?.name ??
+              appliedFilters.userId
           }
         ]
       : []),
@@ -287,7 +293,7 @@ export default function LogsView() {
             id: 'keyId',
             label: 'API Key',
             value:
-              workspace.apiKeys.find(key => key.id === appliedFilters.keyId)?.name ??
+              platform.apiKeys.find(key => key.id === appliedFilters.keyId)?.name ??
               appliedFilters.keyId
           }
         ]
@@ -307,7 +313,7 @@ export default function LogsView() {
     return {
       query: appliedFilters.query,
       status: appliedFilters.status,
-      memberId: appliedFilters.memberId ?? '',
+      userId: appliedFilters.userId ?? '',
       keyId: appliedFilters.keyId ?? '',
       model: appliedFilters.model ?? '',
       time: appliedFilters.time,
@@ -319,7 +325,7 @@ export default function LogsView() {
   function removeFilter(id: string) {
     const next = appliedLogsDraft()
     if (id === 'status') next.status = 'all'
-    if (id === 'memberId') next.memberId = ''
+    if (id === 'userId') next.userId = ''
     if (id === 'keyId') next.keyId = ''
     if (id === 'model') next.model = ''
     applyFilters(next)
@@ -330,7 +336,7 @@ export default function LogsView() {
       ...draftFilters,
       query: '',
       status: 'all',
-      memberId: '',
+      userId: '',
       keyId: '',
       model: ''
     })
@@ -340,7 +346,7 @@ export default function LogsView() {
     setDraftFilters(current => ({
       ...current,
       status: appliedFilters.status,
-      memberId: appliedFilters.memberId ?? '',
+      userId: appliedFilters.userId ?? '',
       keyId: appliedFilters.keyId ?? '',
       model: appliedFilters.model ?? ''
     }))
@@ -375,7 +381,7 @@ export default function LogsView() {
         setDraftFilters(current => ({
           ...current,
           status: 'all',
-          memberId: '',
+          userId: '',
           keyId: '',
           model: ''
         }))
@@ -423,7 +429,7 @@ export default function LogsView() {
             <Dropdown
               selectedOptions={[draftFilters.keyId || 'all']}
               value={
-                workspace.apiKeys.find(key => key.id === draftFilters.keyId)?.name ??
+                platform.apiKeys.find(key => key.id === draftFilters.keyId)?.name ??
                 copy('全部 API Key', 'All API keys')
               }
               onOptionSelect={(_, data) =>
@@ -433,7 +439,7 @@ export default function LogsView() {
                 }))
               }>
               <Option value="all">{copy('全部 API Key', 'All API keys')}</Option>
-              {workspace.apiKeys.map(key => (
+              {platform.apiKeys.map(key => (
                 <Option key={key.id} text={`${key.name} ${key.requestPrefix}`} value={key.id}>
                   {key.name} · {key.requestPrefix}
                 </Option>
@@ -475,10 +481,10 @@ export default function LogsView() {
           <div className="console-query-header-actions">
             <AnalyticsScopePicker
               canViewWorkspace={permissions.canViewTeamUsage}
-              members={workspace.members ?? []}
+              members={platform.members ?? []}
               selection={scopeSelection}
               onChange={selection => {
-                setScopeState({ workspaceId: workspace.id, selection })
+                setScopeState({ platformScope: sessionKey, selection })
                 setPage(1)
                 setSelectedId(null)
                 setDrawerId(null)
@@ -489,7 +495,14 @@ export default function LogsView() {
         }
       />
       <ConsoleSection fillViewport>
-        <div style={{ display: 'flex', flex: '1 1 auto', flexDirection: 'column', minHeight: 0, gap: 16 }}>
+        <div
+          style={{
+            display: 'flex',
+            flex: '1 1 auto',
+            flexDirection: 'column',
+            minHeight: 0,
+            gap: 16
+          }}>
           {filterError ? (
             <Text
               id="logs-custom-range-error"
@@ -500,7 +513,15 @@ export default function LogsView() {
             </Text>
           ) : null}
 
-          <ConsolePanel style={{ display: 'flex', flex: '1 1 auto', flexDirection: 'column', minHeight: '280px', overflow: 'hidden', padding: 0 }}>
+          <ConsolePanel
+            style={{
+              display: 'flex',
+              flex: '1 1 auto',
+              flexDirection: 'column',
+              minHeight: '280px',
+              overflow: 'hidden',
+              padding: 0
+            }}>
             <div
               style={{
                 display: 'flex',
@@ -543,14 +564,7 @@ export default function LogsView() {
                       {copy('请求路径', 'Request path')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.headerCell}>
-                      <span className={styles.numericHeader}>
-                        {copy('原价总花费', 'Original cost')}
-                      </span>
-                    </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
-                      <span className={styles.numericHeader}>
-                        {copy('折后总花费', 'Discounted cost')}
-                      </span>
+                      <span className={styles.numericHeader}>{copy('总花费', 'Cost')}</span>
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.headerCell}>
                       {copy('成员', 'Member')}
@@ -574,7 +588,7 @@ export default function LogsView() {
                 <TableBody>
                   {isInitialLoading ? (
                     <TableRow>
-                      <TableCell colSpan={13} style={{ padding: 16 }}>
+                      <TableCell colSpan={12} style={{ padding: 16 }}>
                         <ConsoleTableSkeleton
                           columns={5}
                           label={copy('正在加载调用日志', 'Loading call logs')}
@@ -584,7 +598,7 @@ export default function LogsView() {
                     </TableRow>
                   ) : logsQuery.isError && logsQuery.data == null ? (
                     <TableRow>
-                      <TableCell colSpan={13} style={{ padding: '40px 16px', textAlign: 'center' }}>
+                      <TableCell colSpan={12} style={{ padding: '40px 16px', textAlign: 'center' }}>
                         <Text style={{ color: tokens.colorPaletteRedForeground1 }}>
                           {copy('调用日志加载失败。', 'Could not load call logs.')}
                         </Text>
@@ -696,20 +710,8 @@ export default function LogsView() {
                           </TableCell>
                           <TableCell
                             className={mergeClasses(styles.cell, styles.numeric)}
-                            style={mono}
-                            title={
-                              log.originalCostUsd === null
-                                ? copy('原价不可用', 'Original cost unavailable')
-                                : undefined
-                            }>
-                            {log.originalCostUsd === null
-                              ? '—'
-                              : formatDetailedUsd(log.originalCostUsd, log.originalCostUsdExact)}
-                          </TableCell>
-                          <TableCell
-                            className={mergeClasses(styles.cell, styles.numeric)}
                             style={mono}>
-                            {formatDetailedUsd(log.discountedCostUsd, log.discountedCostUsdExact)}
+                            {formatDetailedUsd(log.costUsd, log.costUsdExact)}
                           </TableCell>
                           <TableCell className={styles.cell}>{log.memberName}</TableCell>
                           <TableCell className={styles.cell}>{log.apiKeyName}</TableCell>
@@ -735,7 +737,7 @@ export default function LogsView() {
                   {!isInitialLoading && !logsQuery.isError && filteredTotal === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={13}
+                        colSpan={12}
                         style={{
                           textAlign: 'center',
                           padding: '48px 16px',

@@ -12,15 +12,15 @@ type APIKeyCacheWriter interface {
 	// (create / update_limits / set_status / rotate). Idempotent.
 	OnAPIKeyChange(ctx context.Context, apikeyID int64)
 
-	// OnWorkspaceChange rebuilds every non-deleted key in the workspace.
-	// Called on runtime workspace settings and workspace-scoped guards updates.
+	// OnPlatformChange rebuilds every non-deleted key in the platform.
+	// Called on runtime platform settings and platform-scoped guards updates.
 	// API-key default limit template changes do not touch existing key snapshots.
-	OnWorkspaceChange(ctx context.Context, workspaceID int64)
+	OnPlatformChange(ctx context.Context)
 
-	// RefreshWorkspace performs the same rebuild but reports failures. Routing
+	// RefreshPlatform performs the same rebuild but reports failures. Routing
 	// policy mutations use this strict variant so the control plane never
 	// reports successful propagation while a stale winner remains in Redis.
-	RefreshWorkspace(ctx context.Context, workspaceID int64) error
+	RefreshPlatform(ctx context.Context) error
 
 	// HydrateBySecretHash resolves an apikey by sha256 hash and rebuilds its
 	// :cfg. Backs the POST /inner/api/v1/apikey/hydrate endpoint (gateway

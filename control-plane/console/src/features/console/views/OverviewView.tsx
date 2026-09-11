@@ -1,15 +1,5 @@
-import {
-  ArrowUpRight,
-  BookOpen,
-  Building2,
-  Gauge,
-  KeyRound,
-  Receipt,
-  ScrollText,
-  Users
-} from 'lucide-react'
+import { ArrowUpRight, Gauge, KeyRound, Receipt, ScrollText, Users } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import { usageTrend } from '@/api/endpoints/console'
@@ -23,9 +13,7 @@ import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/Con
 import { ConsolePageSkeleton } from '@/features/console/components/ConsoleLoadingSkeleton'
 import { ModelCostShareBars } from '@/features/console/components/ModelCostShareBars'
 import { ProgressBar } from '@/features/console/components/ProgressBar'
-import { WorkspaceCreateDialog } from '@/features/console/components/WorkspaceCreateDialog'
-import { useWorkspace } from '@/features/console/state/legacyWorkspace'
-import { resolvePersonalEnterpriseGuide } from '@/features/console/views/personalEnterpriseGuide'
+import { useConsoleState } from '@/features/console/state/platformConsoleState'
 import { useI18n } from '@/i18n/I18nProvider'
 import { formatNumber, formatUsd } from '@/lib/formatCurrency'
 import { DEFAULT_MONITORING_TIME_RANGE } from '@/lib/monitoringRefresh'
@@ -70,13 +58,11 @@ function OverviewMetric({
 export default function OverviewView() {
   const { copy, locale } = useI18n()
   const navigate = useNavigate()
-  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false)
-  const { workspaces, workspace, permissions, overviewLoading, setActiveWorkspace } = useWorkspace()
-  const enterpriseGuide = resolvePersonalEnterpriseGuide(workspace.type, workspaces)
+  const { platform, permissions, overviewLoading, ready, sessionKey } = useConsoleState()
   const trendQuery = useQuery({
     queryKey: [
       'usage/trend',
-      workspace.id,
+      sessionKey,
       permissions.scope,
       DEFAULT_MONITORING_TIME_RANGE,
       'hour',
@@ -84,12 +70,11 @@ export default function OverviewView() {
     ],
     queryFn: () =>
       usageTrend({
-        workspace_id: workspace.id,
         range: DEFAULT_MONITORING_TIME_RANGE,
         bucket: 'hour',
         metric: 'requests'
       }),
-    enabled: Boolean(workspace.id)
+    enabled: ready
   })
   const timeZone = clientTimeZone()
   const trend = (trendQuery.data?.points ?? []).map((point, index) => {
@@ -106,37 +91,36 @@ export default function OverviewView() {
   const trendTicks = [
     ...new Set([0, 0.25, 0.5, 0.75, 1].map(ratio => Math.round(trendMax * ratio)))
   ]
-  const totalModelCost = workspace.modelMetrics.reduce((sum, model) => sum + model.costUsd, 0)
-  const topModels = [...workspace.modelMetrics].sort((a, b) => b.costUsd - a.costUsd).slice(0, 10)
-  const topKeys = [...workspace.apiKeys].sort((a, b) => b.d30SpendUsd - a.d30SpendUsd).slice(0, 10)
-  const totalKeySpend = workspace.apiKeys.reduce((sum, key) => sum + key.d30SpendUsd, 0) || 1
+  const totalModelCost = platform.modelMetrics.reduce((sum, model) => sum + model.costUsd, 0)
+  const topModels = [...platform.modelMetrics].sort((a, b) => b.costUsd - a.costUsd).slice(0, 10)
+  const topKeys = [...platform.apiKeys].sort((a, b) => b.d30SpendUsd - a.d30SpendUsd).slice(0, 10)
+  const totalKeySpend = platform.apiKeys.reduce((sum, key) => sum + key.d30SpendUsd, 0) || 1
   const totalMemberSpend =
-    (workspace.members ?? []).reduce((sum, member) => sum + member.monthSpendUsd, 0) || 1
-  const memberSpend =
-    workspace.type === 'enterprise' && permissions.canViewTeamUsage ? workspace.members : null
+    (platform.members ?? []).reduce((sum, member) => sum + member.monthSpendUsd, 0) || 1
+  const memberSpend = permissions.canViewTeamUsage ? platform.members : null
   const quickLinks = [
-    ...(workspace.type === 'enterprise' && permissions.canManageWorkspace
+    ...(permissions.canManageWorkspace
       ? [
           {
-            to: '/workspace/company',
+            to: '/workspace/members',
             icon: <Users className="h-4 w-4" />,
-            label: copy('管理企业成员', 'Manage company members')
+            label: copy('管理成员', 'Manage members')
           }
         ]
       : []),
     ...(permissions.canViewBilling
       ? [
           {
-            to: '/workspace/billing',
+            to: '/workspace/provider-ledger',
             icon: <Receipt className="h-4 w-4" />,
-            label: copy('查看消费记录', 'View cost records')
+            label: copy('查看采购流水', 'View procurement ledger')
           }
         ]
       : []),
     {
-      to: '/workspace/usage',
+      to: '/workspace/health',
       icon: <Gauge className="h-4 w-4" />,
-      label: copy('查看用量', 'View usage')
+      label: copy('查看接口健康', 'View API health')
     },
     {
       to: '/workspace/logs',
@@ -156,77 +140,6 @@ export default function OverviewView() {
           />
         ) : (
           <div className="overview-canvas">
-            {enterpriseGuide ? (
-              <section
-                aria-label={copy('企业 Workspace 指引', 'Enterprise Workspace guide')}
-                className="overview-enterprise-guide">
-                <div className="overview-enterprise-guide__copy">
-                  <span className="overview-enterprise-guide__icon" aria-hidden="true">
-                    <Building2 size={18} />
-                  </span>
-                  <div>
-                    <Text size={400} weight="semibold">
-                      {enterpriseGuide.kind === 'switch'
-                        ? copy(
-                            '切换到已有的 Enterprise Workspace',
-                            'Switch to your Enterprise Workspace'
-                          )
-                        : copy('准备让团队一起使用？', 'Ready to bring your team?')}
-                    </Text>
-                    <Text as="p" className="overview-enterprise-guide__description" size={300}>
-                      {enterpriseGuide.kind === 'switch'
-                        ? copy(
-                            `${enterpriseGuide.workspaceLabel} 已经关联到你的账号。切换后可邀请成员，并管理团队 API Key 与限额；Personal Workspace 会继续保留。`,
-                            `${enterpriseGuide.workspaceLabel} is already linked to your account. Switch to invite members and manage team API keys and limits. Your Personal Workspace stays available.`
-                          )
-                        : copy(
-                            'Personal Workspace 会继续保留。创建 Enterprise Workspace 后，可邀请成员，并通过 API Key 与管理员分配的消费限额管理团队使用。',
-                            'Your Personal Workspace stays available. Create an Enterprise Workspace to invite members and manage team access with API keys and administrator-assigned spending limits.'
-                          )}
-                    </Text>
-                  </div>
-                </div>
-                <div className="overview-enterprise-guide__actions">
-                  <Button
-                    aria-label={copy(
-                      enterpriseGuide.kind === 'switch'
-                        ? `切换到 ${enterpriseGuide.workspaceLabel}`
-                        : '创建 Enterprise Workspace',
-                      enterpriseGuide.kind === 'switch'
-                        ? `Switch to ${enterpriseGuide.workspaceLabel}`
-                        : 'Create an Enterprise Workspace'
-                    )}
-                    appearance="primary"
-                    icon={<Building2 size={16} />}
-                    onClick={() =>
-                      enterpriseGuide.kind === 'switch'
-                        ? setActiveWorkspace(enterpriseGuide.workspaceId)
-                        : setCreateWorkspaceOpen(true)
-                    }>
-                    {copy(
-                      enterpriseGuide.kind === 'switch'
-                        ? `切换到 ${enterpriseGuide.workspaceLabel}`
-                        : '创建 Enterprise Workspace',
-                      enterpriseGuide.kind === 'switch'
-                        ? `Switch to ${enterpriseGuide.workspaceLabel}`
-                        : 'Create an Enterprise Workspace'
-                    )}
-                  </Button>
-                  <Button
-                    aria-label={copy('查看 Enterprise 开通指南', 'Read the Enterprise setup guide')}
-                    appearance="secondary"
-                    as="a"
-                    href={
-                      locale === 'zh'
-                        ? 'https://www.apigo.ai/docs/zh/platform/enterprise-workspace'
-                        : 'https://www.apigo.ai/docs/platform/enterprise-workspace'
-                    }
-                    icon={<BookOpen size={16} />}>
-                    {copy('查看完整指南', 'Read the setup guide')}
-                  </Button>
-                </div>
-              </section>
-            ) : null}
             <section
               className="console-responsive-two-column overview-metrics"
               aria-label={copy('核心数据', 'Core metrics')}>
@@ -237,27 +150,23 @@ export default function OverviewView() {
                     ? copy('我的本月消费', 'My month spend')
                     : copy('本月消费', 'Month spend')
                 }
-                value={formatUsd(workspace.monthSpendUsd)}
+                value={platform.monthSpendUsd == null ? '—' : formatUsd(platform.monthSpendUsd)}
               />
               <OverviewMetric
                 hint={copy('启用中', 'Active')}
                 label={copy('API Key 数', 'API keys')}
-                value={`${workspace.apiKeys.filter(key => key.status === 'active').length} / ${workspace.apiKeys.length}`}
+                value={`${platform.apiKeys.filter(key => key.status === 'active').length} / ${platform.apiKeys.length}`}
               />
               <OverviewMetric
-                hint={
-                  workspace.type === 'enterprise'
-                    ? copy('企业空间', 'Enterprise')
-                    : copy('个人空间', 'Personal')
-                }
+                hint={copy('平台全局', 'Platform-wide')}
                 label={
-                  workspace.type === 'enterprise' && permissions.canViewTeamUsage
+                  permissions.canViewTeamUsage
                     ? copy('成员数', 'Members')
                     : copy('数据范围', 'Data scope')
                 }
                 value={
-                  workspace.type === 'enterprise' && permissions.canViewTeamUsage
-                    ? `${workspace.members?.length ?? 0}`
+                  permissions.canViewTeamUsage
+                    ? `${platform.members?.length ?? 0}`
                     : permissions.scope === 'self'
                       ? copy('仅本人', 'Self only')
                       : copy('个人', 'Personal')
@@ -460,10 +369,6 @@ export default function OverviewView() {
           </div>
         )}
       </ConsoleSection>
-      <WorkspaceCreateDialog
-        open={createWorkspaceOpen}
-        onClose={() => setCreateWorkspaceOpen(false)}
-      />
     </>
   )
 }

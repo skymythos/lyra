@@ -23,7 +23,7 @@ import (
 const auditExportSheetName = "Audit Log"
 
 var auditExportHeaders = []string{
-	"Time (UTC)", "Actor Name", "Actor Email", "Actor Member ID", "Actor Role",
+	"Time (UTC)", "Actor Name", "Actor Email", "Actor User ID", "Actor Role",
 	"Action", "Target Type", "Target Name", "Target ID", "Outcome", "Business Code",
 	"Trace ID", "Source IP", "User Agent", "Attributes (JSON)",
 }
@@ -37,38 +37,26 @@ type AuditService struct {
 func NewAuditService(uc *biz.AuditUsecase) *AuditService { return &AuditService{uc: uc} }
 
 type auditEventView struct {
-	ID            string         `json:"id"`
-	Time          string         `json:"time"`
-	ActorName     string         `json:"actor_name"`
-	ActorEmail    string         `json:"actor_email"`
-	ActorMemberID string         `json:"actor_member_id"`
-	ActorRole     string         `json:"actor_role"`
-	Action        string         `json:"action"`
-	TargetType    string         `json:"target_type"`
-	TargetID      string         `json:"target_id"`
-	TargetName    string         `json:"target_name"`
-	Outcome       string         `json:"outcome"`
-	BusinessCode  int            `json:"business_code"`
-	TraceID       string         `json:"trace_id"`
-	SourceIP      string         `json:"source_ip"`
-	UserAgent     string         `json:"user_agent"`
-	Attributes    map[string]any `json:"attributes"`
-}
-
-type auditPolicyView struct {
-	Enabled          bool   `json:"enabled"`
-	RetentionDays    int    `json:"retention_days"`
-	MaxRetentionDays int    `json:"max_retention_days"`
-	Version          int    `json:"version"`
-	UpdatedAt        string `json:"updated_at,omitempty"`
+	ID           string         `json:"id"`
+	Time         string         `json:"time"`
+	ActorName    string         `json:"actor_name"`
+	ActorEmail   string         `json:"actor_email"`
+	ActorUserID  string         `json:"actor_user_id"`
+	ActorRole    string         `json:"actor_role"`
+	Action       string         `json:"action"`
+	TargetType   string         `json:"target_type"`
+	TargetID     string         `json:"target_id"`
+	TargetName   string         `json:"target_name"`
+	Outcome      string         `json:"outcome"`
+	BusinessCode int            `json:"business_code"`
+	TraceID      string         `json:"trace_id"`
+	SourceIP     string         `json:"source_ip"`
+	UserAgent    string         `json:"user_agent"`
+	Attributes   map[string]any `json:"attributes"`
 }
 
 func (s *AuditService) List(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	workspaceID, err := workspaceIDFromQuery(ctx)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -78,7 +66,7 @@ func (s *AuditService) List(ctx transporthttp.Context) error {
 		return fail(ctx, err)
 	}
 	page := pagination.Normalize(atoiDefault(q.Get("page"), 1), atoiDefault(q.Get("page_size"), 20))
-	items, total, err := s.uc.List(ctx, userID, workspaceID, query, page.Offset(), page.Limit())
+	items, total, err := s.uc.List(ctx, userID, query, page.Offset(), page.Limit())
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -91,10 +79,6 @@ func (s *AuditService) List(ctx transporthttp.Context) error {
 
 func (s *AuditService) Export(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	workspaceID, err := workspaceIDFromQuery(ctx)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -119,7 +103,7 @@ func (s *AuditService) Export(ctx transporthttp.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	items, err := s.uc.Export(ctx, userID, workspaceID, query)
+	items, err := s.uc.Export(ctx, userID, query)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -166,18 +150,13 @@ func auditQuery(get func(string) string) (biz.AuditQuery, error) {
 	if err != nil {
 		return biz.AuditQuery{}, err
 	}
-	scope, err := analyticsScopeFromQuery(get)
-	if err != nil {
-		return biz.AuditQuery{}, err
-	}
-	query := biz.AuditQuery{Scope: scope.Scope, Query: get("q"), Action: get("action"), Outcome: get("outcome"), From: from, To: to}
-	query.ActorMemberID = scope.MemberID
-	if encoded := get("actor_member_id"); encoded != "" {
-		id, decodeErr := idcodec.Decode(idcodec.PrefixMember, encoded)
+	query := biz.AuditQuery{Scope: get("scope"), Query: get("q"), Action: get("action"), Outcome: get("outcome"), From: from, To: to}
+	if encoded := get("actor_user_id"); encoded != "" {
+		id, decodeErr := idcodec.Decode(idcodec.PrefixUser, encoded)
 		if decodeErr != nil {
-			return biz.AuditQuery{}, apierr.New(apierr.ValidationFailed, "invalid actor_member_id")
+			return biz.AuditQuery{}, apierr.New(apierr.ValidationFailed, "invalid actor_user_id")
 		}
-		query.ActorMemberID = &id
+		query.ActorUserID = &id
 	}
 	return query, nil
 }
@@ -254,7 +233,7 @@ func auditExportRow(item *biz.AuditEvent) []string {
 	attributes, _ := json.Marshal(item.Attributes)
 	return []string{
 		item.OccurredAt.UTC().Format(time.RFC3339), item.ActorName, item.ActorEmail,
-		idcodec.Encode(idcodec.PrefixMember, item.ActorMemberID), item.ActorRole, item.Action,
+		idcodec.Encode(idcodec.PrefixUser, item.ActorUserID), item.ActorRole, item.Action,
 		item.TargetType, item.TargetName, item.TargetID, item.Outcome, strconv.Itoa(item.BusinessCode),
 		item.TraceID, item.SourceIP, item.UserAgent, string(attributes),
 	}
@@ -266,48 +245,6 @@ func csvSafeCell(value string) string {
 		return "'" + value
 	}
 	return value
-}
-
-func (s *AuditService) GetPolicy(ctx transporthttp.Context) error {
-	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	workspaceID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	policy, err := s.uc.GetPolicy(ctx, userID, workspaceID)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, toAuditPolicyView(policy))
-}
-
-type updateAuditPolicyRequest struct {
-	WorkspaceID   string `json:"workspace_id"`
-	Enabled       bool   `json:"enabled"`
-	RetentionDays int    `json:"retention_days"`
-}
-
-func (s *AuditService) UpdatePolicy(ctx transporthttp.Context) error {
-	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req updateAuditPolicyRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	workspaceID, err := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if err != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
-	policy, err := s.uc.UpdatePolicy(ctx, userID, workspaceID, req.Enabled, req.RetentionDays)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, toAuditPolicyView(policy))
 }
 
 func auditRange(value, fromValue, toValue string) (time.Time, time.Time, error) {
@@ -334,20 +271,9 @@ func toAuditEventView(item *biz.AuditEvent) auditEventView {
 	return auditEventView{
 		ID: idcodec.Encode(idcodec.PrefixAudit, item.ID), Time: item.OccurredAt.UTC().Format(time.RFC3339),
 		ActorName: item.ActorName, ActorEmail: item.ActorEmail,
-		ActorMemberID: idcodec.Encode(idcodec.PrefixMember, item.ActorMemberID), ActorRole: item.ActorRole,
+		ActorUserID: idcodec.Encode(idcodec.PrefixUser, item.ActorUserID), ActorRole: item.ActorRole,
 		Action: item.Action, TargetType: item.TargetType, TargetID: item.TargetID, TargetName: item.TargetName,
 		Outcome: item.Outcome, BusinessCode: item.BusinessCode, TraceID: item.TraceID,
 		SourceIP: item.SourceIP, UserAgent: item.UserAgent, Attributes: item.Attributes,
 	}
-}
-
-func toAuditPolicyView(policy *biz.AuditPolicy) auditPolicyView {
-	view := auditPolicyView{
-		Enabled: policy.Enabled, RetentionDays: policy.RetentionDays,
-		MaxRetentionDays: biz.MaxAuditRetentionDays, Version: policy.Version,
-	}
-	if !policy.UpdatedAt.IsZero() {
-		view.UpdatedAt = policy.UpdatedAt.UTC().Format(time.RFC3339)
-	}
-	return view
 }

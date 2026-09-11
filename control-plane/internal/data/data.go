@@ -22,7 +22,7 @@ import (
 //     Falls back to the primary when no analytics DSN is configured
 //     (single-instance dev/local mode).
 //   - rdb       : Redis (sessions cache, abuse throttling, idempotency,
-//     wallet admission, and usage hot cache).
+//     spending admission, and usage hot cache).
 type Data struct {
 	primary   *gorm.DB
 	analytics *gorm.DB

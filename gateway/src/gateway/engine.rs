@@ -22,8 +22,8 @@ use super::web_search as managed_web_search;
 use super::{
     GatewayBody, RequestMetadata,
     admission::{
-        apply_quota_probe, decision_mode, decision_reason, funding_error, non_funding_policy_error,
-        quota_code, quota_detail, quota_layers,
+        decision_mode, decision_reason, funding_error, non_funding_policy_error, quota_code,
+        quota_detail, quota_layers,
     },
     delivery, execution, json_error, protocol_error,
     proxy_headers::{apply_forwarded_headers, resolve_client_ip, trusted_managed_retry},
@@ -203,11 +203,6 @@ where
                 &metadata.request_id,
             );
         }
-        let probe_requested = request
-            .headers()
-            .get("x-gateway-quota-probe")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.trim() == "1");
         let managed_retry =
             trusted_managed_retry(request.headers(), self.platform_callback_token.as_ref());
         let Some(credential) = Credential::extract(request.headers(), &path, query.as_deref())
@@ -263,16 +258,6 @@ where
         if path == "/v1/models" {
             return models_response(request.method(), &snapshot, &metadata.request_id);
         }
-        let probe_enabled = if probe_requested {
-            self.resolver
-                .workspace_runtime(&snapshot.config.workspace_id)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|runtime| runtime.quota_probe_enabled)
-        } else {
-            false
-        };
 
         let mut replayable = match ReplayableRequest::capture(request).await {
             Ok(request) => request,
@@ -347,7 +332,7 @@ where
                 managed_search = false;
                 tracing::info!(
                     request_id = %metadata.request_id,
-                    workspace_id = %snapshot.config.workspace_id,
+                    user_id = %snapshot.config.user_id,
                     model = %requested_model,
                     reason,
                     "managed WebSearch skipped; continuing ordinary provider request"
@@ -396,7 +381,7 @@ where
                 RejectionLogContext {
                     request_kind: "public_llm",
                     request_id: &metadata.request_id,
-                    workspace_id: &snapshot.config.workspace_id,
+                    user_id: &snapshot.config.user_id,
                     api_key_id: &snapshot.config.api_key_id,
                     request_path: &path,
                     model: &requested_model,
@@ -419,8 +404,6 @@ where
                 &decision,
                 layers.as_slice(),
                 estimated_input,
-                quota_duration,
-                probe_enabled,
                 managed_retry
                     && matches!(
                         decision.reason,
@@ -429,7 +412,7 @@ where
                     ),
             );
         }
-        if snapshot.config.workspace_supply_enabled {
+        if snapshot.config.supply_enabled {
             let error = if managed_search {
                 Some(super::supply::SupplyError(
                     StatusCode::BAD_REQUEST,
@@ -470,15 +453,21 @@ where
         let admission_metrics = self
             .observability
             .metrics
-            .track_quota_admission(&snapshot.config.workspace_id, &snapshot.config.api_key_id)
+            .track_quota_admission(
+                &snapshot.config.user_id,
+                &snapshot.config.api_key_id,
+                &requested_model,
+                &snapshot.config.supply_provider_id,
+            )
             .map(Arc::new);
-        let fallbacks = if snapshot.config.workspace_supply_enabled {
+        let fallbacks = if snapshot.config.supply_enabled {
             Vec::new()
         } else {
             fallbacks
         };
         execution::execute(
             execution::ExecutionRuntime {
+                supply: self.supply.clone(),
                 provider: self.provider.clone(),
                 reporter: self.reporter.clone(),
                 quota: self.quota.clone(),
@@ -498,10 +487,6 @@ where
                 managed_search,
                 started,
                 permit,
-                decision,
-                layers,
-                quota_duration,
-                probe_enabled,
                 admission_metrics,
             },
         )
@@ -552,8 +537,6 @@ where
         decision: &Decision,
         layers: &[Layer],
         estimated_input: i64,
-        quota_duration: Duration,
-        probe_enabled: bool,
         suppress_usage: bool,
     ) -> Response<GatewayBody> {
         self.quota.rollback(&permit);
@@ -578,7 +561,7 @@ where
             with_request_id(json_error(status, message, code), &metadata.request_id)
         } else {
             self.observability.metrics.observe_llm_limit_denied(
-                &snapshot.config.workspace_id,
+                &snapshot.config.user_id,
                 &snapshot.config.api_key_id,
                 code,
             );
@@ -612,9 +595,6 @@ where
         let retry = decision.retry_after_seconds.max(1).to_string();
         if let Ok(value) = HeaderValue::from_str(&retry) {
             response.headers_mut().insert("retry-after", value);
-        }
-        if probe_enabled {
-            apply_quota_probe(response.headers_mut(), decision, layers, quota_duration);
         }
         response
     }
@@ -711,6 +691,15 @@ fn models_response(
     snapshot: &ApiKeySnapshot,
     request_id: &str,
 ) -> Response<GatewayBody> {
+    if matches!(
+        snapshot.config.status,
+        crate::identity::ApiKeyStatus::Disabled | crate::identity::ApiKeyStatus::Rotating
+    ) {
+        return with_request_id(
+            json_error(StatusCode::FORBIDDEN, "apikey inactive", "apikey_inactive"),
+            request_id,
+        );
+    }
     if method != Method::GET {
         let mut response = with_request_id(
             json_error(

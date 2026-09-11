@@ -1,13 +1,4 @@
-// Package live holds the runtime-mutable slice of platform configuration
-// (Stripe / Mail / OAuth / LLMGateway / ModelCatalog / Chat / BillingExportS3 /
-// LoginAllowlist / AuthRateLimits / WebSecurity). Bootstrap layer
-// (server addrs, PG DSN, Redis addr, log, JWT secret, internal API token)
-// stays in env/yaml and is NOT part of this snapshot.
-//
-// A single *Live instance is shared by explicit application composition; adapters (Stripe client factory, mailer,
-// oauth client wrapper, etc.) read Snapshot() on each call so that a call to
-// Swap() from the /admin/system_configs/reload endpoint takes effect
-// immediately, without a process restart.
+// Package live holds runtime-mutable platform configuration.
 package live
 
 import (
@@ -18,27 +9,17 @@ import (
 )
 
 // Snapshot is an immutable value-copy of every runtime-mutable sub-tree.
-// Generation increments on each Swap so caches (e.g. StripeClientFactory)
-// can invalidate cheaply.
+// Generation increments on each Swap so dependent caches can invalidate cheaply.
 type Snapshot struct {
 	Generation int64
-	Stripe     conf.Stripe
-	Mail       conf.Mail
-	OAuth      conf.OAuth
 	LLMGateway conf.LLMGateway
 	// GatewayInternalBaseURL is the runtime-mutable Platform -> tclaw-gateway
 	// origin. Callback credentials and stream timeouts remain bootstrap-owned.
 	GatewayInternalBaseURL string
 	ModelCatalog           conf.ModelCatalog
 	Chat                   conf.Chat
-	BillingExportS3        conf.BillingExportS3
 	LoginAllowlist         conf.LoginAllowlist
-	AuthRateLimits         conf.AuthRateLimits
 	WebSecurity            conf.WebSecurity
-	// AuthRateLimitsVersion is the shared PostgreSQL row version. It is part of
-	// auth limiter bucket namespaces so every saved policy starts a fresh,
-	// replica-consistent window without coupling to local snapshot generation.
-	AuthRateLimitsVersion int
 }
 
 // Live is the atomic snapshot holder. Read via Snapshot(); write via Swap().
@@ -51,13 +32,8 @@ type Live struct {
 func New(initial *Snapshot) *Live {
 	l := &Live{}
 	if initial == nil {
-		initial = &Snapshot{AuthRateLimits: conf.DefaultAuthRateLimits()}
-	} else if initial.AuthRateLimits.RegisterCode.EmailLimit < 1 ||
-		initial.AuthRateLimits.RegisterCode.IPLimit < 1 ||
-		initial.AuthRateLimits.RegisterCode.WindowSeconds < 1 {
-		initial.AuthRateLimits = conf.DefaultAuthRateLimits()
+		initial = &Snapshot{}
 	}
-	initial.AuthRateLimits = conf.NormalizeAuthRateLimits(initial.AuthRateLimits)
 	l.p.Store(initial)
 	return l
 }
@@ -90,18 +66,9 @@ func (l *Live) Swap(next *Snapshot) int64 {
 // (values from configs/config.yaml + env). Used at process boot before the
 // DB-sourced overlay is merged in.
 func SnapshotFromBootstrap(b *conf.Bootstrap) *Snapshot {
-	s := &Snapshot{Generation: 1, AuthRateLimits: conf.DefaultAuthRateLimits()}
+	s := &Snapshot{Generation: 1}
 	if b == nil {
 		return s
-	}
-	if b.Stripe != nil {
-		s.Stripe = *b.Stripe
-	}
-	if b.Mail != nil {
-		s.Mail = *b.Mail
-	}
-	if b.Auth != nil && b.Auth.OAuth != nil {
-		s.OAuth = *b.Auth.OAuth
 	}
 	if b.Data != nil && b.Data.LLMGateway != nil {
 		s.LLMGateway = *b.Data.LLMGateway

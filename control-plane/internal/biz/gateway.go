@@ -17,7 +17,6 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/usageparser"
 	"github.com/google/uuid"
 )
@@ -39,54 +38,24 @@ type BillingLineItem struct {
 	CostUSDExact           string  `json:"cost_usd_exact,omitempty"`
 }
 
-// BillingBreakdown captures the prices and discount used when the request was
+// BillingBreakdown captures the prices used when the request was
 // settled. Exact decimal strings are authoritative; numeric fields remain for
 // compatibility with older consumers.
 type BillingBreakdown struct {
-	Currency                string            `json:"currency"`
-	DiscountOffPercent      float64           `json:"discount_off_percent"`
-	DiscountOffPercentExact string            `json:"discount_off_percent_exact,omitempty"`
-	OriginalCostUSD         float64           `json:"original_cost_usd"`
-	SubtotalUSD             float64           `json:"subtotal_usd"`
-	RoundingAdjustmentUSD   float64           `json:"rounding_adjustment_usd"`
-	ChargedCostUSD          float64           `json:"charged_cost_usd"`
-	OriginalCostUSDExact    string            `json:"original_cost_usd_exact,omitempty"`
-	SubtotalUSDExact        string            `json:"subtotal_usd_exact,omitempty"`
-	ChargedCostUSDExact     string            `json:"charged_cost_usd_exact,omitempty"`
-	CreditsChargedExact     string            `json:"credits_charged_exact,omitempty"`
-	Items                   []BillingLineItem `json:"items"`
-	Mode                    string            `json:"mode,omitempty"`
-	Effort                  string            `json:"effort,omitempty"`
-	Complexity              string            `json:"complexity,omitempty"`
-	TriggerReasons          []string          `json:"trigger_reasons,omitempty"`
-	StopReason              string            `json:"stop_reason,omitempty"`
-}
-
-// UnmarshalJSON accepts both Platform's numeric discount projection and the
-// quoted exact decimal emitted by external settlement events. Detail reads
-// historical snapshots written by both producers, while the public response
-// keeps the existing numeric compatibility field.
-func (b *BillingBreakdown) UnmarshalJSON(data []byte) error {
-	type billingBreakdownJSON BillingBreakdown
-	decoded := struct {
-		*billingBreakdownJSON
-		DiscountOffPercent json.RawMessage `json:"discount_off_percent"`
-	}{billingBreakdownJSON: (*billingBreakdownJSON)(b)}
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	if len(decoded.DiscountOffPercent) == 0 || bytes.Equal(decoded.DiscountOffPercent, []byte("null")) {
-		return nil
-	}
-	var discount money.Decimal
-	if err := json.Unmarshal(decoded.DiscountOffPercent, &discount); err != nil {
-		return fmt.Errorf("decode billing discount_off_percent: %w", err)
-	}
-	b.DiscountOffPercent = discount.Float64()
-	if b.DiscountOffPercentExact == "" {
-		b.DiscountOffPercentExact = discount.String()
-	}
-	return nil
+	Currency              string            `json:"currency"`
+	OriginalCostUSD       float64           `json:"original_cost_usd"`
+	SubtotalUSD           float64           `json:"subtotal_usd"`
+	RoundingAdjustmentUSD float64           `json:"rounding_adjustment_usd"`
+	ChargedCostUSD        float64           `json:"charged_cost_usd"`
+	OriginalCostUSDExact  string            `json:"original_cost_usd_exact,omitempty"`
+	SubtotalUSDExact      string            `json:"subtotal_usd_exact,omitempty"`
+	ChargedCostUSDExact   string            `json:"charged_cost_usd_exact,omitempty"`
+	Items                 []BillingLineItem `json:"items"`
+	Mode                  string            `json:"mode,omitempty"`
+	Effort                string            `json:"effort,omitempty"`
+	Complexity            string            `json:"complexity,omitempty"`
+	TriggerReasons        []string          `json:"trigger_reasons,omitempty"`
+	StopReason            string            `json:"stop_reason,omitempty"`
 }
 
 // RoutingTrace is the immutable, privacy-bounded snapshot of the routing
@@ -129,16 +98,12 @@ type GatewayReportInput struct {
 	IsStream           *bool
 	RequestPath        string
 	RouteTrace         *RoutingTrace
-	WorkspaceID        int64
-	WorkspaceType      string `json:"-"`
 	APIKeyID           int64
-	MemberID           int64
 	UserID             int64
 	Model              string
 	ResponseModel      string
 	Family             string
 	Vendor             string
-	BillingType        string
 	FirstTokenMs       int
 	DurationMs         int
 	InputTokens        int
@@ -155,41 +120,30 @@ type GatewayReportInput struct {
 	// counts, provider identity and provider-native numeric usage. It never
 	// contains tool arguments, results, credentials, or prices.
 	ToolFacts json.RawMessage
-	// ToolPricingSnapshot freezes Platform-owned WebSearch pricing when the v3
-	// usage fact is accepted. The amount is derived and charged only when the
-	// matching billing.finalized message becomes terminal.
+	// ToolPricingSnapshot freezes managed WebSearch pricing when the v3 usage
+	// fact is accepted and synchronously settled.
 	ToolPricingSnapshot json.RawMessage
-	// Tool billing fields describe the WebSearch component lifecycle. v1/v2
-	// rows may already be settled; v3 rows remain waiting_bill until MQ.
+	// Tool billing fields describe the independent WebSearch charge lifecycle.
 	ToolSuccessfulCalls int64
 	ToolOriginalCostUSD string
 	ToolCostUSD         string
 	ToolBillingStatus   string
 	ToolBilling         *BillingBreakdown
-	// DiscountSnapshot freezes the workspace discount rules at request time;
-	// APIGO supplies the authoritative amount later via billing.finalized.
-	DiscountSnapshot []DiscountRule
-	// OriginalCostUsdCents is the catalog-price charge before workspace discount.
-	// It is nil only for legacy outbox payloads created before this field existed.
+	// OriginalCostUsdCents projects the original cost for display.
 	OriginalCostUsdCents *int64
 	// CostUsdCents is a legacy compatibility projection. CostUSD is the
-	// authoritative discounted amount that is actually settled.
+	// authoritative amount that is actually settled.
 	CostUsdCents    int64
 	OriginalCostUSD string
 	CostUSD         string
 	Billing         *BillingBreakdown
-	// CreditsCharged is the legacy integer projection for coding plans.
-	// Billing.CreditsChargedExact and subscriptions.credits_used_exact are
-	// authoritative.
-	CreditsCharged int64
-	IsFallback     bool
-	OK             bool
-	ErrorCode      string
-	Ts             time.Time
+	IsFallback      bool
+	OK              bool
+	ErrorCode       string
+	Ts              time.Time
 }
 
 const (
-	LegacyUsageReportedEvent  = "usage.reported"
 	maxUpstreamRequestIDRunes = 512
 	maxRequestPathRunes       = 256
 	maxRoutingTraceBytes      = 16 * 1024
@@ -202,16 +156,10 @@ const (
 	maxToolExecutionResults   = 1000
 )
 
-// GatewayRepo is the persistence port for gateway usage outbox writes.
+// GatewayRepo persists validated usage reports before acknowledging them.
 type GatewayRepo interface {
-	// EnqueueUsage writes a usage event to the outbox (PG transaction). The
-	// ingester worker drains outbox rows and settles them into
-	// the physical Usage parent / wallets / subscriptions.
-	EnqueueUsage(ctx context.Context, event *OutboxEvent) error
-	// EnqueueUsageBatch writes a bounded set of usage events in one PG
-	// transaction. Item errors are permanent for the matching event; err means
-	// the transaction failed and every otherwise-valid event must be retried.
-	EnqueueUsageBatch(ctx context.Context, events []*OutboxEvent) ([]error, error)
+	ReportUsage(context.Context, *GatewayReportInput) error
+	ReportUsageBatch(context.Context, []*GatewayReportInput) []error
 }
 
 // OutboxEvent is a row in event_outbox.
@@ -222,17 +170,15 @@ type OutboxEvent struct {
 	Event         string
 	Payload       json.RawMessage
 	NextAttemptAt time.Time
-	WorkspaceType string
 	UsageTs       time.Time
 }
 
 // GatewayUsecase implements the internal gateway usage/report handler.
 type GatewayUsecase struct {
-	repo      GatewayRepo
-	keys      APIKeyContextLookup
-	catalog   GatewayModelCatalog
-	discounts DiscountLookupPort
-	log       *log.Helper
+	repo    GatewayRepo
+	keys    APIKeyContextLookup
+	catalog GatewayModelCatalog
+	log     *log.Helper
 }
 
 // GatewayModelCatalog is the narrow catalog view needed to attribute a
@@ -305,38 +251,28 @@ type GatewayReportError struct {
 }
 
 const (
-	PersonalUsageRetentionDays   = 60
-	EnterpriseUsageRetentionDays = 180
-	maxUsageReportClockSkew      = 5 * time.Minute
+	UsageReportMaxAgeDays   = 180
+	maxUsageReportClockSkew = 5 * time.Minute
 )
 
-var ErrUsageOutsideRetention = errors.New("usage timestamp is outside the workspace retention window")
+var ErrUsageReportTooOld = errors.New("usage timestamp exceeds the maximum report age")
 
-func UsageRetentionCutoff(workspaceType string, now time.Time) (time.Time, bool) {
-	days := 0
-	switch workspaceType {
-	case WorkspaceTypePersonal:
-		days = PersonalUsageRetentionDays
-	case WorkspaceTypeEnterprise:
-		days = EnterpriseUsageRetentionDays
-	default:
-		return time.Time{}, false
-	}
+func UsageReportCutoff(now time.Time) time.Time {
 	return time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC).
-		AddDate(0, 0, -days), true
+		AddDate(0, 0, -UsageReportMaxAgeDays)
 }
 
 func (e *GatewayReportError) Error() string { return e.Message }
 
 // NewGatewayUsecase constructs the gateway usecase.
-func NewGatewayUsecase(repo GatewayRepo, keys APIKeyContextLookup, catalog GatewayModelCatalog, discounts DiscountLookupPort, logger log.Logger) *GatewayUsecase {
-	return &GatewayUsecase{repo: repo, keys: keys, catalog: catalog, discounts: discounts, log: log.NewHelper(logger)}
+func NewGatewayUsecase(repo GatewayRepo, keys APIKeyContextLookup, catalog GatewayModelCatalog, logger log.Logger) *GatewayUsecase {
+	return &GatewayUsecase{repo: repo, keys: keys, catalog: catalog, log: log.NewHelper(logger)}
 }
 
-// ProcessUsage records the provider-native usage fact. Successful requests
-// remain unsettled until APIGO publishes billing.finalized.
+// ProcessUsage records provider-native usage and settles confirmed supply costs.
+// Successful usage without an explicit local price remains unavailable.
 func (uc *GatewayUsecase) ProcessUsage(ctx context.Context, raw GatewayRawReport) (GatewayReportResult, error) {
-	return uc.processUsage(ctx, raw, uc.ReportUsage)
+	return uc.processUsage(ctx, raw, uc.persistUsage)
 }
 
 // GatewayUsageBatchResult preserves the result/error pair for one input item.
@@ -345,49 +281,44 @@ type GatewayUsageBatchResult struct {
 	Err    error
 }
 
-// ProcessUsageBatch validates each report independently, then commits every
-// valid outbox event through one bounded repository transaction.
+// ProcessUsageBatch validates each report independently, then settles every
+// valid report before returning its result.
 func (uc *GatewayUsecase) ProcessUsageBatch(ctx context.Context, raws []GatewayRawReport) []GatewayUsageBatchResult {
 	results := make([]GatewayUsageBatchResult, len(raws))
-	events := make([]*OutboxEvent, 0, len(raws))
+	reports := make([]*GatewayReportInput, 0, len(raws))
 	positions := make([]int, 0, len(raws))
 	for i := range raws {
-		var event *OutboxEvent
-		result, err := uc.processUsage(ctx, raws[i], func(_ context.Context, in GatewayReportInput) error {
-			var buildErr error
-			event, buildErr = usageOutboxEvent(in)
-			return buildErr
+		var report GatewayReportInput
+		result, err := uc.processUsage(ctx, raws[i], func(_ context.Context, in *GatewayReportInput) error {
+			report = *in
+			return ValidateUsageReport(&report)
 		})
 		if err != nil {
 			results[i].Err = err
 			continue
 		}
 		results[i].Result = result
-		events = append(events, event)
+		reports = append(reports, &report)
 		positions = append(positions, i)
 	}
-	if len(events) == 0 {
+	if len(reports) == 0 {
 		return results
 	}
-
-	itemErrs, batchErr := uc.repo.EnqueueUsageBatch(ctx, events)
-	if batchErr == nil && len(itemErrs) != len(events) {
-		batchErr = fmt.Errorf("usage batch repository returned %d item errors for %d events", len(itemErrs), len(events))
-	}
+	itemErrs := uc.repo.ReportUsageBatch(ctx, reports)
 	for i, position := range positions {
-		var err error
-		if i < len(itemErrs) {
-			err = itemErrs[i]
+		if len(itemErrs) != len(reports) {
+			results[position].Err = gatewayUsagePersistenceError(fmt.Errorf("usage batch repository returned %d item errors for %d reports", len(itemErrs), len(reports)))
+			continue
 		}
-		if err == nil {
-			err = batchErr
+		results[position].Err = gatewayUsagePersistenceError(itemErrs[i])
+		if results[position].Err == nil {
+			results[position].Result = gatewayReportResultFromInput(reports[i])
 		}
-		results[position].Err = gatewayUsagePersistenceError(err)
 	}
 	return results
 }
 
-func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport, persist func(context.Context, GatewayReportInput) error) (GatewayReportResult, error) {
+func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport, persist func(context.Context, *GatewayReportInput) error) (GatewayReportResult, error) {
 	status, err := canonicalGatewayUsageStatus(raw.Status)
 	if err != nil {
 		return GatewayReportResult{}, &GatewayReportError{HTTPStatus: 400, Code: "invalid_request", Message: err.Error()}
@@ -452,15 +383,12 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 	}
 	reportTs = reportTs.UTC()
 	raw.Ts = reportTs
-	cutoff, ok := UsageRetentionCutoff(key.WorkspaceType, nowUTC)
-	if !ok {
-		return GatewayReportResult{}, apierr.New(apierr.InternalError, "workspace type unavailable for usage report")
-	}
+	cutoff := UsageReportCutoff(nowUTC)
 	if reportTs.Before(cutoff) {
 		return GatewayReportResult{}, &GatewayReportError{
 			HTTPStatus: 400,
-			Code:       "usage_outside_retention",
-			Message:    "usage timestamp is outside the workspace retention window",
+			Code:       "usage_report_too_old",
+			Message:    ErrUsageReportTooOld.Error(),
 		}
 	}
 	if reportTs.After(nowUTC.Add(maxUsageReportClockSkew)) {
@@ -473,7 +401,6 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 	protocolFamily := strings.TrimSpace(raw.Family)
 	tc := usageparser.Parse(usageparser.Family(strings.ToLower(protocolFamily)), raw.Usage)
 	attributionFamily := protocolFamily
-	var discountSnapshot []DiscountRule
 	if raw.Status == "success" || (raw.SchemaVersion >= 3 && toolCharge.SuccessfulCalls > 0) {
 		if !opaqueBillingRequestID(raw.UpstreamRequestID) {
 			return GatewayReportResult{}, &GatewayReportError{
@@ -483,37 +410,21 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 			}
 		}
 	}
-	retailPriceUnavailable := false
+	retailPriceUnavailable := raw.Status == "success" && raw.SupplyReservationID == ""
 	if raw.Status == "success" && raw.SupplyReservationID == "" {
-		if uc.discounts == nil {
-			return GatewayReportResult{}, apierr.New(apierr.InternalError, "discount lookup unavailable")
-		}
 		if uc.catalog == nil {
 			return GatewayReportResult{}, apierr.New(apierr.InternalError, "model catalog unavailable")
 		}
 		catalogModel, catalogErr := uc.catalog.Get(ctx, effectiveModel)
 		if catalogErr != nil {
-			var appErr *apierr.AppError
-			if raw.SupplyReservationID == "" || !errors.As(catalogErr, &appErr) || (appErr.Code != apierr.ModelNotAvailable && appErr.Code != apierr.ResourceNotFound) {
-				return GatewayReportResult{}, catalogErr
-			}
-			catalogErr = nil
+			return GatewayReportResult{}, catalogErr
 		}
-		if catalogModel == nil && raw.SupplyReservationID == "" {
+		if catalogModel == nil {
 			return GatewayReportResult{}, apierr.New(apierr.InternalError, "model catalog returned no model")
 		}
-		if catalogModel != nil {
-			attributionFamily = strings.TrimSpace(catalogModel.Family)
-		} else {
-			attributionFamily = strings.TrimSpace(raw.Family)
-			retailPriceUnavailable = raw.SupplyReservationID != ""
-		}
+		attributionFamily = strings.TrimSpace(catalogModel.Family)
 		if attributionFamily == "" {
 			return GatewayReportResult{}, apierr.New(apierr.InternalError, "model catalog family unavailable")
-		}
-		discountSnapshot, err = uc.discounts.RulesForWorkspace(ctx, key.WorkspaceID)
-		if err != nil {
-			return GatewayReportResult{}, err
 		}
 	}
 	in := GatewayReportInput{
@@ -522,10 +433,8 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 		RetailPriceUnavailable: retailPriceUnavailable,
 		ReportSchemaVersion:    raw.SchemaVersion,
 		ClientIP:               clientIP, IsStream: raw.IsStream, RequestPath: requestPath, RouteTrace: routeTrace,
-		WorkspaceID: key.WorkspaceID, WorkspaceType: key.WorkspaceType,
-		APIKeyID: raw.APIKeyID, MemberID: key.MemberID,
-		UserID: key.OwnerUserID, Model: effectiveModel, ResponseModel: raw.ResponseModel,
-		Family: attributionFamily, Vendor: attributionFamily, BillingType: key.BillingType,
+		APIKeyID: raw.APIKeyID, UserID: key.UserID, Model: effectiveModel, ResponseModel: raw.ResponseModel,
+		Family: attributionFamily, Vendor: attributionFamily,
 		DurationMs: int(raw.LatencyMs), InputTokens: tc.InputTokens, OutputTokens: tc.OutputTokens,
 		CachedTokens: tc.CachedTokens, ReasoningTokens: tc.ReasoningTokens,
 		CacheWrite5mTokens: tc.CacheWrite5mTokens, CacheWrite1hTokens: tc.CacheWrite1hTokens,
@@ -535,7 +444,6 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 		ToolOriginalCostUSD: toolCharge.AmountUSD,
 		ToolCostUSD:         toolCharge.AmountUSD,
 		ToolBilling:         toolCharge.Billing,
-		DiscountSnapshot:    discountSnapshot,
 		IsFallback:          routeTrace.usedFallback(),
 		OK:                  gatewayUsageSucceeded(raw.Status), ErrorCode: gatewayNonSuccessCode(raw.Status), Ts: raw.Ts,
 	}
@@ -545,12 +453,20 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 			return GatewayReportResult{}, apierr.New(apierr.InternalError, "snapshot managed tool pricing").WithCause(snapshotErr)
 		}
 		in.ToolPricingSnapshot = pricingSnapshot
-		in.ToolBillingStatus = "waiting_bill"
-		in.ToolOriginalCostUSD = "0"
-		in.ToolCostUSD = "0"
-		in.ToolBilling = nil
-		in.OriginalCostUSD = "0"
-		in.CostUSD = "0"
+		settledTool, settleErr := managedToolChargeFromSnapshot(toolCharge.SuccessfulCalls, pricingSnapshot)
+		if settleErr != nil {
+			return GatewayReportResult{}, apierr.New(apierr.InternalError, "settle managed tool usage").WithCause(settleErr)
+		}
+		in.ToolBillingStatus = "settled"
+		in.ToolOriginalCostUSD = settledTool.AmountUSD
+		in.ToolCostUSD = settledTool.AmountUSD
+		in.ToolBilling = settledTool.Billing
+		in.OriginalCostUSD = settledTool.AmountUSD
+		in.CostUSD = settledTool.AmountUSD
+		in.CostUsdCents = settledTool.SuccessfulCalls
+		originalCents := settledTool.SuccessfulCalls
+		in.OriginalCostUsdCents = &originalCents
+		in.Billing = settledTool.Billing
 	} else if toolCharge.SuccessfulCalls > 0 {
 		in.ToolBillingStatus = "settled"
 		in.OriginalCostUSD = toolCharge.AmountUSD
@@ -569,24 +485,36 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 	if raw.FirstTokenLatencyMs != nil {
 		in.FirstTokenMs = int(*raw.FirstTokenLatencyMs)
 	}
-	if err := persist(ctx, in); err != nil {
+	if err := persist(ctx, &in); err != nil {
 		return GatewayReportResult{}, gatewayUsagePersistenceError(err)
+	}
+	return gatewayReportResultFromInput(&in), nil
+}
+
+func gatewayReportResultFromInput(in *GatewayReportInput) GatewayReportResult {
+	amountSettled := !in.OK || usageReportAmountIsExplicit(in)
+	if in.SupplyReservationID != "" && in.DeliveryStatus == "unknown" {
+		amountSettled = false
 	}
 	return GatewayReportResult{
 		OriginalCostUSDCents: in.CostUsdCents,
 		CostUSDCents:         in.CostUsdCents,
 		OriginalCostUSD:      in.OriginalCostUSD,
 		CostUSD:              in.CostUSD,
-		Settled:              !in.OK && in.ToolBillingStatus != "waiting_bill",
-	}, nil
+		Settled:              amountSettled,
+	}
+}
+
+func usageReportAmountIsExplicit(in *GatewayReportInput) bool {
+	return in.SupplyReservationID != "" || (in.ToolBillingStatus == "settled" && in.ToolSuccessfulCalls > 0)
 }
 
 func gatewayUsagePersistenceError(err error) error {
-	if errors.Is(err, ErrUsageOutsideRetention) {
+	if errors.Is(err, ErrUsageReportTooOld) {
 		return &GatewayReportError{
 			HTTPStatus: 400,
-			Code:       "usage_outside_retention",
-			Message:    ErrUsageOutsideRetention.Error(),
+			Code:       "usage_report_too_old",
+			Message:    ErrUsageReportTooOld.Error(),
 		}
 	}
 	return err
@@ -1040,61 +968,46 @@ func (trace *RoutingTrace) usedFallback() bool {
 	return false
 }
 
-// ReportUsage enqueues a usage event to the outbox for the ingester to settle
-// (Discussion #36 §4.1). Idempotent on request_id (the ingester dedupes via the
-// physical Usage parent primary key).
+// ReportUsage validates and atomically persists one usage report. It is
+// idempotent on the API key and request pair.
 func (uc *GatewayUsecase) ReportUsage(ctx context.Context, in GatewayReportInput) error {
-	event, err := usageOutboxEvent(in)
-	if err != nil {
-		return err
-	}
-	return uc.repo.EnqueueUsage(ctx, event)
+	return uc.persistUsage(ctx, &in)
 }
 
-func usageOutboxEvent(in GatewayReportInput) (*OutboxEvent, error) {
-	if in.RequestID == "" {
-		return nil, apierr.New(apierr.ValidationFailed, "request_id is required")
+func (uc *GatewayUsecase) persistUsage(ctx context.Context, in *GatewayReportInput) error {
+	if err := ValidateUsageReport(in); err != nil {
+		return err
 	}
-	if err := ValidateUsageOutboxPayload(LegacyUsageReportedEvent, &in); err != nil {
-		return nil, apierr.New(apierr.ValidationFailed, err.Error())
+	return uc.repo.ReportUsage(ctx, in)
+}
+
+func ValidateUsageReport(in *GatewayReportInput) error {
+	if in == nil {
+		return apierr.New(apierr.ValidationFailed, "usage report is required")
+	}
+	if in.RequestID == "" {
+		return apierr.New(apierr.ValidationFailed, "request_id is required")
+	}
+	if err := validateUsageFact(in); err != nil {
+		return apierr.New(apierr.ValidationFailed, err.Error())
 	}
 	if in.Ts.IsZero() {
 		in.Ts = time.Now()
 	}
 	if in.UpstreamRequestID != "" && !opaqueBillingRequestID(in.UpstreamRequestID) {
-		return nil, apierr.New(apierr.ValidationFailed, "upstream_request_id must be a valid opaque string of at most 512 characters")
+		return apierr.New(apierr.ValidationFailed, "upstream_request_id must be a valid opaque string of at most 512 characters")
 	}
-	payload, err := json.Marshal(in)
-	if err != nil {
-		return nil, apierr.New(apierr.InternalError, "marshal usage").WithCause(err)
-	}
-	return &OutboxEvent{
-		ID:            newID(),
-		Aggregate:     "usage",
-		AggregateID:   in.RequestID,
-		Event:         LegacyUsageReportedEvent,
-		Payload:       payload,
-		NextAttemptAt: time.Now(),
-		WorkspaceType: in.WorkspaceType,
-		UsageTs:       in.Ts,
-	}, nil
+	return nil
 }
 
-// ValidateUsageOutboxPayload validates the Gateway usage fact and derives the
-// independent managed-tool charge intent before persistence. Official LLM
-// financial amounts still arrive separately via billing.finalized.
-func ValidateUsageOutboxPayload(event string, in *GatewayReportInput) error {
+// validateUsageFact validates the immutable usage fact and derives the
+// independent managed-tool charge intent before persistence.
+func validateUsageFact(in *GatewayReportInput) error {
 	if in == nil {
 		return fmt.Errorf("usage settlement payload is required")
 	}
 	if _, err := uuid.Parse(in.RequestID); err != nil {
 		return fmt.Errorf("request_id must be a UUID")
-	}
-	if in.WorkspaceID <= 0 {
-		return fmt.Errorf("workspace_id must be positive")
-	}
-	if event != LegacyUsageReportedEvent {
-		return fmt.Errorf("unsupported usage event %q", event)
 	}
 	if in.ReportSchemaVersion >= 2 {
 		if in.ReportSchemaVersion != 2 && in.ReportSchemaVersion != 3 {
@@ -1117,9 +1030,6 @@ func ValidateUsageOutboxPayload(event string, in *GatewayReportInput) error {
 	}
 	if in.ReportSchemaVersion >= 3 && (in.OK || in.ToolBillingStatus == "waiting_bill") && !opaqueBillingRequestID(in.UpstreamRequestID) {
 		return fmt.Errorf("billable usage requires a valid upstream_request_id")
-	}
-	if (in.OK || in.ToolBillingStatus == "waiting_bill") && in.BillingType != "credit_balance" && in.BillingType != "coding_plan" {
-		return fmt.Errorf("billable usage has unsupported billing_type %q", in.BillingType)
 	}
 	return nil
 }

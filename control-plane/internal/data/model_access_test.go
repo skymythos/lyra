@@ -2,7 +2,6 @@ package data
 
 import (
 	"context"
-	"errors"
 	"io"
 	"testing"
 	"time"
@@ -32,33 +31,31 @@ func newModelAccessRepoTest(t *testing.T) (*modelAccessRepo, sqlmock.Sqlmock) {
 	return NewModelAccessRepo(&Data{primary: db}, log.NewStdLogger(io.Discard)).(*modelAccessRepo), mock
 }
 
-func TestModelAccessRepoRollsBackDeleteWhenProjectionOutboxFails(t *testing.T) {
+func TestModelAccessRepoDeletesEntitlementInTransaction(t *testing.T) {
 	repo, mock := newModelAccessRepoTest(t)
-	outboxErr := errors.New("outbox unavailable")
 	mock.ExpectBegin()
-	mock.ExpectExec(`DELETE FROM "workspace_model_entitlements"`).
-		WithArgs(int64(42), "example/custom-model", "manual").
+	mock.ExpectExec(`DELETE FROM "model_entitlements"`).
+		WithArgs("example/custom-model", "manual").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(`INSERT INTO "event_outbox"`).WillReturnError(outboxErr)
-	mock.ExpectRollback()
+	mock.ExpectCommit()
 
-	err := repo.DeleteEntitlement(context.Background(), 42, "example/custom-model", "manual")
-	if !errors.Is(err, outboxErr) {
-		t.Fatalf("error = %v, want %v", err, outboxErr)
+	err := repo.DeleteEntitlement(context.Background(), "example/custom-model", "manual")
+	if err != nil {
+		t.Fatalf("delete entitlement: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestModelAccessRepoListsVirtualModelAndWorkspaceEntitlement(t *testing.T) {
+func TestModelAccessRepoListsVirtualModelAndPlatformEntitlement(t *testing.T) {
 	repo, mock := newModelAccessRepoTest(t)
 	now := time.Date(2026, 8, 8, 0, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(`SELECT \* FROM "virtual_models"`).WillReturnRows(sqlmock.NewRows([]string{
 		"slug", "family", "name", "description", "status", "default_visibility", "api_protocols",
 		"capabilities", "modality_input", "modality_output", "context_window", "max_output_tokens",
 		"billing_unit", "publish_timestamp", "created_at", "updated_at",
-	}).AddRow("example/custom-model", "ApiGo", "Custom model", "Workspace-specific model", "preview", "restricted",
+	}).AddRow("example/custom-model", "ApiGo", "Custom model", "Platform model", "preview", "restricted",
 		`["openai_chat_completions"]`, `["chat"]`, `["text"]`, `["text"]`, 128000, 8192,
 		"per_execution", int64(1), now, now))
 	models, err := repo.ListVirtualModels(context.Background())
@@ -69,16 +66,15 @@ func TestModelAccessRepoListsVirtualModelAndWorkspaceEntitlement(t *testing.T) {
 		t.Fatalf("models = %#v", models)
 	}
 
-	mock.ExpectQuery(`SELECT \* FROM "workspace_model_entitlements" WHERE workspace_id = \$1 ORDER BY model_slug, source`).
-		WithArgs(int64(42)).
+	mock.ExpectQuery(`SELECT \* FROM "model_entitlements" ORDER BY model_slug, source`).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "workspace_id", "model_slug", "effect", "source", "created_at", "updated_at",
-		}).AddRow(int64(7), int64(42), "example/custom-model", "allow", "manual", now, now))
-	items, err := repo.ListEntitlements(context.Background(), 42)
+			"id", "model_slug", "effect", "source", "created_at", "updated_at",
+		}).AddRow(int64(7), "example/custom-model", "allow", "manual", now, now))
+	items, err := repo.ListEntitlements(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].WorkspaceID != 42 || items[0].ModelSlug != "example/custom-model" {
+	if len(items) != 1 || items[0].ModelSlug != "example/custom-model" {
 		t.Fatalf("items = %#v", items)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

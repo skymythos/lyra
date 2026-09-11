@@ -22,7 +22,6 @@ const (
 
 func (r *PrometheusLLMHealthMetrics) QueryTokenTrend(
 	ctx context.Context,
-	workspaceID int64,
 	window biz.TokenTrendWindow,
 ) (*biz.TokenTrendRaw, error) {
 	if err := r.validateBaseURL(); err != nil {
@@ -31,9 +30,9 @@ func (r *PrometheusLLMHealthMetrics) QueryTokenTrend(
 	if window.Bucket <= 0 || !window.From.Before(window.To) {
 		return nil, fmt.Errorf("invalid token trend window")
 	}
-	key := tokenTrendCacheKey(workspaceID, window)
+	key := tokenTrendCacheKey(window)
 	value, err := r.queryTrend(ctx, key, cloneTokenTrendValue, func(queryCtx context.Context) (any, error) {
-		return r.queryTokenTrend(queryCtx, workspaceID, window)
+		return r.queryTokenTrend(queryCtx, window)
 	})
 	if err != nil {
 		return nil, err
@@ -43,11 +42,10 @@ func (r *PrometheusLLMHealthMetrics) QueryTokenTrend(
 
 func (r *PrometheusLLMHealthMetrics) queryTokenTrend(
 	ctx context.Context,
-	workspaceID int64,
 	window biz.TokenTrendWindow,
 ) (*biz.TokenTrendRaw, error) {
 
-	selector := tokenTrendSelector(workspaceID, window)
+	selector := tokenTrendSelector(window)
 	windowText := promDuration(window.To.Sub(window.From))
 	bucketText := promDuration(window.Bucket)
 	tokenSelector := selector + `,token_type=~"input|cached_input|cache_write_5m|cache_write_1h|output|reasoning"`
@@ -77,11 +75,11 @@ func (r *PrometheusLLMHealthMetrics) queryTokenTrend(
 			if index == 0 {
 				results[index], err = r.query(queryCtx, queryText, window.To)
 			} else if isRange {
-				results[index], err = r.queryWorkspaceRange(queryCtx, queryText, biz.LLMHealthWindow{
+				results[index], err = r.queryInstanceRange(queryCtx, queryText, biz.LLMHealthWindow{
 					From: window.From, To: window.To, Bucket: window.Bucket,
 				})
 			} else {
-				results[index], err = r.queryWorkspace(queryCtx, queryText, window.To)
+				results[index], err = r.queryInstance(queryCtx, queryText, window.To)
 			}
 			errCh <- err
 		}(i, spec.text, spec.isRange)
@@ -150,10 +148,10 @@ func (r *PrometheusLLMHealthMetrics) queryTokenTrend(
 	return out, nil
 }
 
-func tokenTrendCacheKey(workspaceID int64, window biz.TokenTrendWindow) string {
+func tokenTrendCacheKey(window biz.TokenTrendWindow) string {
 	ids := append([]int64(nil), window.APIKeyIDs...)
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	return fmt.Sprintf("token:%d:%d:%d:%d:%s:%v", workspaceID, window.From.UnixNano(), window.To.UnixNano(), window.Bucket, window.ModelID, ids)
+	return fmt.Sprintf("token:%d:%d:%d:%s:%v", window.From.UnixNano(), window.To.UnixNano(), window.Bucket, window.ModelID, ids)
 }
 
 func cloneTokenTrendValue(value any) any {
@@ -163,8 +161,8 @@ func cloneTokenTrendValue(value any) any {
 	return &clone
 }
 
-func tokenTrendSelector(workspaceID int64, window biz.TokenTrendWindow) string {
-	matchers := append(workspaceMetricMatchers(workspaceID), `scrape_mode="pod"`)
+func tokenTrendSelector(window biz.TokenTrendWindow) string {
+	matchers := []string{`scrape_mode="pod"`}
 	if len(window.APIKeyIDs) == 1 {
 		matchers = append(matchers, `apikey_id=`+strconv.Quote(encodeObservabilityID(idcodec.PrefixAPIKey, window.APIKeyIDs[0])))
 	} else if len(window.APIKeyIDs) > 1 {

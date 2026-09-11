@@ -25,9 +25,7 @@ type apiKeyView struct {
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`
 	OwnerName     string   `json:"owner_name,omitempty"`
-	MemberID      string   `json:"member_id,omitempty"`
-	OwnerKind     string   `json:"owner_kind"`
-	BillingType   string   `json:"billing_type"`
+	UserID        string   `json:"user_id,omitempty"`
 	Use           string   `json:"use,omitempty"`
 	DaySpendUsd   float64  `json:"day_spend_usd"`
 	D7SpendUsd    float64  `json:"d7_spend_usd"`
@@ -48,8 +46,6 @@ func toAPIKeyView(k *biz.APIKey) apiKeyView {
 		ID:            idcodec.Encode(idcodec.PrefixAPIKey, k.ID),
 		Name:          k.Name,
 		OwnerName:     k.OwnerName,
-		OwnerKind:     k.OwnerKind,
-		BillingType:   k.BillingType,
 		Use:           k.Use,
 		DaySpendUsd:   apiKeySpendUSD(k.DaySpendUSD, k.DaySpendUsdCents),
 		D7SpendUsd:    apiKeySpendUSD(k.D7SpendUSD, k.D7SpendUsdCents),
@@ -63,8 +59,8 @@ func toAPIKeyView(k *biz.APIKey) apiKeyView {
 		AutoCreated:   k.AutoCreated,
 		CanReveal:     k.CanReveal,
 	}
-	if k.MemberID != 0 {
-		v.MemberID = idcodec.Encode(idcodec.PrefixMember, k.MemberID)
+	if k.UserID != 0 {
+		v.UserID = idcodec.Encode(idcodec.PrefixUser, k.UserID)
 	}
 	if k.LastUsedAt != nil {
 		s := k.LastUsedAt.UTC().Format("2006-01-02T15:04:05Z")
@@ -88,13 +84,9 @@ func (s *APIKeyService) List(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	wsID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
 	q := ctx.Query()
 	page := pagination.Normalize(atoiDefault(q.Get("page"), 1), atoiDefault(q.Get("page_size"), 20))
-	keys, total, err := s.uc.List(ctx, userID, wsID, q.Get("owned_only") == "true", q.Get("q"), q.Get("status"), q.Get("billing_type"), page.Offset(), page.Limit())
+	keys, total, err := s.uc.List(ctx, userID, q.Get("owned_only") == "true", q.Get("q"), q.Get("status"), page.Offset(), page.Limit())
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -106,68 +98,17 @@ func (s *APIKeyService) List(ctx transporthttp.Context) error {
 	return success(ctx, pagination.NewPage(views, total, page))
 }
 
-type createKeyRequest struct {
-	WorkspaceID string                     `json:"workspace_id"`
-	Name        string                     `json:"name"`
-	Use         string                     `json:"use"`
-	BillingType string                     `json:"billing_type"`
-	MemberID    *string                    `json:"member_id"`
-	OwnerKind   string                     `json:"owner_kind"`
-	Limits      map[string]json.RawMessage `json:"limits"`
-}
-
-// Create handles POST /api/v1/apikey/create (§4.2).
-func (s *APIKeyService) Create(ctx transporthttp.Context) error {
+// Personal returns the authenticated user's fixed API key.
+func (s *APIKeyService) Personal(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
 	}
-	var req createKeyRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
-	in := biz.CreateAPIKeyInput{
-		WorkspaceID: wsID,
-		UserID:      userID,
-		Name:        req.Name,
-		Use:         req.Use,
-		BillingType: req.BillingType,
-		OwnerKind:   req.OwnerKind,
-	}
-	if req.MemberID != nil {
-		mid, merr := idcodec.Decode(idcodec.PrefixMember, *req.MemberID)
-		if merr != nil {
-			return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid member_id"))
-		}
-		in.MemberID = &mid
-	}
-	limits, limitErr := keyLimitsFromJSON(req.Limits)
-	if limitErr != nil {
-		return fail(ctx, limitErr)
-	}
-	in.Limits = limits
-	res, err := s.uc.Create(ctx, in)
+	key, err := s.uc.Personal(ctx, userID)
 	if err != nil {
 		return fail(ctx, err)
 	}
-	resp := createAPIKeyResponse(res)
-	if len(res.Warnings) > 0 {
-		resp["warnings"] = res.Warnings
-	}
-	ctx.Response().Header().Set("Cache-Control", "no-store")
-	return success(ctx, resp)
-}
-
-func createAPIKeyResponse(res *biz.CreateResult) map[string]any {
-	resp := map[string]any{"key": toAPIKeyView(res.Key)}
-	if res.FullSecret != "" {
-		resp["full_secret"] = res.FullSecret
-	}
-	return resp
+	return success(ctx, map[string]any{"key": toAPIKeyView(key)})
 }
 
 func keyLimitsFromJSON(values map[string]json.RawMessage) (biz.APIKeyLimits, error) {
@@ -202,16 +143,11 @@ func (s *APIKeyService) UpdateLimits(ctx transporthttp.Context) error {
 	}
 	// Decode with presence tracking so omitted vs null limits differ.
 	var probe struct {
-		WorkspaceID string                     `json:"workspace_id"`
-		KeyID       string                     `json:"key_id"`
-		Limits      map[string]json.RawMessage `json:"limits"`
+		KeyID  string                     `json:"key_id"`
+		Limits map[string]json.RawMessage `json:"limits"`
 	}
 	if err := bindJSON(ctx, &probe); err != nil {
 		return fail(ctx, err)
-	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, probe.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
 	}
 	keyID, kerr := idcodec.Decode(idcodec.PrefixAPIKey, probe.KeyID)
 	if kerr != nil {
@@ -221,7 +157,7 @@ func (s *APIKeyService) UpdateLimits(ctx transporthttp.Context) error {
 	if limitErr != nil {
 		return fail(ctx, limitErr)
 	}
-	key, err := s.uc.UpdateLimits(ctx, userID, wsID, keyID, limits)
+	key, err := s.uc.UpdateLimits(ctx, userID, keyID, limits)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -229,9 +165,8 @@ func (s *APIKeyService) UpdateLimits(ctx transporthttp.Context) error {
 }
 
 type setStatusRequest struct {
-	WorkspaceID string `json:"workspace_id"`
-	KeyID       string `json:"key_id"`
-	Status      string `json:"status"`
+	KeyID  string `json:"key_id"`
+	Status string `json:"status"`
 }
 
 // SetStatus handles POST /api/v1/apikey/set_status (§4.4).
@@ -244,11 +179,11 @@ func (s *APIKeyService) SetStatus(ctx transporthttp.Context) error {
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
 	}
-	wsID, keyID, derr := decodeWSKey(req.WorkspaceID, req.KeyID)
+	keyID, derr := decodeKeyID(req.KeyID)
 	if derr != nil {
 		return fail(ctx, derr)
 	}
-	key, err := s.uc.SetStatus(ctx, userID, wsID, keyID, req.Status)
+	key, err := s.uc.SetStatus(ctx, userID, keyID, req.Status)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -278,8 +213,7 @@ func (s *APIKeyService) AdminSetStatus(ctx transporthttp.Context) error {
 }
 
 type keyRefRequest struct {
-	WorkspaceID string `json:"workspace_id"`
-	KeyID       string `json:"key_id"`
+	KeyID string `json:"key_id"`
 }
 
 // Get handles GET /api/v1/apikey/get (§4.7): one masked key detail.
@@ -289,11 +223,11 @@ func (s *APIKeyService) Get(ctx transporthttp.Context) error {
 		return fail(ctx, err)
 	}
 	q := ctx.Query()
-	wsID, keyID, derr := decodeWSKey(q.Get("workspace_id"), q.Get("key_id"))
+	keyID, derr := decodeKeyID(q.Get("key_id"))
 	if derr != nil {
 		return fail(ctx, derr)
 	}
-	key, err := s.uc.Detail(ctx, userID, wsID, keyID)
+	key, err := s.uc.Detail(ctx, userID, keyID)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -311,11 +245,11 @@ func (s *APIKeyService) Reveal(ctx transporthttp.Context) error {
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
 	}
-	wsID, keyID, derr := decodeWSKey(req.WorkspaceID, req.KeyID)
+	keyID, derr := decodeKeyID(req.KeyID)
 	if derr != nil {
 		return fail(ctx, derr)
 	}
-	fullSecret, err := s.uc.Reveal(ctx, userID, wsID, keyID)
+	fullSecret, err := s.uc.Reveal(ctx, userID, keyID)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -323,71 +257,10 @@ func (s *APIKeyService) Reveal(ctx transporthttp.Context) error {
 	return success(ctx, map[string]any{"full_secret": fullSecret})
 }
 
-// Rotate handles POST /api/v1/apikey/rotate (§4.5).
-func (s *APIKeyService) Rotate(ctx transporthttp.Context) error {
-	userID, err := userIDFromCtx(ctx)
+func decodeKeyID(encoded string) (int64, error) {
+	id, err := idcodec.Decode(idcodec.PrefixAPIKey, encoded)
 	if err != nil {
-		return fail(ctx, err)
+		return 0, apierr.New(apierr.ValidationFailed, "invalid key_id")
 	}
-	var req keyRefRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	wsID, keyID, derr := decodeWSKey(req.WorkspaceID, req.KeyID)
-	if derr != nil {
-		return fail(ctx, derr)
-	}
-	res, err := s.uc.Rotate(ctx, userID, wsID, keyID)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	ctx.Response().Header().Set("Cache-Control", "no-store")
-	return success(ctx, rotateAPIKeyResponse(res))
-}
-
-func rotateAPIKeyResponse(res *biz.RotateResult) map[string]any {
-	resp := map[string]any{
-		"key":                   toAPIKeyView(res.Key),
-		"old_secret_expires_at": res.OldSecretExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
-	}
-	if res.FullSecret != "" {
-		resp["full_secret"] = res.FullSecret
-	}
-	return resp
-}
-
-// Delete handles POST /api/v1/apikey/delete (§4.6).
-func (s *APIKeyService) Delete(ctx transporthttp.Context) error {
-	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req keyRefRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	wsID, keyID, derr := decodeWSKey(req.WorkspaceID, req.KeyID)
-	if derr != nil {
-		return fail(ctx, derr)
-	}
-	reusableAt, err := s.uc.Delete(ctx, userID, wsID, keyID)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]any{
-		"ok":               true,
-		"name_reusable_at": reusableAt.UTC().Format("2006-01-02T15:04:05Z"),
-	})
-}
-
-func decodeWSKey(wsEnc, keyEnc string) (int64, int64, error) {
-	wsID, err := idcodec.Decode(idcodec.PrefixWorkspace, wsEnc)
-	if err != nil {
-		return 0, 0, apierr.New(apierr.ValidationFailed, "invalid workspace_id")
-	}
-	keyID, err := idcodec.Decode(idcodec.PrefixAPIKey, keyEnc)
-	if err != nil {
-		return 0, 0, apierr.New(apierr.ValidationFailed, "invalid key_id")
-	}
-	return wsID, keyID, nil
+	return id, nil
 }

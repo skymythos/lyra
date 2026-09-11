@@ -17,37 +17,16 @@ export interface Paged<T> {
 
 // ─── Auth / Account ────────────────────────────────────────────────────
 export type UserLocale = 'zh-CN' | 'en-US'
-export type OAuthProvider = 'google' | 'github'
-
-export interface OAuthBinding {
-  provider: OAuthProvider
-  provider_email?: string
-  provider_email_verified?: boolean
-  bound_at: string
-}
-
 export interface AuthUser {
   id: string
   name: string
   email: string
   avatar_url: string | null
   locale: UserLocale
-  /** False/missing means the stored locale is a legacy default, not an explicit preference. */
   locale_confirmed?: boolean
   timezone?: string | null
   last_login_at: string | null
   password_changed_at: string | null
-  default_workspace_id: string
-  account_contact: string
-  billing_contact: string
-  is_profile_complete: boolean
-  /** Optional only for rolling compatibility with Platform versions before account login methods. */
-  has_password?: boolean
-  /** Optional only for rolling compatibility with Platform versions before user MFA. */
-  mfa_enabled?: boolean
-  /** Number of unused recovery codes. Missing values normalize to zero. */
-  mfa_recovery_codes_remaining?: number
-  oauth_bindings: OAuthBinding[]
 }
 
 export interface AccessSession {
@@ -56,52 +35,11 @@ export interface AccessSession {
   user: AuthUser
 }
 
-export interface LoginDevice {
-  device: string
-  browser: string
-  ip?: string
-  last_login_at: string
-  is_current: boolean
-}
+export type AuthenticationResult = AccessSession
 
-export interface LoginDevicesResponse {
-  items: LoginDevice[]
-  limit: number
-}
-
-export interface AuthenticatedResult extends AccessSession {
-  authentication_state: 'authenticated'
-}
-
-export interface MFARequiredResult {
-  authentication_state: 'mfa_required'
-  challenge_token: string
-  expires_in: number
-}
-
-export type AuthenticationResult = AuthenticatedResult | MFARequiredResult
-
-export interface MFAEnrollment {
-  secret: string
-  otpauth_uri: string
-}
-
-export interface MFARecoveryCodesResult {
-  recovery_codes: string[]
-  reauthentication_required?: boolean
-}
-
-export interface VerificationCodeTiming {
-  expires_in: number
-  queued: boolean
-  resend_after: number
-}
-
-// ─── Workspace ─────────────────────────────────────────────────────────
-export type WorkspaceType = 'personal' | 'enterprise'
-export type MemberRole = 'owner' | 'admin' | 'manager' | 'member'
-export type MemberStatus = 'active' | 'invited' | 'suspended'
-export type InviteStatus = 'pending' | 'accepted' | 'rejected' | 'expired' | 'revoked' | 'suspended'
+// ─── Platform members ───────────────────────────────────────────────────
+export type MemberRole = 'admin' | 'member'
+export type MemberStatus = 'active' | 'suspended'
 
 export interface KeyLimits {
   day_limit_usd?: number | null
@@ -109,68 +47,31 @@ export interface KeyLimits {
   d30_limit_usd?: number | null
 }
 
-export interface Workspace {
-  id: string
-  type: WorkspaceType
-  label: string
-  timezone: string
-  role: MemberRole
-  balance_usd?: number | null
-  month_spend_usd?: number | null
-  api_key_default_limits?: KeyLimits
-  member_count?: number | null
-  api_key_count?: number | null
-  settings?: {
-    premium_model_guard_enabled: boolean
-    billing_window: 'workspace_calendar_month' | 'utc_calendar_month'
-  }
-  created_at: string
-}
-
 export interface Member {
+  user_id: string
   id: string
-  user_id: string | null
   name: string
   email: string
   role: MemberRole
   status: MemberStatus
+  access_status: MemberStatus
+  account_status?: 'active' | 'closing' | 'closed'
   month_spend_usd: number
   joined_at: string | null
   last_active_at: string | null
   removed_at?: string | null
-  invite_status?: InviteStatus
-  invite_expires_at?: string | null
-  invite_last_sent_at?: string | null
-  invite_resend_count?: number
-  is_workspace_creator?: boolean
-  role_locked?: boolean
-}
-
-export type MyInviteStatus = 'pending' | 'accepted' | 'rejected' | 'expired' | 'revoked'
-
-export interface MyInvite {
-  id: string
-  workspace: Pick<Workspace, 'id' | 'label' | 'type'>
-  role: Exclude<MemberRole, 'owner' | 'admin'>
-  inviter_name?: string
-  status: MyInviteStatus
-  invited_at: string
-  expires_at: string | null
-  last_sent_at: string | null
+  spend_limits?: SpendLimits
 }
 
 // ─── API Keys ──────────────────────────────────────────────────────────
-export type BillingType = 'coding_plan' | 'credit_balance'
 export type ApiKeyStatus = 'active' | 'disabled'
 
 export interface ApiKey {
   id: string
-  workspace_id: string
+  user_id: string
   name: string
   owner_name?: string
-  member_id?: string
   use?: string
-  billing_type: BillingType
   day_spend_usd: number
   d7_spend_usd: number
   d30_spend_usd: number
@@ -183,7 +84,6 @@ export interface ApiKey {
   last_used_at?: string | null
   auto_created: boolean
   can_reveal?: boolean
-  owner_kind?: 'member' | 'workspace'
   limits_anchor?: string | null
 }
 
@@ -203,88 +103,15 @@ export interface SpendLimits {
 }
 
 // ─── Billing ───────────────────────────────────────────────────────────
-export interface BillingBalance {
-  workspace_id: string
-  balance_usd: number
-  balance_usd_exact?: string
-  month_spend_usd: number
-  month_spend_usd_exact?: string
-  credit_limit_usd?: number
-  credit_limit_usd_exact?: string
-  credit_used_usd?: number
-  credit_used_usd_exact?: string
-  available_usd?: number
-  available_usd_exact?: string
-  balance_alert_usd: number
-  balance_alert_notification_interval_hours?: number
-  balance_alert_notification_max_count?: number
-  balance_alert_notification_interval_uses_platform_default?: boolean
-  balance_alert_notification_max_count_uses_platform_default?: boolean
-  estimated_days_left: number | null
-  currency: 'USD'
-}
-
-export interface Subscription {
-  tier: string
-  status: 'active' | 'trialing' | 'past_due' | 'canceled'
-  payment_mode: 'subscription' | 'payment'
-  upgrade_mode: 'subscription' | 'buyonce_upgrade'
-  monthly_credit_limit: number
-  credits_used: number
-  current_period_start: string
-  current_period_end: string
-  cancel_at_period_end: boolean
-}
-
-export interface PaymentMethod {
-  workspace_id: string
-  default_card: {
-    brand: string
-    last4: string
-    exp_month: number
-    exp_year: number
-  } | null
-  billing_email: string
-  tax_id: string
-  currency: 'USD'
-  billing_cycle: 'workspace_calendar_month' | 'utc_calendar_month'
-}
-
-export interface BillingRecord {
-  id: string
-  time: string
-  type: 'topup' | 'usage' | 'invoice' | 'subscription'
-  amount_usd: number
-  balance_after_usd?: number
-  billing_day?: string
-  timezone?: string
-  invoice_id: string | null
-  status: 'posted' | 'settled' | 'generated' | 'failed'
-  note: string
-  source: string
-  source_ref: string | null
-}
-
-export type BillingExportPeriodType = 'day' | 'month' | 'year'
-export type BillingExportStatus = 'queued' | 'running' | 'ready' | 'failed'
-
-export interface BillingExportJob {
-  id: string
-  workspace_id: string
-  period_type: BillingExportPeriodType
-  period: string
+export interface BillingUsageRecord {
+  period_start: string
+  period_end: string
   timezone: string
-  range_start: string
-  range_end: string
-  status: BillingExportStatus
-  file_name: string | null
-  size_bytes: number | null
-  request_count: number | null
-  error_reason: string | null
-  requested_at: string
-  data_as_of: string | null
-  started_at: string | null
-  ready_at: string | null
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  amount_usd: string
+  currency: 'USD'
 }
 
 // ─── Routing ───────────────────────────────────────────────────────────
@@ -299,7 +126,6 @@ export interface RoutingFallbackChain {
 
 export interface RoutingRule {
   id: string
-  workspace_id: string
   name: string
   status: RoutingStatus
   api_key_scope: RoutingAPIKeyScope
@@ -480,36 +306,60 @@ export interface LlmHealth {
   cache: CacheTokenMetrics
 }
 
-// ─── News ─────────────────────────────────────────────────────────────
-export interface NewsModel {
-  slug: string
-  name: string
-  family: string
-  position: number
+export type ObservabilityDataStatus = 'complete' | 'partial' | 'empty' | 'unavailable'
+
+export interface ObservabilityTokenBuckets {
+  input_tokens: number
+  cached_input_tokens: number
+  cache_write_5m_tokens: number
+  cache_write_1h_tokens: number
+  output_tokens: number
+  reasoning_tokens: number
+  total_tokens: number
 }
 
-export interface NewsPost {
-  slug: string
-  title: string
-  summary: string
-  content_origin: 'official' | 'external'
-  content_format: 'article' | 'video'
-  body_markdown?: string
-  source_name: string
-  source_author?: string
-  source_url: string
-  source_kind: string
-  youtube_video_id?: string | null
-  models: NewsModel[]
-  published_at: string
-  source_published_at: string
+export interface ObservabilityPoint extends ObservabilityTokenBuckets {
+  ts: string
 }
 
-export interface NewsList {
-  items: NewsPost[]
-  total: number
-  page: number
-  page_size: number
+export interface ObservabilityResponse {
+  scope: {
+    api_key_id?: string
+    provider_id?: string
+    model?: string
+    from: string
+    to: string
+    bucket_seconds: number
+  }
+  tokens: {
+    data_status: ObservabilityDataStatus
+    totals: ObservabilityTokenBuckets
+    points: ObservabilityPoint[]
+  }
+  runtime: {
+    data_status: ObservabilityDataStatus
+    points: Array<{ ts: string; rpm: number; tpm: number; concurrency: number }>
+  }
+  latency: {
+    data_status: ObservabilityDataStatus
+    points: Array<{
+      ts: string
+      p50_ms: number | null
+      p95_ms: number | null
+      p99_ms: number | null
+    }>
+  }
+  cache: {
+    data_status: ObservabilityDataStatus
+    average_hit_rate_percent: number | null
+    points: Array<{ ts: string; average_hit_rate_percent: number | null; sampled_requests: number }>
+  }
+  providers: Array<{
+    provider_id: string
+    requests: number
+    successful_requests: number
+    success_rate_percent: number | null
+  }>
 }
 
 // ─── Logs ──────────────────────────────────────────────────────────────
@@ -552,8 +402,8 @@ export interface RouteTrace {
 export interface LlmRequestLog {
   id: string
   time: string
-  member_name: string
-  member_id: string
+  user_name: string
+  user_id: string
   api_key_name: string
   api_key_id: string
   model: string
@@ -566,8 +416,6 @@ export interface LlmRequestLog {
   duration_ms: number
   original_cost_usd: number | null
   original_cost_usd_exact?: string | null
-  discounted_cost_usd: number
-  discounted_cost_usd_exact?: string
   cost_usd: number
   cost_usd_exact?: string
   ok: boolean
@@ -646,7 +494,6 @@ export interface PriceTimeRange {
 
 export interface LogBillingBreakdown {
   currency: 'USD'
-  discount_off_percent: number
   original_cost_usd: number
   original_cost_usd_exact?: string
   subtotal_usd: number
@@ -689,7 +536,6 @@ export interface PricingHeadline {
   output_usd_per_1m?: number
   cached_input_usd_per_1m?: number
   unit_usd?: number
-  discount_off_percent?: number
   effective_input_usd_per_1m?: number
   effective_output_usd_per_1m?: number
   effective_cached_input_usd_per_1m?: number
@@ -845,47 +691,4 @@ export interface CatalogModelPerformanceTrends {
 
 export interface CatalogModelDetail extends CatalogModel {
   performance?: CatalogModelPerformance
-}
-
-// ─── Privacy ───────────────────────────────────────────────────────────
-export type ExportType = 'account_profile' | 'call_logs' | 'billing_records'
-export type ExportStatus = 'generating' | 'ready' | 'expired' | 'failed'
-
-export interface PrivacyExport {
-  id: string
-  type: ExportType
-  status: ExportStatus
-  requested_at: string
-  ready_at: string | null
-  download_hint: string
-  expires_at: string | null
-}
-
-// ─── Notifications ─────────────────────────────────────────────────────
-export type NotificationKind =
-  | 'low_balance'
-  | 'monthly_budget_threshold'
-  | 'subscription_expiring'
-  | 'subscription_expired'
-  | 'payment_failed'
-  | 'export_ready'
-  | 'invite_accepted'
-  | 'key_disabled'
-  | 'key_changed'
-  | 'member_role_changed'
-  | 'system_announcement'
-
-export type NotificationSeverity = 'info' | 'success' | 'warn' | 'danger'
-
-export interface AppNotification {
-  id: string
-  kind: NotificationKind
-  severity: NotificationSeverity
-  title: { zh: string; en: string }
-  body: { zh: string; en: string }
-  cta?: { href: string; label: { zh: string; en: string } }
-  workspace_id?: string | null
-  is_read: boolean
-  read_at?: string | null
-  created_at: string
 }

@@ -128,35 +128,27 @@ type LLMHealth struct {
 }
 
 type LLMHealthMetricsPort interface {
-	Query(ctx context.Context, workspaceID int64, window LLMHealthWindow) (*LLMHealthRaw, error)
+	Query(ctx context.Context, window LLMHealthWindow) (*LLMHealthRaw, error)
 }
 
 type LLMHealthUsecase struct {
-	metrics LLMHealthMetricsPort
-	ws      *WorkspaceUsecase
-	log     *log.Helper
-	now     func() time.Time
+	metrics  LLMHealthMetricsPort
+	identity *IdentityUsecase
+	log      *log.Helper
+	now      func() time.Time
 }
 
-func NewLLMHealthUsecase(metrics LLMHealthMetricsPort, ws *WorkspaceUsecase, logger log.Logger) *LLMHealthUsecase {
-	return &LLMHealthUsecase{metrics: metrics, ws: ws, log: log.NewHelper(logger), now: func() time.Time { return time.Now().UTC() }}
+func NewLLMHealthUsecase(metrics LLMHealthMetricsPort, identity *IdentityUsecase, logger log.Logger) *LLMHealthUsecase {
+	return &LLMHealthUsecase{metrics: metrics, identity: identity, log: log.NewHelper(logger), now: func() time.Time { return time.Now().UTC() }}
 }
 
-func (uc *LLMHealthUsecase) Get(ctx context.Context, userID, workspaceID int64, rangeKey, from, to string) (*LLMHealth, error) {
-	return uc.GetForModel(ctx, userID, workspaceID, rangeKey, from, to, "")
+func (uc *LLMHealthUsecase) Get(ctx context.Context, userID int64, rangeKey, from, to string) (*LLMHealth, error) {
+	return uc.GetForModel(ctx, userID, rangeKey, from, to, "")
 }
 
-func (uc *LLMHealthUsecase) GetForModel(ctx context.Context, userID, workspaceID int64, rangeKey, from, to, modelID string) (*LLMHealth, error) {
-	access, err := uc.ws.ResolveAccess(ctx, userID, workspaceID)
-	if err != nil {
+func (uc *LLMHealthUsecase) GetForModel(ctx context.Context, userID int64, rangeKey, from, to, modelID string) (*LLMHealth, error) {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return nil, err
-	}
-	allowed, err := uc.ws.CanViewWorkspaceHealth(ctx, workspaceID, access)
-	if err != nil {
-		return nil, err
-	}
-	if !allowed {
-		return nil, apierr.New(apierr.PermissionDenied, "LLM health requires workspace management access")
 	}
 	now := uc.now().UTC()
 	window, err := resolveLLMHealthWindow(rangeKey, from, to, now)
@@ -164,9 +156,9 @@ func (uc *LLMHealthUsecase) GetForModel(ctx context.Context, userID, workspaceID
 		return nil, err
 	}
 	window.ModelID = strings.TrimSpace(modelID)
-	raw, err := uc.metrics.Query(ctx, workspaceID, window)
+	raw, err := uc.metrics.Query(ctx, window)
 	if err != nil {
-		uc.log.Warnw("msg", "query LLM health metrics failed", "workspace_id", workspaceID, "err", err)
+		uc.log.Warnw("msg", "query LLM health metrics failed", "err", err)
 		if errors.Is(err, ErrMetricsNotConfigured) {
 			return nil, apierr.New(apierr.UpstreamError, "LLM health metrics are not configured").
 				WithDetails(map[string]any{"reason": "metrics_not_configured"}).WithCause(err)

@@ -21,24 +21,24 @@ func rawLimits(t *testing.T, values map[string]any) map[string]json.RawMessage {
 }
 
 func TestAPIKeyViewProjectsSecretCapability(t *testing.T) {
-	view := toAPIKeyView(&biz.APIKey{ID: 1, WorkspaceID: 2, CanReveal: true})
+	view := toAPIKeyView(&biz.APIKey{ID: 1, UserID: 2, CanReveal: true})
 	if !view.CanReveal {
 		t.Fatal("API-key view must project can_reveal")
 	}
 }
 
-func TestSecretResponsesOmitPlaintextWithoutCapability(t *testing.T) {
-	created := createAPIKeyResponse(&biz.CreateResult{
-		Key: &biz.APIKey{ID: 1, WorkspaceID: 2, CanReveal: false},
-	})
-	if _, ok := created["full_secret"]; ok {
-		t.Fatal("create response must omit full_secret without capability")
+func TestAPIKeyViewNeverIncludesSecretMaterial(t *testing.T) {
+	raw, err := json.Marshal(toAPIKeyView(&biz.APIKey{ID: 1, UserID: 2, CanReveal: true, SecretEncrypted: "encrypted-secret"}))
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	rotated := rotateAPIKeyResponse(&biz.RotateResult{
-		Key: &biz.APIKey{ID: 1, WorkspaceID: 2, CanReveal: false},
-	})
-	if _, ok := rotated["full_secret"]; ok {
-		t.Fatal("rotate response must omit full_secret without capability")
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"full_secret", "secret_encrypted", "workspace_id", "member_id", "owner_user_id"} {
+		if _, ok := fields[field]; ok {
+			t.Fatalf("unexpected field %s", field)
+		}
 	}
 }

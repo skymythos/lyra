@@ -39,7 +39,7 @@ func TestUsageDeliveryStatusSchemaStaysAligned(t *testing.T) {
 	}
 	for _, required := range []string{
 		"usage_report_schema_version", "resource_status", "delivery_status",
-		"cancelled_by_client", "ck_pur_v2_status_contract", "CREATE TABLE IF NOT EXISTS enterprise_usage_records\n  (LIKE personal_usage_records INCLUDING ALL)",
+		"cancelled_by_client", "ck_ur_v2_status_contract", "CREATE TABLE IF NOT EXISTS usage_records",
 	} {
 		if !strings.Contains(string(raw), required) {
 			t.Errorf("canonical schema missing %s", required)

@@ -38,7 +38,7 @@ func (r *webSecurityConfigRepo) Upsert(_ context.Context, key string, value json
 	return nil
 }
 
-func TestPublicServerUsesReloadedWebSecurityForSendCodePreflight(t *testing.T) {
+func TestPublicServerUsesReloadedWebSecurityForLoginPreflight(t *testing.T) {
 	bootstrap := &conf.Bootstrap{Server: &conf.Server{PublicHTTP: &conf.HTTP{
 		CORSAllowedOrigins: "https://old.example",
 	}}}
@@ -49,31 +49,23 @@ func TestPublicServerUsesReloadedWebSecurityForSendCodePreflight(t *testing.T) {
 		runtime,
 		&conf.Auth{},
 		nil, // authSvc
-		nil, // enterpriseSvc
-		nil, // workspaceSvc
+		nil, // platformSvc
+		nil, // platformScope
 		nil, // apiKeySvc
 		nil, // catalogSvc
 		nil, // billingSvc
-		nil, // billingExportSvc
-		nil, // topupStatementSvc
 		nil, // usageSvc
 		nil, // llmHealthSvc
 		nil, // logsSvc
 		nil, // chatSvc
-		nil, // privacySvc
 		nil, // routingSvc
-		nil, // notificationSvc
-		nil, // announcementSvc
-		nil, // newsSvc
 		nil, // auditSvc
-		nil, // legalDocumentSvc
 		nil, // auditUC
 		idem,
-		log.DefaultLogger,
-	)
+		log.DefaultLogger)
 
 	preflight := func(origin string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodOptions, "/api/v1/auth/register/send_code", nil)
+		req := httptest.NewRequest(http.MethodOptions, "/api/v1/auth/login", nil)
 		req.Header.Set("Origin", origin)
 		res := httptest.NewRecorder()
 		srv.ServeHTTP(res, req)

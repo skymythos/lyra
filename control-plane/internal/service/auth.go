@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	"github.com/apigo-labs/gateway-control-plane/internal/conf"
-	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
 	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
@@ -29,23 +27,14 @@ const (
 // AuthService exposes the auth + account HTTP handlers (§1).
 type AuthService struct {
 	uc        *biz.AuthUsecase
-	oauth     *biz.OAuthUsecase
-	ws        *biz.WorkspaceUsecase
 	rateLim   RateLimiter
 	localeLim *localeUpdateLimiter
-	live      *live.Live
-	turnstile turnstileVerifier
 }
 
 // NewAuthService constructs the auth service.
-func NewAuthService(uc *biz.AuthUsecase, oauth *biz.OAuthUsecase, ws *biz.WorkspaceUsecase, rateLim RateLimiter, l *live.Live, authConf *conf.Auth) *AuthService {
-	secret := ""
-	if authConf != nil {
-		secret = authConf.TurnstileSecret
-	}
+func NewAuthService(uc *biz.AuthUsecase, rateLim RateLimiter) *AuthService {
 	return &AuthService{
-		uc: uc, oauth: oauth, ws: ws, rateLim: rateLim, localeLim: newDefaultLocaleUpdateLimiter(),
-		live: l, turnstile: newTurnstileVerifier(secret),
+		uc: uc, rateLim: rateLim, localeLim: newDefaultLocaleUpdateLimiter(),
 	}
 }
 
@@ -56,48 +45,37 @@ func (s *AuthService) ValidateAccessSession(ctx context.Context, claims *pkgjwt.
 
 // userView is the user object embedded in auth responses.
 type userView struct {
-	ID                 string          `json:"id"`
-	Name               string          `json:"name"`
-	Email              string          `json:"email"`
-	AvatarURL          *string         `json:"avatar_url,omitempty"`
-	DefaultWorkspaceID string          `json:"default_workspace_id"`
-	LastLoginAt        *string         `json:"last_login_at,omitempty"`
-	PasswordChangedAt  *string         `json:"password_changed_at,omitempty"`
-	AccountContact     string          `json:"account_contact,omitempty"`
-	BillingContact     string          `json:"billing_contact,omitempty"`
-	Locale             string          `json:"locale"`
-	LocaleConfirmed    bool            `json:"locale_confirmed"`
-	Timezone           string          `json:"timezone"`
-	IsProfileComplete  bool            `json:"is_profile_complete"`
-	HasPassword        bool            `json:"has_password"`
-	MFAEnabled         bool            `json:"mfa_enabled"`
-	MFARecoveryCodes   int             `json:"mfa_recovery_codes_remaining"`
-	OAuthBindings      []oauthBindView `json:"oauth_bindings"`
-}
-
-type oauthBindView struct {
-	Provider              string `json:"provider"`
-	ProviderEmail         string `json:"provider_email"`
-	ProviderEmailVerified bool   `json:"provider_email_verified"`
-	BoundAt               string `json:"bound_at"`
+	ID                string  `json:"id"`
+	Name              string  `json:"name"`
+	Email             string  `json:"email"`
+	AvatarURL         *string `json:"avatar_url,omitempty"`
+	Role              string  `json:"role"`
+	AccessStatus      string  `json:"access_status"`
+	LastLoginAt       *string `json:"last_login_at,omitempty"`
+	PasswordChangedAt *string `json:"password_changed_at,omitempty"`
+	AccountContact    string  `json:"account_contact,omitempty"`
+	BillingContact    string  `json:"billing_contact,omitempty"`
+	Locale            string  `json:"locale"`
+	LocaleConfirmed   bool    `json:"locale_confirmed"`
+	Timezone          string  `json:"timezone"`
+	IsProfileComplete bool    `json:"is_profile_complete"`
+	HasPassword       bool    `json:"has_password"`
 }
 
 func toUserView(u *biz.User) userView {
 	v := userView{
-		ID:                 idcodec.Encode(idcodec.PrefixUser, u.ID),
-		Name:               u.Name,
-		Email:              u.Email,
-		DefaultWorkspaceID: idcodec.Encode(idcodec.PrefixWorkspace, u.DefaultWorkspaceID),
-		AccountContact:     u.AccountContact,
-		BillingContact:     u.BillingContact,
-		Locale:             u.Locale,
-		LocaleConfirmed:    u.LocaleConfirmedAt != nil,
-		Timezone:           u.Timezone,
-		IsProfileComplete:  u.IsProfileComplete,
-		HasPassword:        u.HasPassword,
-		MFAEnabled:         u.MFAEnabled,
-		MFARecoveryCodes:   u.MFARecoveryCodes,
-		OAuthBindings:      make([]oauthBindView, 0, len(u.OAuthBindings)),
+		ID:                idcodec.Encode(idcodec.PrefixUser, u.ID),
+		Name:              u.Name,
+		Email:             u.Email,
+		Role:              u.Role,
+		AccessStatus:      u.AccessStatus,
+		AccountContact:    u.AccountContact,
+		BillingContact:    u.BillingContact,
+		Locale:            u.Locale,
+		LocaleConfirmed:   u.LocaleConfirmedAt != nil,
+		Timezone:          u.Timezone,
+		IsProfileComplete: u.IsProfileComplete,
+		HasPassword:       u.HasPassword,
 	}
 	if u.AvatarURL != "" {
 		v.AvatarURL = &u.AvatarURL
@@ -109,13 +87,6 @@ func toUserView(u *biz.User) userView {
 	if u.PasswordChangedAt != nil {
 		s := u.PasswordChangedAt.UTC().Format("2006-01-02T15:04:05Z")
 		v.PasswordChangedAt = &s
-	}
-	for _, b := range u.OAuthBindings {
-		v.OAuthBindings = append(v.OAuthBindings, oauthBindView{
-			Provider: b.Provider, ProviderEmail: b.ProviderEmail,
-			ProviderEmailVerified: b.ProviderEmailVerified,
-			BoundAt:               b.BoundAt.UTC().Format("2006-01-02T15:04:05Z"),
-		})
 	}
 	return v
 }
@@ -140,28 +111,6 @@ func tokenPairTransportResponse(ctx transporthttp.Context, pair *biz.TokenPair, 
 	}
 	setRefreshCookie(ctx, pair)
 	delete(resp, "refresh_token")
-	return resp
-}
-
-func authenticationResponse(result *biz.AuthenticationResult, includeUser bool) map[string]interface{} {
-	if result.AuthenticationState == "mfa_required" {
-		return map[string]interface{}{
-			"authentication_state": result.AuthenticationState,
-			"challenge_token":      result.ChallengeToken,
-			"expires_in":           result.ChallengeExpiresIn,
-		}
-	}
-	resp := tokenPairResponse(result.TokenPair, includeUser)
-	resp["authentication_state"] = "authenticated"
-	return resp
-}
-
-func authenticationTransportResponse(ctx transporthttp.Context, result *biz.AuthenticationResult, includeUser bool) map[string]interface{} {
-	if result.AuthenticationState == "mfa_required" {
-		return authenticationResponse(result, includeUser)
-	}
-	resp := tokenPairTransportResponse(ctx, result.TokenPair, includeUser)
-	resp["authentication_state"] = "authenticated"
 	return resp
 }
 
@@ -271,94 +220,45 @@ func clearRefreshCookie(ctx transporthttp.Context) {
 	})
 }
 
-type registerRequest struct {
-	Name       string `json:"name"`
-	Email      string `json:"email"`
-	Password   string `json:"password"`
-	Code       string `json:"code"`
-	AgreeTerms bool   `json:"agree_terms"`
-	Timezone   string `json:"timezone"`
-	Locale     string `json:"locale"`
-}
-
-type sendRegisterCodeRequest struct {
-	Email             string `json:"email"`
-	Timezone          string `json:"timezone"`
-	TurnstileResponse string `json:"cf-turnstile-response"`
-}
-
-// SendRegisterCode handles POST /api/v1/auth/register/send_code (§1.1). Issues
-// an email verification code required by Register.
-func (s *AuthService) SendRegisterCode(ctx transporthttp.Context) error {
-	var req sendRegisterCodeRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.verifyTurnstile(ctx, req.TurnstileResponse); err != nil {
-		return fail(ctx, err)
-	}
-	rule, policyVersion := s.registerCodeRateLimit()
-	if rule.Enabled {
-		window := time.Duration(rule.WindowSeconds) * time.Second
-		scope := "register_code:v" + strconv.Itoa(policyVersion) + ":" +
-			strconv.Itoa(rule.EmailLimit) + ":" +
-			strconv.Itoa(rule.IPLimit) + ":" + strconv.Itoa(rule.WindowSeconds)
-		if err := s.enforceAuthIdentityLimit(ctx, scope, req.Email, rule.EmailLimit, window); err != nil {
-			return fail(ctx, err)
-		}
-		if err := s.enforceAuthIPLimit(ctx, scope+"_ip", rule.IPLimit, window); err != nil {
-			return fail(ctx, err)
-		}
-	}
-	ttl := time.Duration(rule.ExpiresInSeconds) * time.Second
-	if err := s.uc.SendRegisterCode(ctx, req.Email, req.Timezone, ttl); err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]interface{}{
-		"queued": true, "expires_in": int64(ttl / time.Second), "resend_after": biz.EmailCodeResendAfter,
-	})
-}
-
-func (s *AuthService) registerCodeRateLimit() (conf.AuthRateLimitRule, int) {
-	defaultRule := conf.DefaultAuthRateLimits().RegisterCode
-	if s == nil || s.live == nil || s.live.Snapshot() == nil {
-		return defaultRule, 0
-	}
-	snapshot := s.live.Snapshot()
-	rule := snapshot.AuthRateLimits.RegisterCode
-	if rule.EmailLimit < 1 || rule.IPLimit < 1 || rule.WindowSeconds < 1 || rule.ExpiresInSeconds < 300 || rule.ExpiresInSeconds > 3600 {
-		return defaultRule, 0
-	}
-	return rule, snapshot.AuthRateLimitsVersion
-}
-
-// Register handles POST /api/v1/auth/register (§1.1).
-func (s *AuthService) Register(ctx transporthttp.Context) error {
-	var req registerRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	metadata := deviceMetadata(ctx)
-	pair, err := s.uc.Register(ctx, biz.RegisterInput{
-		Name:       req.Name,
-		Email:      req.Email,
-		Password:   req.Password,
-		Code:       req.Code,
-		AgreeTerms: req.AgreeTerms,
-		Locale:     req.Locale,
-		Timezone:   req.Timezone,
-		Device:     metadata,
-	})
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, tokenPairTransportResponse(ctx, pair, true))
-}
-
 type loginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 	Remember bool   `json:"remember"`
+}
+
+type bootstrapRequest struct {
+	Name     string `json:"name"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	Locale   string `json:"locale"`
+	Timezone string `json:"timezone"`
+}
+
+// BootstrapStatus handles GET /api/v1/auth/bootstrap/status.
+func (s *AuthService) BootstrapStatus(ctx transporthttp.Context) error {
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	required, err := s.uc.BootstrapRequired(ctx)
+	if err != nil {
+		return fail(ctx, err)
+	}
+	return success(ctx, map[string]any{"required": required})
+}
+
+// Bootstrap handles the one-time administrator setup without creating a
+// session. The administrator signs in through the normal login endpoint.
+func (s *AuthService) Bootstrap(ctx transporthttp.Context) error {
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	var req bootstrapRequest
+	if err := bindJSON(ctx, &req); err != nil {
+		return fail(ctx, err)
+	}
+	if err := s.uc.BootstrapAdmin(ctx, biz.BootstrapInput{
+		Name: req.Name, Email: req.Email, Password: req.Password,
+		Locale: req.Locale, Timezone: req.Timezone,
+	}); err != nil {
+		return fail(ctx, err)
+	}
+	return success(ctx, map[string]any{"ok": true, "requires_login": true})
 }
 
 // Login handles POST /api/v1/auth/login (§1.2).
@@ -374,7 +274,7 @@ func (s *AuthService) Login(ctx transporthttp.Context) error {
 		return fail(ctx, err)
 	}
 	metadata := deviceMetadata(ctx)
-	result, err := s.uc.Login(ctx, biz.LoginInput{
+	pair, err := s.uc.Login(ctx, biz.LoginInput{
 		Email:    req.Email,
 		Password: req.Password,
 		Remember: req.Remember,
@@ -383,7 +283,7 @@ func (s *AuthService) Login(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	return success(ctx, authenticationTransportResponse(ctx, result, true))
+	return success(ctx, tokenPairTransportResponse(ctx, pair, true))
 }
 
 type refreshRequest struct {
@@ -479,11 +379,9 @@ func (s *AuthService) LoginDevices(ctx transporthttp.Context) error {
 }
 
 type updateAccountRequest struct {
-	WorkspaceID        string  `json:"workspace_id"`
-	Name               *string `json:"name"`
-	AccountContact     *string `json:"account_contact"`
-	BillingContact     *string `json:"billing_contact"`
-	DefaultWorkspaceID *string `json:"default_workspace_id"`
+	Name           *string `json:"name"`
+	AccountContact *string `json:"account_contact"`
+	BillingContact *string `json:"billing_contact"`
 }
 
 type updateLocaleRequest struct {
@@ -530,73 +428,16 @@ func (s *AuthService) UpdateAccount(ctx transporthttp.Context) error {
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
 	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
-	if _, err := s.ws.ResolveAccess(ctx, userID, wsID); err != nil {
-		return fail(ctx, err)
-	}
 	in := biz.UpdateProfileInput{
 		Name:           req.Name,
 		AccountContact: req.AccountContact,
 		BillingContact: req.BillingContact,
-	}
-	if req.DefaultWorkspaceID != nil {
-		wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, *req.DefaultWorkspaceID)
-		if derr != nil {
-			return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid default_workspace_id"))
-		}
-		if _, err := s.ws.ResolveAccess(ctx, userID, wsID); err != nil {
-			return fail(ctx, err)
-		}
-		in.DefaultWorkspaceID = &wsID
 	}
 	user, err := s.uc.UpdateProfile(ctx, userID, in)
 	if err != nil {
 		return fail(ctx, err)
 	}
 	return success(ctx, toUserView(user))
-}
-
-// --- §1.7 forgot password ---------------------------------------------------
-
-type forgotPasswordRequest struct {
-	Email string `json:"email"`
-}
-
-// ForgotPassword handles POST /api/v1/auth/password/forgot (§1.7). Always
-// returns accepted=true to avoid user enumeration; it does not expose whether
-// an account exists or whether an email was queued.
-func (s *AuthService) ForgotPassword(ctx transporthttp.Context) error {
-	var req forgotPasswordRequest
-	_ = ctx.Bind(&req)
-	if err := s.enforceAuthLimit(ctx, "forgot", req.Email, 5, time.Hour); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.uc.ForgotPassword(ctx, req.Email); err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]any{"accepted": true})
-}
-
-// --- §1.8 reset password ----------------------------------------------------
-
-type resetPasswordRequest struct {
-	Token       string `json:"token"`
-	NewPassword string `json:"new_password"`
-}
-
-// ResetPassword handles POST /api/v1/auth/password/reset (§1.8).
-func (s *AuthService) ResetPassword(ctx transporthttp.Context) error {
-	var req resetPasswordRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.uc.ResetPassword(ctx, req.Token, req.NewPassword); err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]any{"ok": true, "requires_login": true})
 }
 
 // --- §1.9 change password ---------------------------------------------------
@@ -624,283 +465,6 @@ func (s *AuthService) ChangePassword(ctx transporthttp.Context) error {
 		"ok":                  true,
 		"password_changed_at": changedAt.UTC().Format("2006-01-02T15:04:05Z"),
 	})
-}
-
-// RequestPasswordSetup sends a password setup link to the authenticated
-// OAuth-only account's primary email.
-func (s *AuthService) RequestPasswordSetup(ctx transporthttp.Context) error {
-	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.uc.RequestPasswordSetup(ctx, userID); err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]any{"queued": true})
-}
-
-// --- §1.12 close account ----------------------------------------------------
-
-type closeAccountRequest struct {
-	Confirm string `json:"confirm"`
-	Reason  string `json:"reason"`
-}
-
-// CloseAccount handles POST /api/v1/account/close (§1.12).
-func (s *AuthService) CloseAccount(ctx transporthttp.Context) error {
-	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req closeAccountRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	closure, err := s.uc.CloseAccount(ctx, userID, biz.CloseInput{Confirm: req.Confirm, Reason: req.Reason})
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]any{
-		"closure_id":       idcodec.Encode(idcodec.PrefixClosure, closure.ID),
-		"processing_days":  7,
-		"cancelable_until": closure.CancelableUntil.UTC().Format("2006-01-02T15:04:05Z"),
-	})
-}
-
-// --- §1.5 OAuth start -------------------------------------------------------
-
-type oauthStartRequest struct {
-	Provider          string `json:"provider"`
-	Redirect          string `json:"redirect"`
-	Locale            string `json:"locale"`
-	TurnstileResponse string `json:"cf-turnstile-response"`
-}
-
-// OAuthStart handles POST /api/v1/auth/oauth/start (§1.5).
-func (s *AuthService) OAuthStart(ctx transporthttp.Context) error {
-	var req oauthStartRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.verifyTurnstile(ctx, req.TurnstileResponse); err != nil {
-		return fail(ctx, err)
-	}
-	res, err := s.oauth.Start(ctx, biz.StartInput{Provider: req.Provider, Redirect: req.Redirect, Intent: biz.OAuthIntentLogin, Locale: req.Locale})
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]any{
-		"authorize_url": res.AuthorizeURL,
-		"state":         res.State,
-	})
-}
-
-// --- §1.6 OAuth callback ----------------------------------------------------
-
-type oauthCallbackRequest struct {
-	Provider string `json:"provider"`
-	Code     string `json:"code"`
-	State    string `json:"state"`
-}
-
-// OAuthCallback handles POST /api/v1/auth/oauth/callback (§1.6).
-func (s *AuthService) OAuthCallback(ctx transporthttp.Context) error {
-	var req oauthCallbackRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	metadata := deviceMetadata(ctx)
-	result, err := s.oauth.Callback(ctx, biz.CallbackInput{
-		Provider: req.Provider,
-		Code:     req.Code,
-		State:    req.State,
-		Device:   metadata,
-	})
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, authenticationTransportResponse(ctx, result, true))
-}
-
-type mfaCodeRequest struct {
-	Code string `json:"code"`
-}
-
-type mfaEnrollStartRequest struct {
-	CurrentPassword string `json:"current_password"`
-}
-
-type mfaVerifyRequest struct {
-	ChallengeToken string `json:"challenge_token"`
-	Code           string `json:"code"`
-}
-
-func noStore(ctx transporthttp.Context) {
-	ctx.Response().Header().Set("Cache-Control", "no-store")
-	ctx.Response().Header().Set("Pragma", "no-cache")
-}
-
-// MFAVerify finishes a first-factor login challenge and only then creates the
-// formal access/refresh Session.
-func (s *AuthService) MFAVerify(ctx transporthttp.Context) error {
-	var req mfaVerifyRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.enforceAuthLimit(ctx, "mfa_challenge", req.ChallengeToken, 5, 5*time.Minute); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.enforceAuthIPLimit(ctx, "mfa_ip", 30, 5*time.Minute); err != nil {
-		return fail(ctx, err)
-	}
-	pair, err := s.uc.VerifyMFAChallenge(ctx, req.ChallengeToken, req.Code)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	noStore(ctx)
-	return success(ctx, tokenPairTransportResponse(ctx, pair, true))
-}
-
-func (s *AuthService) MFAEnrollStart(ctx transporthttp.Context) error {
-	userID, sessionID, err := authIdentityFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req mfaEnrollStartRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	enrollment, err := s.uc.StartMFAEnrollment(ctx, userID, sessionID, req.CurrentPassword)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	noStore(ctx)
-	return success(ctx, map[string]any{
-		"secret": enrollment.Secret, "otpauth_uri": enrollment.OTPAuthURI,
-	})
-}
-
-func (s *AuthService) MFAEnrollConfirm(ctx transporthttp.Context) error {
-	userID, sessionID, err := authIdentityFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req mfaCodeRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.enforceAuthLimit(ctx, "mfa_enroll", strconv.FormatInt(userID, 10), 5, 5*time.Minute); err != nil {
-		return fail(ctx, err)
-	}
-	codes, err := s.uc.ConfirmMFAEnrollment(ctx, userID, sessionID, req.Code)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	noStore(ctx)
-	return success(ctx, map[string]any{"recovery_codes": codes})
-}
-
-func (s *AuthService) MFADisable(ctx transporthttp.Context) error {
-	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req mfaCodeRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.enforceAuthLimit(ctx, "mfa_settings", strconv.FormatInt(userID, 10), 5, 5*time.Minute); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.uc.DisableMFA(ctx, userID, req.Code); err != nil {
-		return fail(ctx, err)
-	}
-	noStore(ctx)
-	return success(ctx, map[string]any{"ok": true, "reauthentication_required": true})
-}
-
-func (s *AuthService) MFARecoveryCodesRegenerate(ctx transporthttp.Context) error {
-	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req mfaCodeRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	if err := s.enforceAuthLimit(ctx, "mfa_settings", strconv.FormatInt(userID, 10), 5, 5*time.Minute); err != nil {
-		return fail(ctx, err)
-	}
-	codes, err := s.uc.RegenerateMFARecoveryCodes(ctx, userID, req.Code)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	noStore(ctx)
-	return success(ctx, map[string]any{
-		"recovery_codes": codes, "reauthentication_required": true,
-	})
-}
-
-// OAuthLinkStart creates a one-shot provider challenge bound to the current
-// user and current persisted login session.
-func (s *AuthService) OAuthLinkStart(ctx transporthttp.Context) error {
-	userID, sessionID, err := authIdentityFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req oauthStartRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	res, err := s.oauth.Start(ctx, biz.StartInput{
-		Provider: req.Provider, Redirect: req.Redirect, Intent: biz.OAuthIntentLink,
-		UserID: userID, SessionID: sessionID,
-	})
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]any{"authorize_url": res.AuthorizeURL, "state": res.State})
-}
-
-// OAuthLinkCallback consumes the link challenge and attaches the verified
-// provider identity to the same authenticated account.
-func (s *AuthService) OAuthLinkCallback(ctx transporthttp.Context) error {
-	userID, sessionID, err := authIdentityFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req oauthCallbackRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	user, err := s.oauth.Link(ctx, biz.CallbackInput{
-		Provider: req.Provider, Code: req.Code, State: req.State,
-		UserID: userID, SessionID: sessionID,
-	})
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]any{"user": toUserView(user)})
-}
-
-type oauthUnlinkRequest struct {
-	Provider string `json:"provider"`
-}
-
-func (s *AuthService) OAuthUnlink(ctx transporthttp.Context) error {
-	userID, err := userIDFromCtx(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	var req oauthUnlinkRequest
-	if err := bindJSON(ctx, &req); err != nil {
-		return fail(ctx, err)
-	}
-	user, err := s.oauth.Unlink(ctx, userID, req.Provider)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	return success(ctx, map[string]any{"user": toUserView(user)})
 }
 
 // --- helpers ----------------------------------------------------------------
@@ -937,13 +501,6 @@ func deviceMetadata(ctx transporthttp.Context) biz.DeviceMetadata {
 		return biz.DeviceMetadata{}
 	}
 	return buildDeviceMetadata(req.Header.Get("User-Agent"), mw.ClientIPFromContext(ctx), req.Header.Get("X-Device-ID"))
-}
-
-func (s *AuthService) verifyTurnstile(ctx transporthttp.Context, token string) error {
-	if s == nil {
-		return turnstileForbidden()
-	}
-	return verifyTurnstileRequest(ctx, s.turnstile, token)
 }
 
 var (

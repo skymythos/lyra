@@ -37,13 +37,13 @@ func TestReconcileSpendWindowPublishesTimezoneAndLegacyUTCProjections(t *testing
 	rdb.HSet(context.Background(), todayKey, apikeycache.SpendFieldCents, "999")
 	rdb.HSet(context.Background(), yesterdayKey, apikeycache.SpendFieldCents, "777")
 
-	mock.ExpectQuery(`SELECT \(ts AT TIME ZONE \$1\)::date::text AS day,.*FROM \(.*personal_usage_records.*enterprise_usage_records.*GROUP BY 1`).
-		WithArgs(timezone, int64(7), int64(8), sqlmock.AnyArg(), int64(7), int64(8), sqlmock.AnyArg()).
+	mock.ExpectQuery(`SELECT \(ts AT TIME ZONE \$1\)::date::text AS day,.*FROM usage_records.*GROUP BY 1`).
+		WithArgs(timezone, int64(8), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"day", "cents"}).AddRow("2026-07-26", int64(2)))
-	mock.ExpectQuery(`SELECT date_trunc\('day', ts AT TIME ZONE 'UTC'\) AT TIME ZONE 'UTC' AS day,.*FROM \(.*personal_usage_records.*enterprise_usage_records.*GROUP BY 1`).
-		WithArgs(int64(7), int64(8), sqlmock.AnyArg(), int64(7), int64(8), sqlmock.AnyArg()).
+	mock.ExpectQuery(`SELECT date_trunc\('day', ts AT TIME ZONE 'UTC'\) AT TIME ZONE 'UTC' AS day,.*FROM usage_records.*GROUP BY 1`).
+		WithArgs(int64(8), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"day", "cents"}).AddRow(utcDay(now), int64(3)))
-	if err := writer.reconcileSpendWindow(context.Background(), 7, 8, timezone, now); err != nil {
+	if err := writer.reconcileSpendWindow(context.Background(), 8, timezone, now); err != nil {
 		t.Fatal(err)
 	}
 	if got := rdb.HGet(context.Background(), localTodayKey, apikeycache.SpendFieldCents).Val(); got != "2" {
@@ -60,7 +60,7 @@ func TestReconcileSpendWindowPublishesTimezoneAndLegacyUTCProjections(t *testing
 	}
 }
 
-func TestIncrSpendResolvesCurrentWorkspaceTimezoneAfterSettlement(t *testing.T) {
+func TestIncrSpendResolvesCurrentPlatformTimezoneAfterSettlement(t *testing.T) {
 	db, mock := newGatewaySettlementMock(t)
 	server := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
@@ -70,11 +70,11 @@ func TestIncrSpendResolvesCurrentWorkspaceTimezoneAfterSettlement(t *testing.T) 
 		cache: apikeycache.NewClient(rdb, log.NewStdLogger(io.Discard)),
 		log:   log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
-	mock.ExpectQuery(`SELECT workspaces.id AS workspace_id, workspaces.timezone AS timezone FROM "workspaces" JOIN api_keys`).
-		WithArgs(int64(8), 1).
-		WillReturnRows(sqlmock.NewRows([]string{"workspace_id", "timezone"}).AddRow(int64(7), "Asia/Shanghai"))
+	mock.ExpectQuery(`SELECT "timezone" FROM "platform_settings"`).
+		WithArgs(1, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"timezone"}).AddRow("Asia/Shanghai"))
 	ts := time.Date(2026, 8, 3, 16, 30, 0, 0, time.UTC)
-	if err := writer.cache.ActivateSpendProjection(context.Background(), 7, apikeycache.SpendProjection{Timezone: "America/New_York", Version: 1}); err != nil {
+	if err := writer.cache.ActivateSpendProjection(context.Background(), apikeycache.SpendProjection{Timezone: "America/New_York", Version: 1}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -173,32 +173,6 @@ func TestResolveUnifiedUpstreamUsesLiveLLMGatewayConfig(t *testing.T) {
 	baseURL, apiKey := w.resolveUnifiedUpstream()
 	if baseURL != "https://llm-gateway.example.com" || apiKey != "unified-upstream-secret" {
 		t.Fatalf("resolveUnifiedUpstream() = (%q, %q), want live llm_gateway config", baseURL, apiKey)
-	}
-}
-
-func TestWalletAdmissionAllowedUsesExactBalancePlusCreditLimitBoundary(t *testing.T) {
-	tests := []struct {
-		name        string
-		balance     string
-		creditLimit string
-		want        bool
-	}{
-		{name: "positive balance without credit", balance: "1", creditLimit: "0", want: true},
-		{name: "zero balance with positive credit", balance: "0", creditLimit: "10", want: true},
-		{name: "negative balance within credit", balance: "-9.999999999999999999", creditLimit: "10", want: true},
-		{name: "balance exactly exhausts credit", balance: "-10", creditLimit: "10", want: false},
-		{name: "balance has crossed credit", balance: "-10.000000000000000001", creditLimit: "10", want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := walletAdmissionAllowed(tt.balance, tt.creditLimit)
-			if err != nil {
-				t.Fatalf("walletAdmissionAllowed(%q, %q): %v", tt.balance, tt.creditLimit, err)
-			}
-			if got != tt.want {
-				t.Fatalf("walletAdmissionAllowed(%q, %q) = %v, want %v", tt.balance, tt.creditLimit, got, tt.want)
-			}
-		})
 	}
 }
 

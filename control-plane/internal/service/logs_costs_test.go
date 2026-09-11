@@ -33,7 +33,7 @@ func TestToolBillingViewKeepsIndependentSettlementEvidence(t *testing.T) {
 	}
 }
 
-func TestToLogItemViewExposesOriginalAndDiscountedCosts(t *testing.T) {
+func TestToLogItemViewExposesOriginalAndActualCosts(t *testing.T) {
 	originalCost := int64(12)
 	view := toLogItemView(&biz.LogItem{
 		OriginalCostUsdCents: &originalCost,
@@ -44,8 +44,8 @@ func TestToLogItemViewExposesOriginalAndDiscountedCosts(t *testing.T) {
 	if view.OriginalCostUsd == nil || *view.OriginalCostUsd != 0.12 {
 		t.Fatalf("original cost = %v, want 0.12", view.OriginalCostUsd)
 	}
-	if view.DiscountedCostUsd != 0.08 || view.CostUsd != 0.08 {
-		t.Fatalf("discounted/compat costs = %v/%v, want 0.08/0.08", view.DiscountedCostUsd, view.CostUsd)
+	if view.CostUsd != 0.08 {
+		t.Fatalf("actual cost = %v, want 0.08", view.CostUsd)
 	}
 }
 
@@ -87,7 +87,7 @@ func TestToLogItemViewReportsFailedRequestSpendAsZero(t *testing.T) {
 	if view.OriginalCostUsd == nil || *view.OriginalCostUsd != 0 {
 		t.Fatalf("failed request original spend = %v, want 0", view.OriginalCostUsd)
 	}
-	if view.DiscountedCostUsd != 0 {
-		t.Fatalf("failed request discounted spend = %v, want 0", view.DiscountedCostUsd)
+	if view.CostUsd != 0 {
+		t.Fatalf("failed request spend = %v, want 0", view.CostUsd)
 	}
 }

@@ -49,6 +49,7 @@ class EnvironmentTests(unittest.TestCase):
                 env = runtime_env(values)
             self.assertEqual(env["PLATFORM_GATEWAY_TOKEN"], env["PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN"])
             self.assertEqual(env["PLATFORM_USAGE_REPORT_URL"], "http://127.0.0.1:28989/inner/api/v1/gateway/usage/report")
+            self.assertEqual(env["PLATFORM_HYDRATE_URL"], "http://127.0.0.1:28989/inner/api/v1/apikey/hydrate")
             self.assertEqual(env["REDIS_ADDR"], env["PLATFORM_DATA_REDIS_ADDR"])
             self.assertEqual(env["REDIS_PASSWORD"], env["PLATFORM_DATA_REDIS_PASSWORD"])
 

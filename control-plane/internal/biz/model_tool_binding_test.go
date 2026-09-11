@@ -8,9 +8,9 @@ import (
 
 type modelToolCacheStub struct{ hydrateAllCalls int }
 
-func (*modelToolCacheStub) OnAPIKeyChange(context.Context, int64)         {}
-func (*modelToolCacheStub) OnWorkspaceChange(context.Context, int64)      {}
-func (*modelToolCacheStub) RefreshWorkspace(context.Context, int64) error { return nil }
+func (*modelToolCacheStub) OnAPIKeyChange(context.Context, int64) {}
+func (*modelToolCacheStub) OnPlatformChange(context.Context)      {}
+func (*modelToolCacheStub) RefreshPlatform(context.Context) error { return nil }
 func (*modelToolCacheStub) HydrateBySecretHash(context.Context, string) (int64, bool, error) {
 	return 0, false, nil
 }

@@ -8,12 +8,12 @@ import (
 
 func analyticsScopeFromQuery(get func(string) string) (biz.AnalyticsScopeInput, error) {
 	scope := biz.AnalyticsScopeInput{Scope: get("scope")}
-	if encoded := get("member_id"); encoded != "" {
-		id, err := idcodec.Decode(idcodec.PrefixMember, encoded)
+	if encoded := get("user_id"); encoded != "" {
+		id, err := idcodec.Decode(idcodec.PrefixUser, encoded)
 		if err != nil {
-			return biz.AnalyticsScopeInput{}, apierr.New(apierr.ValidationFailed, "invalid member_id")
+			return biz.AnalyticsScopeInput{}, apierr.New(apierr.ValidationFailed, "invalid user_id")
 		}
-		scope.MemberID = &id
+		scope.UserID = &id
 	}
 	return scope, nil
 }

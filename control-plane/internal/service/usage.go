@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
@@ -51,26 +50,17 @@ func NewUsageService(uc *biz.UsageUsecase, guards *biz.GuardsUsecase) *UsageServ
 	return &UsageService{uc: uc, guards: guards}
 }
 
-func (s *UsageService) resolve(ctx transporthttp.Context) (int64, int64, biz.UsageRange, error) {
+func (s *UsageService) resolve(ctx transporthttp.Context) (int64, biz.UsageRange, error) {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
-		return 0, 0, biz.UsageRange{}, err
-	}
-	wsID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return 0, 0, biz.UsageRange{}, err
+		return 0, biz.UsageRange{}, err
 	}
 	q := ctx.Query()
 	rng, err := biz.ResolveRange(q.Get("range"), q.Get("from"), q.Get("to"))
 	if err != nil {
-		return 0, 0, biz.UsageRange{}, err
+		return 0, biz.UsageRange{}, err
 	}
-	scope, err := analyticsScopeFromQuery(q.Get)
-	if err != nil {
-		return 0, 0, biz.UsageRange{}, err
-	}
-	rng.Scope = scope
-	return userID, wsID, rng, nil
+	return userID, rng, nil
 }
 
 func freshnessHeader(ctx transporthttp.Context) {
@@ -79,11 +69,11 @@ func freshnessHeader(ctx transporthttp.Context) {
 
 // Summary handles GET /api/v1/usage/summary (§7.1).
 func (s *UsageService) Summary(ctx transporthttp.Context) error {
-	userID, wsID, rng, err := s.resolve(ctx)
+	userID, rng, err := s.resolve(ctx)
 	if err != nil {
 		return fail(ctx, err)
 	}
-	sum, err := s.uc.Summary(ctx, userID, wsID, rng)
+	sum, err := s.uc.Summary(ctx, userID, rng)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -104,12 +94,12 @@ func (s *UsageService) Summary(ctx transporthttp.Context) error {
 
 // Trend handles GET /api/v1/usage/trend (§7.2).
 func (s *UsageService) Trend(ctx transporthttp.Context) error {
-	userID, wsID, rng, err := s.resolve(ctx)
+	userID, rng, err := s.resolve(ctx)
 	if err != nil {
 		return fail(ctx, err)
 	}
 	q := ctx.Query()
-	points, unit, err := s.uc.Trend(ctx, userID, wsID, rng, q.Get("bucket"), q.Get("metric"))
+	points, unit, err := s.uc.Trend(ctx, userID, rng, q.Get("bucket"), q.Get("metric"))
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -128,7 +118,7 @@ func (s *UsageService) Trend(ctx transporthttp.Context) error {
 
 // Split handles GET /api/v1/usage/split (§7.3).
 func (s *UsageService) Split(ctx transporthttp.Context) error {
-	userID, wsID, rng, err := s.resolve(ctx)
+	userID, rng, err := s.resolve(ctx)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -140,7 +130,7 @@ func (s *UsageService) Split(ctx transporthttp.Context) error {
 	if explicitPage {
 		query, offset, limit = q.Get("q"), page.Offset(), page.Limit()
 	}
-	rows, totalCost, totalCostExact, total, err := s.uc.Split(ctx, userID, wsID, rng, groupBy, query, offset, limit)
+	rows, totalCost, totalCostExact, total, err := s.uc.Split(ctx, userID, rng, groupBy, query, offset, limit)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -155,7 +145,7 @@ func (s *UsageService) Split(ctx transporthttp.Context) error {
 		// Encode member/key ids to external form for the frontend.
 		if groupBy == "member" {
 			if raw := parseInt(r.ID); raw != 0 {
-				id = idcodec.Encode(idcodec.PrefixMember, raw)
+				id = idcodec.Encode(idcodec.PrefixUser, raw)
 				label = id
 			}
 		} else if groupBy == "key" {
@@ -181,11 +171,11 @@ func (s *UsageService) Split(ctx transporthttp.Context) error {
 
 // ModelMetrics handles GET /api/v1/usage/model_metrics (§7.4).
 func (s *UsageService) ModelMetrics(ctx transporthttp.Context) error {
-	userID, wsID, rng, err := s.resolve(ctx)
+	userID, rng, err := s.resolve(ctx)
 	if err != nil {
 		return fail(ctx, err)
 	}
-	result, err := s.uc.ModelMetrics(ctx, userID, wsID, rng)
+	result, err := s.uc.ModelMetrics(ctx, userID, rng)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -260,11 +250,7 @@ func (s *UsageService) Guards(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	wsID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	res, err := s.guards.Get(ctx, userID, wsID)
+	res, err := s.guards.Get(ctx, userID)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -280,7 +266,6 @@ func (s *UsageService) UpdateGuards(ctx transporthttp.Context) error {
 	// Track presence of premium_models via a probe struct so we can tell
 	// "not sent" (leave alone) from "sent as []" (clear the list).
 	var probe struct {
-		WorkspaceID              string          `json:"workspace_id"`
 		MonthlyBudgetUsd         json.RawMessage `json:"monthly_budget_usd"`
 		PremiumModelGuardEnabled *bool           `json:"premium_model_guard_enabled"`
 		PremiumModels            json.RawMessage `json:"premium_models"`
@@ -288,10 +273,6 @@ func (s *UsageService) UpdateGuards(ctx transporthttp.Context) error {
 	}
 	if err := bindJSON(ctx, &probe); err != nil {
 		return fail(ctx, err)
-	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, probe.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
 	}
 	in := biz.UpdateGuardsInput{
 		PremiumModelGuardEnabled: probe.PremiumModelGuardEnabled,
@@ -307,7 +288,7 @@ func (s *UsageService) UpdateGuards(ctx transporthttp.Context) error {
 		in.SetPremiumModels = true
 		_ = json.Unmarshal(probe.PremiumModels, &in.PremiumModels)
 	}
-	res, err := s.guards.Update(ctx, userID, wsID, in)
+	res, err := s.guards.Update(ctx, userID, in)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -329,30 +310,12 @@ func parseMonthlyBudgetUpdate(raw json.RawMessage) (bool, *int64, error) {
 	return true, &cents, nil
 }
 
-func parseNotificationCadenceUpdate(raw json.RawMessage, field string, maximum int) (bool, *int, error) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 {
-		return false, nil, nil
-	}
-	if bytes.Equal(raw, []byte("null")) {
-		return true, nil, nil
-	}
-	var value int
-	if err := json.Unmarshal(raw, &value); err != nil || value < 1 || value > maximum {
-		return false, nil, apierr.New(apierr.ValidationFailed,
-			fmt.Sprintf("%s must be an integer between 1 and %d or null", field, maximum))
-	}
-	return true, &value, nil
-}
-
 func toGuardsView(r *biz.GuardsReadResult) map[string]any {
 	view := map[string]any{
-		"month_spend_usd":                    money.CentsToUSD(r.MonthSpendUsdCents),
-		"premium_model_guard_enabled":        r.Guards.PremiumModelGuardEnabled,
-		"billing_window":                     r.Guards.BillingWindow,
-		"premium_models":                     r.Guards.PremiumModels,
-		"estimated_days_to_budget_exhaust":   r.EstimatedDaysToBudgetExhaust,
-		"monthly_budget_notification_stages": []int{80, 100},
+		"month_spend_usd":             money.CentsToUSD(r.MonthSpendUsdCents),
+		"premium_model_guard_enabled": r.Guards.PremiumModelGuardEnabled,
+		"billing_window":              r.Guards.BillingWindow,
+		"premium_models":              r.Guards.PremiumModels,
 	}
 	if r.Guards.MonthlyBudgetUsdCents != nil {
 		view["monthly_budget_usd"] = money.CentsToUSD(*r.Guards.MonthlyBudgetUsdCents)

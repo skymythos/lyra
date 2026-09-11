@@ -25,15 +25,14 @@ export function AnalyticsScopePicker({
   const { copy } = useI18n()
   if (!canViewWorkspace) return null
 
-  const selectedValue =
-    selection.scope === 'member' ? `member:${selection.memberId}` : selection.scope
-  const selectedMember = members.find(member => member.id === selection.memberId)
+  const selectedValue = selection.scope === 'user' ? `user:${selection.userId}` : selection.scope
+  const selectedMember = members.find(member => member.id === selection.userId)
   const value =
-    selection.scope === 'workspace'
-      ? copy('整个 Workspace', 'Entire workspace')
+    selection.scope === 'instance'
+      ? copy('整个实例', 'Entire instance')
       : selection.scope === 'self'
         ? copy('我自己', 'Myself')
-        : selectedMember?.name || selectedMember?.email || copy('选择成员', 'Choose member')
+        : selectedMember?.name || selectedMember?.email || copy('选择用户', 'Choose user')
 
   return (
     <Dropdown
@@ -41,14 +40,14 @@ export function AnalyticsScopePicker({
       selectedOptions={[selectedValue]}
       value={value}
       onOptionSelect={(_, data) => {
-        const next = String(data.optionValue ?? 'workspace')
-        if (next.startsWith('member:')) {
-          onChange({ scope: 'member', memberId: next.slice('member:'.length) })
+        const next = String(data.optionValue ?? 'instance')
+        if (next.startsWith('user:')) {
+          onChange({ scope: 'user', userId: next.slice('user:'.length) })
           return
         }
-        onChange({ scope: next as Exclude<AnalyticsScope, 'member'>, memberId: '' })
+        onChange({ scope: next as Exclude<AnalyticsScope, 'user'>, userId: '' })
       }}>
-      <Option value="workspace">{copy('整个 Workspace', 'Entire workspace')}</Option>
+      <Option value="instance">{copy('整个实例', 'Entire instance')}</Option>
       <Option value="self">{copy('我自己', 'Myself')}</Option>
       {members
         .filter(member => member.status === 'active')
@@ -56,7 +55,7 @@ export function AnalyticsScopePicker({
           <Option
             key={member.id}
             text={`${member.name || member.email}`}
-            value={`member:${member.id}`}>
+            value={`user:${member.id}`}>
             {member.name || member.email}
           </Option>
         ))}

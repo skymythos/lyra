@@ -30,8 +30,8 @@ func (s *modelAccessCatalogStub) Top(context.Context, string, int) ([]*CatalogMo
 
 type modelAccessRepoStub struct {
 	virtual      []*VirtualModel
-	entitlements []WorkspaceModelEntitlement
-	upserted     *WorkspaceModelEntitlement
+	entitlements []ModelEntitlement
+	upserted     *ModelEntitlement
 	deleted      bool
 	missingWS    bool
 }
@@ -78,39 +78,29 @@ func (s *modelAccessRepoStub) GetVirtualModel(_ context.Context, slug string) (*
 	return nil, nil
 }
 
-func (s *modelAccessRepoStub) ListEntitlements(_ context.Context, workspaceID int64) ([]WorkspaceModelEntitlement, error) {
-	out := make([]WorkspaceModelEntitlement, 0)
-	for _, entitlement := range s.entitlements {
-		if entitlement.WorkspaceID == workspaceID {
-			out = append(out, entitlement)
-		}
-	}
-	return out, nil
+func (s *modelAccessRepoStub) ListEntitlements(context.Context) ([]ModelEntitlement, error) {
+	return append([]ModelEntitlement(nil), s.entitlements...), nil
 }
 
-func (s *modelAccessRepoStub) WorkspaceExists(context.Context, int64) (bool, error) {
-	return !s.missingWS, nil
-}
-
-func (s *modelAccessRepoStub) UpsertEntitlement(_ context.Context, entitlement WorkspaceModelEntitlement) (*WorkspaceModelEntitlement, error) {
+func (s *modelAccessRepoStub) UpsertEntitlement(_ context.Context, entitlement ModelEntitlement) (*ModelEntitlement, error) {
 	s.upserted = &entitlement
 	return &entitlement, nil
 }
 
-func (s *modelAccessRepoStub) DeleteEntitlement(context.Context, int64, string, string) error {
+func (s *modelAccessRepoStub) DeleteEntitlement(context.Context, string, string) error {
 	s.deleted = true
 	return nil
 }
 
 type modelAccessCacheStub struct {
-	workspaceID int64
-	refreshErr  error
+	refreshes  int
+	refreshErr error
 }
 
-func (s *modelAccessCacheStub) OnAPIKeyChange(context.Context, int64)    {}
-func (s *modelAccessCacheStub) OnWorkspaceChange(context.Context, int64) {}
-func (s *modelAccessCacheStub) RefreshWorkspace(_ context.Context, workspaceID int64) error {
-	s.workspaceID = workspaceID
+func (s *modelAccessCacheStub) OnAPIKeyChange(context.Context, int64) {}
+func (s *modelAccessCacheStub) OnPlatformChange(context.Context)      {}
+func (s *modelAccessCacheStub) RefreshPlatform(_ context.Context) error {
+	s.refreshes++
 	return s.refreshErr
 }
 func (s *modelAccessCacheStub) HydrateBySecretHash(context.Context, string) (int64, bool, error) {
@@ -130,14 +120,14 @@ func TestModelAccessResolverRequiresGrantForRestrictedVirtualModel(t *testing.T)
 				APIProtocols: []string{APIProtocolOpenAIChatCompletions}, ModalityOutput: []string{"text"}},
 			DefaultVisibility: ModelVisibilityRestricted,
 		}},
-		entitlements: []WorkspaceModelEntitlement{{
-			WorkspaceID: 11, ModelSlug: "apigo/private-reasoner", Effect: ModelEntitlementAllow,
+		entitlements: []ModelEntitlement{{
+			ModelSlug: "apigo/private-reasoner", Effect: ModelEntitlementAllow,
 			Source: ModelEntitlementSourceManual,
 		}},
 	}
 	resolver := NewModelAccessResolver(catalog, repo, &modelToolBindingRepoStub{})
 
-	allowed, defaultSlug, err := resolver.VisibleChatModels(context.Background(), 11)
+	allowed, defaultSlug, err := resolver.VisibleChatModels(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,19 +138,20 @@ func TestModelAccessResolverRequiresGrantForRestrictedVirtualModel(t *testing.T)
 		t.Fatalf("default = %q, want public provider model", defaultSlug)
 	}
 
-	denied, _, err := resolver.VisibleChatModels(context.Background(), 12)
+	repo.entitlements = nil
+	denied, _, err := resolver.VisibleChatModels(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(denied) != 1 || denied[0].Slug != "gpt-public" {
 		t.Fatalf("ungranted models = %#v", denied)
 	}
-	if ok, err := resolver.IsAuthorized(context.Background(), 12, "apigo/private-reasoner"); err != nil || ok {
+	if ok, err := resolver.IsAuthorized(context.Background(), "apigo/private-reasoner"); err != nil || ok {
 		t.Fatalf("IsAuthorized = %v, %v; want false, nil", ok, err)
 	}
 }
 
-func TestModelAccessResolverProjectsAuthorizedVirtualModelsIntoWorkspaceCatalog(t *testing.T) {
+func TestModelAccessResolverProjectsAuthorizedVirtualModelsIntoPlatformCatalog(t *testing.T) {
 	repo := &modelAccessRepoStub{
 		virtual: []*VirtualModel{{
 			Model: &CatalogModel{
@@ -169,14 +160,14 @@ func TestModelAccessResolverProjectsAuthorizedVirtualModelsIntoWorkspaceCatalog(
 			},
 			DefaultVisibility: ModelVisibilityRestricted,
 		}},
-		entitlements: []WorkspaceModelEntitlement{{
-			WorkspaceID: 11, ModelSlug: "apigo/private-reasoner", Effect: ModelEntitlementAllow,
+		entitlements: []ModelEntitlement{{
+			ModelSlug: "apigo/private-reasoner", Effect: ModelEntitlementAllow,
 			Source: ModelEntitlementSourceManual,
 		}},
 	}
 	resolver := NewModelAccessResolver(&modelAccessCatalogStub{}, repo, &modelToolBindingRepoStub{})
 
-	models, err := resolver.AuthorizedVirtualModels(context.Background(), 11, ModelFilter{
+	models, err := resolver.AuthorizedVirtualModels(context.Background(), ModelFilter{
 		Families: []string{"apigo"}, Capabilities: []string{"reasoning"}, Query: "private",
 	})
 	if err != nil {
@@ -186,7 +177,7 @@ func TestModelAccessResolverProjectsAuthorizedVirtualModelsIntoWorkspaceCatalog(
 		t.Fatalf("authorized virtual models = %#v", models)
 	}
 
-	models, err = resolver.AuthorizedVirtualModels(context.Background(), 11, ModelFilter{Statuses: []string{"live"}})
+	models, err = resolver.AuthorizedVirtualModels(context.Background(), ModelFilter{Statuses: []string{"live"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,12 +185,13 @@ func TestModelAccessResolverProjectsAuthorizedVirtualModelsIntoWorkspaceCatalog(
 		t.Fatalf("explicit live filter must exclude preview model: %#v", models)
 	}
 
-	models, err = resolver.AuthorizedVirtualModels(context.Background(), 12, ModelFilter{})
+	repo.entitlements = nil
+	models, err = resolver.AuthorizedVirtualModels(context.Background(), ModelFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(models) != 0 {
-		t.Fatalf("ungranted workspace leaked virtual models: %#v", models)
+		t.Fatalf("ungranted platform leaked virtual models: %#v", models)
 	}
 }
 
@@ -209,31 +201,32 @@ func TestModelAccessResolverGetsOnlyAuthorizedVirtualModelDetail(t *testing.T) {
 			Model:             &CatalogModel{Slug: "apigo/private-reasoner", Status: "preview"},
 			DefaultVisibility: ModelVisibilityRestricted,
 		}},
-		entitlements: []WorkspaceModelEntitlement{{
-			WorkspaceID: 11, ModelSlug: "apigo/private-reasoner", Effect: ModelEntitlementAllow,
+		entitlements: []ModelEntitlement{{
+			ModelSlug: "apigo/private-reasoner", Effect: ModelEntitlementAllow,
 		}},
 	}
 	resolver := NewModelAccessResolver(&modelAccessCatalogStub{}, repo, &modelToolBindingRepoStub{})
 
-	model, err := resolver.AuthorizedVirtualModel(context.Background(), 11, "apigo/private-reasoner")
+	model, err := resolver.AuthorizedVirtualModel(context.Background(), "apigo/private-reasoner")
 	if err != nil || model == nil || model.Slug != "apigo/private-reasoner" {
 		t.Fatalf("authorized detail = %#v, %v", model, err)
 	}
-	model, err = resolver.AuthorizedVirtualModel(context.Background(), 12, "apigo/private-reasoner")
+	repo.entitlements = nil
+	model, err = resolver.AuthorizedVirtualModel(context.Background(), "apigo/private-reasoner")
 	if err != nil || model != nil {
 		t.Fatalf("ungranted detail = %#v, %v; want nil, nil", model, err)
 	}
 }
 
-func TestModelEntitlementUsecaseUpsertRefreshesWorkspaceSnapshots(t *testing.T) {
+func TestModelEntitlementUsecaseUpsertRefreshesPlatformSnapshots(t *testing.T) {
 	repo := &modelAccessRepoStub{virtual: []*VirtualModel{{
 		Model: &CatalogModel{Slug: "apigo/private-reasoner", Status: "preview"}, DefaultVisibility: ModelVisibilityRestricted,
 	}}}
 	cache := &modelAccessCacheStub{}
 	uc := NewModelEntitlementUsecase(repo, cache, log.DefaultLogger)
 
-	item, err := uc.Set(context.Background(), WorkspaceModelEntitlement{
-		WorkspaceID: 42, ModelSlug: " apigo/private-reasoner ", Effect: ModelEntitlementAllow,
+	item, err := uc.Set(context.Background(), ModelEntitlement{
+		ModelSlug: " apigo/private-reasoner ", Effect: ModelEntitlementAllow,
 		Source: ModelEntitlementSourceManual,
 	})
 	if err != nil {
@@ -242,23 +235,13 @@ func TestModelEntitlementUsecaseUpsertRefreshesWorkspaceSnapshots(t *testing.T) 
 	if item.ModelSlug != "apigo/private-reasoner" || item.Effect != ModelEntitlementAllow || item.Source != ModelEntitlementSourceManual {
 		t.Fatalf("item = %#v", item)
 	}
-	if repo.upserted == nil || cache.workspaceID != 42 {
-		t.Fatalf("upsert=%#v refreshed=%d", repo.upserted, cache.workspaceID)
-	}
-}
-
-func TestModelEntitlementUsecaseRejectsMissingWorkspaceForListAndDelete(t *testing.T) {
-	uc := NewModelEntitlementUsecase(&modelAccessRepoStub{missingWS: true}, &modelAccessCacheStub{}, log.DefaultLogger)
-	if _, err := uc.List(context.Background(), 42); err == nil {
-		t.Fatal("List accepted a missing workspace")
-	}
-	if err := uc.Delete(context.Background(), 42, "apigo/private-reasoner", ModelEntitlementSourceManual); err == nil {
-		t.Fatal("Delete accepted a missing workspace")
+	if repo.upserted == nil || cache.refreshes != 1 {
+		t.Fatalf("upsert=%#v refreshed=%d", repo.upserted, cache.refreshes)
 	}
 }
 
 func TestResolveEntitlementDenyWins(t *testing.T) {
-	grants := []WorkspaceModelEntitlement{
+	grants := []ModelEntitlement{
 		{Effect: ModelEntitlementAllow},
 		{Effect: ModelEntitlementDeny},
 	}

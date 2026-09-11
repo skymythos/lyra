@@ -813,7 +813,7 @@ func TestChatRelayReturnsStructuredGatewayError(t *testing.T) {
 }
 
 func TestChatRelayPreservesPreciseInsufficientBalance(t *testing.T) {
-	const message = "Workspace balance is insufficient; add funds or increase the credit limit before retrying"
+	const message = "Account balance is insufficient; add funds before retrying"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Request-Id", "req-insufficient-balance")
@@ -1056,7 +1056,7 @@ func TestParseChatUpstreamErrorMapsGatewayInsufficientBalance(t *testing.T) {
 }
 
 func TestParseChatUpstreamErrorMapsPreciseGatewayInsufficientBalance(t *testing.T) {
-	const message = "Workspace balance is insufficient; add funds or increase the credit limit before retrying"
+	const message = "Account balance is insufficient; add funds before retrying"
 	got := parseChatUpstreamError(http.StatusPaymentRequired, []byte(
 		`{"error":{"message":"`+message+`","code":"insufficient_balance"}}`,
 	))

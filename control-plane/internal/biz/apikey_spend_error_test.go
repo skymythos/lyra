@@ -13,15 +13,14 @@ func (failingAPIKeySpendReader) Spend(context.Context, []int64) (map[int64]APIKe
 }
 
 func TestAPIKeyListAndDetailReturnSpendReaderFailures(t *testing.T) {
-	uc, repo, wsRepo := newTestAPIKeyUsecase()
-	wsRepo.roles[[2]int64{1, 2}] = RoleOwner
-	repo.keys[10] = &APIKey{ID: 10, WorkspaceID: 2, MemberID: 777, OwnerUserID: 1}
+	uc, repo, _ := newTestAPIKeyUsecase()
+	repo.keys[10] = &APIKey{ID: 10, UserID: 1}
 	uc.spend = failingAPIKeySpendReader{}
 
-	if _, _, err := uc.List(context.Background(), 1, 2, false, "", "", "", 0, 20); err == nil {
+	if _, _, err := uc.List(context.Background(), 1, false, "", "", 0, 20); err == nil {
 		t.Fatal("List hid API key spend reader failure")
 	}
-	if _, err := uc.Detail(context.Background(), 1, 2, 10); err == nil {
+	if _, err := uc.Detail(context.Background(), 1, 10); err == nil {
 		t.Fatal("Detail hid API key spend reader failure")
 	}
 }

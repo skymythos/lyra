@@ -28,7 +28,7 @@ pub(crate) use snapshot::{
     ApiKeyConfig, ApiKeyConfigWire, ApiKeyId, ApiKeySnapshot, ApiKeySnapshotWire, ApiKeyStatus,
     FallbackChain, FallbackChainWire, FallbackMode, Generation, IdentityStore, IdentityStoreError,
     ProviderCredential, QuotaLimits, REDIS_RATE_LIMIT_CONTRACT_VERSION, SnapshotValidationError,
-    Spend, SpendLimits, SpendWire, WorkspaceRuntime, WorkspaceRuntimeWire,
+    Spend, SpendLimits, SpendWire,
 };
 
 pub(crate) struct Credential(Zeroizing<String>);

@@ -11,9 +11,8 @@ import (
 
 // UsageRange is a resolved time window for a usage query.
 type UsageRange struct {
-	From  time.Time
-	To    time.Time
-	Scope AnalyticsScopeInput
+	From time.Time
+	To   time.Time
 }
 
 // UsageSummary is the aggregate KPI block (§7.1).
@@ -105,7 +104,7 @@ type ModelHealthRawPoint struct {
 	FullMsP99        *float64
 }
 
-// Counts applies the single availability denominator shared by Workspace and
+// Counts applies the single availability denominator shared by instance and
 // public model scenes. Product limits and client cancellations are observable
 // requests, but they do not measure model availability.
 func (r ModelHealthRaw) Counts() (observed, eligible, successful float64, successRate *float64) {
@@ -153,7 +152,7 @@ type ModelMetricsResult struct {
 }
 
 type ModelHealthMetricsPort interface {
-	QueryWorkspaceModels(ctx context.Context, workspaceID int64, window ModelHealthWindow) ([]ModelHealthRaw, error)
+	QueryModels(ctx context.Context, window ModelHealthWindow) ([]ModelHealthRaw, error)
 	QueryPublicModel(ctx context.Context, modelID string, window ModelHealthWindow) (*ModelHealthRaw, error)
 }
 
@@ -165,25 +164,25 @@ type CatalogPerformanceMetricsPort interface {
 	QueryPublicModelTokens(ctx context.Context, modelID string, window ModelHealthWindow) (ModelTokenRaw, error)
 }
 
-// UsageRepo is the analytics-read port for Workspace-specific Usage records.
+// UsageRepo is the analytics-read port for usage records.
 type UsageRepo interface {
-	Summary(ctx context.Context, workspaceID int64, memberID *int64, r UsageRange) (*UsageSummary, error)
-	Trend(ctx context.Context, workspaceID int64, memberID *int64, r UsageRange, bucket, metric string) ([]TrendPoint, error)
-	Split(ctx context.Context, workspaceID int64, memberID *int64, r UsageRange, groupBy, query string, offset, limit int) ([]SplitRow, float64, string, int64, error)
-	ModelMetrics(ctx context.Context, workspaceID int64, memberID *int64, r UsageRange) ([]ModelMetric, error)
+	Summary(ctx context.Context, scope UserScope, r UsageRange) (*UsageSummary, error)
+	Trend(ctx context.Context, scope UserScope, r UsageRange, bucket, metric string) ([]TrendPoint, error)
+	Split(ctx context.Context, scope UserScope, r UsageRange, groupBy, query string, offset, limit int) ([]SplitRow, float64, string, int64, error)
+	ModelMetrics(ctx context.Context, scope UserScope, r UsageRange) ([]ModelMetric, error)
 }
 
 // UsageUsecase serves the usage analytics surface (§7).
 type UsageUsecase struct {
-	repo   UsageRepo
-	ws     *WorkspaceUsecase
-	health ModelHealthMetricsPort
-	log    *log.Helper
+	repo       UsageRepo
+	identities *IdentityUsecase
+	health     ModelHealthMetricsPort
+	log        *log.Helper
 }
 
 // NewUsageUsecase constructs the usage usecase.
-func NewUsageUsecase(repo UsageRepo, ws *WorkspaceUsecase, health ModelHealthMetricsPort, logger log.Logger) *UsageUsecase {
-	return &UsageUsecase{repo: repo, ws: ws, health: health, log: log.NewHelper(logger)}
+func NewUsageUsecase(repo UsageRepo, identities *IdentityUsecase, health ModelHealthMetricsPort, logger log.Logger) *UsageUsecase {
+	return &UsageUsecase{repo: repo, identities: identities, health: health, log: log.NewHelper(logger)}
 }
 
 // ResolveRange maps a range keyword to a UTC window. New clients send exact
@@ -231,20 +230,12 @@ func parseUsageRangeBoundary(value string) (time.Time, bool, error) {
 }
 
 // Summary returns range KPIs (§7.1).
-func (uc *UsageUsecase) Summary(ctx context.Context, userID, workspaceID int64, r UsageRange) (*UsageSummary, error) {
-	memberID, err := uc.ws.ResolveAnalyticsMemberScope(ctx, userID, workspaceID, r.Scope)
+func (uc *UsageUsecase) Summary(ctx context.Context, userID int64, r UsageRange) (*UsageSummary, error) {
+	scope, err := uc.identities.ResolveUserScope(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	return uc.repo.Summary(ctx, workspaceID, memberID, r)
-}
-
-func memberScope(access *WorkspaceAccess) *int64 {
-	if access != nil && access.Role == RoleMember {
-		id := access.MemberID
-		return &id
-	}
-	return nil
+	return uc.repo.Summary(ctx, *scope, r)
 }
 
 const maxUsageTrendBuckets = 4096
@@ -303,8 +294,8 @@ func completeTrendPoints(points []TrendPoint, r UsageRange, bucket, metric strin
 }
 
 // Trend returns a bucketed series (§7.2).
-func (uc *UsageUsecase) Trend(ctx context.Context, userID, workspaceID int64, r UsageRange, bucket, metric string) ([]TrendPoint, string, error) {
-	memberID, err := uc.ws.ResolveAnalyticsMemberScope(ctx, userID, workspaceID, r.Scope)
+func (uc *UsageUsecase) Trend(ctx context.Context, userID int64, r UsageRange, bucket, metric string) ([]TrendPoint, string, error) {
+	scope, err := uc.identities.ResolveUserScope(ctx, userID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -320,7 +311,7 @@ func (uc *UsageUsecase) Trend(ctx context.Context, userID, workspaceID int64, r 
 	default:
 		return nil, "", apierr.New(apierr.ValidationFailed, "invalid metric")
 	}
-	points, err := uc.repo.Trend(ctx, workspaceID, memberID, r, bucket, metric)
+	points, err := uc.repo.Trend(ctx, *scope, r, bucket, metric)
 	if err != nil {
 		return nil, unit, err
 	}
@@ -328,8 +319,8 @@ func (uc *UsageUsecase) Trend(ctx context.Context, userID, workspaceID int64, r 
 }
 
 // Split returns grouped cost/requests (§7.3).
-func (uc *UsageUsecase) Split(ctx context.Context, userID, workspaceID int64, r UsageRange, groupBy, query string, offset, limit int) ([]SplitRow, float64, string, int64, error) {
-	memberID, err := uc.ws.ResolveAnalyticsMemberScope(ctx, userID, workspaceID, r.Scope)
+func (uc *UsageUsecase) Split(ctx context.Context, userID int64, r UsageRange, groupBy, query string, offset, limit int) ([]SplitRow, float64, string, int64, error) {
+	scope, err := uc.identities.ResolveUserScope(ctx, userID)
 	if err != nil {
 		return nil, 0, "", 0, err
 	}
@@ -342,7 +333,7 @@ func (uc *UsageUsecase) Split(ctx context.Context, userID, workspaceID int64, r 
 		limit = 20
 	}
 	rows, totalCost, totalCostExact, total, err := uc.repo.Split(
-		ctx, workspaceID, memberID, r, groupBy, strings.TrimSpace(query), offset, limit,
+		ctx, *scope, r, groupBy, strings.TrimSpace(query), offset, limit,
 	)
 	if err != nil {
 		return nil, 0, "", 0, err
@@ -352,20 +343,16 @@ func (uc *UsageUsecase) Split(ctx context.Context, userID, workspaceID int64, r 
 
 // ModelMetrics returns per-model performance (§7.4). Range capped to 30 days
 // since percentile_cont runs over raw request-level Usage records.
-func (uc *UsageUsecase) ModelMetrics(ctx context.Context, userID, workspaceID int64, r UsageRange) (*ModelMetricsResult, error) {
-	access, err := uc.ws.ResolveAccess(ctx, userID, workspaceID)
-	if err != nil {
-		return nil, err
-	}
+func (uc *UsageUsecase) ModelMetrics(ctx context.Context, userID int64, r UsageRange) (*ModelMetricsResult, error) {
 	if r.To.Sub(r.From) > 31*24*time.Hour {
 		return nil, apierr.New(apierr.ValidationFailed, "range too large for model metrics").
 			WithDetails(map[string]any{"max_range": "30d"})
 	}
-	memberID, err := uc.ws.ResolveAnalyticsMemberScope(ctx, userID, workspaceID, r.Scope)
+	scope, err := uc.identities.ResolveUserScope(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	items, err := uc.repo.ModelMetrics(ctx, workspaceID, memberID, r)
+	items, err := uc.repo.ModelMetrics(ctx, *scope, r)
 	if err != nil {
 		return nil, err
 	}
@@ -377,14 +364,10 @@ func (uc *UsageUsecase) ModelMetrics(ctx context.Context, userID, workspaceID in
 		result.DataStatus = "empty"
 		result.UsageDataStatus = "empty"
 	}
-	allowed, err := uc.ws.CanViewWorkspaceHealth(ctx, workspaceID, access)
-	if err != nil {
-		return nil, err
-	}
-	if !allowed || uc.health == nil {
+	if !scope.AllUsers || uc.health == nil {
 		return result, nil
 	}
-	result.HealthScope = "workspace"
+	result.HealthScope = "platform"
 	window := ModelHealthWindow{From: r.From.UTC(), To: r.To.UTC()}
 	partialWindow := false
 	if minimum := window.To.Add(-7 * 24 * time.Hour); window.From.Before(minimum) {
@@ -392,9 +375,9 @@ func (uc *UsageUsecase) ModelMetrics(ctx context.Context, userID, workspaceID in
 		partialWindow = true
 	}
 	result.ObservedFrom, result.ObservedTo = &window.From, &window.To
-	healthRows, healthErr := uc.health.QueryWorkspaceModels(ctx, workspaceID, window)
+	healthRows, healthErr := uc.health.QueryModels(ctx, window)
 	if healthErr != nil {
-		uc.log.Warnw("msg", "query workspace model health failed", "workspace_id", workspaceID, "err", healthErr)
+		uc.log.Warnw("msg", "query model health failed", "err", healthErr)
 		if len(items) > 0 {
 			result.DataStatus = "partial"
 		} else {

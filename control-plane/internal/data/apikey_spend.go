@@ -12,7 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// apiKeySpendReader reads the same Workspace-local spend projection enforced
+// apiKeySpendReader reads the same Platform-local spend projection enforced
 // by Gateway. A missing spend_timezone uses legacy UTC keys only during rollout.
 type apiKeySpendReader struct {
 	rdb redis.UniversalClient
@@ -52,15 +52,11 @@ func (r *apiKeySpendReader) Spend(ctx context.Context, keyIDs []int64) (map[int6
 		projectionPipe := r.rdb.Pipeline()
 		projectionCmds := make(map[int64]*redis.MapStringStringCmd, len(keyIDs))
 		for _, id := range keyIDs {
-			cfg := cfgCmds[id].Val()
-			workspaceID, err := strconv.ParseInt(cfg["workspace_id"], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid API key %d workspace_id: %w", id, err)
-			}
-			projectionCmds[id] = projectionPipe.HGetAll(ctx, apikeycache.KeyWorkspaceSpendProjection(workspaceID))
+
+			projectionCmds[id] = projectionPipe.HGetAll(ctx, apikeycache.KeyPlatformSpendProjection())
 		}
 		if _, err := projectionPipe.Exec(ctx); err != nil {
-			return nil, fmt.Errorf("read workspace spend projections: %w", err)
+			return nil, fmt.Errorf("read platform spend projections: %w", err)
 		}
 
 		// Fetch all local-day buckets, then verify cfg generation in a separate
@@ -78,13 +74,12 @@ func (r *apiKeySpendReader) Spend(ctx context.Context, keyIDs []int64) (map[int6
 			projectionVersion := int64(0)
 			projectionKey := ""
 			if len(projection) > 0 {
-				timezone = projection[apikeycache.WorkspaceSpendTimezoneField]
+				timezone = projection[apikeycache.PlatformSpendTimezoneField]
 				projectionVersion, err = strconv.ParseInt(projection[apikeycache.SpendProjectionVersionField], 10, 64)
 				if err != nil || projectionVersion <= 0 {
-					return nil, fmt.Errorf("invalid API key %d workspace spend projection version", id)
+					return nil, fmt.Errorf("invalid API key %d platform spend projection version", id)
 				}
-				workspaceID, _ := strconv.ParseInt(cfg["workspace_id"], 10, 64)
-				projectionKey = apikeycache.KeyWorkspaceSpendProjection(workspaceID)
+				projectionKey = apikeycache.KeyPlatformSpendProjection()
 			}
 			generation, err := strconv.ParseInt(cfg[apikeycache.CfgFieldGen], 10, 64)
 			if err != nil {
@@ -127,7 +122,7 @@ func (r *apiKeySpendReader) Spend(ctx context.Context, keyIDs []int64) (map[int6
 			if s.projectionKey != "" {
 				version, err := r.rdb.HGet(ctx, s.projectionKey, apikeycache.SpendProjectionVersionField).Int64()
 				if err != nil {
-					return nil, fmt.Errorf("recheck API key %d workspace spend projection: %w", id, err)
+					return nil, fmt.Errorf("recheck API key %d platform spend projection: %w", id, err)
 				}
 				if version != s.projectionVersion {
 					stable = false

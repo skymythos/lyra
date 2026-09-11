@@ -1,11 +1,17 @@
 import { apiGet, apiPost } from '../client'
 
+export type ProviderProtocolFamily = 'openai' | 'anthropic' | 'gemini'
+export type ProviderBaseURLs = Partial<Record<ProviderProtocolFamily, string>>
+
 /** IDs and decimal amounts are strings because the supply API must not lose precision in JavaScript. */
 export interface WorkspaceSupplyProvider {
   id: string
-  workspace_id: string
   name: string
-  protocol: 'openai' | 'anthropic' | 'gemini'
+  protocol: ProviderProtocolFamily
+  base_urls?: ProviderBaseURLs
+  slug: string
+  vendor: string
+  protocols: string[]
   base_url: string
   api_key_configured: boolean
   enabled: boolean
@@ -19,12 +25,12 @@ export interface WorkspaceSupplyOffer {
   model_id: string
   provider_id: string
   provider_name: string
-  protocol: string
+  protocols: string[]
   upstream_model: string
   input_price: string
   output_price: string
   cached_input_price: string
-  priority: number
+  weight: number
   max_input_tokens: number
   max_output_tokens: number
   enabled: boolean
@@ -34,9 +40,11 @@ export interface WorkspaceSupplyOffer {
 
 export interface WorkspaceSupplyModel {
   id: string
-  workspace_id: string
   slug: string
   display_name: string
+  employee_input_price: string
+  employee_output_price: string
+  employee_cached_input_price: string
   offers: WorkspaceSupplyOffer[]
   created_at: string
   updated_at: string
@@ -44,7 +52,6 @@ export interface WorkspaceSupplyModel {
 
 export interface WorkspaceSupplyLedgerEntry {
   id: string
-  workspace_id: string
   provider_id: string
   kind: string
   amount: string
@@ -55,86 +62,158 @@ export interface WorkspaceSupplyLedgerEntry {
   created_at: string
 }
 
-export function workspaceSupplyProviders(workspace_id: string, signal?: AbortSignal) {
+export function workspaceSupplyProviders(signal?: AbortSignal) {
   return apiGet<{ items: WorkspaceSupplyProvider[] }>(
-    '/api/v1/workspace/providers',
-    { workspace_id },
-    { withWorkspace: false, cache: 'no-store', signal }
+    '/api/v1/supply/providers',
+    {},
+    { cache: 'no-store', signal }
   )
 }
 
-export function workspaceSupplyModels(workspace_id: string, signal?: AbortSignal) {
+export function workspaceSupplyModels(signal?: AbortSignal) {
   return apiGet<{ items: WorkspaceSupplyModel[] }>(
-    '/api/v1/workspace/models',
-    { workspace_id },
-    { withWorkspace: false, cache: 'no-store', signal }
+    '/api/v1/supply/models',
+    {},
+    { cache: 'no-store', signal }
   )
 }
 
-export function workspaceSupplyLedger(input: {
-  workspace_id: string
-  provider_id: string
-  signal?: AbortSignal
-}) {
+export function workspaceSupplyLedger(input: { provider_id: string; signal?: AbortSignal }) {
   return apiGet<{ items: WorkspaceSupplyLedgerEntry[] }>(
-    '/api/v1/workspace/providers/ledger',
-    { workspace_id: input.workspace_id, provider_id: input.provider_id },
-    { withWorkspace: false, cache: 'no-store', signal: input.signal }
+    '/api/v1/supply/providers/ledger',
+    { provider_id: input.provider_id },
+    { cache: 'no-store', signal: input.signal }
   )
 }
 
 export function workspaceSupplyUpsertProvider(input: {
-  workspace_id: string
   id?: string
   name: string
-  protocol: WorkspaceSupplyProvider['protocol']
-  base_url: string
+  slug: string
+  base_urls: ProviderBaseURLs
   api_key?: string
   enabled: boolean
 }) {
-  return apiPost<WorkspaceSupplyProvider>('/api/v1/workspace/providers/upsert', input, {
-    withWorkspace: false
-  })
+  return apiPost<WorkspaceSupplyProvider>('/api/v1/supply/providers/upsert', input, {})
 }
 
 export function workspaceSupplyCreditProvider(input: {
-  workspace_id: string
   provider_id: string
   amount: string
   idempotency_key: string
 }) {
-  return apiPost<WorkspaceSupplyLedgerEntry>('/api/v1/workspace/providers/credit', input, {
-    withWorkspace: false,
+  return apiPost<WorkspaceSupplyLedgerEntry>('/api/v1/supply/providers/credit', input, {
     idempotent: false
   })
 }
 
 export function workspaceSupplyUpsertModel(input: {
-  workspace_id: string
   id?: string
   slug: string
   display_name: string
+  employee_input_price: string
+  employee_output_price: string
+  employee_cached_input_price: string
 }) {
-  return apiPost<WorkspaceSupplyModel>('/api/v1/workspace/models/upsert', input, {
-    withWorkspace: false
-  })
+  return apiPost<WorkspaceSupplyModel>('/api/v1/supply/models/upsert', input, {})
 }
 
 export function workspaceSupplyUpsertOffer(input: {
-  workspace_id: string
   id?: string
   model_id: string
   provider_id: string
   upstream_model: string
+  protocols?: string[]
   input_price: string
   output_price: string
   cached_input_price: string
-  priority: number
+  weight: number
   max_input_tokens: number
   max_output_tokens: number
   enabled: boolean
 }) {
-  return apiPost<WorkspaceSupplyOffer>('/api/v1/workspace/model-offers/upsert', input, {
-    withWorkspace: false
-  })
+  return apiPost<WorkspaceSupplyOffer>('/api/v1/supply/model-offers/upsert', input, {})
+}
+
+/** Safe member-visible catalog projection. It intentionally excludes offers and procurement data. */
+export interface PlatformModel {
+  /** Stable logical invocation ID. */
+  id: string
+  /** Numeric logical model record ID for administrator mutations. */
+  model_id: string
+  display_name: string
+  protocols: string[]
+  providers: Array<{ id: string; name: string; enabled: boolean }>
+  provider_count: number
+  max_input_tokens: number
+  max_output_tokens: number
+  employee_input_price: string
+  employee_output_price: string
+  employee_cached_input_price: string
+  enabled: boolean
+}
+
+export function platformModels(signal?: AbortSignal) {
+  return apiGet<{ items: PlatformModel[] }>(
+    '/api/v1/platform/models',
+    {},
+    {
+      cache: 'no-store',
+      signal
+    }
+  )
+}
+
+export function platformModelPricingUpdate(input: {
+  model_id: string
+  employee_input_price: string
+  employee_output_price: string
+  employee_cached_input_price: string
+}) {
+  return apiPost<{ updated: boolean }>('/api/v1/platform/models/pricing', input, {})
+}
+
+export interface ProviderCatalogModel {
+  id: string
+  name: string
+  protocols: string[]
+  context_window?: number | null
+  input_price?: string | null
+  output_price?: string | null
+  cached_input_price?: string | null
+  raw_pricing?: unknown
+}
+
+export function workspaceSupplyProviderCatalog(provider_id: string) {
+  return apiPost<{ models: ProviderCatalogModel[] }>(
+    '/api/v1/supply/providers/catalog',
+    { provider_id },
+    {
+      cache: 'no-store'
+    }
+  )
+}
+
+export interface ProviderCatalogImportModel {
+  model_id: string
+  upstream_model: string
+  protocols: string[]
+  input_price: string
+  output_price: string
+  cached_input_price: string
+  max_input_tokens: number
+  max_output_tokens: number
+  weight: number
+  enabled: boolean
+}
+
+export function workspaceSupplyResetModelAffinity(input: { key_id: string; model_id: string }) {
+  return apiPost<{ reset: boolean }>('/api/v1/supply/model-affinities/reset', input, {})
+}
+
+export function workspaceSupplyImportProviderCatalog(input: {
+  provider_id: string
+  models: ProviderCatalogImportModel[]
+}) {
+  return apiPost<{ items: WorkspaceSupplyModel[] }>('/api/v1/supply/providers/import', input, {})
 }

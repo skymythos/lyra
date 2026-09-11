@@ -10,10 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
@@ -97,63 +95,6 @@ func TestBuildLiveConfigFailsClosedWhenSystemConfigsCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestBuildLiveConfigLoadsSharedRabbitMQBeforeComposition(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	originalOpen := openSystemConfigDB
-	openSystemConfigDB = func(string, string) (*sql.DB, error) {
-		return db, nil
-	}
-	t.Cleanup(func() { openSystemConfigDB = originalOpen })
-
-	crypt := configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-	username, err := crypt.Encrypt("consumer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	password, err := crypt.Encrypt("consumer-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(map[string]any{
-		"endpoint_url": "amqps://broker.example.com:5671",
-		"vhost":        "control-plane",
-		"accounts": map[string]any{"consumer": map[string]any{
-			"username": username,
-			"password": password,
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	mock.ExpectPing()
-	mock.ExpectQuery(`SELECT config_key, value, updated_at, version FROM system_configs`).
-		WillReturnRows(sqlmock.NewRows([]string{"config_key", "value", "updated_at", "version"}).
-			AddRow(biz.SystemConfigKeyRabbitMQ, raw, time.Now(), 1))
-
-	bootstrap := &conf.Bootstrap{
-		ConfigEncryptKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Data: &conf.Data{
-			Database:                 &conf.Database{PrimaryDSN: "postgres://configured"},
-			BillingFinalizedRabbitMQ: &conf.BillingFinalizedRabbitMQ{},
-		},
-	}
-	if _, err := buildLiveConfig(context.Background(), bootstrap, crypt, log.DefaultLogger); err != nil {
-		t.Fatal(err)
-	}
-	if !bootstrap.Data.BillingFinalizedRabbitMQ.Enabled {
-		t.Fatal("system_configs.rabbitmq did not enable the startup consumer")
-	}
-	if expectationErr := mock.ExpectationsWereMet(); expectationErr != nil {
-		t.Fatal(expectationErr)
-	}
-}
-
 func TestSelectedDotEnvEnvMapsProductionToPro(t *testing.T) {
 	t.Setenv("PLATFORM_ENV", "production")
 
@@ -224,14 +165,8 @@ func TestLoadBootstrapConfigRendersEnvOverrides(t *testing.T) {
 server:
   public_http:
     addr: ${PLATFORM_SERVER_PUBLIC_HTTP_ADDR:0.0.0.0:8080}
-  stripe_webhook_http:
-    addr: ${PLATFORM_SERVER_STRIPE_WEBHOOK_HTTP_ADDR:127.0.0.1:18890}
 auth:
   jwt_secret: ${PLATFORM_AUTH_JWT_SECRET:default-jwt}
-  oauth:
-    frontend_base_url: ${PLATFORM_AUTH_OAUTH_FRONTEND_BASE_URL:}
-    google:
-      base_url: ${PLATFORM_AUTH_OAUTH_GOOGLE_BASE_URL:https://accounts.google.com}
 config_encrypt_key: ${PLATFORM_CONFIG_ENCRYPT_KEY:}
 data:
   gateway_internal:
@@ -248,8 +183,6 @@ data:
 	}
 
 	t.Setenv("PLATFORM_SERVER_PUBLIC_HTTP_ADDR", "127.0.0.1:28080")
-	t.Setenv("PLATFORM_SERVER_STRIPE_WEBHOOK_HTTP_ADDR", "127.0.0.1:28890")
-	t.Setenv("PLATFORM_AUTH_OAUTH_FRONTEND_BASE_URL", "http://127.0.0.1:5173")
 	t.Setenv("PLATFORM_AUTH_JWT_SECRET", "jwt-from-env")
 	t.Setenv("PLATFORM_CONFIG_ENCRYPT_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	t.Setenv("PLATFORM_DATA_DATABASE_PRIMARY_DSN", "postgres://platform:secret@10.0.0.1:5432/llm_platform?sslmode=disable")
@@ -265,20 +198,11 @@ data:
 	if bc.Server.PublicHTTP.Addr != "127.0.0.1:28080" {
 		t.Fatalf("PublicHTTP.Addr = %q", bc.Server.PublicHTTP.Addr)
 	}
-	if bc.Server.StripeWebhookHTTP.Addr != "127.0.0.1:28890" {
-		t.Fatalf("StripeWebhookHTTP.Addr = %q", bc.Server.StripeWebhookHTTP.Addr)
-	}
-	if bc.Auth.OAuth.FrontendBaseURL != "http://127.0.0.1:5173" {
-		t.Fatalf("FrontendBaseURL = %q", bc.Auth.OAuth.FrontendBaseURL)
-	}
 	if bc.Auth.JWTSecret != "jwt-from-env" {
 		t.Fatalf("JWTSecret = %q", bc.Auth.JWTSecret)
 	}
 	if bc.ConfigEncryptKey != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
 		t.Fatalf("ConfigEncryptKey = %q", bc.ConfigEncryptKey)
-	}
-	if bc.Auth.OAuth.Google.BaseURL != "https://accounts.google.com" {
-		t.Fatalf("Google.BaseURL = %q", bc.Auth.OAuth.Google.BaseURL)
 	}
 	if bc.Data.Database.PrimaryDSN != "postgres://platform:secret@10.0.0.1:5432/llm_platform?sslmode=disable" {
 		t.Fatalf("Database.PrimaryDSN = %q", bc.Data.Database.PrimaryDSN)
@@ -296,47 +220,39 @@ func TestNormalizeAllocatesNilSubstructsWithoutSettingValues(t *testing.T) {
 	bc.Normalize()
 
 	// Nil-guard: every sub-struct downstream code dereferences must be non-nil.
-	if bc.Server == nil || bc.Server.PublicHTTP == nil || bc.Server.InternalHTTP == nil || bc.Server.StripeWebhookHTTP == nil {
+	if bc.Server == nil || bc.Server.PublicHTTP == nil || bc.Server.InternalHTTP == nil {
 		t.Fatalf("Server sub-structs not allocated: %+v", bc.Server)
 	}
 	if bc.Data == nil || bc.Data.Database == nil || bc.Data.Redis == nil || bc.Data.LLMGateway == nil || bc.Data.GatewayInternal == nil {
 		t.Fatalf("Data sub-structs not allocated: %+v", bc.Data)
 	}
-	if bc.Auth == nil || bc.Auth.OAuth == nil {
+	if bc.Auth == nil {
 		t.Fatalf("Auth sub-structs not allocated: %+v", bc.Auth)
 	}
-	if bc.Stripe == nil || bc.Log == nil || bc.Mail == nil {
-		t.Fatalf("top-level sub-structs not allocated: stripe=%v log=%v mail=%v", bc.Stripe, bc.Log, bc.Mail)
+	if bc.Log == nil {
+		t.Fatal("log configuration not allocated")
 	}
 
 	// Single source of truth: Normalize must NOT fabricate any default value.
 	if bc.Server.InternalHTTP.Addr != "" {
 		t.Fatalf("Normalize set InternalHTTP.Addr = %q, want empty (yaml owns defaults)", bc.Server.InternalHTTP.Addr)
 	}
-	if bc.Server.StripeWebhookHTTP.Addr != "" {
-		t.Fatalf("Normalize set StripeWebhookHTTP.Addr = %q, want empty (yaml owns defaults)", bc.Server.StripeWebhookHTTP.Addr)
-	}
 	if bc.Log.Dir != "" || bc.Log.Level != "" || bc.Log.MaxSizeMB != 0 {
 		t.Fatalf("Normalize set Log defaults: %+v", bc.Log)
 	}
-	if bc.Stripe.CheckoutSessionExpireMinutes != 0 || bc.Stripe.BaseURL != "" {
-		t.Fatalf("Normalize set Stripe defaults: %+v", bc.Stripe)
-	}
 }
 
-func TestAppHTTPServersIncludesStripeWebhookAndSkipsNil(t *testing.T) {
+func TestAppHTTPServersIncludesBothListenersAndSkipsNil(t *testing.T) {
 	public := transporthttp.NewServer()
 	internal := transporthttp.NewServer()
-	webhook := transporthttp.NewServer()
 	got := appHTTPServers(&server.HTTPServers{
-		Public:        public,
-		Internal:      internal,
-		StripeWebhook: webhook,
+		Public:   public,
+		Internal: internal,
 	})
-	if len(got) != 3 {
-		t.Fatalf("appHTTPServers() len = %d, want 3", len(got))
+	if len(got) != 2 {
+		t.Fatalf("appHTTPServers() len = %d, want 2", len(got))
 	}
-	if got[0] != public || got[1] != internal || got[2] != webhook {
+	if got[0] != public || got[1] != internal {
 		t.Fatalf("appHTTPServers() order = %#v", got)
 	}
 

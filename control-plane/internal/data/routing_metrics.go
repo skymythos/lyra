@@ -20,7 +20,7 @@ func NewPrometheusRoutingMetrics(prometheus *PrometheusLLMHealthMetrics) *Promet
 
 func (r *PrometheusRoutingMetrics) QueryRoutingPolicy(
 	ctx context.Context,
-	workspaceID, policyID int64,
+	policyID int64,
 	window biz.RoutingMetricsWindow,
 ) (*biz.RoutingMetricRaw, error) {
 	if r == nil || r.prometheus == nil || window.Bucket <= 0 || !window.From.Before(window.To) {
@@ -30,7 +30,7 @@ func (r *PrometheusRoutingMetrics) QueryRoutingPolicy(
 		return nil, err
 	}
 
-	selector := fmt.Sprintf(`workspace_id="%d",policy_id="%d"`, workspaceID, policyID)
+	selector := fmt.Sprintf(`policy_id="%d"`, policyID)
 	metric := fmt.Sprintf(`tclaw_gateway_routing_policy_matches_total{%s}`, selector)
 	totalQuery := fmt.Sprintf(`sum(increase(%s[%s]))`, metric, promDuration(window.To.Sub(window.From)))
 	trendQuery := fmt.Sprintf(`sum(increase(%s[%s]))`, metric, promDuration(window.Bucket))

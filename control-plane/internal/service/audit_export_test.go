@@ -14,10 +14,10 @@ import (
 
 func auditExportFixture() []*biz.AuditEvent {
 	return []*biz.AuditEvent{{
-		ID: 1, ActorMemberID: 2, ActorName: "=HYPERLINK(\"https://example.com\")", ActorEmail: "alice@example.com",
+		ID: 1, ActorUserID: 2, ActorName: "=HYPERLINK(\"https://example.com\")", ActorEmail: "alice@example.com",
 		ActorRole: "admin", Action: "apikey.create", TargetType: "api_key", TargetID: "key_123",
 		TargetName: "+Production", Outcome: biz.AuditOutcomeSucceeded, TraceID: "trace_1", SourceIP: "127.0.0.1",
-		UserAgent: "Browser", Attributes: map[string]any{"member_id": "mem_2", "owner_name": "Alice"},
+		UserAgent: "Browser", Attributes: map[string]any{"user_id": "user_2", "owner_name": "Alice"},
 		OccurredAt: time.Date(2026, 7, 20, 12, 34, 56, 0, time.UTC),
 	}}
 }
@@ -37,7 +37,7 @@ func TestWriteAuditCSVIncludesBOMAndPreventsFormulaInjection(t *testing.T) {
 	if len(rows) != 2 || rows[1][1] != "'=HYPERLINK(\"https://example.com\")" || rows[1][7] != "'+Production" {
 		t.Fatalf("CSV rows = %#v", rows)
 	}
-	if !strings.Contains(rows[1][14], `"member_id":"mem_2"`) {
+	if !strings.Contains(rows[1][14], `"user_id":"user_2"`) {
 		t.Fatalf("attributes = %q", rows[1][14])
 	}
 }

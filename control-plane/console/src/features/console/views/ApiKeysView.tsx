@@ -48,7 +48,14 @@ import { Dropdown, Option } from '@/components/ui/select'
 import { Field, Input } from '@/components/ui/forms'
 import { tokens } from '@/components/ui/tokens'
 
-import { apikeyGet, apikeyList, apikeyReveal, apikeySpendLimits } from '@/api/endpoints/console'
+import {
+  apikeyGet,
+  apikeyList,
+  apikeyModels,
+  apikeyRecentLogs,
+  apikeyReveal,
+  apikeySpendLimits
+} from '@/api/endpoints/console'
 import { memberSpendLimits } from '@/api/endpoints/workspace'
 import { ApiError, ErrorCode } from '@/api/errors'
 import type { SpendLimitPeriod, TokenTrendPreset } from '@/api/types'
@@ -75,8 +82,8 @@ import type {
   LegacyApiKey as ApiKeyRecord,
   LegacyKeyLimits as KeyLimits,
   LegacyMember
-} from '@/features/console/state/legacyWorkspace'
-import { useWorkspace } from '@/features/console/state/legacyWorkspace'
+} from '@/features/console/state/platformConsoleState'
+import { useConsoleState } from '@/features/console/state/platformConsoleState'
 import {
   readEnumQueryParam,
   readQueryParam,
@@ -125,7 +132,6 @@ type LimitFormField = keyof LimitsForm
 interface NewKeyForm extends LimitsForm {
   name: string
   memberId: string
-  ownerKind: 'member' | 'workspace'
   touchedLimits: Record<LimitFormField, boolean>
 }
 
@@ -182,26 +188,22 @@ function CreateKeyDialog({
   open,
   onClose,
   onCreate,
-  members,
-  requiresMemberAssignment
+  members
 }: {
   open: boolean
   onClose: () => void
   onCreate: (form: NewKeyForm) => Promise<{ fullSecret?: string; name: string } | null>
   members: LegacyMember[]
-  requiresMemberAssignment: boolean
 }) {
   const { copy } = useI18n()
   const [form, setForm] = useState<NewKeyForm>(() => ({
     name: '',
     memberId: '',
-    ownerKind: requiresMemberAssignment ? 'member' : 'workspace',
     ...defaultNewKeyLimits,
     touchedLimits: assignedNewKeyLimits
   }))
   const [error, setError] = useState<string | null>(null)
   const [created, setCreated] = useState<{ fullSecret?: string; name: string } | null>(null)
-  const [copiedSecret, setCopiedSecret] = useState(false)
 
   if (!open) return null
 
@@ -209,12 +211,10 @@ function CreateKeyDialog({
     setForm({
       name: '',
       memberId: '',
-      ownerKind: requiresMemberAssignment ? 'member' : 'workspace',
       ...defaultNewKeyLimits,
       touchedLimits: assignedNewKeyLimits
     })
     setCreated(null)
-    setCopiedSecret(false)
     setError(null)
     onClose()
   }
@@ -225,7 +225,7 @@ function CreateKeyDialog({
       setError(copy('请填写密钥名称', 'Key name is required'))
       return
     }
-    if (requiresMemberAssignment && form.ownerKind === 'member' && !form.memberId) {
+    if (!form.memberId) {
       setError(copy('请选择要分配密钥的成员', 'Select the member who will receive this key'))
       return
     }
@@ -252,15 +252,6 @@ function CreateKeyDialog({
     }
   }
 
-  async function handleCopySecret() {
-    if (!created?.fullSecret) return
-    const result = await copyTextToClipboard(created.fullSecret)
-    if (result.ok) {
-      setCopiedSecret(true)
-      window.setTimeout(() => setCopiedSecret(false), 1800)
-    }
-  }
-
   return (
     <Dialog
       open={open}
@@ -270,22 +261,13 @@ function CreateKeyDialog({
       <DialogSurface style={{ maxWidth: 560 }}>
         {created ? (
           <DialogBody>
-            <DialogTitle>
-              {requiresMemberAssignment
-                ? copy('API Key 已分配', 'API key assigned')
-                : copy('密钥已创建', 'Key created')}
-            </DialogTitle>
+            <DialogTitle>{copy('API Key 已分配', 'API key assigned')}</DialogTitle>
             <DialogContent>
               <Text as="p" size={200} style={{ margin: 0, color: tokens.colorNeutralForeground3 }}>
-                {requiresMemberAssignment
-                  ? copy(
-                      'API Key 已安全分配。只有所属成员可以查看和复制完整密钥；管理员和经理仍可管理状态与配额。',
-                      'The API key is assigned securely. Only its member can view or copy the full key; admins and managers can still manage status and quotas.'
-                    )
-                  : copy(
-                      '完整密钥已保存，可随时在列表直接复制，或从「更多」打开详情查看。',
-                      'The full secret is saved. Copy it directly from the list, or open details from More to view it.'
-                    )}
+                {copy(
+                  'API Key 已安全分配。只有所属成员可以查看和复制完整密钥；管理员仍可管理状态与额度。',
+                  'The API key is assigned securely. Only its member can view or copy the full key; admins can still manage status and limits.'
+                )}
               </Text>
               <div className="api-key-created-fields">
                 <Card appearance="outline" className="api-key-created-name">
@@ -304,49 +286,6 @@ function CreateKeyDialog({
                     {created.name}
                   </Text>
                 </Card>
-                {!requiresMemberAssignment && created.fullSecret ? (
-                  <Card appearance="outline" className="api-key-created-secret">
-                    <Text
-                      className="locale-uppercase"
-                      size={100}
-                      weight="semibold"
-                      style={{
-                        letterSpacing: '0.16em',
-                        textTransform: 'uppercase',
-                        color: tokens.colorNeutralForeground3
-                      }}>
-                      {copy('完整密钥', 'Full key')}
-                    </Text>
-                    <Text
-                      as="p"
-                      size={200}
-                      style={{
-                        ...mono,
-                        margin: '10px 0 0',
-                        lineHeight: 1.65,
-                        wordBreak: 'break-all',
-                        color: tokens.colorNeutralForeground1
-                      }}>
-                      {created.fullSecret}
-                    </Text>
-                    <div className="api-key-created-secret-actions">
-                      <Button
-                        appearance="secondary"
-                        type="button"
-                        icon={
-                          copiedSecret ? (
-                            <Check className="h-3.5 w-3.5" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )
-                        }
-                        onClick={handleCopySecret}
-                        aria-live="polite">
-                        {copiedSecret ? copy('已复制', 'Copied') : copy('复制密钥', 'Copy secret')}
-                      </Button>
-                    </div>
-                  </Card>
-                ) : null}
               </div>
             </DialogContent>
             <DialogActions>
@@ -358,11 +297,7 @@ function CreateKeyDialog({
         ) : (
           <form onSubmit={handleSubmit}>
             <DialogBody>
-              <DialogTitle>
-                {requiresMemberAssignment
-                  ? copy('分配 API Key', 'Assign API key')
-                  : copy('新建 API Key', 'Create API key')}
-              </DialogTitle>
+              <DialogTitle>{copy('分配 API Key', 'Assign API key')}</DialogTitle>
               <DialogContent>
                 <Text
                   as="p"
@@ -383,30 +318,7 @@ function CreateKeyDialog({
                       onChange={(_, data) => setForm(prev => ({ ...prev, name: data.value }))}
                     />
                   </Field>
-                  {requiresMemberAssignment ? (
-                    <Field label={copy('归属', 'Ownership')}>
-                      <Dropdown
-                        selectedOptions={[form.ownerKind]}
-                        value={
-                          form.ownerKind === 'member'
-                            ? copy('成员个人 Key', 'Member key')
-                            : copy('工作区 service Key', 'Workspace service key')
-                        }
-                        onOptionSelect={(_, data) =>
-                          setForm(prev => ({
-                            ...prev,
-                            ownerKind: data.optionValue === 'workspace' ? 'workspace' : 'member',
-                            memberId: data.optionValue === 'workspace' ? '' : prev.memberId
-                          }))
-                        }>
-                        <Option value="member">{copy('成员个人 Key', 'Member key')}</Option>
-                        <Option value="workspace">
-                          {copy('工作区 service Key', 'Workspace service key')}
-                        </Option>
-                      </Dropdown>
-                    </Field>
-                  ) : null}
-                  {requiresMemberAssignment && form.ownerKind === 'member' ? (
+                  {
                     <Field
                       label={copy('分配给', 'Assign to')}
                       hint={copy(
@@ -430,7 +342,7 @@ function CreateKeyDialog({
                         ))}
                       </Dropdown>
                     </Field>
-                  ) : null}
+                  }
                   <div
                     style={{
                       display: 'grid',
@@ -489,7 +401,7 @@ function CreateKeyDialog({
                   {copy('取消', 'Cancel')}
                 </Button>
                 <Button appearance="primary" type="submit" icon={<Plus className="h-4 w-4" />}>
-                  {requiresMemberAssignment ? copy('分配', 'Assign') : copy('创建', 'Create')}
+                  {copy('分配', 'Assign')}
                 </Button>
               </DialogActions>
             </DialogBody>
@@ -579,7 +491,7 @@ function DeleteKeyDialog({
   )
 }
 
-function EditLimitsDialog({
+export function EditLimitsDialog({
   keyRecord,
   onClose,
   onSave
@@ -827,15 +739,17 @@ function DetailRow({ label, value }: { label: string; value: React.ReactNode }) 
 // KeyDetailDrawer fetches masked metadata only. Plaintext is requested only
 // from explicit reveal/copy actions and lives only in ephemeral component
 // state until the user hides it, switches keys, or closes the drawer.
-function KeyDetailDrawer({
-  workspaceId,
-  workspaceType,
+export function KeyDetailDrawer({
+  platformScope,
+  isAdmin,
   keyId,
+  showTokenTrend = true,
   onClose
 }: {
-  workspaceId: string
-  workspaceType: 'personal' | 'enterprise'
+  platformScope?: string
+  isAdmin: boolean
   keyId: string | null
+  showTokenTrend?: boolean
   onClose: () => void
 }) {
   const { copy } = useI18n()
@@ -851,23 +765,43 @@ function KeyDetailDrawer({
   const revealGenerationRef = useRef(0)
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['apikey/get', workspaceId, keyId],
-    queryFn: () => apikeyGet({ workspace_id: workspaceId, key_id: keyId as string }),
-    enabled: Boolean(keyId)
+    queryKey: ['apikey/get', platformScope, keyId],
+    queryFn: () => apikeyGet({ key_id: keyId as string }),
+    enabled: Boolean(platformScope && keyId)
   })
   const spendLimitsQuery = useQuery({
-    queryKey: ['apikey/spend_limits', workspaceId, keyId],
-    queryFn: () => apikeySpendLimits({ workspace_id: workspaceId, apikey_id: keyId as string }),
-    enabled: Boolean(keyId)
+    queryKey: ['apikey/spend_limits', platformScope, keyId],
+    queryFn: () =>
+      apikeySpendLimits({
+        apikey_id: keyId as string
+      }),
+    enabled: Boolean(platformScope && keyId)
   })
   const key = data?.key
   const memberSpendLimitsQuery = useQuery({
-    queryKey: ['member/spend_limits', workspaceId, key?.member_id],
+    queryKey: ['member/spend_limits', platformScope, key?.user_id],
     queryFn: () =>
-      memberSpendLimits({ workspace_id: workspaceId, member_id: key?.member_id as string }),
-    enabled: Boolean(key?.member_id)
+      memberSpendLimits({
+        user_id: key?.user_id as string
+      }),
+    enabled: Boolean(platformScope && key?.user_id)
   })
-  const canRevealSecret = canRevealAPIKeySecret(workspaceType, key?.can_reveal)
+  const availableModelsQuery = useQuery({
+    queryKey: ['apikey/models', platformScope, keyId],
+    queryFn: () => apikeyModels({ key_id: keyId as string }),
+    enabled: Boolean(platformScope && keyId)
+  })
+  const recentCallsQuery = useQuery({
+    queryKey: ['apikey/recent_calls', platformScope, keyId],
+    queryFn: () =>
+      apikeyRecentLogs({
+        key_id: keyId as string,
+        scope: isAdmin ? 'workspace' : 'self',
+        page_size: 5
+      }),
+    enabled: Boolean(platformScope && keyId)
+  })
+  const canRevealSecret = canRevealAPIKeySecret(isAdmin, key?.can_reveal)
 
   useEffect(() => {
     revealGenerationRef.current += 1
@@ -896,7 +830,9 @@ function KeyDetailDrawer({
     setCopyError(null)
     const revealGeneration = ++revealGenerationRef.current
     try {
-      const revealed = await apikeyReveal({ workspace_id: workspaceId, key_id: keyId })
+      const revealed = await apikeyReveal({
+        key_id: keyId
+      })
       if (!revealed.full_secret) throw new Error('secret unavailable')
       if (revealGeneration !== revealGenerationRef.current) return
       setRevealedSecret(revealed.full_secret)
@@ -927,7 +863,11 @@ function KeyDetailDrawer({
     try {
       const secret =
         revealedSecret ??
-        (await apikeyReveal({ workspace_id: workspaceId, key_id: keyId })).full_secret
+        (
+          await apikeyReveal({
+            key_id: keyId
+          })
+        ).full_secret
       if (!secret) throw new Error('secret unavailable')
       const result = await copyTextToClipboard(secret)
       if (!result.ok) throw new Error('clipboard unavailable')
@@ -1090,8 +1030,8 @@ function KeyDetailDrawer({
                       size={200}
                       style={{ margin: '3px 0 0', color: tokens.colorNeutralForeground3 }}>
                       {copy(
-                        '管理员和经理可以管理状态、配额与归属，但只能查看或复制分配给自己的完整密钥。',
-                        'Admins and managers can manage status, quotas and assignment, but can reveal or copy only keys assigned to themselves.'
+                        '管理员可以管理状态与金额额度，但只能查看或复制自己的完整密钥。',
+                        'Admins can manage status and spending limits, but can reveal or copy only their own full keys.'
                       )}
                     </Text>
                   </div>
@@ -1127,40 +1067,130 @@ function KeyDetailDrawer({
               />
             </div>
 
-            <section
-              className="api-key-detail-limits"
-              aria-labelledby="api-key-token-trend-heading">
+            <section className="api-key-detail-limits" aria-labelledby="api-key-model-heading">
               <div className="api-key-detail-limits-heading">
                 <div className="api-key-detail-limits-copy">
-                  <Text id="api-key-token-trend-heading" size={300} weight="semibold">
-                    {copy('Token 趋势', 'Token trend')}
+                  <Text id="api-key-model-heading" size={300} weight="semibold">
+                    {copy('可用模型', 'Available models')}
                   </Text>
                   <Text
                     size={200}
                     style={{ color: tokens.colorNeutralForeground3, lineHeight: 1.5 }}>
                     {copy(
-                      '仅展示这把 API Key 在所选时间范围内的可用观测。',
-                      'Shows available observations for this API key in the selected time range.'
+                      '由服务端按这把 Key 的实际访问范围返回。',
+                      'Returned by the server for this key’s effective access scope.'
                     )}
                   </Text>
                 </div>
-                <DateTimeRangePicker
-                  allowCustom={false}
-                  maxDurationDays={30}
-                  presets={['1h', '1d', '7d', '30d']}
-                  value={resolveDateTimeRangePreset(tokenTrendRange)}
-                  onChange={value => {
-                    if (value.preset !== 'custom') setTokenTrendRange(value.preset)
-                  }}
-                />
               </div>
-              <TokenTrendPanel
-                apiKeyId={key.id}
-                scopeLabel={key.name}
-                range={tokenTrendRange}
-                workspaceId={workspaceId}
-              />
+              {availableModelsQuery.isLoading ? (
+                <Text size={200}>{copy('正在读取可用模型…', 'Loading available models…')}</Text>
+              ) : availableModelsQuery.isError ? (
+                <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+                  {copy('可用模型暂不可用。', 'Available models are unavailable.')}
+                </Text>
+              ) : availableModelsQuery.data?.items.length ? (
+                <div className="flex flex-wrap gap-2">
+                  {availableModelsQuery.data.items.map(model => (
+                    <Badge
+                      key={model.id}
+                      appearance="tint"
+                      color="brand"
+                      title={model.protocols.join(', ')}>
+                      <span style={mono}>{model.id}</span>
+                    </Badge>
+                  ))}
+                </div>
+              ) : (
+                <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+                  {copy('当前没有可用模型。', 'No models are currently available.')}
+                </Text>
+              )}
             </section>
+
+            <section
+              className="api-key-detail-limits"
+              aria-labelledby="api-key-recent-calls-heading">
+              <div className="api-key-detail-limits-heading">
+                <div className="api-key-detail-limits-copy">
+                  <Text id="api-key-recent-calls-heading" size={300} weight="semibold">
+                    {copy('近期调用', 'Recent calls')}
+                  </Text>
+                  <Text
+                    size={200}
+                    style={{ color: tokens.colorNeutralForeground3, lineHeight: 1.5 }}>
+                    {copy(
+                      '最近 7 天内这把 Key 的请求记录。',
+                      'Requests made by this key in the last 7 days.'
+                    )}
+                  </Text>
+                </div>
+              </div>
+              {recentCallsQuery.isLoading ? (
+                <Text size={200}>{copy('正在读取近期调用…', 'Loading recent calls…')}</Text>
+              ) : recentCallsQuery.isError ? (
+                <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+                  {copy('近期调用暂不可用。', 'Recent calls are unavailable.')}
+                </Text>
+              ) : recentCallsQuery.data?.items.length ? (
+                <div className="flex flex-col gap-2">
+                  {recentCallsQuery.data.items.map(call => (
+                    <div
+                      key={call.id}
+                      className="flex flex-wrap items-center justify-between gap-2">
+                      <Text size={200} style={mono}>
+                        {call.model}
+                      </Text>
+                      <Text size={200} style={{ ...mono, color: tokens.colorNeutralForeground3 }}>
+                        {formatBrowserDate(call.time)} ·{' '}
+                        {call.ok ? copy('成功', 'Succeeded') : copy('失败', 'Failed')}
+                      </Text>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+                  {copy('近 7 天没有调用记录。', 'No calls in the last 7 days.')}
+                </Text>
+              )}
+            </section>
+
+            {showTokenTrend && platformScope ? (
+              <section
+                className="api-key-detail-limits"
+                aria-labelledby="api-key-token-trend-heading">
+                <div className="api-key-detail-limits-heading">
+                  <div className="api-key-detail-limits-copy">
+                    <Text id="api-key-token-trend-heading" size={300} weight="semibold">
+                      {copy('Token 趋势', 'Token trend')}
+                    </Text>
+                    <Text
+                      size={200}
+                      style={{ color: tokens.colorNeutralForeground3, lineHeight: 1.5 }}>
+                      {copy(
+                        '仅展示这把 API Key 在所选时间范围内的可用观测。',
+                        'Shows available observations for this API key in the selected time range.'
+                      )}
+                    </Text>
+                  </div>
+                  <DateTimeRangePicker
+                    allowCustom={false}
+                    maxDurationDays={30}
+                    presets={['1h', '1d', '7d', '30d']}
+                    value={resolveDateTimeRangePreset(tokenTrendRange)}
+                    onChange={value => {
+                      if (value.preset !== 'custom') setTokenTrendRange(value.preset)
+                    }}
+                  />
+                </div>
+                <TokenTrendPanel
+                  apiKeyId={key.id}
+                  scopeLabel={key.name}
+                  range={tokenTrendRange}
+                  platformScope={platformScope}
+                />
+              </section>
+            ) : null}
 
             <section className="api-key-detail-limits" aria-labelledby="api-key-limit-heading">
               <div className="api-key-detail-limits-heading">
@@ -1200,7 +1230,7 @@ function KeyDetailDrawer({
                 </div>
               )}
             </section>
-            {key.member_id ? (
+            {key.user_id ? (
               <section className="api-key-detail-limits" aria-labelledby="member-limit-heading">
                 <div className="api-key-detail-limits-heading">
                   <div className="api-key-detail-limits-copy">
@@ -1248,14 +1278,16 @@ function KeyDetailDrawer({
 export default function ApiKeysView() {
   const { copy } = useI18n()
   const {
-    workspace,
+    platform,
     permissions,
+    ready,
+    sessionKey,
     createApiKey,
     setApiKeyStatus,
     deleteApiKey,
     updateApiKeyLimits
-  } = useWorkspace({ loadApiKeys: false })
-  const canAllocateLimits = permissions.role === 'admin' || permissions.role === 'owner'
+  } = useConsoleState({ loadApiKeys: false })
+  const canAllocateLimits = permissions.role === 'admin'
   const {
     applied: appliedFilters,
     draft: draftFilters,
@@ -1281,13 +1313,13 @@ export default function ApiKeysView() {
   const statusFilter = draftFilters.status
   const appliedQuery = appliedFilters.query
   const appliedStatusFilter = appliedFilters.status
-  const [pageState, setPageState] = useState({ workspaceId: workspace.id, page: 1 })
+  const [pageState, setPageState] = useState({ platformScope: sessionKey, page: 1 })
   const [pageSize, setPageSize] = useState(20)
-  const page = pageState.workspaceId === workspace.id ? pageState.page : 1
+  const page = pageState.platformScope === sessionKey ? pageState.page : 1
   const keysQuery = useQuery({
     queryKey: [
       'apikey/list',
-      workspace.id,
+      sessionKey,
       permissions.scope,
       appliedQuery,
       appliedStatusFilter,
@@ -1296,16 +1328,15 @@ export default function ApiKeysView() {
     ],
     queryFn: () =>
       apikeyList({
-        workspace_id: workspace.id,
         q: appliedQuery || undefined,
         status: appliedStatusFilter,
         page,
         page_size: pageSize
       }).then(result => ({ ...result, items: result.items.map(toLegacyKey) })),
-    enabled: Boolean(workspace.id)
+    enabled: ready
   })
   const pagedKeys = keysQuery.data?.items ?? []
-  const assignableMembers = (workspace.members ?? []).filter(member => member.status === 'active')
+  const assignableMembers = (platform.members ?? []).filter(member => member.status === 'active')
 
   useEffect(
     () => () => {
@@ -1319,7 +1350,7 @@ export default function ApiKeysView() {
   function applyApiKeyFilters(nextQuery = query, nextStatus = statusFilter) {
     const normalizedQuery = nextQuery.trim()
     setDraftFilters({ query: nextQuery, status: nextStatus })
-    setPageState({ workspaceId: workspace.id, page: 1 })
+    setPageState({ platformScope: sessionKey, page: 1 })
     setSearchParams(
       current =>
         replaceManagedQueryParams(current, { q: normalizedQuery, status: nextStatus }, ['all']),
@@ -1342,7 +1373,7 @@ export default function ApiKeysView() {
     if (key.status !== 'active' || copyingKeyId) return
     setCopyingKeyId(key.id)
     try {
-      const revealed = await apikeyReveal({ workspace_id: workspace.id, key_id: key.id })
+      const revealed = await apikeyReveal({ key_id: key.id })
       if (!revealed.full_secret) throw new Error('secret unavailable')
       const result = await copyTextToClipboard(revealed.full_secret)
       if (!result.ok) throw new Error('clipboard unavailable')
@@ -1399,9 +1430,7 @@ export default function ApiKeysView() {
               appearance="primary"
               icon={<Plus className="h-4 w-4" />}
               onClick={() => setCreateOpen(true)}>
-              {workspace.type === 'enterprise'
-                ? copy('分配 API Key', 'Assign API key')
-                : copy('新建 API Key', 'New API key')}
+              {copy('分配 API Key', 'Assign API key')}
             </Button>
           ) : null
         }
@@ -1537,7 +1566,7 @@ export default function ApiKeysView() {
                     pagedKeys.map(key => {
                       const isSystemDefault = key.autoCreated && key.name === 'default'
                       const canRevealSecret = canRevealAPIKeySecret(
-                        workspace.type,
+                        permissions.role === 'admin',
                         key.canRevealSecret
                       )
                       return (
@@ -1748,7 +1777,7 @@ export default function ApiKeysView() {
                                             page > 1
                                           ) {
                                             setPageState({
-                                              workspaceId: workspace.id,
+                                              platformScope: sessionKey,
                                               page: page - 1
                                             })
                                           }
@@ -1817,7 +1846,7 @@ export default function ApiKeysView() {
               pageSize={pageSize}
               total={keysQuery.data?.total ?? 0}
               unitLabel={{ zh: '把密钥', en: 'keys' }}
-              onPage={next => setPageState({ workspaceId: workspace.id, page: next })}
+              onPage={next => setPageState({ platformScope: sessionKey, page: next })}
               onPageSize={setPageSize}
               onRefresh={() => void keysQuery.refetch()}
               isRefreshing={keysQuery.isFetching}
@@ -1830,7 +1859,6 @@ export default function ApiKeysView() {
         key={createOpen ? 'open' : 'closed'}
         members={assignableMembers}
         open={createOpen}
-        requiresMemberAssignment={workspace.type === 'enterprise'}
         onClose={() => setCreateOpen(false)}
         onCreate={async form => {
           const day = parseUsd(form.dayLimit)
@@ -1838,8 +1866,7 @@ export default function ApiKeysView() {
           const month = parseUsd(form.d30Limit)
           const result = await createApiKey({
             name: form.name,
-            memberId: form.ownerKind === 'member' ? form.memberId : undefined,
-            ownerKind: form.ownerKind,
+            memberId: form.memberId,
             dayLimitUsd: form.touchedLimits.dayLimit
               ? day === 'invalid'
                 ? undefined
@@ -1857,10 +1884,7 @@ export default function ApiKeysView() {
               : undefined
           })
           setToast({
-            message:
-              workspace.type === 'enterprise'
-                ? copy('API Key 已分配', 'API key assigned')
-                : copy('密钥已创建', 'Key created'),
+            message: copy('API Key 已分配', 'API key assigned'),
             visible: true
           })
           return { fullSecret: result.fullSecret, name: result.key.name }
@@ -1872,7 +1896,7 @@ export default function ApiKeysView() {
         onDelete={async keyId => {
           await deleteApiKey(keyId)
           if (pagedKeys.length === 1 && page > 1) {
-            setPageState({ workspaceId: workspace.id, page: page - 1 })
+            setPageState({ platformScope: sessionKey, page: page - 1 })
           }
           setDeleting(null)
           setToast({ message: copy('API Key 已删除', 'API key deleted'), visible: true })
@@ -1894,8 +1918,8 @@ export default function ApiKeysView() {
       />
       <KeyDetailDrawer
         key={detailKeyId ?? 'closed'}
-        workspaceId={workspace.id}
-        workspaceType={workspace.type}
+        platformScope={sessionKey ?? undefined}
+        isAdmin={permissions.role === 'admin'}
         keyId={detailKeyId}
         onClose={() => setDetailKeyId(null)}
       />

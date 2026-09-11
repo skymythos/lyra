@@ -5,12 +5,11 @@ import '@fontsource-variable/plus-jakarta-sans/wght-italic.css'
 import '@fontsource-variable/jetbrains-mono/index.css'
 import './styles/globals.css'
 import { Provider } from './provider'
-import { PrivateFallback } from './framework/private-boundary'
 export function HydrateFallback() {
   return (
-    <Provider>
-      <PrivateFallback />
-    </Provider>
+    <main aria-busy="true" role="status" className="flex min-h-screen items-center justify-center">
+      正在加载… / Loading…
+    </main>
   )
 }
 export function Layout({ children }: { children: ReactNode }) {
@@ -20,7 +19,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="robots" content="noindex,nofollow" />
-        <title>ApiGo Workspace</title>
+        <title>Mars Console</title>
         <link rel="icon" href="/favicon.png" />
         <Links />
       </head>
@@ -49,7 +48,7 @@ export function ErrorBoundary() {
     <main role="alert">
       <h1>页面暂时不可用 / Page unavailable</h1>
       <p>{error instanceof Error ? error.message : 'Please reload the page.'}</p>
-      <a href="/workspace/overview">返回工作区 / Workspace</a>
+      <a href="/workspace/api-keys">返回控制台 / Console</a>
     </main>
   )
 }

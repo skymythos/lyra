@@ -25,10 +25,9 @@ func NewGuardsRepo(data *Data, cache *APIKeyCacheWriter, logger log.Logger) biz.
 
 func toBizGuards(m *UsageGuards) *biz.UsageGuards {
 	g := &biz.UsageGuards{
-		WorkspaceID:              m.WorkspaceID,
 		MonthlyBudgetUsdCents:    m.MonthlyBudgetUsdCents,
 		PremiumModelGuardEnabled: m.PremiumModelGuardEnabled,
-		BillingWindow:            biz.WorkspaceCalendarMonth,
+		BillingWindow:            biz.PlatformCalendarMonth,
 	}
 	if len(m.PremiumModels) > 0 {
 		_ = json.Unmarshal(m.PremiumModels, &g.PremiumModels)
@@ -36,10 +35,10 @@ func toBizGuards(m *UsageGuards) *biz.UsageGuards {
 	return g
 }
 
-func (r *guardsRepo) Get(ctx context.Context, workspaceID int64) (*biz.UsageGuards, error) {
+func (r *guardsRepo) Get(ctx context.Context) (*biz.UsageGuards, error) {
 	var m UsageGuards
 	err := r.data.primaryDB().WithContext(ctx).
-		Where("workspace_id = ?", workspaceID).First(&m).Error
+		Where("id = 1").First(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -49,6 +48,19 @@ func (r *guardsRepo) Get(ctx context.Context, workspaceID int64) (*biz.UsageGuar
 	return toBizGuards(&m), nil
 }
 
+func (r *guardsRepo) CurrentMonthSpendUsdCents(ctx context.Context) (int64, error) {
+	var cents int64
+	err := r.data.analyticsDB().WithContext(ctx).Raw(`
+		SELECT LEAST(ROUND(COALESCE(SUM(usage.cost_usd), 0) * 100), 9223372036854775807)::bigint
+		  FROM usage_records AS usage
+		 CROSS JOIN platform_settings AS settings
+		 WHERE settings.id = 1
+		   AND usage.ts >= (date_trunc('month', timezone(settings.timezone, CURRENT_TIMESTAMP)) AT TIME ZONE settings.timezone)
+		   AND usage.ts < ((date_trunc('month', timezone(settings.timezone, CURRENT_TIMESTAMP)) + INTERVAL '1 month') AT TIME ZONE settings.timezone)`).
+		Scan(&cents).Error
+	return cents, err
+}
+
 func (r *guardsRepo) Upsert(ctx context.Context, g *biz.UsageGuards) (*biz.UsageGuards, error) {
 	now := time.Now()
 	premiumJSON, _ := json.Marshal(g.PremiumModels)
@@ -56,16 +68,16 @@ func (r *guardsRepo) Upsert(ctx context.Context, g *biz.UsageGuards) (*biz.Usage
 		premiumJSON = []byte("null")
 	}
 	m := &UsageGuards{
-		WorkspaceID:              g.WorkspaceID,
+		ID:                       1,
 		MonthlyBudgetUsdCents:    g.MonthlyBudgetUsdCents,
 		PremiumModelGuardEnabled: g.PremiumModelGuardEnabled,
 		PremiumModels:            premiumJSON,
-		BillingWindow:            biz.WorkspaceCalendarMonth,
+		BillingWindow:            biz.PlatformCalendarMonth,
 		UpdatedAt:                now,
 	}
 	err := r.data.primaryDB().WithContext(ctx).
 		Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "workspace_id"}},
+			Columns: []clause.Column{{Name: "id"}},
 			DoUpdates: clause.AssignmentColumns([]string{
 				"monthly_budget_usd_cents",
 				"premium_model_guard_enabled",
@@ -77,8 +89,8 @@ func (r *guardsRepo) Upsert(ctx context.Context, g *biz.UsageGuards) (*biz.Usage
 	if err != nil {
 		return nil, err
 	}
-	// premium_model_guard change affects allowed_models on every key in the
-	// workspace → batch refresh.
-	r.cache.OnWorkspaceChange(ctx, g.WorkspaceID)
-	return r.Get(ctx, g.WorkspaceID)
+	if _, err := r.cache.HydrateAll(ctx); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx)
 }

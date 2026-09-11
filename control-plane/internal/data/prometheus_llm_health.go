@@ -30,33 +30,33 @@ type trendCacheEntry struct {
 }
 
 type PrometheusLLMHealthMetrics struct {
-	baseURL           string
-	runtimeDatabase   string
-	workspaceDatabase string
-	client            *http.Client
-	timeout           time.Duration
-	trendTimeout      time.Duration
-	trendCacheMu      sync.Mutex
-	trendCache        map[string]trendCacheEntry
-	trendQueries      singleflight.Group
+	baseURL          string
+	runtimeDatabase  string
+	instanceDatabase string
+	client           *http.Client
+	timeout          time.Duration
+	trendTimeout     time.Duration
+	trendCacheMu     sync.Mutex
+	trendCache       map[string]trendCacheEntry
+	trendQueries     singleflight.Group
 }
 
 func NewPrometheusLLMHealthMetrics(c *conf.Data) *PrometheusLLMHealthMetrics {
 	baseURL := ""
 	runtimeDatabase := ""
-	workspaceDatabase := ""
+	instanceDatabase := ""
 	timeout := 3 * time.Second
 	trendTimeout := 15 * time.Second
 	if c != nil && c.Prometheus != nil {
 		baseURL = strings.TrimRight(strings.TrimSpace(c.Prometheus.BaseURL), "/")
 		fallbackDatabase := strings.TrimSpace(c.Prometheus.Database)
 		runtimeDatabase = strings.TrimSpace(c.Prometheus.RuntimeDatabase)
-		workspaceDatabase = strings.TrimSpace(c.Prometheus.WorkspaceDatabase)
+		instanceDatabase = strings.TrimSpace(c.Prometheus.InstanceDatabase)
 		if runtimeDatabase == "" {
 			runtimeDatabase = fallbackDatabase
 		}
-		if workspaceDatabase == "" {
-			workspaceDatabase = fallbackDatabase
+		if instanceDatabase == "" {
+			instanceDatabase = fallbackDatabase
 		}
 		if c.Prometheus.TimeoutMS > 0 {
 			timeout = time.Duration(c.Prometheus.TimeoutMS) * time.Millisecond
@@ -67,7 +67,7 @@ func NewPrometheusLLMHealthMetrics(c *conf.Data) *PrometheusLLMHealthMetrics {
 	}
 	clientTimeout := max(timeout, trendTimeout)
 	return &PrometheusLLMHealthMetrics{
-		baseURL: baseURL, runtimeDatabase: runtimeDatabase, workspaceDatabase: workspaceDatabase,
+		baseURL: baseURL, runtimeDatabase: runtimeDatabase, instanceDatabase: instanceDatabase,
 		client: &http.Client{Timeout: clientTimeout}, timeout: timeout, trendTimeout: trendTimeout,
 		trendCache: make(map[string]trendCacheEntry),
 	}
@@ -126,14 +126,14 @@ func (r *PrometheusLLMHealthMetrics) cachedTrend(key string) (any, bool) {
 	return entry.value, true
 }
 
-func (r *PrometheusLLMHealthMetrics) Query(ctx context.Context, workspaceID int64, window biz.LLMHealthWindow) (*biz.LLMHealthRaw, error) {
+func (r *PrometheusLLMHealthMetrics) Query(ctx context.Context, window biz.LLMHealthWindow) (*biz.LLMHealthRaw, error) {
 	if err := r.validateBaseURL(); err != nil {
 		return nil, err
 	}
-	selector := workspaceMetricSelector(workspaceID)
+	selector := `scrape_mode="pod"`
 	requestSelector := selector
-	requestMetricName := "tclaw_gateway_workspace_model_requests_total"
-	healthMetricName := "tclaw_gateway_workspace_model_metrics_info"
+	requestMetricName := "tclaw_gateway_user_model_requests_total"
+	healthMetricName := "tclaw_gateway_user_model_metrics_info"
 	modelID := strings.TrimSpace(window.ModelID)
 	if modelID != "" {
 		requestSelector += `,model_id=` + strconv.Quote(modelID)
@@ -148,9 +148,9 @@ func (r *PrometheusLLMHealthMetrics) Query(ctx context.Context, workspaceID int6
 	var health, requests, requestSeries []promSeries
 	queries := []func() error{
 		func() (err error) { health, err = r.query(queryCtx, healthMetric, window.To); return err },
-		func() (err error) { requests, err = r.queryWorkspace(queryCtx, requestMetric, window.To); return err },
+		func() (err error) { requests, err = r.queryInstance(queryCtx, requestMetric, window.To); return err },
 		func() (err error) {
-			requestSeries, err = r.queryWorkspaceRange(queryCtx, requestTrend, window)
+			requestSeries, err = r.queryInstanceRange(queryCtx, requestTrend, window)
 			return err
 		},
 	}
@@ -205,11 +205,11 @@ func (r *PrometheusLLMHealthMetrics) Query(ctx context.Context, workspaceID int6
 	}
 	cache, cacheErr := r.queryModelTokenMetrics(
 		ctx,
-		"tclaw_gateway_workspace_model_tokens_total",
-		"tclaw_gateway_workspace_token_metrics_info",
-		"tclaw_gateway_workspace_model_cache_hit_fraction_sum_total",
-		"tclaw_gateway_workspace_model_cache_hit_fraction_count_total",
-		"tclaw_gateway_workspace_cache_hit_metrics_info",
+		"tclaw_gateway_user_model_tokens_total",
+		"tclaw_gateway_user_token_metrics_info",
+		"tclaw_gateway_user_model_cache_hit_fraction_sum_total",
+		"tclaw_gateway_user_model_cache_hit_fraction_count_total",
+		"tclaw_gateway_user_cache_hit_metrics_info",
 		"",
 		"",
 		cacheSelector,
@@ -246,8 +246,8 @@ func groupedUnitCounterIncrease(metricName, selector, groupBy, window string) st
 	return fmt.Sprintf(`((%s) + (%s)) or (%s) or (%s)`, delta, initial, initial, delta)
 }
 
-func (r *PrometheusLLMHealthMetrics) QueryWorkspaceModels(ctx context.Context, workspaceID int64, window biz.ModelHealthWindow) ([]biz.ModelHealthRaw, error) {
-	return r.queryModelHealth(ctx, workspaceMetricSelector(workspaceID), "", window, true, false, true, false)
+func (r *PrometheusLLMHealthMetrics) QueryModels(ctx context.Context, window biz.ModelHealthWindow) ([]biz.ModelHealthRaw, error) {
+	return r.queryModelHealth(ctx, `scrape_mode="pod"`, "", window, true, false, true, false)
 }
 
 func (r *PrometheusLLMHealthMetrics) QueryPublicModel(ctx context.Context, modelID string, window biz.ModelHealthWindow) (*biz.ModelHealthRaw, error) {
@@ -333,7 +333,7 @@ func (r *PrometheusLLMHealthMetrics) queryModelTokenMetrics(
 	from time.Time,
 	to time.Time,
 	bucket time.Duration,
-	workspaceMetrics bool,
+	instanceMetrics bool,
 ) (biz.ModelTokenRaw, error) {
 	if bucket <= 0 {
 		return biz.ModelTokenRaw{}, fmt.Errorf("model token bucket must be positive")
@@ -428,9 +428,9 @@ func (r *PrometheusLLMHealthMetrics) queryModelTokenMetrics(
 	results := make([][]promSeries, modelTokenResultCount)
 	queryMetric := r.query
 	queryMetricRange := r.queryRange
-	if workspaceMetrics {
-		queryMetric = r.queryWorkspace
-		queryMetricRange = r.queryWorkspaceRange
+	if instanceMetrics {
+		queryMetric = r.queryInstance
+		queryMetricRange = r.queryInstanceRange
 	}
 	queryIncomplete := queryMetric
 	if failureMetric == "" {
@@ -664,11 +664,11 @@ func (r *PrometheusLLMHealthMetrics) queryModelHealth(
 	group := "outcome"
 	fallbackGroup := ""
 	histogramGroup := "le"
-	requestMetricName := "tclaw_gateway_workspace_model_requests_total"
-	fallbackMetricName := "tclaw_gateway_workspace_model_fallback_total"
-	durationMetricName := "tclaw_gateway_workspace_model_request_duration_seconds"
-	firstOutputMetricName := "tclaw_gateway_workspace_model_first_output_seconds"
-	contractMetricName := "tclaw_gateway_workspace_model_metrics_info"
+	requestMetricName := "tclaw_gateway_user_model_requests_total"
+	fallbackMetricName := "tclaw_gateway_user_model_fallback_total"
+	durationMetricName := "tclaw_gateway_user_model_request_duration_seconds"
+	firstOutputMetricName := "tclaw_gateway_user_model_first_output_seconds"
+	contractMetricName := "tclaw_gateway_user_model_metrics_info"
 	if groupByModel {
 		group = "model_id, outcome"
 		fallbackGroup = " by (model_id)"
@@ -808,7 +808,7 @@ func (r *PrometheusLLMHealthMetrics) queryModelHealth(
 			defer wg.Done()
 			var err error
 			if spec.isRange {
-				queryRange := r.queryWorkspaceRangeWithPolicy
+				queryRange := r.queryInstanceRangeWithPolicy
 				if finalModel {
 					queryRange = r.queryRuntimeRangeWithPolicy
 				}
@@ -820,7 +820,7 @@ func (r *PrometheusLLMHealthMetrics) queryModelHealth(
 			} else if finalModel {
 				results[spec.result], err = r.queryRuntimeWithPolicy(queryCtx, spec.text, window.To, spec.allowNonFinite)
 			} else {
-				results[spec.result], err = r.queryWorkspaceWithPolicy(queryCtx, spec.text, window.To, spec.allowNonFinite)
+				results[spec.result], err = r.queryInstanceWithPolicy(queryCtx, spec.text, window.To, spec.allowNonFinite)
 			}
 			errCh <- err
 		}(querySpec)
@@ -833,7 +833,7 @@ func (r *PrometheusLLMHealthMetrics) queryModelHealth(
 		}
 	}
 	if len(results[contractResult]) != 1 || results[contractResult][0].Value != 1 {
-		return nil, fmt.Errorf("gateway workspace model metrics are unavailable")
+		return nil, fmt.Errorf("gateway user model metrics are unavailable")
 	}
 	rows := map[string]*biz.ModelHealthRaw{}
 	rowFor := func(series promSeries) *biz.ModelHealthRaw {
@@ -1030,18 +1030,18 @@ func (r *PrometheusLLMHealthMetrics) queryRuntimeWithPolicy(
 	return r.do(ctx, "/api/v1/query", values, allowNonFinite, r.runtimeDatabase)
 }
 
-func (r *PrometheusLLMHealthMetrics) queryWorkspace(ctx context.Context, query string, at time.Time) ([]promSeries, error) {
-	return r.queryWorkspaceWithPolicy(ctx, query, at, false)
+func (r *PrometheusLLMHealthMetrics) queryInstance(ctx context.Context, query string, at time.Time) ([]promSeries, error) {
+	return r.queryInstanceWithPolicy(ctx, query, at, false)
 }
 
-func (r *PrometheusLLMHealthMetrics) queryWorkspaceWithPolicy(
+func (r *PrometheusLLMHealthMetrics) queryInstanceWithPolicy(
 	ctx context.Context,
 	query string,
 	at time.Time,
 	allowNonFinite bool,
 ) ([]promSeries, error) {
 	values := url.Values{"query": {query}, "time": {strconv.FormatInt(at.Unix(), 10)}}
-	return r.do(ctx, "/api/v1/query", values, allowNonFinite, r.workspaceDatabase)
+	return r.do(ctx, "/api/v1/query", values, allowNonFinite, r.instanceDatabase)
 }
 
 func (r *PrometheusLLMHealthMetrics) queryRange(ctx context.Context, query string, window biz.LLMHealthWindow) ([]promSeries, error) {
@@ -1070,11 +1070,11 @@ func (r *PrometheusLLMHealthMetrics) queryRuntimeRangeWithPolicy(
 	return r.do(ctx, "/api/v1/query_range", values, allowNonFinite, r.runtimeDatabase)
 }
 
-func (r *PrometheusLLMHealthMetrics) queryWorkspaceRange(ctx context.Context, query string, window biz.LLMHealthWindow) ([]promSeries, error) {
-	return r.queryWorkspaceRangeWithPolicy(ctx, query, window, false)
+func (r *PrometheusLLMHealthMetrics) queryInstanceRange(ctx context.Context, query string, window biz.LLMHealthWindow) ([]promSeries, error) {
+	return r.queryInstanceRangeWithPolicy(ctx, query, window, false)
 }
 
-func (r *PrometheusLLMHealthMetrics) queryWorkspaceRangeWithPolicy(
+func (r *PrometheusLLMHealthMetrics) queryInstanceRangeWithPolicy(
 	ctx context.Context,
 	query string,
 	window biz.LLMHealthWindow,
@@ -1084,7 +1084,7 @@ func (r *PrometheusLLMHealthMetrics) queryWorkspaceRangeWithPolicy(
 		"query": {query}, "start": {strconv.FormatInt(window.From.Add(window.Bucket).Unix(), 10)},
 		"end": {strconv.FormatInt(window.To.Unix(), 10)}, "step": {strconv.FormatInt(int64(window.Bucket.Seconds()), 10)},
 	}
-	return r.do(ctx, "/api/v1/query_range", values, allowNonFinite, r.workspaceDatabase)
+	return r.do(ctx, "/api/v1/query_range", values, allowNonFinite, r.instanceDatabase)
 }
 
 func (r *PrometheusLLMHealthMetrics) do(

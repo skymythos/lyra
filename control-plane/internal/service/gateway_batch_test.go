@@ -17,38 +17,42 @@ import (
 )
 
 type batchGatewayRepo struct {
-	events      []*biz.OutboxEvent
+	reports     []*biz.GatewayReportInput
 	err         error
 	itemErrs    []error
 	singleCalls int
 	batchCalls  int
 }
 
-func (r *batchGatewayRepo) EnqueueUsage(_ context.Context, event *biz.OutboxEvent) error {
+func (r *batchGatewayRepo) ReportUsage(_ context.Context, report *biz.GatewayReportInput) error {
 	r.singleCalls++
 	if r.err != nil {
 		return r.err
 	}
-	r.events = append(r.events, event)
+	r.reports = append(r.reports, report)
 	return nil
 }
 
-func (r *batchGatewayRepo) EnqueueUsageBatch(_ context.Context, events []*biz.OutboxEvent) ([]error, error) {
+func (r *batchGatewayRepo) ReportUsageBatch(_ context.Context, reports []*biz.GatewayReportInput) []error {
 	r.batchCalls++
 	if r.err != nil {
-		return nil, r.err
+		errs := make([]error, len(reports))
+		for i := range errs {
+			errs[i] = r.err
+		}
+		return errs
 	}
-	r.events = append(r.events, events...)
+	r.reports = append(r.reports, reports...)
 	if r.itemErrs != nil {
-		return append([]error(nil), r.itemErrs...), nil
+		return append([]error(nil), r.itemErrs...)
 	}
-	return make([]error, len(events)), nil
+	return make([]error, len(reports))
 }
 
 type batchGatewayKeyLookup struct{}
 
 func (batchGatewayKeyLookup) LookupByID(context.Context, int64) (*biz.APIKey, error) {
-	return &biz.APIKey{ID: 7, WorkspaceID: 9, WorkspaceType: biz.WorkspaceTypePersonal}, nil
+	return &biz.APIKey{ID: 7}, nil
 }
 
 func TestBatchReportUsageKeepsPerItemResults(t *testing.T) {
@@ -83,8 +87,8 @@ func TestBatchReportUsageKeepsPerItemResults(t *testing.T) {
 	if second := response.Results[1]; second.Index != 1 || second.Recorded || second.Retryable || second.Code != "invalid_request" {
 		t.Fatalf("second result = %#v", second)
 	}
-	if len(repo.events) != 1 || repo.events[0].AggregateID != "11111111-1111-1111-1111-111111111111" {
-		t.Fatalf("events = %#v", repo.events)
+	if len(repo.reports) != 1 || repo.reports[0].RequestID != "11111111-1111-1111-1111-111111111111" {
+		t.Fatalf("events = %#v", repo.reports)
 	}
 	if repo.batchCalls != 1 || repo.singleCalls != 0 {
 		t.Fatalf("repo calls = batch %d single %d; want batch 1 single 0", repo.batchCalls, repo.singleCalls)
@@ -102,13 +106,10 @@ func TestBatchReportUsageAcceptsSchemaV3(t *testing.T) {
 	if !strings.Contains(res.Body.String(), `"request_id":"99999999-9999-4999-8999-999999999999","recorded":true`) {
 		t.Fatalf("schema v3 report was not recorded: %s", res.Body.String())
 	}
-	if len(repo.events) != 1 {
-		t.Fatalf("events = %d, want 1", len(repo.events))
+	if len(repo.reports) != 1 {
+		t.Fatalf("events = %d, want 1", len(repo.reports))
 	}
-	var payload biz.GatewayReportInput
-	if err := json.Unmarshal(repo.events[0].Payload, &payload); err != nil {
-		t.Fatal(err)
-	}
+	payload := *repo.reports[0]
 	if payload.ReportSchemaVersion != 3 || payload.DeliveryStatus != "interrupted" {
 		t.Fatalf("schema v3 payload changed: %+v", payload)
 	}
@@ -128,8 +129,8 @@ func TestBatchReportUsageRejectsInvalidTimestampPerItem(t *testing.T) {
 		!strings.Contains(res.Body.String(), `"request_id":"66666666-6666-6666-6666-666666666666","recorded":true`) {
 		t.Fatalf("body = %s", res.Body.String())
 	}
-	if len(repo.events) != 1 || repo.events[0].AggregateID != "66666666-6666-6666-6666-666666666666" {
-		t.Fatalf("events = %#v", repo.events)
+	if len(repo.reports) != 1 || repo.reports[0].RequestID != "66666666-6666-6666-6666-666666666666" {
+		t.Fatalf("events = %#v", repo.reports)
 	}
 }
 
@@ -146,7 +147,7 @@ func TestBatchReportUsageMarksInfrastructureFailureRetryable(t *testing.T) {
 }
 
 func TestBatchReportUsageKeepsRepositoryItemErrorsIndependent(t *testing.T) {
-	repo := &batchGatewayRepo{itemErrs: []error{biz.ErrUsageOutsideRetention, nil}}
+	repo := &batchGatewayRepo{itemErrs: []error{biz.ErrUsageReportTooOld, nil}}
 	srv := newBatchReportServer(repo)
 	res := serveBatchReport(t, srv, `{"reports":[
 		{"apikey_id":7,"request_id":"33333333-3333-3333-3333-333333333333","status":"http_400","token_detail":{"usage":{}}},
@@ -155,7 +156,7 @@ func TestBatchReportUsageKeepsRepositoryItemErrorsIndependent(t *testing.T) {
 	if res.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
 	}
-	if !strings.Contains(res.Body.String(), `"code":"usage_outside_retention"`) ||
+	if !strings.Contains(res.Body.String(), `"code":"usage_report_too_old"`) ||
 		!strings.Contains(res.Body.String(), `"request_id":"44444444-4444-4444-4444-444444444444","recorded":true`) {
 		t.Fatalf("body = %s", res.Body.String())
 	}
@@ -202,13 +203,13 @@ func TestBatchReportUsageProbeIsAuthenticatedAndHasNoSideEffects(t *testing.T) {
 	if res.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
 	}
-	if repo.batchCalls != 0 || repo.singleCalls != 0 || len(repo.events) != 0 {
+	if repo.batchCalls != 0 || repo.singleCalls != 0 || len(repo.reports) != 0 {
 		t.Fatalf("probe caused side effects: %+v", repo)
 	}
 }
 
 func newBatchReportServer(repo biz.GatewayRepo) *transporthttp.Server {
-	uc := biz.NewGatewayUsecase(repo, batchGatewayKeyLookup{}, nil, nil, log.NewStdLogger(io.Discard))
+	uc := biz.NewGatewayUsecase(repo, batchGatewayKeyLookup{}, nil, log.NewStdLogger(io.Discard))
 	svc := NewGatewayService(uc)
 	srv := transporthttp.NewServer()
 	route := srv.Route("/inner/api/v1/gateway", middleware.GatewayMeteringTokenFilterFunc(func() string { return "gateway-token" }))

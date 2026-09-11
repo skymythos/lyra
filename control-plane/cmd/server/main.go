@@ -127,7 +127,7 @@ func run(args []string) (configured bool, runErr error) {
 		}
 	}
 
-	// Runtime configuration (Stripe / Mail / OAuth / LLM Gateway / Model
+	// Runtime configuration (LLM Gateway / Model
 	// Catalog) lives in the `system_configs` PG table. Load it now — before
 	// wiring the app — so adapters see the DB overlay merged onto env defaults
 	// from the first request. See internal/conf/live and internal/biz/system_config.go.
@@ -140,7 +140,7 @@ func run(args []string) (configured bool, runErr error) {
 		return true, err
 	}
 
-	app, cleanup, err := buildApp(&bc, bc.Server, bc.Data, bc.Auth, bc.Stripe, bc.Mail, liveConfig, cryptMgr, logger, zapLogger)
+	app, cleanup, err := buildApp(&bc, bc.Server, bc.Data, bc.Auth, liveConfig, cryptMgr, logger, zapLogger)
 	if err != nil {
 		return true, err
 	}
@@ -157,7 +157,7 @@ func run(args []string) (configured bool, runErr error) {
 // defaults), and returns the *live.Live wrapping it. Once a primary DSN is
 // configured, loading is fail-closed: an unreadable or invalid system_configs
 // snapshot must not be mistaken for an explicitly empty login allowlist or a
-// disabled startup-only billing consumer.
+// empty configuration.
 func buildLiveConfig(ctx context.Context, bc *conf.Bootstrap, crypt *configcrypt.Manager, logger log.Logger) (*live.Live, error) {
 	helper := log.NewHelper(logger)
 	snap := live.SnapshotFromBootstrap(bc)
@@ -190,9 +190,6 @@ func buildLiveConfig(ctx context.Context, bc *conf.Bootstrap, crypt *configcrypt
 	}
 
 	if len(records) > 0 {
-		if err := biz.ApplyStartupDBOverlay(bc, records, crypt); err != nil {
-			return nil, fmt.Errorf("preload startup system_configs: %w", err)
-		}
 		if err := biz.ApplyDBOverlay(snap, records, crypt); err != nil {
 			return nil, fmt.Errorf("preload system_configs: overlay: %w", err)
 		}
@@ -240,20 +237,6 @@ func querySystemConfigRecords(ctx context.Context, db *sql.DB, query string, arg
 func applyOverlayToBootstrap(bc *conf.Bootstrap, snap *live.Snapshot) {
 	if bc == nil || snap == nil {
 		return
-	}
-	if bc.Stripe == nil {
-		bc.Stripe = &conf.Stripe{}
-	}
-	*bc.Stripe = snap.Stripe
-	if bc.Mail == nil {
-		bc.Mail = &conf.Mail{}
-	}
-	*bc.Mail = snap.Mail
-	if bc.Auth != nil {
-		if bc.Auth.OAuth == nil {
-			bc.Auth.OAuth = &conf.OAuth{}
-		}
-		*bc.Auth.OAuth = snap.OAuth
 	}
 	if bc.Data != nil {
 		if bc.Data.LLMGateway == nil {
@@ -394,7 +377,6 @@ func newLogger(bc *conf.Bootstrap) (log.Logger, *zap.Logger, func(), error) {
 		"service.name", Name,
 		"service.version", Version,
 		"trace.id", zaplog.TraceID(),
-		"stripe.req_id", zaplog.StripeRequestID(),
 	)
 
 	return logger, zapLogger, cleanup, nil

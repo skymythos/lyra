@@ -25,11 +25,11 @@ func TestTokenTrendAPIKeyRepoReadsDeletedMetadataAndMemberIDsWithoutUsageTables(
 	}
 	repo := NewTokenTrendAPIKeyRepo(&Data{primary: db})
 
-	mock.ExpectQuery(`SELECT id, workspace_id, member_id, name, status FROM "api_keys" WHERE id = \$1 AND workspace_id = \$2 LIMIT \$3`).
-		WithArgs(int64(12), int64(9), 1).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "workspace_id", "member_id", "name", "status"}).
-			AddRow(int64(12), int64(9), int64(777), "old key", biz.APIKeyDeleted))
-	key, err := repo.GetTokenTrendAPIKey(context.Background(), 9, 12)
+	mock.ExpectQuery(`SELECT id, user_id, name, status FROM "api_keys" WHERE id = \$1 LIMIT \$2`).
+		WithArgs(int64(12), 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "status"}).
+			AddRow(int64(12), int64(777), "old key", biz.APIKeyDeleted))
+	key, err := repo.GetTokenTrendAPIKey(context.Background(), 12)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,10 +37,10 @@ func TestTokenTrendAPIKeyRepoReadsDeletedMetadataAndMemberIDsWithoutUsageTables(
 		t.Fatalf("key = %#v", key)
 	}
 
-	mock.ExpectQuery(`SELECT "id" FROM "api_keys" WHERE workspace_id = \$1 AND member_id = \$2 ORDER BY id ASC`).
-		WithArgs(int64(9), int64(777)).
+	mock.ExpectQuery(`SELECT "id" FROM "api_keys" WHERE user_id = \$1 ORDER BY id ASC`).
+		WithArgs(int64(777)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(11)).AddRow(int64(12)))
-	ids, err := repo.ListTokenTrendAPIKeyIDs(context.Background(), 9, 777)
+	ids, err := repo.ListTokenTrendAPIKeyIDs(context.Background(), 777)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ func (catalogRouteRepo) Top(context.Context, string, int) ([]*biz.CatalogModel, 
 
 func TestCatalogRoutesExposeFamiliesAndRetireVendors(t *testing.T) {
 	uc := biz.NewCatalogUsecase(catalogRouteRepo{}, nil, log.DefaultLogger)
-	svc := service.NewCatalogService(uc, nil, nil, nil, nil, nil, nil)
+	svc := service.NewCatalogService(uc, nil, nil, nil, nil, nil)
 	srv := transporthttp.NewServer()
 	route := srv.Route("/api/v1")
 	registerPublicCatalogRoutes(route, route, svc)

@@ -14,23 +14,17 @@ import (
 
 // Prefix enumerates the external-ID namespaces used across the platform.
 const (
-	PrefixUser           = "u"
-	PrefixWorkspace      = "ws"
-	PrefixMember         = "m"
-	PrefixAPIKey         = "key"
-	PrefixExport         = "exp"
-	PrefixBillingExport  = "bex"
-	PrefixNotification   = "notif"
-	PrefixClosure        = "cls"
-	PrefixInvite         = "inv"
-	PrefixBillingRec     = "b"
-	PrefixTopup          = "ts"
-	PrefixRoutingRule    = "route"
-	PrefixInvoice        = "inv_rec"
-	PrefixAudit          = "audit"
-	PrefixLegalBroadcast = "lnb"
-	PrefixAnnouncement   = "ann"
-	PrefixNews           = "news"
+	PrefixUser          = "u"
+	PrefixMember        = "m"
+	PrefixAPIKey        = "key"
+	PrefixExport        = "exp"
+	PrefixBillingExport = "bex"
+	PrefixClosure       = "cls"
+	PrefixBillingRec    = "b"
+	PrefixTopup         = "ts"
+	PrefixRoutingRule   = "route"
+	PrefixInvoice       = "inv_rec"
+	PrefixAudit         = "audit"
 )
 
 // epoch is the custom snowflake epoch: 2024-01-01T00:00:00Z (ms).

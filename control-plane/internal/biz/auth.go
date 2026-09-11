@@ -2,7 +2,7 @@ package biz
 
 import (
 	"context"
-	"crypto/rand"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,24 +18,25 @@ import (
 
 // User is the biz-layer view of an account.
 type User struct {
-	ID                 int64
-	Email              string
-	Name               string
-	AvatarURL          string
-	Status             string
-	Locale             string
-	LocaleConfirmedAt  *time.Time
-	Timezone           string
-	LastLoginAt        *time.Time
-	PasswordChangedAt  *time.Time
-	DefaultWorkspaceID int64
-	AccountContact     string
-	BillingContact     string
-	IsProfileComplete  bool
-	HasPassword        bool
-	MFAEnabled         bool
-	MFARecoveryCodes   int
-	OAuthBindings      []OAuthBinding
+	ID                int64
+	Email             string
+	Name              string
+	AvatarURL         string
+	Status            string
+	Locale            string
+	LocaleConfirmedAt *time.Time
+	Timezone          string
+	LastLoginAt       *time.Time
+	PasswordChangedAt *time.Time
+	Role              string
+	AccessStatus      string
+	JoinedAt          time.Time
+	LastActiveAt      *time.Time
+	RemovedAt         *time.Time
+	AccountContact    string
+	BillingContact    string
+	IsProfileComplete bool
+	HasPassword       bool
 
 	// storedPasswordHash is populated only by AuthRepo.GetUserByID for the
 	// in-process login comparison; it is never serialized to clients.
@@ -49,20 +50,10 @@ func (u *User) SetPasswordHash(hash string) {
 	u.HasPassword = HasUsablePasswordHash(hash)
 }
 
-// HasUsablePasswordHash centralizes the legacy OAuth-only sentinel semantics.
-// Persistence adapters may use it while holding a row lock, but the business
-// meaning remains owned here.
-func HasUsablePasswordHash(hash string) bool { return hash != "" && hash != oauthOnlyPasswordHash }
+// HasUsablePasswordHash reports whether an account has a password credential.
+func HasUsablePasswordHash(hash string) bool { return hash != "" }
 
-// OAuthBinding is a bound third-party identity.
-type OAuthBinding struct {
-	Provider              string
-	ProviderEmail         string
-	ProviderEmailVerified bool
-	BoundAt               time.Time
-}
-
-// NewUserInput carries the fields needed to create a user + seed workspace.
+// NewUserInput carries the fields needed to create a user account.
 type NewUserInput struct {
 	Email             string
 	Name              string
@@ -70,73 +61,24 @@ type NewUserInput struct {
 	Locale            string
 	LocaleConfirmedAt *time.Time
 	Timezone          string
-	Registration      RegistrationSource
-}
-
-// SeedResult is returned when a new account is provisioned: the user plus the
-// personal workspace/member/wallet/default key seeded alongside it.
-type SeedResult struct {
-	User               *User
-	DefaultWorkspaceID int64
 }
 
 // AuthRepo is the persistence port for auth/account.
 type AuthRepo interface {
-	// CreateUserWithWorkspace atomically creates the user, a personal
-	// workspace, its owner member row, a wallet, and (optionally) a default
-	// API key. Returns the created user with DefaultWorkspaceID set.
-	CreateUserWithWorkspace(ctx context.Context, in NewUserInput) (*User, error)
+	CreateUser(ctx context.Context, in NewUserInput) (*User, error)
+	BootstrapRequired(ctx context.Context) (bool, error)
+	CreateBootstrapAdmin(ctx context.Context, in NewUserInput) (*User, error)
 	GetUserByEmail(ctx context.Context, emailNormalized string) (*User, error)
 	GetUserByID(ctx context.Context, id int64) (*User, error)
 	UpdateUser(ctx context.Context, id int64, fields map[string]any) (*User, error)
 	TouchLastLogin(ctx context.Context, id int64) error
 	// UpdatePasswordHash bumps password_hash + password_changed_at.
 	UpdatePasswordHash(ctx context.Context, userID int64, hash string) error
-	// SetStatus flips users.status (e.g. 'closing' during cool-down).
-	SetStatus(ctx context.Context, userID int64, status string) error
 }
 
-// PasswordResetRepo persists one-time reset tokens (§1.7 / §1.8).
-type PasswordResetRepo interface {
-	// Issue invalidates prior unused tokens, creates the new one, and enqueues its
-	// email in the same transaction, so only a deliverable latest token is valid.
-	Issue(ctx context.Context, tokenHash string, userID int64, expiresAt time.Time, mail MailIntent, dedupeKey string, cooldown time.Duration) (issued bool, err error)
-	// ResetPassword atomically validates the token, updates the password, and
-	// marks every outstanding reset token for the user used.
-	ResetPassword(ctx context.Context, tokenHash, passwordHash string) (userID int64, ok bool, err error)
-}
-
-// EmailCodeRepo stores short-lived email verification codes isolated by scene.
-// Backed by Redis. Codes are single-use and expire after a TTL.
-type EmailCodeRepo interface {
-	// Save stores the code for (scene,email), replacing any prior code, with TTL.
-	Save(ctx context.Context, scene, email, code string, ttl time.Duration) error
-	// Verify returns true when code matches the stored one; on success the code
-	// is consumed. Bounded verify attempts invalidate the code.
-	Verify(ctx context.Context, scene, email, code string) (bool, error)
-	// Cooldown returns true when a fresh send is allowed (and records the send
-	// window); false while a previous send is still cooling down.
-	Cooldown(ctx context.Context, scene, email string, window time.Duration) (bool, error)
-	// Cancel removes an undelivered code and its attempt/cooldown state only when
-	// expectedCode is still current, so it cannot erase a newer issuance.
-	Cancel(ctx context.Context, scene, email, expectedCode string) error
-}
-
-// ClosureRepo persists account closure requests (§1.12).
-type ClosureRepo interface {
-	Create(ctx context.Context, req *ClosureRequest) error
-	GetPendingByUser(ctx context.Context, userID int64) (*ClosureRequest, error)
-}
-
-// ClosureRequest is a pending account-closure record.
-type ClosureRequest struct {
-	ID              int64
-	UserID          int64
-	Status          string
-	Reason          string
-	RequestedAt     time.Time
-	CancelableUntil time.Time
-}
+// ErrBootstrapUnavailable means the platform has already observed a user or
+// completed its one-time administrator initialization.
+var ErrBootstrapUnavailable = errors.New("administrator bootstrap is unavailable")
 
 // RecentLoginDeviceLimit is the account-level retention and response cap for
 // logical login devices.
@@ -170,7 +112,6 @@ type SessionRecord struct {
 	DeviceInfo       string
 	DeviceKeyHash    string
 	ClientIP         string
-	MFAAuthenticated bool
 	ExpiresAt        time.Time
 	RevokedAt        *time.Time
 	ReusedAt         *time.Time
@@ -201,54 +142,26 @@ type TokenPair struct {
 	User                    *User
 }
 
-// AuthUsecase implements registration, login, refresh rotation, and logout.
+// AuthUsecase implements password login, refresh rotation, logout, and profile management.
 type AuthUsecase struct {
-	repo         AuthRepo
-	sessions     SessionRepo
-	resets       PasswordResetRepo
-	closures     ClosureRepo
-	codes        EmailCodeRepo
-	verifyMailer VerificationMailer
-	provisioner  *StripeCustomerProvisioner
-	loginAccess  *LoginAccessPolicy
-	mfa          MFARepo
-	auth         *conf.Auth
-	log          *log.Helper
-}
-
-// VerificationMailer sends registration verification-code emails. A nil mailer
-// degrades to a log-only side effect (dev mode: the code is printed).
-type VerificationMailer interface {
-	SendRegisterCode(ctx context.Context, email, code, timezone string, ttl time.Duration) error
-	SendEnterpriseCode(ctx context.Context, email, code, timezone string) error
+	repo        AuthRepo
+	sessions    SessionRepo
+	loginAccess *LoginAccessPolicy
+	auth        *conf.Auth
+	log         *log.Helper
 }
 
 // NewAuthUsecase constructs the auth usecase.
 func NewAuthUsecase(
 	repo AuthRepo,
 	sessions SessionRepo,
-	resets PasswordResetRepo,
-	closures ClosureRepo,
-	codes EmailCodeRepo,
-	verifyMailer VerificationMailer,
-	provisioner *StripeCustomerProvisioner,
 	loginAccess *LoginAccessPolicy,
-	mfa MFARepo,
 	auth *conf.Auth,
 	logger log.Logger,
 ) *AuthUsecase {
 	return &AuthUsecase{
-		repo:         repo,
-		sessions:     sessions,
-		resets:       resets,
-		closures:     closures,
-		codes:        codes,
-		verifyMailer: verifyMailer,
-		provisioner:  provisioner,
-		loginAccess:  loginAccess,
-		mfa:          mfa,
-		auth:         auth,
-		log:          log.NewHelper(logger),
+		repo: repo, sessions: sessions, loginAccess: loginAccess,
+		auth: auth, log: log.NewHelper(logger),
 	}
 }
 
@@ -259,31 +172,6 @@ func (uc *AuthUsecase) AssertLoginAllowed(email string) error {
 		return nil
 	}
 	return uc.loginAccess.AssertAllowed(email)
-}
-
-// Registration verification-code parameters.
-const (
-	registerCodeScene       = "register"
-	enterpriseCodeScene     = "enterprise_activate"
-	DefaultRegisterCodeTTL  = 30 * time.Minute
-	EnterpriseCodeTTL       = 10 * time.Minute
-	EmailCodeCooldown       = 60 * time.Second
-	emailCodeLength         = 6
-	EnterpriseCodeExpiresIn = int64(EnterpriseCodeTTL / time.Second)
-	EmailCodeResendAfter    = int64(EmailCodeCooldown / time.Second)
-)
-
-// generateNumericCode returns an n-digit numeric code from a CSPRNG.
-func generateNumericCode(n int) (string, error) {
-	const digits = "0123456789"
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	for i := range b {
-		b[i] = digits[int(b[i])%len(digits)]
-	}
-	return string(b), nil
 }
 
 var (
@@ -316,16 +204,15 @@ func validatePassword(pw string) *apierr.AppError {
 	return nil
 }
 
-// RegisterInput is the register request (§1.1).
-type RegisterInput struct {
-	Name       string
-	Email      string
-	Password   string
-	Code       string
-	AgreeTerms bool
-	Locale     string
-	Timezone   string
-	Device     DeviceMetadata
+// BootstrapInput is the one-time administrator setup request. It intentionally
+// excludes verification codes and device metadata because setup creates no
+// authenticated session.
+type BootstrapInput struct {
+	Name     string
+	Email    string
+	Password string
+	Locale   string
+	Timezone string
 }
 
 const (
@@ -345,148 +232,41 @@ func resolveNewUserLocale(value string) (string, *time.Time, error) {
 	return locale, &now, nil
 }
 
-// SendRegisterCode issues a fresh email verification code for registration and
-// delivers it via the verification mailer (dev: logged). Coalesced by a 60s
-// cooldown per email.
-func (uc *AuthUsecase) SendRegisterCode(ctx context.Context, email, timezone string, ttl time.Duration) error {
-	if ttl <= 0 {
-		ttl = DefaultRegisterCodeTTL
-	}
-	return uc.sendEmailCode(ctx, registerCodeScene, email, ttl, func(ctx context.Context, email, code string) error {
-		return uc.verifyMailer.SendRegisterCode(ctx, email, code, NormalizeMailTimezone(timezone), ttl)
-	})
+// BootstrapRequired reports whether one-time administrator setup is available.
+func (uc *AuthUsecase) BootstrapRequired(ctx context.Context) (bool, error) {
+	return uc.repo.BootstrapRequired(ctx)
 }
 
-// SendEnterpriseCode issues an email code scoped only to enterprise activation.
-func (uc *AuthUsecase) SendEnterpriseCode(ctx context.Context, email, timezone string) error {
-	return uc.sendEmailCode(ctx, enterpriseCodeScene, email, EnterpriseCodeTTL, func(ctx context.Context, email, code string) error {
-		return uc.verifyMailer.SendEnterpriseCode(ctx, email, code, NormalizeMailTimezone(timezone))
-	})
-}
-
-// NormalizeMailTimezone accepts untrusted browser presentation metadata. It is
-// deliberately fail-open to UTC because an invalid timezone must not prevent a
-// security email from being delivered.
-func NormalizeMailTimezone(value string) string {
-	timezone := strings.TrimSpace(value)
-	if timezone == "" || timezone == "Local" {
-		return "UTC"
-	}
-	if _, err := time.LoadLocation(timezone); err != nil {
-		return "UTC"
-	}
-	return timezone
-}
-
-func (uc *AuthUsecase) sendEmailCode(
-	ctx context.Context,
-	scene string,
-	email string,
-	ttl time.Duration,
-	send func(context.Context, string, string) error,
-) error {
-	email = NormalizeEmail(email)
-	if !emailRe.MatchString(email) {
-		return apierr.New(apierr.ValidationFailed, "invalid email")
-	}
-	if err := uc.AssertLoginAllowed(email); err != nil {
-		return err
-	}
-	ok, err := uc.codes.Cooldown(ctx, scene, email, EmailCodeCooldown)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return apierr.New(apierr.RateLimited, "please wait before requesting another code")
-	}
-	code, err := generateNumericCode(emailCodeLength)
-	if err != nil {
-		return apierr.New(apierr.InternalError, "generate verification code").WithCause(err)
-	}
-	if uc.verifyMailer != nil {
-		if err := send(ctx, email, code); err != nil {
-			if cancelErr := uc.codes.Cancel(ctx, scene, email, code); cancelErr != nil {
-				uc.log.Errorw("msg", "release undelivered email code cooldown failed", "scene", scene, "email", email, "err", cancelErr)
-			}
-			return err
-		}
-	} else {
-		// Log-only development delivery is synchronous, so the code becomes
-		// usable immediately. Asynchronous mail activates it after delivery.
-		if err := uc.codes.Save(ctx, scene, email, code, ttl); err != nil {
-			return err
-		}
-		uc.log.Infow("msg", "email code issued (no mailer configured)", "scene", scene, "email", email, "code", code)
-	}
-	return nil
-}
-
-// Register creates a new account and issues a token pair (§1.1).
-func (uc *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*TokenPair, error) {
+// BootstrapAdmin creates the first platform administrator without issuing a
+// session or requiring an email verification code.
+func (uc *AuthUsecase) BootstrapAdmin(ctx context.Context, in BootstrapInput) error {
 	name := strings.TrimSpace(in.Name)
 	if name == "" || len(name) > 64 {
-		return nil, apierr.New(apierr.ValidationFailed, "name must be 1-64 characters")
-	}
-	if !in.AgreeTerms {
-		return nil, apierr.New(apierr.ValidationFailed, "must agree to terms")
+		return apierr.New(apierr.ValidationFailed, "name must be 1-64 characters")
 	}
 	email := NormalizeEmail(in.Email)
 	if !emailRe.MatchString(email) {
-		return nil, apierr.New(apierr.ValidationFailed, "invalid email")
+		return apierr.New(apierr.ValidationFailed, "invalid email")
 	}
 	if perr := validatePassword(in.Password); perr != nil {
-		return nil, perr
+		return perr
 	}
 	locale, localeConfirmedAt, err := resolveNewUserLocale(in.Locale)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := uc.AssertLoginAllowed(email); err != nil {
-		return nil, err
-	}
-
-	if existing, err := uc.repo.GetUserByEmail(ctx, email); err != nil {
-		return nil, err
-	} else if existing != nil {
-		return nil, apierr.New(apierr.EmailAlreadyExists, "email already registered")
-	}
-
-	// Email verification is mandatory: the caller must present a valid code.
-	if strings.TrimSpace(in.Code) == "" {
-		return nil, apierr.New(apierr.VerificationCodeInvalid, "verification code required")
-	}
-	ok, err := uc.codes.Verify(ctx, registerCodeScene, email, strings.TrimSpace(in.Code))
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, apierr.New(apierr.VerificationCodeInvalid, "verification code invalid or expired")
-	}
-
 	hash, err := crypto.HashPassword(in.Password)
 	if err != nil {
-		return nil, apierr.New(apierr.InternalError, "hash password").WithCause(err)
+		return apierr.New(apierr.InternalError, "hash password").WithCause(err)
 	}
-
-	tz := WorkspaceTimezoneOrDefault(in.Timezone)
-
-	user, err := uc.repo.CreateUserWithWorkspace(ctx, NewUserInput{
-		Email:             email,
-		Name:              name,
-		PasswordHash:      hash,
-		Locale:            locale,
-		LocaleConfirmedAt: localeConfirmedAt,
-		Timezone:          tz,
-		Registration:      RegistrationSource{Channel: RegistrationChannelPassword},
+	_, err = uc.repo.CreateBootstrapAdmin(ctx, NewUserInput{
+		Email: email, Name: name, PasswordHash: hash, Locale: locale,
+		LocaleConfirmedAt: localeConfirmedAt, Timezone: PlatformTimezoneOrDefault(in.Timezone),
 	})
-	if err != nil {
-		return nil, err
+	if errors.Is(err, ErrBootstrapUnavailable) {
+		return apierr.New(apierr.Conflict, "administrator bootstrap is no longer available").WithCause(err)
 	}
-	// Best-effort: ensure a Stripe customer exists for the newly-created
-	// personal workspace. Failure never blocks registration — backfill worker
-	// retries later. See internal/biz/stripe_customer_provisioner.go.
-	_ = uc.provisioner.Ensure(ctx, user.DefaultWorkspaceID, user.Email, "个人空间", "personal")
-	return uc.issueTokenPair(ctx, user, true, in.Device)
+	return err
 }
 
 type DeviceMetadata struct {
@@ -504,7 +284,7 @@ type LoginInput struct {
 }
 
 // Login authenticates and issues a token pair (§1.2).
-func (uc *AuthUsecase) Login(ctx context.Context, in LoginInput) (*AuthenticationResult, error) {
+func (uc *AuthUsecase) Login(ctx context.Context, in LoginInput) (*TokenPair, error) {
 	email := NormalizeEmail(in.Email)
 	user, err := uc.repo.GetUserByEmail(ctx, email)
 	if err != nil {
@@ -516,25 +296,21 @@ func (uc *AuthUsecase) Login(ctx context.Context, in LoginInput) (*Authenticatio
 	if user.Status == "closed" || user.Status == "closing" {
 		return nil, apierr.New(apierr.PermissionDenied, "account is closed; contact support")
 	}
+	if user.AccessStatus != AccessActive || user.RemovedAt != nil {
+		return nil, apierr.New(apierr.PermissionDenied, "account access is suspended")
+	}
 	if !crypto.CheckPassword(in.Password, user.passwordHash()) {
 		return nil, apierr.New(apierr.InvalidCredentials, "invalid email or password")
 	}
 	if err := uc.AssertLoginAllowed(user.Email); err != nil {
 		return nil, err
 	}
-	factor, err := uc.activeMFAFactor(ctx, user.ID)
-	if err != nil {
-		return nil, err
-	}
-	if factor != nil {
-		return uc.createMFAChallenge(ctx, user, in.Remember, in.Device)
-	}
 	_ = uc.repo.TouchLastLogin(ctx, user.ID)
 	pair, err := uc.issueTokenPair(ctx, user, in.Remember, in.Device)
 	if err != nil {
 		return nil, err
 	}
-	return authenticatedResult(pair), nil
+	return pair, nil
 }
 
 // passwordHash exposes the stored hash for the in-process login comparison.
@@ -564,7 +340,7 @@ func (uc *AuthUsecase) Refresh(ctx context.Context, refreshToken string, metadat
 	if err != nil {
 		return nil, err
 	}
-	if user == nil {
+	if user == nil || user.Status != "active" || user.AccessStatus != AccessActive || user.RemovedAt != nil {
 		return nil, apierr.New(apierr.InvalidToken, "user not found")
 	}
 	// Prepare the replacement first, then atomically revoke-and-create. A
@@ -574,7 +350,6 @@ func (uc *AuthUsecase) Refresh(ctx context.Context, refreshToken string, metadat
 	if err != nil {
 		return nil, err
 	}
-	replacement.MFAAuthenticated = sess.MFAAuthenticated
 	rotated, err := uc.sessions.Rotate(ctx, sess.ID, replacement)
 	if err != nil {
 		return nil, apierr.New(apierr.InternalError, "rotate session").WithCause(err)
@@ -650,7 +425,6 @@ func (uc *AuthUsecase) prepareIssuedTokenPair(user *User, remember bool, metadat
 }
 
 func (uc *AuthUsecase) prepareTokenPair(user *User, metadata DeviceMetadata, refreshExpiresAt time.Time, parentTokenHash string) (*TokenPair, *SessionRecord, error) {
-	wsUID := idcodec.Encode(idcodec.PrefixWorkspace, user.DefaultWorkspaceID)
 	userUID := idcodec.Encode(idcodec.PrefixUser, user.ID)
 	sessionID := idcodec.New()
 	if metadata.DeviceKeyHash == "" {
@@ -658,7 +432,7 @@ func (uc *AuthUsecase) prepareTokenPair(user *User, metadata DeviceMetadata, ref
 	}
 
 	accessToken, expiresIn, err := jwt.GenerateSessionAccessToken(
-		uc.auth.JWTSecret, userUID, wsUID, "owner", "", strconv.FormatInt(sessionID, 10), accessTokenTTL(uc.auth),
+		uc.auth.JWTSecret, userUID, "", user.Role, "", strconv.FormatInt(sessionID, 10), accessTokenTTL(uc.auth),
 	)
 	if err != nil {
 		return nil, nil, apierr.New(apierr.InternalError, "generate token").WithCause(err)
@@ -731,16 +505,11 @@ func (uc *AuthUsecase) ValidateAccessSession(ctx context.Context, claims *jwt.Cl
 	if err != nil {
 		return err
 	}
-	if user == nil || user.Status != "active" {
+	if user == nil || user.Status != "active" || user.AccessStatus != AccessActive || user.RemovedAt != nil {
 		return apierr.New(apierr.InvalidToken, "access token user is inactive")
 	}
 	if user.PasswordChangedAt != nil && claims.IssuedAt.Unix() < user.PasswordChangedAt.Unix() {
 		return apierr.New(apierr.InvalidToken, "access token predates password change")
-	}
-	if factor, factorErr := uc.activeMFAFactor(ctx, userID); factorErr != nil {
-		return factorErr
-	} else if factor != nil && !sess.MFAAuthenticated {
-		return apierr.New(apierr.InvalidToken, "access token session lacks mfa assurance")
 	}
 	return nil
 }
@@ -754,29 +523,14 @@ func (uc *AuthUsecase) GetProfile(ctx context.Context, userID int64) (*User, err
 	if user == nil {
 		return nil, apierr.New(apierr.ResourceNotFound, "user not found")
 	}
-	if uc.mfa != nil {
-		factor, factorErr := uc.mfa.GetActiveFactor(ctx, userID)
-		if factorErr != nil {
-			return nil, factorErr
-		}
-		user.MFAEnabled = factor != nil
-		if factor != nil {
-			remaining, remainingErr := uc.mfa.RecoveryCodesRemaining(ctx, userID)
-			if remainingErr != nil {
-				return nil, remainingErr
-			}
-			user.MFARecoveryCodes = remaining
-		}
-	}
 	return user, nil
 }
 
 // UpdateProfileInput is the account/update request (§1.11).
 type UpdateProfileInput struct {
-	Name               *string
-	AccountContact     *string
-	BillingContact     *string
-	DefaultWorkspaceID *int64
+	Name           *string
+	AccountContact *string
+	BillingContact *string
 }
 
 // UpdateProfile updates mutable profile fields (§1.11).
@@ -794,9 +548,6 @@ func (uc *AuthUsecase) UpdateProfile(ctx context.Context, userID int64, in Updat
 	}
 	if in.BillingContact != nil {
 		fields["billing_contact"] = strings.TrimSpace(*in.BillingContact)
-	}
-	if in.DefaultWorkspaceID != nil {
-		fields["default_workspace_id"] = *in.DefaultWorkspaceID
 	}
 	if len(fields) == 0 {
 		return uc.GetProfile(ctx, userID)
@@ -821,95 +572,10 @@ func (uc *AuthUsecase) UpdateLocale(ctx context.Context, userID int64, locale st
 	})
 }
 
-// --- §1.7 ForgotPassword -----------------------------------------------------
-
-// PasswordResetTokenTTL is the one-time-use window for password reset tokens.
-const PasswordResetTokenTTL = 30 * time.Minute
-
-const MailKindPasswordReset = "auth.password_reset"
-
-// resetDedupeWindow throttles reset emails to at most one per 5 min per email (§1.7).
-const resetDedupeWindow = 5 * time.Minute
-
-// ForgotPassword issues a password-reset token and emails it. Returns silently
-// on unknown emails (no user enumeration).
-func (uc *AuthUsecase) ForgotPassword(ctx context.Context, email string) error {
-	email = NormalizeEmail(email)
-	if email == "" {
-		return nil
-	}
-	user, err := uc.repo.GetUserByEmail(ctx, email)
-	if err != nil {
-		return err
-	}
-	if user == nil {
-		return nil // don't reveal that the email is unknown
-	}
-	rawToken, err := crypto.GenerateRandomToken(32)
-	if err != nil {
-		return apierr.New(apierr.InternalError, "generate reset token").WithCause(err)
-	}
-	token := "rst_" + rawToken
-	expiresAt := time.Now().Add(PasswordResetTokenTTL)
-	mail := MailIntent{
-		Kind: MailKindPasswordReset, To: email, ExpiresAt: expiresAt, Timezone: NormalizeMailTimezone(user.Timezone), Vars: map[string]string{"token": token},
-	}
-	issued, err := uc.resets.Issue(ctx, crypto.HashSHA256(token), user.ID, expiresAt, mail, "password_reset:"+email, resetDedupeWindow)
-	if err != nil {
-		// Keep the public response enumeration-safe. Issue rolls back token
-		// invalidation and cooldown when the mail outbox row cannot be persisted.
-		uc.log.Errorw("msg", "issue password reset failed", "err", err)
-	}
-	_ = issued // cooldown coalescing is intentionally indistinguishable
-	return nil
-}
-
-// RequestPasswordSetup sends the existing one-time password-reset flow to the
-// authenticated OAuth-only account's primary email. The caller cannot choose a
-// different mailbox and possession of an access JWT alone cannot set a password.
-func (uc *AuthUsecase) RequestPasswordSetup(ctx context.Context, userID int64) error {
-	user, err := uc.repo.GetUserByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if user == nil {
-		return apierr.New(apierr.ResourceNotFound, "user not found")
-	}
-	if user.HasPassword {
-		return apierr.New(apierr.Conflict, "account already has a password")
-	}
-	return uc.ForgotPassword(ctx, user.Email)
-}
-
-// --- §1.8 ResetPassword ------------------------------------------------------
-
-// ResetPassword consumes a reset token and atomically sets a new password,
-// invalidates login challenges, and revokes all sessions.
-func (uc *AuthUsecase) ResetPassword(ctx context.Context, token, newPassword string) error {
-	if strings.TrimSpace(token) == "" {
-		return apierr.New(apierr.ConfirmTokenInvalid, "reset token invalid")
-	}
-	if perr := validatePassword(newPassword); perr != nil {
-		return perr
-	}
-	hash, err := crypto.HashPassword(newPassword)
-	if err != nil {
-		return apierr.New(apierr.InternalError, "hash password").WithCause(err)
-	}
-	_, ok, err := uc.resets.ResetPassword(ctx, crypto.HashSHA256(token), hash)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return apierr.New(apierr.ConfirmTokenInvalid, "reset token invalid or expired")
-	}
-	return nil
-}
-
 // --- §1.9 ChangePassword -----------------------------------------------------
 
 // ChangePassword verifies the current password and sets a new one. The data
-// transaction also invalidates login challenges and revokes all sessions.
+// transaction also revokes all sessions.
 func (uc *AuthUsecase) ChangePassword(ctx context.Context, userID int64, current, next, _ string) (time.Time, error) {
 	if current == next {
 		return time.Time{}, apierr.New(apierr.ValidationFailed, "new password must differ from current")
@@ -935,49 +601,4 @@ func (uc *AuthUsecase) ChangePassword(ctx context.Context, userID int64, current
 		return time.Time{}, err
 	}
 	return time.Now(), nil
-}
-
-// --- §1.12 CloseAccount -----------------------------------------------------
-
-// closureCoolDown is the reversible cool-down period (§1.12).
-const closureCoolDown = 7 * 24 * time.Hour
-
-// CloseInput is the account/close request body.
-type CloseInput struct {
-	Confirm string
-	Reason  string
-}
-
-// CloseAccount opens a 7-day closure request. The confirm string must be
-// exactly "DELETE". During the cool-down window the account cannot log in.
-func (uc *AuthUsecase) CloseAccount(ctx context.Context, userID int64, in CloseInput) (*ClosureRequest, error) {
-	if in.Confirm != "DELETE" {
-		return nil, apierr.New(apierr.ConfirmTokenInvalid, "confirm token invalid")
-	}
-	existing, err := uc.closures.GetPendingByUser(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil {
-		return existing, nil // idempotent
-	}
-	now := time.Now()
-	req := &ClosureRequest{
-		ID:              newID(),
-		UserID:          userID,
-		Status:          "pending",
-		Reason:          strings.TrimSpace(in.Reason),
-		RequestedAt:     now,
-		CancelableUntil: now.Add(closureCoolDown),
-	}
-	if err := uc.closures.Create(ctx, req); err != nil {
-		return nil, err
-	}
-	// Flip the account to 'closing' so login is blocked during the window.
-	if err := uc.repo.SetStatus(ctx, userID, "closing"); err != nil {
-		return nil, err
-	}
-	// Revoke all sessions immediately.
-	_ = uc.sessions.RevokeAllForUser(ctx, userID)
-	return req, nil
 }

@@ -129,15 +129,13 @@ function mapPriceItems(items: CatalogModel['price_items']): PriceItem[] {
 function mapPricingHeadline(headline: CatalogModel['pricing_headline']): ModelPricingHeadline {
   const baseInput = headline?.input_usd_per_1m ?? 0
   const baseOutput = headline?.output_usd_per_1m ?? 0
-  const discount = headline?.discount_off_percent ?? 0
   return {
     inputUsdPer1M: headline?.effective_input_usd_per_1m ?? baseInput,
     outputUsdPer1M: headline?.effective_output_usd_per_1m ?? baseOutput,
     cachedInputUsdPer1M:
       headline?.effective_cached_input_usd_per_1m ?? headline?.cached_input_usd_per_1m,
     baseInputUsdPer1M: baseInput,
-    baseOutputUsdPer1M: baseOutput,
-    discountOffPercent: discount > 0 ? discount : undefined
+    baseOutputUsdPer1M: baseOutput
   }
 }
 
@@ -162,8 +160,6 @@ function mapTimeRangePricingHeadline(
   }
   if (headline.input_usd_per_1m !== undefined) out.baseInputUsdPer1M = headline.input_usd_per_1m
   if (headline.output_usd_per_1m !== undefined) out.baseOutputUsdPer1M = headline.output_usd_per_1m
-  if ((headline.discount_off_percent ?? 0) > 0)
-    out.discountOffPercent = headline.discount_off_percent
   return out
 }
 

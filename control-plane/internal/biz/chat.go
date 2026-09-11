@@ -104,42 +104,42 @@ type RelayResult struct {
 // ChatAPIKeyResolver resolves the exact caller-owned credential used by chat.
 // A nil key ID means the protected member default.
 type ChatAPIKeyResolver interface {
-	ResolveForChat(ctx context.Context, userID, workspaceID int64, keyID *int64) (string, error)
+	ResolveForChat(ctx context.Context, userID int64, keyID *int64) (string, error)
 }
 
 // ChatUsecase implements stateless in-console chat. Conversation state belongs
 // to the client; Platform only validates and relays one model call.
 type ChatUsecase struct {
-	ws          *WorkspaceUsecase
+	identity    *IdentityUsecase
 	relay       ChatRelay
 	apikeys     ChatAPIKeyResolver
 	modelAccess ModelAuthorizer
 }
 
-// ModelAuthorizer is the narrow Workspace model-access seam used immediately
+// ModelAuthorizer is the narrow Platform model-access seam used immediately
 // before Chat resolves a customer API key or contacts Gateway.
 type ModelAuthorizer interface {
-	IsAuthorized(context.Context, int64, string) (bool, error)
-	VisibleChatModels(context.Context, int64) ([]*CatalogModel, string, error)
+	IsAuthorized(context.Context, string) (bool, error)
+	VisibleChatModels(context.Context) ([]*CatalogModel, string, error)
 	SupportsTool(context.Context, string, string) (bool, error)
 }
 
 // NewChatUsecase constructs the stateless chat usecase.
-func NewChatUsecase(ws *WorkspaceUsecase, relay ChatRelay, apikeys ChatAPIKeyResolver, modelAccess ModelAuthorizer) *ChatUsecase {
-	return &ChatUsecase{ws: ws, relay: relay, apikeys: apikeys, modelAccess: modelAccess}
+func NewChatUsecase(identity *IdentityUsecase, relay ChatRelay, apikeys ChatAPIKeyResolver, modelAccess ModelAuthorizer) *ChatUsecase {
+	return &ChatUsecase{identity: identity, relay: relay, apikeys: apikeys, modelAccess: modelAccess}
 }
 
-// ListModels returns the caller's Workspace-scoped Chat inventory. Membership
+// ListModels returns the caller's Platform-scoped Chat inventory. Membership
 // and model entitlement are checked on the server; Website filtering is only a
 // presentation convenience.
-func (uc *ChatUsecase) ListModels(ctx context.Context, userID, workspaceID int64) ([]*CatalogModel, string, error) {
-	if uc.ws == nil || uc.modelAccess == nil {
+func (uc *ChatUsecase) ListModels(ctx context.Context, userID int64) ([]*CatalogModel, string, error) {
+	if uc.identity == nil || uc.modelAccess == nil {
 		return nil, "", apierr.New(apierr.InternalError, "chat model access is not configured")
 	}
-	if _, err := uc.ws.AssertMember(ctx, userID, workspaceID); err != nil {
+	if _, err := uc.identity.Resolve(ctx, userID); err != nil {
 		return nil, "", err
 	}
-	models, defaultSlug, err := uc.modelAccess.VisibleChatModels(ctx, workspaceID)
+	models, defaultSlug, err := uc.modelAccess.VisibleChatModels(ctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -170,25 +170,25 @@ type SendUsage struct {
 
 // Send validates caller-owned context and streams one stateless model call.
 // It does not create threads, persist messages, or retain prompt/response text.
-func (uc *ChatUsecase) Send(ctx context.Context, userID, workspaceID int64, apiKeyID *int64, content, modelSlug,
+func (uc *ChatUsecase) Send(ctx context.Context, userID int64, apiKeyID *int64, content, modelSlug,
 	systemPrompt, reasoningEffort string, history []*Message, observer ChatStreamObserver) (*SendUsage, error) {
-	return uc.SendMessage(ctx, userID, workspaceID, apiKeyID, &Message{Role: "user", Content: content}, modelSlug,
+	return uc.SendMessage(ctx, userID, apiKeyID, &Message{Role: "user", Content: content}, modelSlug,
 		systemPrompt, reasoningEffort, history, observer)
 }
 
 // SendMessage validates and relays a canonical user message with optional
 // attachments. Attachments-only messages are valid.
-func (uc *ChatUsecase) SendMessage(ctx context.Context, userID, workspaceID int64, apiKeyID *int64, prompt *Message, modelSlug,
+func (uc *ChatUsecase) SendMessage(ctx context.Context, userID int64, apiKeyID *int64, prompt *Message, modelSlug,
 	systemPrompt, reasoningEffort string, history []*Message, observer ChatStreamObserver) (*SendUsage, error) {
-	return uc.SendMessageWithOptions(ctx, userID, workspaceID, apiKeyID, prompt, modelSlug, systemPrompt, reasoningEffort, history, ChatOptions{}, observer)
+	return uc.SendMessageWithOptions(ctx, userID, apiKeyID, prompt, modelSlug, systemPrompt, reasoningEffort, history, ChatOptions{}, observer)
 }
 
-func (uc *ChatUsecase) SendMessageWithOptions(ctx context.Context, userID, workspaceID int64, apiKeyID *int64, prompt *Message, modelSlug,
+func (uc *ChatUsecase) SendMessageWithOptions(ctx context.Context, userID int64, apiKeyID *int64, prompt *Message, modelSlug,
 	systemPrompt, reasoningEffort string, history []*Message, options ChatOptions, observer ChatStreamObserver) (*SendUsage, error) {
-	return uc.sendMessageWithOptions(ctx, userID, workspaceID, apiKeyID, prompt, modelSlug, systemPrompt, reasoningEffort, history, options, observer)
+	return uc.sendMessageWithOptions(ctx, userID, apiKeyID, prompt, modelSlug, systemPrompt, reasoningEffort, history, options, observer)
 }
 
-func (uc *ChatUsecase) sendMessageWithOptions(ctx context.Context, userID, workspaceID int64, apiKeyID *int64, prompt *Message, modelSlug,
+func (uc *ChatUsecase) sendMessageWithOptions(ctx context.Context, userID int64, apiKeyID *int64, prompt *Message, modelSlug,
 	systemPrompt, reasoningEffort string, history []*Message, options ChatOptions, observer ChatStreamObserver) (*SendUsage, error) {
 	if prompt == nil {
 		return nil, apierr.New(apierr.ValidationFailed, "message is required")
@@ -225,16 +225,16 @@ func (uc *ChatUsecase) sendMessageWithOptions(ctx context.Context, userID, works
 		return nil, err
 	}
 
-	if uc.ws == nil {
-		return nil, apierr.New(apierr.InternalError, "workspace usecase not configured")
+	if uc.identity == nil {
+		return nil, apierr.New(apierr.InternalError, "platform usecase not configured")
 	}
-	if _, err := uc.ws.AssertMember(ctx, userID, workspaceID); err != nil {
+	if _, err := uc.identity.Resolve(ctx, userID); err != nil {
 		return nil, err
 	}
 	if uc.modelAccess == nil {
 		return nil, apierr.New(apierr.InternalError, "model access resolver not configured")
 	}
-	allowed, err := uc.modelAccess.IsAuthorized(ctx, workspaceID, model)
+	allowed, err := uc.modelAccess.IsAuthorized(ctx, model)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +250,7 @@ func (uc *ChatUsecase) sendMessageWithOptions(ctx context.Context, userID, works
 			return nil, apierr.New(apierr.ValidationFailed, "WebSearch is not enabled for this model")
 		}
 	}
-	apiKey, err := uc.resolveUserAPIKey(ctx, workspaceID, userID, apiKeyID)
+	apiKey, err := uc.resolveUserAPIKey(ctx, userID, apiKeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -455,9 +455,9 @@ func normalizeChatHistory(history []*Message) ([]*Message, error) {
 	return normalized, nil
 }
 
-func (uc *ChatUsecase) resolveUserAPIKey(ctx context.Context, workspaceID, userID int64, keyID *int64) (string, error) {
+func (uc *ChatUsecase) resolveUserAPIKey(ctx context.Context, userID int64, keyID *int64) (string, error) {
 	if uc.apikeys == nil {
 		return "", apierr.New(apierr.InternalError, "chat apikey resolver not configured")
 	}
-	return uc.apikeys.ResolveForChat(ctx, userID, workspaceID, keyID)
+	return uc.apikeys.ResolveForChat(ctx, userID, keyID)
 }

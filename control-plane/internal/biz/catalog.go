@@ -200,7 +200,7 @@ type ModelFilter struct {
 }
 
 // MatchesModelFilter applies the shared catalog filtering contract. Both the
-// provider catalog and Workspace-authorized virtual projection use this so a
+// provider catalog and Platform-authorized virtual projection use this so a
 // combined list cannot interpret the same query differently by model source.
 func MatchesModelFilter(m *CatalogModel, f ModelFilter) bool {
 	if m == nil {
@@ -358,7 +358,7 @@ type CatalogPerformancePoint struct {
 }
 
 // CatalogPerformanceRepo reads aggregate performance from canonical usage
-// observations without exposing workspace, member, key, or request identifiers.
+// observations without exposing platform, member, key, or request identifiers.
 type CatalogPerformanceRepo interface {
 	ForModel(ctx context.Context, slug string, from, to time.Time) (*CatalogPerformance, error)
 	Summary(ctx context.Context, slug string, from, to time.Time) (*CatalogPerformanceSummary, error)
@@ -367,8 +367,7 @@ type CatalogPerformanceRepo interface {
 }
 
 // CatalogSyncer refreshes the in-memory catalog from its upstream source
-// (apigo resource center). Implemented by the data layer; driven by
-// CatalogSyncWorker.
+// during startup or an explicit configuration reload.
 type CatalogSyncer interface {
 	Refresh(ctx context.Context) error
 }
@@ -387,15 +386,9 @@ type CatalogSyncDiagnostics struct {
 }
 
 // CatalogSyncDiagnosticsSource optionally exposes row-level primary-source
-// failures to the sync worker for durable operator notifications.
+// failures for diagnostic inspection.
 type CatalogSyncDiagnosticsSource interface {
 	CatalogSyncDiagnostics() CatalogSyncDiagnostics
-}
-
-// CatalogRefreshIntervalSource exposes the current live refresh cadence. It is
-// optional so simple syncer implementations remain usable in tests.
-type CatalogRefreshIntervalSource interface {
-	RefreshInterval() time.Duration
 }
 
 // CatalogUsecase serves the public model catalog (§10).
@@ -546,7 +539,7 @@ func (uc *CatalogUsecase) Top(ctx context.Context, window string, limit int) ([]
 
 // ChatCapable returns catalog models suitable for the in-console chat page (§9.1).
 // Filters catalog to models with text output (excludes embedding-only / image /
-// video generation models). The result is stable and cache-friendly; workspace
+// video generation models). The result is stable and cache-friendly; platform
 // filtering (subscription tier / routing rules) is applied at the service layer
 // once product policy is defined.
 func (uc *CatalogUsecase) ChatCapable(ctx context.Context) ([]*CatalogModel, string, error) {
@@ -622,43 +615,18 @@ type KeyLookupPort interface {
 	GetBySecretHash(ctx context.Context, secretHash string) (*APIKey, error)
 }
 
-// KeyRoleLookupPort resolves the requesting member's role in the workspace.
-type KeyRoleLookupPort interface {
-	MemberRole(ctx context.Context, userID, workspaceID int64) (string, bool, error)
-	MemberRoleByID(ctx context.Context, workspaceID, memberID int64) (string, bool, error)
-}
-
-// WorkspaceCatalogLookupPort combines only the Workspace identity facts needed
-// by catalog authorization and Workspace-local price presentation.
-type WorkspaceCatalogLookupPort interface {
-	KeyRoleLookupPort
-	WorkspaceTimezone(ctx context.Context, workspaceID int64) (string, error)
-}
-
-// SubscriptionLookupPort exposes just the subscription read used by §10.5.
-type SubscriptionLookupPort interface {
-	GetSubscription(ctx context.Context, workspaceID int64) (*Subscription, error)
-}
-
 // ByAPIKeyResult carries the §10.5 response.
 type ByAPIKeyResult struct {
 	APIKeyPrefix    string
-	BillingType     string
-	WorkspaceID     int64
 	AvailableModels []*CatalogModel
-	PlanContext     *Subscription // nil unless the key belongs to a workspace manager
 }
 
-// ByAPIKey looks up an API key by its raw secret and returns the workspace-
-// scoped available model set (§10.5). plan_context is populated only when
-// the key belongs to an active owner/admin/manager membership.
+// ByAPIKey looks up an API key by its raw secret and returns the platform-
+// scoped available model set.
 func (uc *CatalogUsecase) ByAPIKey(
 	ctx context.Context,
 	rawSecret string,
 	keys KeyLookupPort,
-	roles KeyRoleLookupPort,
-	subs SubscriptionLookupPort,
-	discounts DiscountLookupPort,
 	hasher func(string) string,
 ) (*ByAPIKeyResult, error) {
 	key, err := keys.GetBySecretHash(ctx, hasher(rawSecret))
@@ -672,37 +640,9 @@ func (uc *CatalogUsecase) ByAPIKey(
 	if err != nil {
 		return nil, err
 	}
-	// Apply the owning workspace's discounts (possession of the key authorizes
-	// the caller to see that workspace's effective pricing).
-	if discounts != nil {
-		if rules, derr := discounts.RulesForWorkspace(ctx, key.WorkspaceID); derr == nil && len(rules) > 0 {
-			models = applyDiscounts(models, rules)
-		}
-	}
-	// Filter by billing_type: coding_plan keys can use tokens/per_call models;
-	// credit_balance keys can use any live model. We keep the full live set
-	// here and let the gateway apply subscription tier restrictions at runtime.
 	res := &ByAPIKeyResult{
 		APIKeyPrefix:    key.SecretPrefix,
-		BillingType:     key.BillingType,
-		WorkspaceID:     key.WorkspaceID,
 		AvailableModels: models,
 	}
-	// plan_context is workspace-management data; enterprise members do not receive it.
-	if role, ok, _ := roles.MemberRoleByID(ctx, key.WorkspaceID, key.MemberID); ok && (role == RoleOwner || role == RoleAdmin || role == RoleManager) {
-		if sub, serr := subs.GetSubscription(ctx, key.WorkspaceID); serr == nil {
-			res.PlanContext = sub
-		}
-	}
 	return res, nil
-}
-
-// applyDiscounts returns a slice where each model with a matching rule is
-// replaced by a discounted COPY (shared snapshot pointers are never mutated).
-func applyDiscounts(models []*CatalogModel, rules []DiscountRule) []*CatalogModel {
-	out := make([]*CatalogModel, len(models))
-	for i, m := range models {
-		out[i] = ApplyDiscountToModel(m, ResolveDiscount(rules, m))
-	}
-	return out
 }

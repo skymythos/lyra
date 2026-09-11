@@ -30,36 +30,37 @@ def main():
     pg = os.environ['SUPPLY_SMOKE_PG_CONTAINER']
     redis = os.environ['SUPPLY_SMOKE_REDIS_CONTAINER']
     pgaddr, redisaddr = mapped_port(pg, 5432), mapped_port(redis, 6379)
-    public, inner, webhook = free_port(), free_port(), free_port()
-    env = os.environ.copy()
+    public, inner = free_port(), free_port()
+    pg_user = os.environ.get('SUPPLY_SMOKE_PG_USER', 'controlplane')
+    pg_database = os.environ.get('SUPPLY_SMOKE_PG_DATABASE', 'controlplane')
+    env = {key: value for key, value in os.environ.items() if not key.startswith(('PLATFORM_', 'TURNSTILE_', 'OTEL_'))}
     env.update({
         'PLATFORM_ENV': 'smoke', 'PLATFORM_BOOTSTRAP_SECRET_ID': '',
         'PLATFORM_AUTH_JWT_SECRET': secrets.token_hex(32),
         'PLATFORM_AUTH_INTERNAL_API_TOKEN': secrets.token_hex(32),
-        'PLATFORM_AUTH_MFA_ENCRYPT_KEY': secrets.token_hex(32),
         'PLATFORM_CONFIG_ENCRYPT_KEY': secrets.token_hex(32),
         'PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN': secrets.token_hex(32),
-        'PLATFORM_DATA_DATABASE_PRIMARY_DSN': f'postgres://controlplane@{pgaddr}/controlplane?sslmode=disable',
+        'PLATFORM_DATA_DATABASE_PRIMARY_DSN': f'postgres://{pg_user}@{pgaddr}/{pg_database}?sslmode=disable',
         'PLATFORM_DATA_DATABASE_ANALYTICS_DSN': '',
         'PLATFORM_DATA_REDIS_ADDR': redisaddr, 'PLATFORM_DATA_REDIS_PASSWORD': '',
         'PLATFORM_DATA_REDIS_DB': '0', 'PLATFORM_DATA_REDIS_TLS': 'false',
         'PLATFORM_SERVER_PUBLIC_HTTP_ADDR': f'127.0.0.1:{public}',
         'PLATFORM_SERVER_INTERNAL_HTTP_ADDR': f'127.0.0.1:{inner}',
-        'PLATFORM_SERVER_STRIPE_WEBHOOK_HTTP_ADDR': f'127.0.0.1:{webhook}',
         'PLATFORM_DATA_MODEL_CATALOG_BASE_URL': '', 'PLATFORM_DATA_MODEL_CATALOG_API_KEY': '',
         'PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS': '1.1.1.1',
-        'TURNSTILE_SECRET': '',
         'SUPPLY_SMOKE_BASE_URL': f'http://127.0.0.1:{public}',
         'SUPPLY_SMOKE_INNER_URL': f'http://127.0.0.1:{inner}',
     })
     env['SUPPLY_SMOKE_GATEWAY_TOKEN'] = env['PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN']
     with open(ROOT / 'migrations/001_schema.sql', 'rb') as schema:
-        subprocess.run(['docker', 'exec', '-i', pg, 'psql', '-U', 'controlplane', '-d', 'controlplane', '-v', 'ON_ERROR_STOP=1'], stdin=schema, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
-    with tempfile.TemporaryDirectory(prefix='supply-smoke-') as temporary:
+        subprocess.run(['docker', 'exec', '-i', pg, 'psql', '-U', pg_user, '-d', pg_database, '-v', 'ON_ERROR_STOP=1'], stdin=schema, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+    local = ROOT.parent / '.local'
+    local.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='supply-smoke-', dir=local) as temporary:
         binary = str(Path(temporary) / 'server')
         subprocess.run(['go', 'build', '-o', binary, './cmd/server'], cwd=ROOT, check=True)
         with tempfile.TemporaryFile(mode='w+') as output:
-            process = subprocess.Popen([binary, '-conf', str(ROOT / 'configs')], cwd=ROOT, env=env, stdout=output, stderr=output)
+            process = subprocess.Popen([binary, '-conf', str(ROOT / 'configs')], cwd=temporary, env=env, stdout=output, stderr=output)
             try:
                 for _ in range(150):
                     if process.poll() is not None:

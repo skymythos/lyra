@@ -41,7 +41,6 @@ pub(crate) const MAX_FALLBACK_PREREAD_BYTES: usize = 64 << 10;
 const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 const X_GOOG_API_KEY: HeaderName = HeaderName::from_static("x-goog-api-key");
 const X_APIGO_USER_ID: HeaderName = HeaderName::from_static("x-apigo-userid");
-const X_GATEWAY_QUOTA_PROBE: HeaderName = HeaderName::from_static("x-gateway-quota-probe");
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
 type ProviderConnector = HttpsConnector<HttpConnector>;
@@ -246,7 +245,6 @@ fn strip_client_credentials(headers: &mut HeaderMap) {
     headers.remove(&X_API_KEY);
     headers.remove(&X_GOOG_API_KEY);
     headers.remove(&X_APIGO_USER_ID);
-    headers.remove(&X_GATEWAY_QUOTA_PROBE);
     headers.remove("x-platform-authorization");
     headers.remove("x-tidemind-quota-retry-managed");
     headers.remove("x-tidemind-quota-retry-terminal");
@@ -627,6 +625,80 @@ fn first_sse_data_is_error(prefix: &[u8]) -> Option<bool> {
     None
 }
 
+/// A supplier retry requires a complete, bounded error response without any
+/// usage or generated content. Every consumed frame is preserved for delivery
+/// when a retry is unavailable; transport uncertainty never becomes zero usage.
+pub(crate) async fn inspect_supply_rejection<B>(
+    mut body: B,
+    idle_timeout: Duration,
+) -> Result<(bool, ReplayBody<B>), SsePrereadError<B::Error>>
+where
+    B: Body<Data = Bytes> + Unpin,
+{
+    let mut prefix = Vec::new();
+    let mut deferred = None;
+    let mut trailers = VecDeque::new();
+    let mut complete = false;
+    loop {
+        let frame = tokio::time::timeout(idle_timeout, body.frame())
+            .await
+            .map_err(|_| SsePrereadError::IdleTimeout)?;
+        let Some(frame) = frame else {
+            complete = true;
+            break;
+        };
+        let frame = frame.map_err(SsePrereadError::Upstream)?;
+        match frame.into_data() {
+            Ok(data) => {
+                let remaining = MAX_FALLBACK_PREREAD_BYTES - prefix.len();
+                let inspected = data.len().min(remaining);
+                prefix.extend_from_slice(&data[..inspected]);
+                if inspected < data.len() {
+                    deferred = Some(data.slice(inspected..));
+                    break;
+                }
+                if prefix.len() == MAX_FALLBACK_PREREAD_BYTES {
+                    break;
+                }
+            }
+            Err(frame) => {
+                if let Ok(trailer) = frame.into_trailers() {
+                    trailers.push_back(trailer);
+                    // Arbitrary trailer streams must not bypass the prefix bound.
+                    if trailers.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let safe = complete
+        && serde_json::from_slice::<Value>(&prefix)
+            .ok()
+            .is_some_and(|value| {
+                value.is_object()
+                    && value.get("error").is_some_and(|error| !error.is_null())
+                    && !has_usage_or_output(&value)
+            });
+    Ok((
+        safe,
+        ReplayBody::new(Bytes::from(prefix), deferred, trailers, body),
+    ))
+}
+
+fn has_usage_or_output(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            matches!(
+                key.as_str(),
+                "usage" | "usageMetadata" | "usage_metadata" | "choices" | "output" | "candidates"
+            ) || has_usage_or_output(value)
+        }),
+        Value::Array(values) => values.iter().any(has_usage_or_output),
+        _ => false,
+    }
+}
+
 fn stream_payload_is_error(payload: &[u8]) -> bool {
     if payload.is_empty() || payload == b"[DONE]" {
         return false;
@@ -666,6 +738,35 @@ mod tests {
     use http_body_util::BodyExt;
     use tokio::{sync::mpsc, time};
 
+    #[tokio::test]
+    async fn supplier_rejection_preread_preserves_bytes_and_requires_complete_error_without_usage()
+    {
+        for (bytes, expected) in [
+            (Bytes::from_static(br#"{"error":{"message":"busy"}}"#), true),
+            (
+                Bytes::from_static(br#"{"error":{"message":"busy"},"usage":{"input_tokens":1}}"#),
+                false,
+            ),
+            (Bytes::from_static(br#"{"error":null}"#), false),
+            (Bytes::from_static(br#"{"message":"busy"}"#), false),
+            (
+                Bytes::from_static(br#"{"error":{"message":"busy"},"output":[]}"#),
+                false,
+            ),
+            (
+                Bytes::from(vec![b'x'; MAX_FALLBACK_PREREAD_BYTES + 1024]),
+                false,
+            ),
+        ] {
+            let (retry, replay) =
+                inspect_supply_rejection(Full::new(bytes.clone()), Duration::from_secs(1))
+                    .await
+                    .unwrap();
+            assert_eq!(retry, expected);
+            assert_eq!(replay.collect().await.unwrap().to_bytes(), bytes);
+        }
+    }
+
     fn replayable(uri: &str, body: &'static [u8]) -> ReplayableRequest {
         let request = Request::builder()
             .method(Method::POST)
@@ -677,7 +778,6 @@ mod tests {
             .header("x-upstream-custom", "must-not-leak")
             .header("x-tidemind-relay-preview", "must-not-leak")
             .header(&X_APIGO_USER_ID, "client-forged-user")
-            .header(&X_GATEWAY_QUOTA_PROBE, "1")
             .header("x-platform-authorization", "Bearer platform-secret")
             .header("x-tidemind-quota-retry-managed", "1")
             .header("x-tidemind-quota-retry-terminal", "terminal")
@@ -725,7 +825,6 @@ mod tests {
         assert_eq!(request.headers()[X_APIGO_USER_ID], "trusted-user");
         assert!(!request.headers().contains_key(&X_API_KEY));
         assert!(!request.headers().contains_key("x-goog-api-key"));
-        assert!(!request.headers().contains_key(&X_GATEWAY_QUOTA_PROBE));
         assert!(!request.headers().contains_key("x-platform-authorization"));
         assert!(!request.headers().contains_key("x-tidemind-relay-preview"));
         assert!(

@@ -816,7 +816,7 @@ func isKnownSafeGatewayChatError(code, message string) bool {
 			message == "API key rolling 30-day spend limit reached; increase the limit or retry after usage falls below it"
 	case "insufficient_balance":
 		return message == "insufficient balance" ||
-			message == "Workspace balance is insufficient; add funds or increase the credit limit before retrying"
+			message == "Account balance is insufficient; add funds before retrying"
 	default:
 		return false
 	}

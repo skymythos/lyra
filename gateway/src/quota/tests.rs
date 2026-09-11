@@ -328,7 +328,7 @@ fn decodes_quota_v4_coordinator_usage_snapshot() {
         "ack_sequence": 1,
         "server_time_ms": 1_786_908_000_000_i64,
         "grants": [{
-            "grant_id": "grant-1", "scope": "workspace", "identity": "workspace:9",
+            "grant_id": "grant-1", "scope": "apikey", "identity": "apikey:9",
             "generation": 40, "rpm": 1, "tpm": 100, "concurrency": 1,
             "overdraft_rpm": 0, "overdraft_tpm": 0, "overdraft_concurrency": 0,
             "expires_at_ms": 1_786_908_010_000_i64,
@@ -371,7 +371,7 @@ fn unlimited_layers_observe_usage_without_requesting_capacity() {
     let manager = manager(&clock);
     let layers = [
         layer(Scope::ApiKey, "apikey:1", 1, 0, 0, 0),
-        layer(Scope::Workspace, "workspace:1", 2, 0, 0, 0),
+        layer(Scope::ApiKey, "apikey:2", 2, 0, 0, 0),
     ];
     let (permit, decision) = manager.admit(admission(0, &layers));
     assert_eq!(decision.mode, DecisionMode::Allocated);
@@ -396,7 +396,7 @@ fn consumes_multiple_layers_atomically_and_reconciles_once() {
     let manager = manager(&clock);
     let layers = [
         layer(Scope::ApiKey, "apikey:1", 1, 10, 1_000, 2),
-        layer(Scope::Workspace, "workspace:1", 2, 10, 1_000, 2),
+        layer(Scope::ApiKey, "apikey:2", 2, 10, 1_000, 2),
     ];
     bootstrap_then_grant(&manager, &clock, &layers, 1, 100, 2, 10_000);
 
@@ -555,21 +555,18 @@ fn release_immediately_reuses_concurrency_and_is_idempotent() {
 }
 
 #[test]
-fn uncoordinated_requests_are_rejected_across_api_keys_in_a_workspace() {
+fn uncoordinated_requests_are_rejected_across_api_keys() {
     let clock = ManualClock::new(1_000_000);
     let manager = manager(&clock);
-    let workspace = layer(Scope::Workspace, "workspace:shared", 1, 30, 20_000, 20);
+    let api_key = layer(Scope::ApiKey, "apikey:shared", 1, 30, 20_000, 20);
     let first_layers = [
         layer(Scope::ApiKey, "apikey:a", 1, 10, 10_000, 5),
-        workspace.clone(),
+        api_key.clone(),
     ];
     let (_, first) = manager.admit(admission(10, &first_layers));
     assert_eq!(first.mode, DecisionMode::Rejected);
 
-    let second_layers = [
-        layer(Scope::ApiKey, "apikey:b", 1, 10, 10_000, 5),
-        workspace,
-    ];
+    let second_layers = [layer(Scope::ApiKey, "apikey:b", 1, 10, 10_000, 5), api_key];
     let (_, second) = manager.admit(admission(10, &second_layers));
     assert!(second.rejected());
 }
@@ -595,14 +592,7 @@ fn sync_failure_never_creates_per_instance_emergency_capacity() {
 fn coordinated_cycle_expiry_requires_a_fresh_grant() {
     let clock = ManualClock::new(1_000_000);
     let manager = manager(&clock);
-    let layers = [layer(
-        Scope::Workspace,
-        "workspace:cycle",
-        1,
-        100,
-        200_000,
-        15,
-    )];
+    let layers = [layer(Scope::ApiKey, "apikey:cycle", 1, 100, 200_000, 15)];
     let (_, first) = manager.admit(admission(16, &layers));
     assert_eq!(first.mode, DecisionMode::Rejected);
     let pending = manager.prepare_sync_request().unwrap();
@@ -629,8 +619,8 @@ fn expired_cycle_stays_closed_after_inflight_release() {
     let clock = ManualClock::new(1_000_000);
     let manager = manager(&clock);
     let layers = [layer(
-        Scope::Workspace,
-        "workspace:inflight-cycle",
+        Scope::ApiKey,
+        "apikey:inflight-cycle",
         1,
         100,
         1_000,
@@ -659,14 +649,7 @@ fn expired_cycle_stays_closed_after_inflight_release() {
 fn partial_grant_does_not_reopen_bootstrap_cycle() {
     let clock = ManualClock::new(1_000_000);
     let manager = manager(&clock);
-    let layers = [layer(
-        Scope::Workspace,
-        "workspace:partial",
-        1,
-        100,
-        1_000,
-        1,
-    )];
+    let layers = [layer(Scope::ApiKey, "apikey:partial", 1, 100, 1_000, 1)];
     let (bootstrap, _) = manager.admit(admission(10, &layers));
     manager.commit(&bootstrap);
     manager.release(&bootstrap);
@@ -725,8 +708,8 @@ fn concurrent_multilayer_admission_never_partially_debits() {
     let clock = ManualClock::new(1_000_000);
     let manager = Arc::new(manager(&clock));
     let layers = [
-        layer(Scope::ApiKey, "apikey:atomic", 1, 100, 10_000, 0),
-        layer(Scope::Workspace, "workspace:atomic", 1, 100, 10_000, 0),
+        layer(Scope::ApiKey, "apikey:atomic-primary", 1, 100, 10_000, 0),
+        layer(Scope::ApiKey, "apikey:atomic-secondary", 1, 100, 10_000, 0),
     ];
     bootstrap_then_grant(&manager, &clock, &layers, 100, 10_000, 0, 10_000);
 

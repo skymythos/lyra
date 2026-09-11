@@ -1,5 +1,5 @@
 import { apiGet, apiPost } from '../client'
-import type { ApiKey, ApiKeyStatus, BillingType, Paged, SpendLimits } from '../types'
+import type { ApiKey, ApiKeyStatus, LlmRequestLog, Paged, SpendLimits } from '../types'
 
 export interface ApiKeyLimitsInput {
   day_limit_usd?: number | null
@@ -7,84 +7,104 @@ export interface ApiKeyLimitsInput {
   d30_limit_usd?: number | null
 }
 
+export interface ApiKeyAvailableModel {
+  id: string
+  protocols: string[]
+}
+
 export async function apikeyList(input: {
-  workspace_id: string
   q?: string
   status?: 'all' | ApiKeyStatus
-  billing_type?: 'all' | BillingType
   owned_only?: boolean
   page?: number
   page_size?: number
 }): Promise<Paged<ApiKey>> {
-  return apiGet('/api/v1/apikey/list', input, { withWorkspace: false })
+  return apiGet('/api/v1/apikey/list', input, {})
 }
 
-export async function apikeyGet(input: {
-  workspace_id: string
-  key_id: string
-}): Promise<{ key: ApiKey }> {
-  const result = await apiGet<{ key: ApiKey; full_secret?: unknown }>('/api/v1/apikey/get', input, {
-    withWorkspace: false
-  })
+/** Returns the caller's single fixed key. The server derives platform scope from the session. */
+export async function apikeyPersonal(): Promise<{ key: ApiKey }> {
+  return apiGet('/api/v1/apikey/personal', {}, { cache: 'no-store' })
+}
+
+export async function apikeyGet(input: { key_id: string }): Promise<{ key: ApiKey }> {
+  const result = await apiGet<{ key: ApiKey; full_secret?: unknown }>(
+    '/api/v1/apikey/get',
+    input,
+    {}
+  )
   return { key: result.key }
 }
 
-export async function apikeyReveal(input: {
-  workspace_id: string
-  key_id: string
-}): Promise<{ full_secret: string }> {
+export async function apikeyReveal(input: { key_id: string }): Promise<{ full_secret: string }> {
   return apiPost('/api/v1/apikey/reveal', input, {
-    withWorkspace: false,
     idempotent: false,
     cache: 'no-store'
   })
 }
 
 export async function apikeyCreate(input: {
-  workspace_id: string
   name: string
   use?: string
-  billing_type: BillingType
-  member_id?: string
-  owner_kind?: 'member' | 'workspace'
+  user_id?: string
   limits?: ApiKeyLimitsInput
 }): Promise<{ key: ApiKey; full_secret?: string }> {
-  return apiPost('/api/v1/apikey/create', input, { withWorkspace: false })
+  return apiPost('/api/v1/apikey/create', input, {})
 }
 
 export async function apikeyUpdateLimits(input: {
-  workspace_id: string
   key_id: string
   limits: ApiKeyLimitsInput
 }): Promise<ApiKey> {
-  return apiPost('/api/v1/apikey/update_limits', input, { withWorkspace: false })
+  return apiPost('/api/v1/apikey/update_limits', input, {})
 }
 
-export async function apikeySpendLimits(input: {
-  workspace_id: string
-  apikey_id: string
-}): Promise<SpendLimits> {
-  return apiGet('/api/v1/apikey/spend_limits', input, { withWorkspace: false })
+export async function apikeySpendLimits(input: { apikey_id: string }): Promise<SpendLimits> {
+  return apiGet('/api/v1/apikey/spend_limits', input, {})
 }
 
 export async function apikeySetStatus(input: {
-  workspace_id: string
   key_id: string
   status: ApiKeyStatus
 }): Promise<ApiKey> {
-  return apiPost('/api/v1/apikey/set_status', input, { withWorkspace: false })
+  return apiPost('/api/v1/apikey/set_status', input, {})
+}
+
+/** Reads the latest calls for one key. Platform scope is resolved server-side. */
+export async function apikeyRecentLogs(input: {
+  key_id: string
+  scope?: 'workspace' | 'self'
+  page?: number
+  page_size?: number
+}): Promise<Paged<LlmRequestLog>> {
+  return apiGet(
+    '/api/v1/logs/list',
+    {
+      key_id: input.key_id,
+      scope: input.scope,
+      time: '7d',
+      page: input.page ?? 1,
+      page_size: input.page_size ?? 5
+    },
+    { cache: 'no-store' }
+  )
+}
+
+/** Lists models permitted for a fixed key without exposing provider credentials or pricing. */
+export async function apikeyModels(input: {
+  key_id: string
+}): Promise<{ items: ApiKeyAvailableModel[] }> {
+  return apiGet('/api/v1/apikey/models', input, { cache: 'no-store' })
 }
 
 export async function apikeyRotate(input: {
-  workspace_id: string
   key_id: string
 }): Promise<{ key: ApiKey; full_secret?: string; old_secret_expires_at: string }> {
-  return apiPost('/api/v1/apikey/rotate', input, { withWorkspace: false })
+  return apiPost('/api/v1/apikey/rotate', input, {})
 }
 
 export async function apikeyDelete(input: {
-  workspace_id: string
   key_id: string
 }): Promise<{ ok: boolean; name_reusable_at: string }> {
-  return apiPost('/api/v1/apikey/delete', input, { withWorkspace: false })
+  return apiPost('/api/v1/apikey/delete', input, {})
 }

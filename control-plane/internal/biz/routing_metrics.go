@@ -43,29 +43,29 @@ type RoutingPolicyMetrics struct {
 }
 
 type RoutingMetricsPort interface {
-	QueryRoutingPolicy(ctx context.Context, workspaceID, policyID int64, window RoutingMetricsWindow) (*RoutingMetricRaw, error)
+	QueryRoutingPolicy(ctx context.Context, policyID int64, window RoutingMetricsWindow) (*RoutingMetricRaw, error)
 }
 
 type RoutingMetricsUsecase struct {
 	metrics  RoutingMetricsPort
 	policies RoutingPolicyRepo
-	ws       *WorkspaceUsecase
+	identity *IdentityUsecase
 	log      *log.Helper
 	now      func() time.Time
 }
 
-func NewRoutingMetricsUsecase(metrics RoutingMetricsPort, policies RoutingPolicyRepo, ws *WorkspaceUsecase, logger log.Logger) *RoutingMetricsUsecase {
+func NewRoutingMetricsUsecase(metrics RoutingMetricsPort, policies RoutingPolicyRepo, identity *IdentityUsecase, logger log.Logger) *RoutingMetricsUsecase {
 	return &RoutingMetricsUsecase{
-		metrics: metrics, policies: policies, ws: ws, log: log.NewHelper(logger),
+		metrics: metrics, policies: policies, identity: identity, log: log.NewHelper(logger),
 		now: func() time.Time { return time.Now().UTC() },
 	}
 }
 
-func (uc *RoutingMetricsUsecase) Get(ctx context.Context, userID, workspaceID, policyID int64, rangeKey, from, to string) (*RoutingPolicyMetrics, error) {
-	if _, err := uc.ws.requireManager(ctx, userID, workspaceID); err != nil {
+func (uc *RoutingMetricsUsecase) Get(ctx context.Context, userID, policyID int64, rangeKey, from, to string) (*RoutingPolicyMetrics, error) {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return nil, err
 	}
-	policy, err := uc.policies.Get(ctx, workspaceID, policyID)
+	policy, err := uc.policies.Get(ctx, policyID)
 	if err != nil {
 		return nil, err
 	}
@@ -77,9 +77,9 @@ func (uc *RoutingMetricsUsecase) Get(ctx context.Context, userID, workspaceID, p
 	if err != nil {
 		return nil, err
 	}
-	raw, err := uc.metrics.QueryRoutingPolicy(ctx, workspaceID, policyID, window)
+	raw, err := uc.metrics.QueryRoutingPolicy(ctx, policyID, window)
 	if err != nil {
-		uc.log.Warnw("msg", "query routing policy metrics failed", "workspace_id", workspaceID, "policy_id", policyID, "err", err)
+		uc.log.Warnw("msg", "query routing policy metrics failed", "policy_id", policyID, "err", err)
 		return nil, apierr.New(apierr.UpstreamError, "routing policy metrics unavailable").WithCause(err)
 	}
 	if raw == nil {

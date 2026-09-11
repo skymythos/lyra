@@ -1,5 +1,5 @@
 export type RouteSkeletonKind =
-  'article' | 'auth' | 'chat' | 'marketing' | 'model-detail' | 'models' | 'news' | 'workspace'
+  'article' | 'auth' | 'chat' | 'marketing' | 'model-detail' | 'models' | 'workspace'
 
 export function routeSkeletonKind(pathname: string): RouteSkeletonKind {
   if (pathname.startsWith('/workspace') || pathname.startsWith('/console')) return 'workspace'
@@ -14,7 +14,5 @@ export function routeSkeletonKind(pathname: string): RouteSkeletonKind {
   }
   if (/^\/models\/[^/]+/.test(pathname)) return 'model-detail'
   if (pathname === '/models') return 'models'
-  if (/^\/news\/[^/]+/.test(pathname) || pathname.startsWith('/legal/')) return 'article'
-  if (pathname === '/news') return 'news'
   return 'marketing'
 }

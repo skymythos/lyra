@@ -17,8 +17,8 @@ type logsRepo struct {
 	log  *log.Helper
 }
 
-// NewLogsRepo builds the call-log repository over the Workspace-specific
-// retained Usage table.
+// NewLogsRepo builds the call-log repository over the unified retained Usage
+// table. Member queries are scoped by user_id; administrators can query all users.
 func NewLogsRepo(data *Data, logger log.Logger) biz.LogsRepo {
 	return &logsRepo{data: data, log: log.NewHelper(logger)}
 }
@@ -32,8 +32,8 @@ type logRow struct {
 	IsStream             *bool
 	RequestPath          *string
 	RouteTrace           []byte
-	MemberName           string
-	MemberID             int64
+	UserName             string
+	UserID               int64
 	APIKeyName           string
 	APIKeyID             int64
 	Model                string
@@ -75,8 +75,8 @@ const logProjection = `
 	ur.is_stream,
 	ur.request_path,
 	ur.route_trace,
-	COALESCE(wm.name, u.name, '') AS member_name,
-	ur.member_id,
+	COALESCE(u.name, '') AS user_name,
+	ur.user_id,
 	COALESCE(ak.name, '') AS api_key_name,
 	ur.api_key_id,
 	ur.model,
@@ -121,9 +121,9 @@ var logListProjection = strings.Replace(
 	1,
 )
 
-func (r *logsRepo) query(ctx context.Context, workspaceID int64, projection string) (*gorm.DB, error) {
+func (r *logsRepo) query(ctx context.Context, projection string) (*gorm.DB, error) {
 	db := r.data.analyticsDB().WithContext(ctx)
-	table, err := r.data.analyticsUsageTable(ctx, workspaceID)
+	table, err := r.data.analyticsUsageTable(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,6 @@ func (r *logsRepo) query(ctx context.Context, workspaceID int64, projection stri
 		Table(table + " AS ur").
 		Select(projection).
 		Joins("LEFT JOIN api_keys AS ak ON ak.id = ur.api_key_id").
-		Joins("LEFT JOIN workspace_members AS wm ON wm.id = ur.member_id").
 		Joins("LEFT JOIN users AS u ON u.id = ur.user_id"), nil
 }
 
@@ -142,8 +141,8 @@ func toLogItem(m *logRow) (*biz.LogItem, error) {
 		ClientIP:             m.ClientIP,
 		IsStream:             m.IsStream,
 		RequestPath:          m.RequestPath,
-		MemberName:           m.MemberName,
-		MemberID:             m.MemberID,
+		UserName:             m.UserName,
+		UserID:               m.UserID,
 		APIKeyName:           m.APIKeyName,
 		APIKeyID:             m.APIKeyID,
 		Model:                m.Model,
@@ -180,20 +179,23 @@ func toLogItem(m *logRow) (*biz.LogItem, error) {
 	return it, nil
 }
 
-func (r *logsRepo) List(ctx context.Context, workspaceID int64, f biz.LogFilter, offset, limit int) ([]*biz.LogItem, int64, error) {
-	db, err := r.query(ctx, workspaceID, logListProjection)
+func (r *logsRepo) List(ctx context.Context, userScope biz.UserScope, f biz.LogFilter, offset, limit int) ([]*biz.LogItem, int64, error) {
+	db, err := r.query(ctx, logListProjection)
 	if err != nil {
 		return nil, 0, err
 	}
-	db = db.Where("ur.workspace_id = ? AND ur.ts >= ? AND ur.ts < ?", workspaceID, f.From, f.To)
+	db = db.Where("ur.ts >= ? AND ur.ts < ?", f.From, f.To)
+	if !userScope.AllUsers {
+		db = db.Where("ur.user_id = ?", userScope.ActorUserID)
+	}
 	switch f.Status {
 	case "ok":
 		db = db.Where("ur.ok = true")
 	case "fail":
 		db = db.Where("ur.ok = false")
 	}
-	if f.MemberID != nil {
-		db = db.Where("ur.member_id = ?", *f.MemberID)
+	if f.UserID != nil && userScope.AllUsers {
+		db = db.Where("ur.user_id = ?", *f.UserID)
 	}
 	if f.APIKeyID != nil {
 		db = db.Where("ur.api_key_id = ?", *f.APIKeyID)
@@ -205,7 +207,7 @@ func (r *logsRepo) List(ctx context.Context, workspaceID int64, f biz.LogFilter,
 		like := "%" + strings.ToLower(q) + "%"
 		db = db.Where(`
 			ur.request_id::text LIKE ?
-			OR LOWER(COALESCE(wm.name, u.name, '')) LIKE ?
+			OR LOWER(COALESCE(u.name, '')) LIKE ?
 			OR LOWER(COALESCE(ak.name, '')) LIKE ?
 			OR LOWER(ur.model) LIKE ?
 			OR LOWER(COALESCE(ur.client_ip::text, '')) LIKE ?
@@ -232,16 +234,16 @@ func (r *logsRepo) List(ctx context.Context, workspaceID int64, f biz.LogFilter,
 	return out, total, nil
 }
 
-func (r *logsRepo) Detail(ctx context.Context, workspaceID int64, memberID *int64, requestID string) (*biz.LogDetail, error) {
+func (r *logsRepo) Detail(ctx context.Context, userScope biz.UserScope, requestID string) (*biz.LogDetail, error) {
 	var m logRow
-	query, err := r.query(ctx, workspaceID, logDetailProjection)
+	query, err := r.query(ctx, logDetailProjection)
 	if err != nil {
 		return nil, err
 	}
 	requestID = strings.TrimSpace(requestID)
-	query = query.Where("ur.workspace_id = ? AND ur.request_id = ?", workspaceID, requestID)
-	if memberID != nil {
-		query = query.Where("ur.member_id = ?", *memberID)
+	query = query.Where("ur.request_id = ?", requestID)
+	if !userScope.AllUsers {
+		query = query.Where("ur.user_id = ?", userScope.ActorUserID)
 	}
 	err = query.Take(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {

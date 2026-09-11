@@ -58,7 +58,7 @@ function trendSeries(
 }
 
 export function TokenTrendPanel({
-  workspaceId,
+  platformScope,
   range,
   from,
   to,
@@ -67,9 +67,9 @@ export function TokenTrendPanel({
   title,
   scopeLabel,
   analyticsScope,
-  memberId
+  userId
 }: {
-  workspaceId: string
+  platformScope: string
   range: TokenTrendRange
   from?: string
   to?: string
@@ -77,8 +77,8 @@ export function TokenTrendPanel({
   model?: string
   title?: string
   scopeLabel?: string
-  analyticsScope?: 'workspace' | 'self' | 'member'
-  memberId?: string
+  analyticsScope?: 'instance' | 'self' | 'user'
+  userId?: string
 }) {
   const { copy } = useI18n()
   const [visible, setVisible] = useState<TokenTrendSeriesKey[]>(DEFAULT_VISIBLE)
@@ -86,9 +86,9 @@ export function TokenTrendPanel({
   const query = useQuery({
     queryKey: [
       'usage/token_trend',
-      workspaceId,
+      platformScope,
       analyticsScope,
-      memberId,
+      userId,
       range,
       from,
       to,
@@ -97,16 +97,15 @@ export function TokenTrendPanel({
     ],
     queryFn: () =>
       usageTokenTrend({
-        workspace_id: workspaceId,
         scope: analyticsScope,
-        member_id: memberId,
+        user_id: userId,
         range,
         from,
         to,
         model: model || undefined,
         api_key_id: apiKeyId || undefined
       }),
-    enabled: Boolean(workspaceId),
+    enabled: Boolean(platformScope),
     staleTime: 10_000,
     ...pollingOptions,
     retry: shouldRetryMetrics,

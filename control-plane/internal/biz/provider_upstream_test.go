@@ -57,9 +57,9 @@ type providerUpstreamTestCache struct {
 	hydrateAllCalls int
 }
 
-func (*providerUpstreamTestCache) OnAPIKeyChange(context.Context, int64)         {}
-func (*providerUpstreamTestCache) OnWorkspaceChange(context.Context, int64)      {}
-func (*providerUpstreamTestCache) RefreshWorkspace(context.Context, int64) error { return nil }
+func (*providerUpstreamTestCache) OnAPIKeyChange(context.Context, int64) {}
+func (*providerUpstreamTestCache) OnPlatformChange(context.Context)      {}
+func (*providerUpstreamTestCache) RefreshPlatform(context.Context) error { return nil }
 func (*providerUpstreamTestCache) HydrateBySecretHash(context.Context, string) (int64, bool, error) {
 	return 0, false, nil
 }

@@ -6,5 +6,6 @@
 *.profdata
 /.codegraph/
 /.env
+/.gitconfig
 /.local/
 **/__pycache__/

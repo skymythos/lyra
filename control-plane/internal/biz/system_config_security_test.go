@@ -79,117 +79,6 @@ func (r *roundTripSystemConfigRepo) Upsert(_ context.Context, key string, value 
 	return nil
 }
 
-func TestStripeSystemConfigProtectsFullAndThinWebhookSecrets(t *testing.T) {
-	repo := &roundTripSystemConfigRepo{}
-	uc := NewSystemConfigUsecase(
-		repo,
-		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-		live.New(nil),
-		nil,
-		nil,
-		log.NewStdLogger(io.Discard),
-	)
-	raw := json.RawMessage(`{"base_url":"https://api.stripe.com","secret_key":"sk_test_123","publishable_key":"pk_test_123","webhook_secret":"whsec_full","thin_webhook_secret":"whsec_thin"}`)
-
-	if err := uc.Set(context.Background(), SystemConfigKeyStripe, raw, nil); err != nil {
-		t.Fatalf("Set() error = %v", err)
-	}
-	stored := string(repo.row.Value)
-	if strings.Contains(stored, "sk_test_123") || strings.Contains(stored, "whsec_full") || strings.Contains(stored, "whsec_thin") {
-		t.Fatalf("stored Stripe config contains plaintext secret: %s", stored)
-	}
-
-	masked, err := uc.GetMasked(context.Background(), SystemConfigKeyStripe)
-	if err != nil {
-		t.Fatalf("GetMasked() error = %v", err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(masked.Value, &got); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"secret_key", "webhook_secret", "thin_webhook_secret"} {
-		if got[field] != configcrypt.MaskedValue {
-			t.Fatalf("%s = %#v, want masked", field, got[field])
-		}
-	}
-
-	if _, err := uc.Reload(context.Background(), &conf.Bootstrap{}); err != nil {
-		t.Fatalf("Reload() error = %v", err)
-	}
-	stripe := uc.live.Snapshot().Stripe
-	if stripe.WebhookSecret != "whsec_full" || stripe.ThinWebhookSecret != "whsec_thin" {
-		t.Fatalf("reloaded webhook secrets do not match configured values")
-	}
-
-	update := json.RawMessage(`{"base_url":"https://api.stripe.com","secret_key":"***","publishable_key":"pk_test_123","webhook_secret":"","thin_webhook_secret":"whsec_thin_rotated"}`)
-	if err := uc.Set(context.Background(), SystemConfigKeyStripe, update, nil); err != nil {
-		t.Fatalf("Set() rotation error = %v", err)
-	}
-	if _, err := uc.Reload(context.Background(), &conf.Bootstrap{}); err != nil {
-		t.Fatalf("Reload() rotation error = %v", err)
-	}
-	stripe = uc.live.Snapshot().Stripe
-	if stripe.SecretKey != "sk_test_123" || stripe.WebhookSecret != "whsec_full" || stripe.ThinWebhookSecret != "whsec_thin_rotated" {
-		t.Fatalf("independent Stripe secret rotation failed")
-	}
-}
-
-func TestOAuthSystemConfigReloadsSeparateGoogleTokenURL(t *testing.T) {
-	repo := &roundTripSystemConfigRepo{}
-	uc := NewSystemConfigUsecase(
-		repo,
-		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-		live.New(nil),
-		nil,
-		nil,
-		log.NewStdLogger(io.Discard),
-	)
-	raw := json.RawMessage(`{
-		"frontend_base_url":"https://app.example.com",
-		"state_ttl_minutes":10,
-		"google":{
-			"base_url":"https://accounts.google.com",
-			"token_url":"https://oauth2.googleapis.com/token",
-			"api_base_url":"https://www.googleapis.com",
-			"client_id":"google-client",
-			"client_secret":"google-secret",
-			"redirect_url":"https://app.example.com/oauth/callback"
-		}
-	}`)
-
-	if err := uc.Set(context.Background(), SystemConfigKeyOAuth, raw, nil); err != nil {
-		t.Fatalf("Set() error = %v", err)
-	}
-	if strings.Contains(string(repo.row.Value), "google-secret") {
-		t.Fatal("stored OAuth config contains plaintext client secret")
-	}
-	if _, err := uc.Reload(context.Background(), &conf.Bootstrap{}); err != nil {
-		t.Fatalf("Reload() error = %v", err)
-	}
-	google := uc.live.Snapshot().OAuth.Google
-	if google == nil || google.TokenURL != "https://oauth2.googleapis.com/token" {
-		t.Fatalf("reloaded Google OAuth config = %+v", google)
-	}
-	if google.ClientSecret != "google-secret" {
-		t.Fatal("reloaded Google client secret does not match configured value")
-	}
-}
-
-func TestSystemConfigReloadKeepsHealthySnapshotOnInvalidStripe(t *testing.T) {
-	l := live.New(&live.Snapshot{Generation: 7, Stripe: conf.Stripe{SecretKey: "healthy", WebhookSecret: "whsec_healthy"}})
-	repo := &systemConfigSecurityRepo{rows: []SystemConfig{{
-		Key:   SystemConfigKeyStripe,
-		Value: json.RawMessage(`{"base_url":"https://api.stripe.com","secret_key":"","webhook_secret":""}`),
-	}}}
-	uc := NewSystemConfigUsecase(repo, configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), l, nil, nil, log.DefaultLogger)
-	if _, err := uc.Reload(context.Background(), &conf.Bootstrap{}); err == nil {
-		t.Fatal("Reload() expected validation error")
-	}
-	if got := l.Snapshot(); got.Generation != 7 || got.Stripe.SecretKey != "healthy" {
-		t.Fatalf("healthy snapshot was replaced: %+v", got)
-	}
-}
-
 func TestSystemConfigReloadDoesNotAdvanceGenerationWhenSnapshotIsUnchanged(t *testing.T) {
 	l := live.New(&live.Snapshot{Generation: 7})
 	uc := NewSystemConfigUsecase(&systemConfigSecurityRepo{}, configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), l, nil, nil, log.DefaultLogger)
@@ -271,66 +160,6 @@ func TestLoginAllowlistDBOverlayRejectsMalformedValues(t *testing.T) {
 		Value: json.RawMessage(`{"emails":[]}`),
 	}}, crypt); err != nil {
 		t.Fatalf("explicit empty allowlist must remain valid: %v", err)
-	}
-}
-
-func TestAuthRateLimitsSystemConfigValidatesAndReloads(t *testing.T) {
-	repo := &systemConfigSecurityRepo{}
-	l := live.New(nil)
-	uc := NewSystemConfigUsecase(repo,
-		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-		l, nil, nil, log.DefaultLogger)
-	raw := json.RawMessage(`{"register_code":{"enabled":false,"email_limit":12,"ip_limit":34,"window_seconds":7200,"expires_in_seconds":1800}}`)
-	if err := uc.Set(context.Background(), SystemConfigKeyAuthRateLimits, raw, nil); err != nil {
-		t.Fatalf("Set() error = %v", err)
-	}
-	repo.rows = []SystemConfig{{Key: repo.upsertKey, Value: repo.upserted, Version: 9}}
-	if _, err := uc.Reload(context.Background(), &conf.Bootstrap{}); err != nil {
-		t.Fatalf("Reload() error = %v", err)
-	}
-	got := l.Snapshot().AuthRateLimits.RegisterCode
-	if got.Enabled || got.EmailLimit != 12 || got.IPLimit != 34 || got.WindowSeconds != 7200 || got.ExpiresInSeconds != 1800 {
-		t.Fatalf("reloaded auth rate limits = %#v", got)
-	}
-	if gotVersion := l.Snapshot().AuthRateLimitsVersion; gotVersion != 9 {
-		t.Fatalf("reloaded auth rate limit version = %d, want 9", gotVersion)
-	}
-}
-
-func TestAuthRateLimitsLegacyConfigDefaultsRegisterCodeTTL(t *testing.T) {
-	snap := &live.Snapshot{}
-	err := ApplyDBOverlay(snap, []SystemConfig{{
-		Key:   SystemConfigKeyAuthRateLimits,
-		Value: json.RawMessage(`{"register_code":{"enabled":true,"email_limit":5,"ip_limit":15,"window_seconds":3600}}`),
-	}}, configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatalf("legacy auth_rate_limits rejected: %v", err)
-	}
-	if got := snap.AuthRateLimits.RegisterCode.ExpiresInSeconds; got != 1800 {
-		t.Fatalf("legacy register code TTL = %d, want 1800", got)
-	}
-}
-
-func TestAuthRateLimitsSystemConfigRejectsMalformedValues(t *testing.T) {
-	uc := NewSystemConfigUsecase(&systemConfigSecurityRepo{},
-		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-		live.New(nil), nil, nil, log.DefaultLogger)
-	cases := []json.RawMessage{
-		json.RawMessage(`{}`),
-		json.RawMessage(`{"register_code":{}}`),
-		json.RawMessage(`{"register_code":{"enabled":"true","email_limit":5,"ip_limit":15,"window_seconds":3600}}`),
-		json.RawMessage(`{"register_code":{"enabled":true,"email_limit":0,"ip_limit":15,"window_seconds":3600}}`),
-		json.RawMessage(`{"register_code":{"enabled":true,"email_limit":5.5,"ip_limit":15,"window_seconds":3600}}`),
-		json.RawMessage(`{"register_code":{"enabled":true,"email_limit":5,"ip_limit":15,"window_seconds":86401}}`),
-		json.RawMessage(`{"register_code":{"enabled":true,"email_limit":5,"ip_limit":15,"window_seconds":3600,"expires_in_seconds":299}}`),
-		json.RawMessage(`{"register_code":{"enabled":true,"email_limit":5,"ip_limit":15,"window_seconds":3600,"expires_in_seconds":3601}}`),
-		json.RawMessage(`{"register_code":{"enabled":true,"email_limit":5,"ip_limit":15,"window_seconds":3600,"extra":1}}`),
-		json.RawMessage(`{"register_code":{"enabled":true,"email_limit":5,"ip_limit":15,"window_seconds":3600},"extra":true}`),
-	}
-	for _, value := range cases {
-		if err := uc.Set(context.Background(), SystemConfigKeyAuthRateLimits, value, nil); err == nil {
-			t.Fatalf("Set() accepted malformed auth rate limits: %s", value)
-		}
 	}
 }
 
@@ -687,101 +516,15 @@ func TestModelCatalogReloadRetriesCatalogWithoutBlockingSnapshotHydration(t *tes
 	}
 }
 
-func TestBillingExportS3SystemConfigEncryptsAndReloadsStaticCredentials(t *testing.T) {
-	repo := &systemConfigSecurityRepo{}
-	crypt := configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-	l := live.New(nil)
-	uc := NewSystemConfigUsecase(repo, crypt, l, nil, nil, log.DefaultLogger)
-	raw := json.RawMessage(`{
-		"enabled":true,"bucket":"exports","region":"us-east-1","prefix":"billing-exports",
-		"endpoint_url":"http://ministack:4566","presign_endpoint_url":"http://s3.localhost",
-		"force_path_style":true,"presign_ttl_minutes":15,"download_url_mode":"s3_presign","credential_mode":"static",
-		"credentials":{"access_key_id":"test-key","secret_access_key":"test-secret","session_token":""}
-	}`)
-	if err := uc.Set(context.Background(), SystemConfigKeyBillingExportS3, raw, nil); err != nil {
-		t.Fatal(err)
-	}
-	if repo.upsertKey != SystemConfigKeyBillingExportS3 || string(repo.upserted) == "" {
-		t.Fatalf("upsert = %q %s", repo.upsertKey, repo.upserted)
-	}
-	if string(repo.upserted) == string(raw) || containsJSONSecret(repo.upserted, "test-secret") {
-		t.Fatalf("static credential was stored in plaintext: %s", repo.upserted)
-	}
-	repo.rows = []SystemConfig{{Key: repo.upsertKey, Value: repo.upserted}}
-	if _, err := uc.Reload(context.Background(), &conf.Bootstrap{}); err != nil {
-		t.Fatal(err)
-	}
-	got := l.Snapshot().BillingExportS3
-	if !got.Enabled || got.Credentials == nil || got.Credentials.SecretAccessKey != "test-secret" ||
-		got.PresignEndpointURL != "http://s3.localhost" || got.DownloadURLMode != conf.BillingExportDownloadURLModeS3Presign {
-		t.Fatalf("reloaded config = %+v", got)
-	}
-}
-
-func TestBillingExportS3SystemConfigRejectsUnknownDownloadURLMode(t *testing.T) {
-	uc := NewSystemConfigUsecase(
-		&systemConfigSecurityRepo{},
-		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-		live.New(nil),
-		nil,
-		nil,
-		log.DefaultLogger,
-	)
-	raw := json.RawMessage(`{
-		"enabled":true,"bucket":"exports","region":"ap-northeast-1","prefix":"billing-exports",
-		"download_url_mode":"direct","credential_mode":"default_chain"
-	}`)
-	if err := uc.Set(context.Background(), SystemConfigKeyBillingExportS3, raw, nil); err == nil {
-		t.Fatal("unknown download_url_mode accepted")
-	}
-}
-
-func TestBillingExportS3SystemConfigRequiresPresignSettingsInS3Mode(t *testing.T) {
-	uc := NewSystemConfigUsecase(
-		&systemConfigSecurityRepo{},
-		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-		live.New(nil),
-		nil,
-		nil,
-		log.DefaultLogger,
-	)
-	raw := json.RawMessage(`{
-		"enabled":true,"bucket":"exports","region":"us-east-1","prefix":"billing-exports",
-		"endpoint_url":"http://ministack:4566","force_path_style":true,
-		"download_url_mode":"s3_presign","credential_mode":"default_chain"
-	}`)
-	if err := uc.Set(context.Background(), SystemConfigKeyBillingExportS3, raw, nil); err == nil {
-		t.Fatal("s3_presign without browser endpoint or TTL accepted")
-	}
-}
-
-func TestBillingExportS3SystemConfigAcceptsCloudFrontDownloadWithoutLegacyPresignFields(t *testing.T) {
-	repo := &systemConfigSecurityRepo{}
-	uc := NewSystemConfigUsecase(
-		repo,
-		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-		live.New(nil),
-		nil,
-		nil,
-		log.DefaultLogger,
-	)
-	raw := json.RawMessage(`{
-		"enabled":true,"bucket":"exports","region":"ap-northeast-1","prefix":"billing-exports",
-		"endpoint_url":"http://ministack:4566","force_path_style":true,"credential_mode":"static",
-		"credentials":{"access_key_id":"test-key","secret_access_key":"test-secret"}
-	}`)
-	if err := uc.Set(context.Background(), SystemConfigKeyBillingExportS3, raw, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestBillingExportS3DisabledRowStillRequiresHistoricalAccessConfig(t *testing.T) {
-	uc := NewSystemConfigUsecase(&systemConfigSecurityRepo{}, configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), live.New(nil), nil, nil, log.DefaultLogger)
-	if err := uc.Set(context.Background(), SystemConfigKeyBillingExportS3, json.RawMessage(`{"enabled":false}`), nil); err == nil {
-		t.Fatal("disabled config without historical access settings accepted")
-	}
-}
-
 func containsJSONSecret(value json.RawMessage, secret string) bool {
 	return strings.Contains(string(value), secret)
+}
+
+func TestSystemConfigRejectsRemovedProductFeatures(t *testing.T) {
+	uc := NewSystemConfigUsecase(&systemConfigSecurityRepo{}, configcrypt.New(strings.Repeat("a", 64)), live.New(nil), nil, nil, log.NewStdLogger(io.Discard))
+	for _, key := range []string{"stripe", "mail", "oauth", "rabbitmq", "billing_export_s3", "auth_rate_limits"} {
+		if err := uc.Set(context.Background(), key, json.RawMessage(`{}`), nil); err == nil {
+			t.Fatalf("removed config %q must be rejected", key)
+		}
+	}
 }

@@ -35,11 +35,9 @@ func TestNewWritesStructuredJSONLogToFile(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.WithValue(context.Background(), middleware.CtxTraceID, "trace-123")
-	ctx = context.WithValue(ctx, middleware.CtxStripeRequestID, "req_stripe_123")
 	logger = log.With(logger,
 		"service.name", "platform",
 		"trace.id", TraceID(),
-		"stripe.req_id", StripeRequestID(),
 	)
 	logger = log.WithContext(ctx, logger)
 
@@ -54,9 +52,6 @@ func TestNewWritesStructuredJSONLogToFile(t *testing.T) {
 	}
 	if entry["trace.id"] != "trace-123" {
 		t.Fatalf("trace.id = %#v", entry["trace.id"])
-	}
-	if entry["stripe.req_id"] != "req_stripe_123" {
-		t.Fatalf("stripe.req_id = %#v", entry["stripe.req_id"])
 	}
 	if entry["service.name"] != "platform" {
 		t.Fatalf("service.name = %#v", entry["service.name"])

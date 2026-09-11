@@ -67,7 +67,6 @@ export interface ModelPricingHeadline {
   cachedInputUsdPer1M?: number
   baseInputUsdPer1M?: number
   baseOutputUsdPer1M?: number
-  discountOffPercent?: number
 }
 
 // Unlike the model-level headline used by the catalog table, a time-range
@@ -79,7 +78,6 @@ export interface TimeRangePricingHeadline {
   cachedInputUsdPer1M?: number
   baseInputUsdPer1M?: number
   baseOutputUsdPer1M?: number
-  discountOffPercent?: number
 }
 
 export interface TimeRangePrice {

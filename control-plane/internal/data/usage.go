@@ -20,7 +20,7 @@ func NewUsageRepo(data *Data, logger log.Logger) biz.UsageRepo {
 	return &usageRepo{data: data, log: log.NewHelper(logger)}
 }
 
-func usageScope(alias string, memberID *int64) (string, []any) {
+func usageScope(alias string, userScope biz.UserScope) (string, []any) {
 	prefix := ""
 	if alias != "" {
 		prefix = alias + "."
@@ -29,13 +29,13 @@ func usageScope(alias string, memberID *int64) (string, []any) {
 	// but production KPI queries exclude them by default. The exact JSONB
 	// containment check is safe for ordinary records with empty breakdowns.
 	production := " AND NOT (COALESCE(" + prefix + "billing_breakdown, '{}'::jsonb) @> '{\"preview\":true}'::jsonb)"
-	if memberID == nil {
+	if userScope.AllUsers {
 		return " AND (" + prefix + "settled = true OR " + prefix + "tool_billing_status = 'settled')" + production, nil
 	}
-	return " AND (" + prefix + "settled = true OR " + prefix + "tool_billing_status = 'settled') AND " + prefix + "member_id = ?" + production, []any{*memberID}
+	return " AND (" + prefix + "settled = true OR " + prefix + "tool_billing_status = 'settled') AND " + prefix + "user_id = ?" + production, []any{userScope.ActorUserID}
 }
 
-func (r *usageRepo) Summary(ctx context.Context, workspaceID int64, memberID *int64, rng biz.UsageRange) (*biz.UsageSummary, error) {
+func (r *usageRepo) Summary(ctx context.Context, userScope biz.UserScope, rng biz.UsageRange) (*biz.UsageSummary, error) {
 	var row struct {
 		Requests             int64
 		InputTokens          int64
@@ -46,11 +46,11 @@ func (r *usageRepo) Summary(ctx context.Context, workspaceID int64, memberID *in
 		FallbackRequestCount int64
 	}
 	db := r.data.analyticsDB().WithContext(ctx)
-	table, err := r.data.analyticsUsageTable(ctx, workspaceID)
+	table, err := r.data.analyticsUsageTable(ctx)
 	if err != nil {
 		return nil, err
 	}
-	scope, scopeArgs := usageScope("", memberID)
+	scope, scopeArgs := usageScope("", userScope)
 	query := fmt.Sprintf(`
 		SELECT
 			COUNT(*)                                   AS requests,
@@ -61,8 +61,8 @@ func (r *usageRepo) Summary(ctx context.Context, workspaceID int64, memberID *in
 			COALESCE(SUM(cost_usd),0)::text             AS cost_usd_exact,
 			COUNT(*) FILTER (WHERE is_fallback)        AS fallback_request_count
 		FROM %s
-		WHERE workspace_id = ? AND ts >= ? AND ts < ?%s`, table, scope)
-	args := append([]any{workspaceID, rng.From, rng.To}, scopeArgs...)
+		WHERE ts >= ? AND ts < ?%s`, table, scope)
+	args := append([]any{rng.From, rng.To}, scopeArgs...)
 	err = db.Raw(query, args...).Scan(&row).Error
 	if err != nil {
 		return nil, err
@@ -80,9 +80,9 @@ func (r *usageRepo) Summary(ctx context.Context, workspaceID int64, memberID *in
 	}, nil
 }
 
-func (r *usageRepo) Trend(ctx context.Context, workspaceID int64, memberID *int64, rng biz.UsageRange, bucket, metric string) ([]biz.TrendPoint, error) {
+func (r *usageRepo) Trend(ctx context.Context, userScope biz.UserScope, rng biz.UsageRange, bucket, metric string) ([]biz.TrendPoint, error) {
 	db := r.data.analyticsDB().WithContext(ctx)
-	table, err := r.data.analyticsUsageTable(ctx, workspaceID)
+	table, err := r.data.analyticsUsageTable(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -108,19 +108,19 @@ func (r *usageRepo) Trend(ctx context.Context, workspaceID int64, memberID *int6
 		exactValueExpr = "NULL::text"
 	}
 	// date_trunc bucket key is safe (validated); metric expr is from a fixed set.
-	scope, scopeArgs := usageScope("", memberID)
+	scope, scopeArgs := usageScope("", userScope)
 	q := fmt.Sprintf(`
 		SELECT date_trunc('%s', ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS ts,
 			%s AS value, %s AS value_exact
 		FROM %s
-		WHERE workspace_id = ? AND ts >= ? AND ts < ?%s
+		WHERE ts >= ? AND ts < ?%s
 		GROUP BY 1 ORDER BY 1`, trunc, valueExpr, exactValueExpr, table, scope)
 	var rows []struct {
 		Ts         time.Time
 		Value      float64
 		ValueExact string
 	}
-	args := append([]any{workspaceID, rng.From, rng.To}, scopeArgs...)
+	args := append([]any{rng.From, rng.To}, scopeArgs...)
 	if err := db.Raw(q, args...).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -131,9 +131,9 @@ func (r *usageRepo) Trend(ctx context.Context, workspaceID int64, memberID *int6
 	return out, nil
 }
 
-func (r *usageRepo) Split(ctx context.Context, workspaceID int64, memberID *int64, rng biz.UsageRange, groupBy, query string, offset, limit int) ([]biz.SplitRow, float64, string, int64, error) {
+func (r *usageRepo) Split(ctx context.Context, userScope biz.UserScope, rng biz.UsageRange, groupBy, query string, offset, limit int) ([]biz.SplitRow, float64, string, int64, error) {
 	db := r.data.analyticsDB().WithContext(ctx)
-	table, err := r.data.analyticsUsageTable(ctx, workspaceID)
+	table, err := r.data.analyticsUsageTable(ctx)
 	if err != nil {
 		return nil, 0, "", 0, err
 	}
@@ -145,10 +145,10 @@ func (r *usageRepo) Split(ctx context.Context, workspaceID int64, memberID *int6
 	}
 	specs := map[string]groupSpec{
 		"member": {
-			idExpr:       "ur.member_id::text",
-			subtitleExpr: "COALESCE(NULLIF(wm.name, ''), NULLIF(u.name, ''), wm.email, ur.member_id::text)",
-			joins:        " LEFT JOIN workspace_members AS wm ON wm.id = ur.member_id LEFT JOIN users AS u ON u.id = wm.user_id",
-			queryExpr:    "LOWER(CONCAT_WS(' ', wm.name, u.name, wm.email, ur.member_id::text)) LIKE ?",
+			idExpr:       "ur.user_id::text",
+			subtitleExpr: "COALESCE(NULLIF(u.name, ''), u.email, ur.user_id::text)",
+			joins:        " LEFT JOIN users AS u ON u.id = ur.user_id",
+			queryExpr:    "LOWER(CONCAT_WS(' ', u.name, u.email, ur.user_id::text)) LIKE ?",
 		},
 		"key": {
 			idExpr:       "ur.api_key_id::text",
@@ -166,9 +166,9 @@ func (r *usageRepo) Split(ctx context.Context, workspaceID int64, memberID *int6
 	if spec.idExpr == "" {
 		spec = specs["model"]
 	}
-	scope, scopeArgs := usageScope("ur", memberID)
-	where := " WHERE ur.workspace_id = ? AND ur.ts >= ? AND ur.ts < ?" + scope
-	args := append([]any{workspaceID, rng.From, rng.To}, scopeArgs...)
+	scope, scopeArgs := usageScope("ur", userScope)
+	where := " WHERE ur.ts >= ? AND ur.ts < ?" + scope
+	args := append([]any{rng.From, rng.To}, scopeArgs...)
 	query = strings.TrimSpace(query)
 	if query != "" {
 		where += " AND " + spec.queryExpr
@@ -217,12 +217,12 @@ func (r *usageRepo) Split(ctx context.Context, workspaceID int64, memberID *int6
 		CostUSD      float64
 		CostUSDExact string
 	}
-	totalScope, totalScopeArgs := usageScope("", memberID)
+	totalScope, totalScopeArgs := usageScope("", userScope)
 	totalQuery := fmt.Sprintf(`
 		SELECT COALESCE(SUM(cost_usd),0)::double precision AS cost_usd,
 		       COALESCE(SUM(cost_usd),0)::text AS cost_usd_exact FROM %s
-		WHERE workspace_id = ? AND ts >= ? AND ts < ?%s`, table, totalScope)
-	totalArgs := append([]any{workspaceID, rng.From, rng.To}, totalScopeArgs...)
+		WHERE ts >= ? AND ts < ?%s`, table, totalScope)
+	totalArgs := append([]any{rng.From, rng.To}, totalScopeArgs...)
 	if err := db.Raw(totalQuery, totalArgs...).Scan(&totals).Error; err != nil {
 		return nil, 0, "", 0, err
 	}
@@ -246,9 +246,9 @@ func (r *usageRepo) Split(ctx context.Context, workspaceID int64, memberID *int6
 	return out, totals.CostUSD, totals.CostUSDExact, total, nil
 }
 
-func (r *usageRepo) ModelMetrics(ctx context.Context, workspaceID int64, memberID *int64, rng biz.UsageRange) ([]biz.ModelMetric, error) {
+func (r *usageRepo) ModelMetrics(ctx context.Context, userScope biz.UserScope, rng biz.UsageRange) ([]biz.ModelMetric, error) {
 	db := r.data.analyticsDB().WithContext(ctx)
-	table, err := r.data.analyticsUsageTable(ctx, workspaceID)
+	table, err := r.data.analyticsUsageTable(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +269,7 @@ func (r *usageRepo) ModelMetrics(ctx context.Context, workspaceID int64, memberI
 		CostUSD            float64
 		CostUSDExact       string
 	}
-	scope, scopeArgs := usageScope("", memberID)
+	scope, scopeArgs := usageScope("", userScope)
 	query := fmt.Sprintf(`
 		SELECT
 			model,
@@ -288,10 +288,10 @@ func (r *usageRepo) ModelMetrics(ctx context.Context, workspaceID int64, memberI
 			COALESCE(SUM(cost_usd),0)::double precision                     AS cost_usd,
 			COALESCE(SUM(cost_usd),0)::text                                 AS cost_usd_exact
 		FROM %s
-		WHERE workspace_id = ? AND ts >= ? AND ts < ?%s
+		WHERE ts >= ? AND ts < ?%s
 		GROUP BY model
 		ORDER BY cost_usd DESC`, table, scope)
-	args := append([]any{workspaceID, rng.From, rng.To}, scopeArgs...)
+	args := append([]any{rng.From, rng.To}, scopeArgs...)
 	err = db.Raw(query, args...).Scan(&rows).Error
 	if err != nil {
 		return nil, err

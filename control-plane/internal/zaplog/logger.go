@@ -149,12 +149,6 @@ func TraceID() log.Valuer {
 	}
 }
 
-func StripeRequestID() log.Valuer {
-	return func(ctx context.Context) any {
-		return strings.TrimSpace(middleware.StripeRequestIDFromContext(ctx))
-	}
-}
-
 type zapLoggerAdapter struct {
 	base *zap.Logger
 }
@@ -330,9 +324,6 @@ func contextFields(ctx context.Context) []zap.Field {
 	fields := make([]zap.Field, 0, 2)
 	if traceID := strings.TrimSpace(middleware.TraceIDFromContext(ctx)); traceID != "" {
 		fields = append(fields, zap.String("trace.id", traceID))
-	}
-	if stripeReqID := strings.TrimSpace(middleware.StripeRequestIDFromContext(ctx)); stripeReqID != "" {
-		fields = append(fields, zap.String("stripe.req_id", stripeReqID))
 	}
 	return fields
 }

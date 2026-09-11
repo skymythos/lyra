@@ -23,61 +23,57 @@ func NewLogsService(uc *biz.LogsUsecase) *LogsService {
 }
 
 type logItemView struct {
-	ID                     string            `json:"id"`
-	Time                   string            `json:"time"`
-	ClientIP               *string           `json:"client_ip"`
-	IsStream               *bool             `json:"is_stream"`
-	RequestPath            *string           `json:"request_path"`
-	RoutingTrace           *biz.RoutingTrace `json:"route_trace"`
-	MemberName             string            `json:"member_name"`
-	MemberID               string            `json:"member_id,omitempty"`
-	APIKeyName             string            `json:"api_key_name"`
-	APIKeyID               string            `json:"api_key_id,omitempty"`
-	Model                  string            `json:"model"`
-	ResponseModel          string            `json:"response_model,omitempty"`
-	FirstTokenMs           int               `json:"first_token_ms"`
-	DurationMs             int               `json:"duration_ms"`
-	OriginalCostUsd        *float64          `json:"original_cost_usd"`
-	DiscountedCostUsd      float64           `json:"discounted_cost_usd"`
-	CostUsd                float64           `json:"cost_usd"`
-	OriginalCostUSDExact   *string           `json:"original_cost_usd_exact,omitempty"`
-	DiscountedCostUSDExact string            `json:"discounted_cost_usd_exact,omitempty"`
-	CostUSDExact           string            `json:"cost_usd_exact,omitempty"`
-	Settled                bool              `json:"settled"`
-	BillingStatus          string            `json:"billing_status"`
-	OK                     bool              `json:"ok"`
-	ErrorCode              *string           `json:"error_code"`
-	IsFallback             bool              `json:"is_fallback"`
-	Tokens                 map[string]int    `json:"tokens"`
+	ID                   string            `json:"id"`
+	Time                 string            `json:"time"`
+	ClientIP             *string           `json:"client_ip"`
+	IsStream             *bool             `json:"is_stream"`
+	RequestPath          *string           `json:"request_path"`
+	RoutingTrace         *biz.RoutingTrace `json:"route_trace"`
+	UserName             string            `json:"user_name"`
+	UserID               string            `json:"user_id,omitempty"`
+	APIKeyName           string            `json:"api_key_name"`
+	APIKeyID             string            `json:"api_key_id,omitempty"`
+	Model                string            `json:"model"`
+	ResponseModel        string            `json:"response_model,omitempty"`
+	FirstTokenMs         int               `json:"first_token_ms"`
+	DurationMs           int               `json:"duration_ms"`
+	OriginalCostUsd      *float64          `json:"original_cost_usd"`
+	CostUsd              float64           `json:"cost_usd"`
+	OriginalCostUSDExact *string           `json:"original_cost_usd_exact,omitempty"`
+	CostUSDExact         string            `json:"cost_usd_exact,omitempty"`
+	Settled              bool              `json:"settled"`
+	BillingStatus        string            `json:"billing_status"`
+	OK                   bool              `json:"ok"`
+	ErrorCode            *string           `json:"error_code"`
+	IsFallback           bool              `json:"is_fallback"`
+	Tokens               map[string]int    `json:"tokens"`
 }
 
 func toLogItemView(it *biz.LogItem) logItemView {
-	discountedCostUsd := money.CentsToUSD(it.CostUsdCents)
+	costUsd := money.CentsToUSD(it.CostUsdCents)
 	if exact, err := strconv.ParseFloat(it.CostUSD, 64); err == nil {
-		discountedCostUsd = exact
+		costUsd = exact
 	}
 	v := logItemView{
-		ID:                     it.RequestID,
-		Time:                   it.Time.UTC().Format(time.RFC3339),
-		ClientIP:               it.ClientIP,
-		IsStream:               it.IsStream,
-		RequestPath:            it.RequestPath,
-		RoutingTrace:           it.RoutingTrace,
-		MemberName:             it.MemberName,
-		APIKeyName:             it.APIKeyName,
-		Model:                  it.Model,
-		ResponseModel:          it.ResponseModel,
-		FirstTokenMs:           it.FirstTokenMs,
-		DurationMs:             it.DurationMs,
-		DiscountedCostUsd:      discountedCostUsd,
-		CostUsd:                discountedCostUsd,
-		OriginalCostUSDExact:   it.OriginalCostUSD,
-		DiscountedCostUSDExact: it.CostUSD,
-		CostUSDExact:           it.CostUSD,
-		Settled:                it.Settled,
-		BillingStatus:          it.BillingStatus,
-		OK:                     it.OK,
-		IsFallback:             it.IsFallback,
+		ID:                   it.RequestID,
+		Time:                 it.Time.UTC().Format(time.RFC3339),
+		ClientIP:             it.ClientIP,
+		IsStream:             it.IsStream,
+		RequestPath:          it.RequestPath,
+		RoutingTrace:         it.RoutingTrace,
+		UserName:             it.UserName,
+		APIKeyName:           it.APIKeyName,
+		Model:                it.Model,
+		ResponseModel:        it.ResponseModel,
+		FirstTokenMs:         it.FirstTokenMs,
+		DurationMs:           it.DurationMs,
+		CostUsd:              costUsd,
+		OriginalCostUSDExact: it.OriginalCostUSD,
+		CostUSDExact:         it.CostUSD,
+		Settled:              it.Settled,
+		BillingStatus:        it.BillingStatus,
+		OK:                   it.OK,
+		IsFallback:           it.IsFallback,
 		Tokens: map[string]int{
 			"input": it.InputTokens, "output": it.OutputTokens,
 			"cached": it.CachedTokens, "reasoning": it.ReasoningTokens,
@@ -98,8 +94,8 @@ func toLogItemView(it *biz.LogItem) logItemView {
 	if it.ErrorCode != "" {
 		v.ErrorCode = &it.ErrorCode
 	}
-	if it.MemberID != 0 {
-		v.MemberID = idcodec.Encode(idcodec.PrefixMember, it.MemberID)
+	if it.UserID != 0 {
+		v.UserID = idcodec.Encode(idcodec.PrefixUser, it.UserID)
 	}
 	if it.APIKeyID != 0 {
 		v.APIKeyID = idcodec.Encode(idcodec.PrefixAPIKey, it.APIKeyID)
@@ -113,27 +109,17 @@ func (s *LogsService) List(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	wsID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
 	q := ctx.Query()
-	scope, scopeErr := analyticsScopeFromQuery(q.Get)
-	if scopeErr != nil {
-		return fail(ctx, scopeErr)
-	}
 	from, to, terr := biz.ResolveLogTime(q.Get("time"), q.Get("from"), q.Get("to"))
 	if terr != nil {
 		return fail(ctx, terr)
 	}
 	f := biz.LogFilter{
-		Scope:    scope.Scope,
-		Query:    q.Get("q"),
-		Status:   q.Get("status"),
-		From:     from,
-		To:       to,
-		Model:    q.Get("model"),
-		MemberID: scope.MemberID,
+		Query:  q.Get("q"),
+		Status: q.Get("status"),
+		From:   from,
+		To:     to,
+		Model:  q.Get("model"),
 	}
 	if enc := q.Get("key_id"); enc != "" {
 		if id, e := idcodec.Decode(idcodec.PrefixAPIKey, enc); e == nil {
@@ -141,7 +127,7 @@ func (s *LogsService) List(ctx transporthttp.Context) error {
 		}
 	}
 	page := pagination.Normalize(atoiDefault(q.Get("page"), 1), atoiDefault(q.Get("page_size"), 20))
-	items, total, err := s.uc.List(ctx, userID, wsID, f, page.Offset(), page.Limit())
+	items, total, err := s.uc.List(ctx, userID, f, page.Offset(), page.Limit())
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -159,19 +145,11 @@ func (s *LogsService) Detail(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	wsID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
 	requestID := ctx.Query().Get("request_id")
 	if requestID == "" {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "request_id is required"))
 	}
-	scope, scopeErr := analyticsScopeFromQuery(ctx.Query().Get)
-	if scopeErr != nil {
-		return fail(ctx, scopeErr)
-	}
-	d, err := s.uc.Detail(ctx, userID, wsID, requestID, scope)
+	d, err := s.uc.Detail(ctx, userID, requestID)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -187,8 +165,8 @@ func (s *LogsService) Detail(ctx transporthttp.Context) error {
 		"client_ip":           view.ClientIP,
 		"is_stream":           view.IsStream,
 		"request_path":        view.RequestPath,
-		"member_name":         view.MemberName,
-		"member_id":           view.MemberID,
+		"user_name":           view.UserName,
+		"user_id":             view.UserID,
 		"api_key_name":        view.APIKeyName,
 		"api_key_id":          view.APIKeyID,
 		"model":               view.Model,
@@ -196,7 +174,6 @@ func (s *LogsService) Detail(ctx transporthttp.Context) error {
 		"first_token_ms":      view.FirstTokenMs,
 		"duration_ms":         view.DurationMs,
 		"original_cost_usd":   view.OriginalCostUsd,
-		"discounted_cost_usd": view.DiscountedCostUsd,
 		"cost_usd":            view.CostUsd,
 		"settled":             view.Settled,
 		"billing_status":      view.BillingStatus,

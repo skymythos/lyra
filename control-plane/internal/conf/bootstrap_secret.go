@@ -18,8 +18,6 @@ type BootstrapSecret struct {
 	redisPassword                string
 	jwtSecret                    string
 	internalAPIToken             string
-	mfaEncryptKey                string
-	turnstileSecret              string
 	gatewayCallbackToken         string
 	configEncryptKey             string
 	providerUpstreamAllowedHosts string
@@ -37,8 +35,6 @@ var bootstrapSecretFields = []struct {
 	{name: "redis-password", target: func(s *BootstrapSecret) *string { return &s.redisPassword }},
 	{name: "platform-jwt-secret", required: true, target: func(s *BootstrapSecret) *string { return &s.jwtSecret }},
 	{name: "platform-internal-token", required: true, target: func(s *BootstrapSecret) *string { return &s.internalAPIToken }},
-	{name: "platform-mfa-encrypt-key", required: true, target: func(s *BootstrapSecret) *string { return &s.mfaEncryptKey }},
-	{name: "turnstile-secret", required: true, target: func(s *BootstrapSecret) *string { return &s.turnstileSecret }},
 	{name: "gateway-token", required: true, target: func(s *BootstrapSecret) *string { return &s.gatewayCallbackToken }},
 	{name: "config-encrypt-key", required: true, target: func(s *BootstrapSecret) *string { return &s.configEncryptKey }},
 	{name: "provider-upstream-allowed-hosts", target: func(s *BootstrapSecret) *string { return &s.providerUpstreamAllowedHosts }},
@@ -79,9 +75,6 @@ func DecodeBootstrapSecret(raw []byte) (BootstrapSecret, error) {
 		}
 		*field.target(&secret) = value
 	}
-	if err := validateBootstrapSecretHexKey("platform-mfa-encrypt-key", secret.mfaEncryptKey); err != nil {
-		return BootstrapSecret{}, err
-	}
 	if err := validateBootstrapSecretHexKey("config-encrypt-key", secret.configEncryptKey); err != nil {
 		return BootstrapSecret{}, err
 	}
@@ -112,8 +105,6 @@ func (s BootstrapSecret) Apply(bootstrap *Bootstrap) error {
 
 	bootstrap.Auth.JWTSecret = s.jwtSecret
 	bootstrap.Auth.InternalAPIToken = s.internalAPIToken
-	bootstrap.Auth.MFAEncryptKey = s.mfaEncryptKey
-	bootstrap.Auth.TurnstileSecret = s.turnstileSecret
 	bootstrap.Data.Database.PrimaryDSN = s.primaryDSN
 	bootstrap.Data.Database.AnalyticsDSN = s.analyticsDSN
 	bootstrap.Data.Redis.Addr = s.redisAddr

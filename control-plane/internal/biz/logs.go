@@ -17,8 +17,8 @@ type LogItem struct {
 	IsStream             *bool
 	RequestPath          *string
 	RoutingTrace         *RoutingTrace
-	MemberName           string
-	MemberID             int64
+	UserName             string
+	UserID               int64
 	APIKeyName           string
 	APIKeyID             int64
 	Model                string
@@ -75,27 +75,27 @@ type LogFilter struct {
 	Status   string // all | ok | fail
 	From     time.Time
 	To       time.Time
-	MemberID *int64
+	UserID   *int64
 	APIKeyID *int64
 	Model    string
 }
 
 // LogsRepo is the analytics-read port for Call Logs over physical Usage parents.
 type LogsRepo interface {
-	List(ctx context.Context, workspaceID int64, f LogFilter, offset, limit int) ([]*LogItem, int64, error)
-	Detail(ctx context.Context, workspaceID int64, memberID *int64, requestID string) (*LogDetail, error)
+	List(ctx context.Context, scope UserScope, f LogFilter, offset, limit int) ([]*LogItem, int64, error)
+	Detail(ctx context.Context, scope UserScope, requestID string) (*LogDetail, error)
 }
 
 // LogsUsecase serves the request-log surface (§8).
 type LogsUsecase struct {
-	repo LogsRepo
-	ws   *WorkspaceUsecase
-	log  *log.Helper
+	repo       LogsRepo
+	identities *IdentityUsecase
+	log        *log.Helper
 }
 
 // NewLogsUsecase constructs the logs usecase.
-func NewLogsUsecase(repo LogsRepo, ws *WorkspaceUsecase, logger log.Logger) *LogsUsecase {
-	return &LogsUsecase{repo: repo, ws: ws, log: log.NewHelper(logger)}
+func NewLogsUsecase(repo LogsRepo, identities *IdentityUsecase, logger log.Logger) *LogsUsecase {
+	return &LogsUsecase{repo: repo, identities: identities, log: log.NewHelper(logger)}
 }
 
 // ResolveLogTime maps a time keyword (1h/1d/7d/30d/custom) to a window.
@@ -122,26 +122,21 @@ func ResolveLogTime(timeKey, from, to string) (time.Time, time.Time, error) {
 }
 
 // List returns paginated request logs (§8.1).
-func (uc *LogsUsecase) List(ctx context.Context, userID, workspaceID int64, f LogFilter, offset, limit int) ([]*LogItem, int64, error) {
-	memberID, err := uc.ws.ResolveAnalyticsMemberScope(ctx, userID, workspaceID, AnalyticsScopeInput{Scope: f.Scope, MemberID: f.MemberID})
+func (uc *LogsUsecase) List(ctx context.Context, userID int64, f LogFilter, offset, limit int) ([]*LogItem, int64, error) {
+	scope, err := uc.identities.ResolveUserScope(ctx, userID)
 	if err != nil {
 		return nil, 0, err
 	}
-	f.MemberID = memberID
-	return uc.repo.List(ctx, workspaceID, f, offset, limit)
+	return uc.repo.List(ctx, *scope, f, offset, limit)
 }
 
 // Detail returns a single log with snippets (§8.2).
-func (uc *LogsUsecase) Detail(ctx context.Context, userID, workspaceID int64, requestID string, scopes ...AnalyticsScopeInput) (*LogDetail, error) {
-	var scope AnalyticsScopeInput
-	if len(scopes) > 0 {
-		scope = scopes[0]
-	}
-	memberID, err := uc.ws.ResolveAnalyticsMemberScope(ctx, userID, workspaceID, scope)
+func (uc *LogsUsecase) Detail(ctx context.Context, userID int64, requestID string) (*LogDetail, error) {
+	scope, err := uc.identities.ResolveUserScope(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	d, err := uc.repo.Detail(ctx, workspaceID, memberID, requestID)
+	d, err := uc.repo.Detail(ctx, *scope, requestID)
 	if err != nil {
 		return nil, err
 	}

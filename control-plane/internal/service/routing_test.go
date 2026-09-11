@@ -18,7 +18,6 @@ func TestRoutingMetricsFreshnessReflectsPrometheusSource(t *testing.T) {
 func TestToPolicyViewIncludesBoundAPIKeyIDs(t *testing.T) {
 	view := toPolicyView(&biz.RoutingPolicy{
 		ID:             9,
-		WorkspaceID:    100,
 		AllowedModels:  []string{"gpt-4o"},
 		FallbackMode:   biz.FallbackModeAuto,
 		APIKeyScope:    biz.RoutingAPIKeyScopeSelected,
@@ -49,7 +48,7 @@ func TestDecodeAPIKeyIDsDeduplicatesAndRejectsWrongPrefix(t *testing.T) {
 	if err != nil || len(ids) != 1 || ids[0] != 101 {
 		t.Fatalf("decode ids = (%v, %v)", ids, err)
 	}
-	if _, err := decodeAPIKeyIDs([]string{idcodec.Encode(idcodec.PrefixWorkspace, 101)}); err == nil {
+	if _, err := decodeAPIKeyIDs([]string{idcodec.Encode(idcodec.PrefixUser, 101)}); err == nil {
 		t.Fatal("wrong id prefix was accepted")
 	}
 }
@@ -72,7 +71,7 @@ func TestDecodeOptionalRoutingPolicyIDPreservesLegacyUnbind(t *testing.T) {
 
 func TestToPolicyViewExposesCanonicalFallbackChains(t *testing.T) {
 	view := toPolicyView(&biz.RoutingPolicy{
-		ID: 9, WorkspaceID: 100, AllowedModels: []string{"gpt-a"},
+		ID: 9, AllowedModels: []string{"gpt-a"},
 		FallbackMode:   biz.FallbackModeExplicit,
 		FallbackChains: []biz.FallbackChain{{PrimaryModel: "gpt-a", FallbackModels: []string{"gpt-b"}}},
 	})

@@ -2348,81 +2348,6 @@
   overflow-wrap: anywhere;
 }
 
-.legal-markdown {
-  max-width: 72ch;
-  margin-inline: auto;
-  color: var(--muted);
-  font-size: 0.9375rem;
-  line-height: 1.9;
-  overflow-wrap: anywhere;
-}
-
-.legal-markdown > :first-child {
-  margin-top: 0;
-}
-
-.legal-markdown > :last-child {
-  margin-bottom: 0;
-}
-
-.legal-markdown h2,
-.legal-markdown h3 {
-  color: var(--fg);
-  font-family: var(--font-display);
-  font-weight: 650;
-  line-height: 1.35;
-  margin: 2rem 0 1rem;
-}
-
-.legal-markdown h2 {
-  font-size: 1.5rem;
-}
-
-.legal-markdown h3 {
-  font-size: 1.25rem;
-}
-
-.legal-markdown p,
-.legal-markdown ul,
-.legal-markdown ol,
-.legal-markdown blockquote {
-  margin: 0 0 1rem;
-}
-
-.legal-markdown ul,
-.legal-markdown ol {
-  display: grid;
-  gap: 0.625rem;
-  padding-left: 1.35rem;
-}
-
-.legal-markdown ul {
-  list-style: disc;
-}
-
-.legal-markdown ol {
-  list-style: decimal;
-}
-
-.legal-markdown a {
-  color: var(--accent);
-  font-weight: 600;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 0.18em;
-}
-
-.legal-markdown blockquote {
-  border-left: 3px solid var(--border);
-  padding-left: 1rem;
-}
-
-.legal-markdown hr {
-  border: 0;
-  border-top: 1px solid var(--border);
-  margin: 2rem 0;
-}
-
 .chat-markdown {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -3058,25 +2983,7 @@
   border-color: color-mix(in srgb, var(--accent) 50%, transparent);
 }
 
-.chat-notification-toggle {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 5px 10px;
-  color: var(--muted);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    color 160ms ease,
-    background-color 160ms ease,
-    border-color 160ms ease;
-}
+
 
 .chat-notification-toggle:hover:not(:disabled),
 .chat-notification-toggle.is-enabled {

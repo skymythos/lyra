@@ -25,32 +25,21 @@ import (
 // Well-known config keys stored in system_configs. Any other key set via the
 // admin API is rejected — this keeps the schema-less jsonb column typed.
 const (
-	SystemConfigKeyStripe          = "stripe"
-	SystemConfigKeyMail            = "mail"
-	SystemConfigKeyOAuth           = "oauth"
 	SystemConfigKeyLLMGateway      = "llm_gateway"
 	SystemConfigKeyGatewayInternal = "gateway_internal"
 	SystemConfigKeyModelCatalog    = "model_catalog"
 	SystemConfigKeyChat            = "chat"
-	SystemConfigKeyRabbitMQ        = "rabbitmq"
-	SystemConfigKeyBillingExportS3 = "billing_export_s3"
 	SystemConfigKeyLoginAllowlist  = "login_allowlist"
-	SystemConfigKeyAuthRateLimits  = "auth_rate_limits"
 	SystemConfigKeyWebSecurity     = "web_security"
 )
 
 // WellKnownConfigKeys is the exhaustive allow-list.
 var WellKnownConfigKeys = []string{
-	SystemConfigKeyStripe,
-	SystemConfigKeyMail,
-	SystemConfigKeyOAuth,
 	SystemConfigKeyLLMGateway,
 	SystemConfigKeyGatewayInternal,
 	SystemConfigKeyModelCatalog,
 	SystemConfigKeyChat,
-	SystemConfigKeyBillingExportS3,
 	SystemConfigKeyLoginAllowlist,
-	SystemConfigKeyAuthRateLimits,
 	SystemConfigKeyWebSecurity,
 	SystemConfigKeyWebSearch,
 }
@@ -58,23 +47,8 @@ var WellKnownConfigKeys = []string{
 // sensitiveFieldPaths per config key. Encrypted at set-time, masked on read.
 // Paths use dot notation matching the JSON blob.
 var sensitiveFieldPaths = map[string][]string{
-	SystemConfigKeyStripe: {"secret_key", "webhook_secret", "thin_webhook_secret"},
-	SystemConfigKeyMail: {
-		"smtp.password",
-		"postmark.server_token",
-	},
-	SystemConfigKeyOAuth: {
-		"google.client_secret",
-		"github.client_secret",
-	},
 	SystemConfigKeyLLMGateway:   {"api_key"},
 	SystemConfigKeyModelCatalog: {"api_key"},
-	SystemConfigKeyRabbitMQ:     {"accounts.consumer.username", "accounts.consumer.password"},
-	SystemConfigKeyBillingExportS3: {
-		"credentials.access_key_id",
-		"credentials.secret_access_key",
-		"credentials.session_token",
-	},
 	SystemConfigKeyWebSearch: {
 		"providers.firecrawl.api_key",
 		"providers.exa.api_key",
@@ -126,7 +100,7 @@ func NewSystemConfigUsecase(repo SystemConfigRepo, crypt *configcrypt.Manager, l
 // Set validates the key, encrypts sensitive fields, and upserts. Sensitive
 // paths that are missing or empty in the input are preserved from the
 // currently-stored row — this lets an operator update non-secret fields
-// (e.g. Stripe base_url) via the admin UI without re-entering credentials the
+// (e.g. catalog base_url) via the admin UI without re-entering credentials the
 // UI could never show back to them (GetMasked replaces sensitive values with
 // "***"). An empty first-time install has no existing row, so nothing is
 // copied — the operator must provide secrets on the first Set for that key.
@@ -277,62 +251,6 @@ func sameSystemConfigSnapshot(left, right *live.Snapshot) bool {
 	return reflect.DeepEqual(l, r)
 }
 
-// SystemConfigReloadWorker makes DB-backed runtime config converge across all
-// Platform replicas. The admin webhook remains the fast path; polling is the
-// reliable path when a Service request reaches only one pod.
-type SystemConfigReloadWorker struct {
-	uc        *SystemConfigUsecase
-	webSearch *WebSearchRegistryUsecase
-	bootstrap *conf.Bootstrap
-	log       *log.Helper
-	interval  time.Duration
-	stop      chan struct{}
-	done      chan struct{}
-}
-
-func NewSystemConfigReloadWorker(uc *SystemConfigUsecase, webSearch *WebSearchRegistryUsecase, bootstrap *conf.Bootstrap, logger log.Logger) *SystemConfigReloadWorker {
-	return &SystemConfigReloadWorker{uc: uc, webSearch: webSearch, bootstrap: bootstrap, log: log.NewHelper(logger), interval: 30 * time.Second, stop: make(chan struct{}), done: make(chan struct{})}
-}
-
-func (w *SystemConfigReloadWorker) Start(ctx context.Context) error {
-	if w.webSearch != nil {
-		if _, err := w.webSearch.RefreshProjection(ctx); err != nil {
-			return fmt.Errorf("initial websearch registry projection: %w", err)
-		}
-	}
-	go func() {
-		defer close(w.done)
-		ticker := time.NewTicker(w.interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-w.stop:
-				return
-			case <-ticker.C:
-				if _, err := w.uc.Reload(context.Background(), w.bootstrap); err != nil {
-					w.log.Warnw("msg", "system_config_periodic_reload", "err", err)
-				}
-				if w.webSearch != nil {
-					if _, err := w.webSearch.RefreshProjection(context.Background()); err != nil {
-						w.log.Warnw("msg", "websearch_registry_periodic_projection", "err", err)
-					}
-				}
-			}
-		}
-	}()
-	return nil
-}
-
-func (w *SystemConfigReloadWorker) Stop(ctx context.Context) error {
-	close(w.stop)
-	select {
-	case <-w.done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 // ApplyDBOverlay overwrites snap's sub-trees with DB rows for each well-known
 // key present in rows. Sensitive fields are decrypted via crypt. Exported so
 // the pre-composition bootstrap path in main.go can reuse the same logic.
@@ -356,32 +274,6 @@ func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt
 			return fmt.Errorf("system_config %s: remarshal: %w", r.Key, err)
 		}
 		switch r.Key {
-		case SystemConfigKeyStripe:
-			var v conf.Stripe
-			if err := json.Unmarshal(plain, &v); err != nil {
-				return fmt.Errorf("stripe decode: %w", err)
-			}
-			if strings.TrimSpace(v.SecretKey) == "" || strings.TrimSpace(v.WebhookSecret) == "" {
-				return fmt.Errorf("stripe config requires secret_key and webhook_secret")
-			}
-			if v.BaseURL != "" {
-				if _, err := outboundurl.ValidatePublicHTTPS(v.BaseURL); err != nil {
-					return fmt.Errorf("stripe base_url: %w", err)
-				}
-			}
-			snap.Stripe = v
-		case SystemConfigKeyMail:
-			var v conf.Mail
-			if err := json.Unmarshal(plain, &v); err != nil {
-				return fmt.Errorf("mail decode: %w", err)
-			}
-			snap.Mail = v
-		case SystemConfigKeyOAuth:
-			var v conf.OAuth
-			if err := json.Unmarshal(plain, &v); err != nil {
-				return fmt.Errorf("oauth decode: %w", err)
-			}
-			snap.OAuth = v
 		case SystemConfigKeyLLMGateway:
 			var v conf.LLMGateway
 			if err := json.Unmarshal(plain, &v); err != nil {
@@ -431,15 +323,6 @@ func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt
 			}
 			v.DefaultModelSlug = strings.TrimSpace(v.DefaultModelSlug)
 			snap.Chat = v
-		case SystemConfigKeyBillingExportS3:
-			var v conf.BillingExportS3
-			if err := json.Unmarshal(plain, &v); err != nil {
-				return fmt.Errorf("billing_export_s3 decode: %w", err)
-			}
-			if err := validateBillingExportS3(v); err != nil {
-				return fmt.Errorf("billing_export_s3: %w", err)
-			}
-			snap.BillingExportS3 = v
 		case SystemConfigKeyLoginAllowlist:
 			if err := validateSystemConfigMap(SystemConfigKeyLoginAllowlist, m); err != nil {
 				return fmt.Errorf("login_allowlist validation: %w", err)
@@ -454,16 +337,6 @@ func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt
 			}
 			v.Emails = normalized
 			snap.LoginAllowlist = v
-		case SystemConfigKeyAuthRateLimits:
-			if err := validateSystemConfigMap(SystemConfigKeyAuthRateLimits, m); err != nil {
-				return fmt.Errorf("auth_rate_limits validation: %w", err)
-			}
-			var v conf.AuthRateLimits
-			if err := json.Unmarshal(plain, &v); err != nil {
-				return fmt.Errorf("auth_rate_limits decode: %w", err)
-			}
-			snap.AuthRateLimits = conf.NormalizeAuthRateLimits(v)
-			snap.AuthRateLimitsVersion = r.Version
 		case SystemConfigKeyWebSecurity:
 			if err := validateSystemConfigMap(SystemConfigKeyWebSecurity, m); err != nil {
 				return fmt.Errorf("web_security validation: %w", err)
@@ -482,68 +355,6 @@ func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt
 	return nil
 }
 
-// ApplyStartupDBOverlay loads Admin-managed system_configs.rabbitmq before
-// Explicit composition constructs the billing consumer. Changes require a restart.
-func ApplyStartupDBOverlay(bootstrap *conf.Bootstrap, rows []SystemConfig, crypt *configcrypt.Manager) error {
-	if bootstrap == nil {
-		return fmt.Errorf("bootstrap is nil")
-	}
-	bootstrap.Normalize()
-	for _, row := range rows {
-		if row.Key != SystemConfigKeyRabbitMQ || len(row.Value) == 0 {
-			continue
-		}
-		var fields map[string]any
-		if err := json.Unmarshal(row.Value, &fields); err != nil {
-			return fmt.Errorf("system_config %s: unmarshal: %w", row.Key, err)
-		}
-		if err := transformFields(fields, sensitiveFieldPaths[row.Key], crypt.Decrypt); err != nil {
-			return fmt.Errorf("system_config %s: decrypt: %w", row.Key, err)
-		}
-		plain, err := json.Marshal(fields)
-		if err != nil {
-			return fmt.Errorf("system_config %s: remarshal: %w", row.Key, err)
-		}
-		var stored struct {
-			EndpointURL string `json:"endpoint_url"`
-			VHost       string `json:"vhost"`
-			Accounts    struct {
-				Consumer struct {
-					Username string `json:"username"`
-					Password string `json:"password"`
-				} `json:"consumer"`
-			} `json:"accounts"`
-		}
-		if err := json.Unmarshal(plain, &stored); err != nil {
-			return fmt.Errorf("rabbitmq decode: %w", err)
-		}
-		endpoint, err := url.Parse(strings.TrimSpace(stored.EndpointURL))
-		if err != nil || endpoint.Scheme != "amqps" || endpoint.Hostname() == "" ||
-			(endpoint.Port() != "" && endpoint.Port() != "5671") ||
-			endpoint.RawQuery != "" || endpoint.Fragment != "" ||
-			(strings.TrimSpace(stored.VHost) == "" || strings.ContainsAny(stored.VHost, "\x00\r\n")) ||
-			strings.TrimSpace(stored.Accounts.Consumer.Username) == "" ||
-			stored.Accounts.Consumer.Password == "" {
-			return fmt.Errorf("rabbitmq: invalid AMQPS endpoint, vhost or consumer credentials")
-		}
-		endpoint.User = url.UserPassword(stored.Accounts.Consumer.Username, stored.Accounts.Consumer.Password)
-		endpoint.Path = "/" + strings.TrimSpace(stored.VHost)
-		cfg := conf.BillingFinalizedRabbitMQ{
-			Enabled:               true,
-			URL:                   endpoint.String(),
-			Queue:                 "billing.finalized",
-			Prefetch:              100,
-			ReconnectInitialDelay: "1s",
-			ReconnectMaxDelay:     "30s",
-		}
-		if _, err := cfg.ConnectionURL(); err != nil {
-			return fmt.Errorf("rabbitmq: %w", err)
-		}
-		*bootstrap.Data.BillingFinalizedRabbitMQ = cfg
-	}
-	return nil
-}
-
 func validateSystemConfigMap(key string, m map[string]any) error {
 	required := func(path string) error {
 		v, ok := readPath(m, path)
@@ -552,27 +363,7 @@ func validateSystemConfigMap(key string, m map[string]any) error {
 		}
 		return nil
 	}
-	publicBaseURL := func() error {
-		v, ok := readPath(m, "base_url")
-		if !ok || strings.TrimSpace(fmt.Sprint(v)) == "" {
-			return apierr.New(apierr.ValidationFailed, "base_url is required")
-		}
-		if _, err := outboundurl.ValidatePublicHTTPS(fmt.Sprint(v)); err != nil {
-			return apierr.New(apierr.ValidationFailed, "base_url is not an allowed public HTTPS origin").WithCause(err)
-		}
-		return nil
-	}
 	switch key {
-	case SystemConfigKeyStripe:
-		if err := required("secret_key"); err != nil {
-			return err
-		}
-		if err := required("webhook_secret"); err != nil {
-			return err
-		}
-		if v, ok := readPath(m, "base_url"); ok && strings.TrimSpace(fmt.Sprint(v)) != "" {
-			return publicBaseURL()
-		}
 	case SystemConfigKeyModelCatalog:
 		if _, legacy := m["allowed_hosts"]; legacy {
 			return apierr.New(apierr.ValidationFailed, "allowed_hosts is no longer supported")
@@ -628,18 +419,6 @@ func validateSystemConfigMap(key string, m map[string]any) error {
 			return apierr.New(apierr.ValidationFailed, "base_url must be an HTTP(S) origin without credentials, path, query, or fragment").WithCause(err)
 		}
 		return nil
-	case SystemConfigKeyBillingExportS3:
-		plain, err := json.Marshal(m)
-		if err != nil {
-			return apierr.New(apierr.ValidationFailed, "invalid billing export S3 config").WithCause(err)
-		}
-		var v conf.BillingExportS3
-		if err := json.Unmarshal(plain, &v); err != nil {
-			return apierr.New(apierr.ValidationFailed, "invalid billing export S3 config").WithCause(err)
-		}
-		if err := validateBillingExportS3(v); err != nil {
-			return apierr.New(apierr.ValidationFailed, err.Error()).WithCause(err)
-		}
 	case SystemConfigKeyLoginAllowlist:
 		if len(m) != 1 {
 			return apierr.New(apierr.ValidationFailed, "login_allowlist only accepts the emails field")
@@ -665,54 +444,6 @@ func validateSystemConfigMap(key string, m map[string]any) error {
 			return apierr.New(apierr.ValidationFailed, err.Error()).WithCause(err)
 		}
 		m["emails"] = normalized
-	case SystemConfigKeyAuthRateLimits:
-		if len(m) != 1 {
-			return apierr.New(apierr.ValidationFailed, "auth_rate_limits only accepts the register_code field")
-		}
-		rawRule, exists := m["register_code"]
-		if !exists {
-			return apierr.New(apierr.ValidationFailed, "register_code is required")
-		}
-		rule, ok := rawRule.(map[string]any)
-		if !ok {
-			return apierr.New(apierr.ValidationFailed, "register_code must be an object")
-		}
-		allowed := map[string]struct{}{
-			"enabled": {}, "email_limit": {}, "ip_limit": {}, "window_seconds": {}, "expires_in_seconds": {},
-		}
-		if len(rule) < 4 || len(rule) > len(allowed) {
-			return apierr.New(apierr.ValidationFailed, "register_code requires enabled, email_limit, ip_limit and window_seconds")
-		}
-		for field := range rule {
-			if _, known := allowed[field]; !known {
-				return apierr.New(apierr.ValidationFailed, "unknown register_code field: "+field)
-			}
-		}
-		if _, ok := rule["enabled"].(bool); !ok {
-			return apierr.New(apierr.ValidationFailed, "register_code.enabled must be a boolean")
-		}
-		for _, field := range []string{"email_limit", "ip_limit", "window_seconds"} {
-			value, ok := rule[field].(float64)
-			if !ok || value != float64(int(value)) {
-				return apierr.New(apierr.ValidationFailed, "register_code."+field+" must be an integer")
-			}
-			max := float64(1_000_000)
-			if field == "window_seconds" {
-				max = 86_400
-			}
-			if value < 1 || value > max {
-				return apierr.New(apierr.ValidationFailed, "register_code."+field+" is out of range")
-			}
-		}
-		if raw, exists := rule["expires_in_seconds"]; exists {
-			value, ok := raw.(float64)
-			if !ok || value != float64(int(value)) {
-				return apierr.New(apierr.ValidationFailed, "register_code.expires_in_seconds must be an integer")
-			}
-			if value < 300 || value > 3600 {
-				return apierr.New(apierr.ValidationFailed, "register_code.expires_in_seconds is out of range")
-			}
-		}
 	case SystemConfigKeyWebSecurity:
 		if len(m) != 1 {
 			return apierr.New(apierr.ValidationFailed, "web_security only accepts the allowed_origins field")
@@ -904,67 +635,6 @@ func validateAndNormalizeLoginEmails(emails []string) ([]string, error) {
 		}
 	}
 	return normalizeLoginAllowlist(emails), nil
-}
-
-func validateBillingExportS3(v conf.BillingExportS3) error {
-	if strings.TrimSpace(v.Bucket) == "" || strings.TrimSpace(v.Region) == "" {
-		return fmt.Errorf("bucket and region are required")
-	}
-	prefix := strings.TrimSpace(v.Prefix)
-	if prefix == "" || strings.Contains(prefix, "..") || strings.ContainsAny(prefix, "\\\r\n\x00") {
-		return fmt.Errorf("prefix must be a safe non-empty object prefix")
-	}
-	downloadURLMode := v.EffectiveDownloadURLMode()
-	if downloadURLMode != conf.BillingExportDownloadURLModeCloudFront &&
-		downloadURLMode != conf.BillingExportDownloadURLModeS3Presign {
-		return fmt.Errorf("download_url_mode must be cloudfront or s3_presign")
-	}
-	if v.PresignTTLMinutes != 0 && (v.PresignTTLMinutes < 1 || v.PresignTTLMinutes > 10080) {
-		return fmt.Errorf("presign_ttl_minutes must be between 1 and 10080")
-	}
-	if err := validateS3Endpoint(v.EndpointURL, "endpoint_url"); err != nil {
-		return err
-	}
-	if err := validateS3Endpoint(v.PresignEndpointURL, "presign_endpoint_url"); err != nil {
-		return err
-	}
-	if v.ForcePathStyle && strings.TrimSpace(v.EndpointURL) == "" {
-		return fmt.Errorf("force_path_style requires a custom endpoint")
-	}
-	if downloadURLMode == conf.BillingExportDownloadURLModeS3Presign {
-		if v.PresignTTLMinutes < 1 {
-			return fmt.Errorf("presign_ttl_minutes is required in s3_presign mode")
-		}
-		if strings.TrimSpace(v.EndpointURL) != "" && strings.TrimSpace(v.PresignEndpointURL) == "" {
-			return fmt.Errorf("presign_endpoint_url is required for a custom endpoint in s3_presign mode")
-		}
-	}
-	mode := strings.TrimSpace(v.CredentialMode)
-	if mode != "default_chain" && mode != "static" {
-		return fmt.Errorf("credential_mode must be default_chain or static")
-	}
-	credentials := v.Credentials
-	if mode == "static" {
-		if credentials == nil || strings.TrimSpace(credentials.AccessKeyID) == "" || strings.TrimSpace(credentials.SecretAccessKey) == "" {
-			return fmt.Errorf("static credentials require access_key_id and secret_access_key")
-		}
-	}
-	return nil
-}
-
-func validateS3Endpoint(raw, field string) error {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("%s must be an absolute HTTP(S) origin", field)
-	}
-	if u.Path != "" && u.Path != "/" {
-		return fmt.Errorf("%s must not contain a path", field)
-	}
-	return nil
 }
 
 func isWellKnown(key string) bool {

@@ -11,13 +11,12 @@ import (
 )
 
 // RoutingPolicy is a biz view of a routing_rules row: an allowed-model set plus
-// a fallback strategy. A workspace can own multiple policies; each is bound to
-// all current/future workspace keys or a selected key set. A key has at most
+// a fallback strategy. A platform can own multiple policies; each is bound to
+// all current/future platform keys or a selected key set. A key has at most
 // one selected policy but can match many all policies; Priority and stable
 // specificity/id tie-breaks select one.
 type RoutingPolicy struct {
 	ID             int64
-	WorkspaceID    int64
 	Name           string
 	Status         string          // active | paused
 	APIKeyScope    string          // all | selected
@@ -54,33 +53,30 @@ const (
 
 // RoutingPolicyRepo persists routing policies and their api-key bindings.
 type RoutingPolicyRepo interface {
-	// Get returns a policy by id scoped to workspaceID, or (nil, nil) if none.
-	Get(ctx context.Context, workspaceID, policyID int64) (*RoutingPolicy, error)
-	// ListByWorkspace returns filtered policies owned by a workspace. limit=0
-	// preserves the legacy unpaged read.
-	ListByWorkspace(ctx context.Context, workspaceID int64, filter RoutingPolicyFilter, offset, limit int) ([]*RoutingPolicy, int64, error)
+	Get(ctx context.Context, policyID int64) (*RoutingPolicy, error)
+	List(ctx context.Context, filter RoutingPolicyFilter, offset, limit int) ([]*RoutingPolicy, int64, error)
 	// Create inserts a new policy.
 	Create(ctx context.Context, p *RoutingPolicy, apiKeyIDs []int64) (*RoutingPolicy, error)
 	// Update replaces a policy's mutable fields and bumps version.
 	Update(ctx context.Context, p *RoutingPolicy, apiKeyIDs []int64) (*RoutingPolicy, error)
 	// SetStatus flips active↔paused. Returns the updated row.
-	SetStatus(ctx context.Context, workspaceID, policyID int64, status string) (*RoutingPolicy, error)
+	SetStatus(ctx context.Context, policyID int64, status string) (*RoutingPolicy, error)
 	// Delete removes the policy and all its bindings. Idempotent.
-	Delete(ctx context.Context, workspaceID, policyID int64) error
+	Delete(ctx context.Context, policyID int64) error
 
 	// Bind assigns one selected-scope policy to an API key, replacing its prior
 	// selected policy when present.
-	Bind(ctx context.Context, workspaceID, policyID, apiKeyID int64) error
+	Bind(ctx context.Context, policyID, apiKeyID int64) error
 	// Unbind removes one policy/key assignment. policyID=0 preserves the legacy
 	// endpoint semantics and removes whichever selected assignment the key has.
 	// The legacy path is retained for rolling Website/Platform deployments.
-	Unbind(ctx context.Context, workspaceID, policyID, apiKeyID int64) error
+	Unbind(ctx context.Context, policyID, apiKeyID int64) error
 	// GetPolicyForAPIKey resolves the highest-priority active candidate matching
-	// the key's workspace and scope, or (nil, nil).
+	// the key's platform and scope, or (nil, nil).
 	GetPolicyForAPIKey(ctx context.Context, apiKeyID int64) (*RoutingPolicy, error)
 	// ListAPIKeysForPolicy returns the api key ids bound to a policy — used to
 	// re-hydrate every affected key after a policy mutation.
-	ListAPIKeysForPolicy(ctx context.Context, workspaceID, policyID int64) ([]int64, error)
+	ListAPIKeysForPolicy(ctx context.Context, policyID int64) ([]int64, error)
 }
 
 // RoutingPolicyFilter carries management-list filters.
@@ -91,25 +87,25 @@ type RoutingPolicyFilter struct {
 
 // RoutingUsecase serves the routing-policy surface. Policy mutations re-hydrate
 // the bound api keys' :cfg HASH (allowed_models / fallback_mode /
-// fallback_chains) via the apikey cache writer — there is no workspace-level
+// fallback_chains) via the apikey cache writer — there is no platform-level
 // routing snapshot.
 type RoutingUsecase struct {
-	repo    RoutingPolicyRepo
-	ws      *WorkspaceUsecase
-	cache   APIKeyCacheWriter
-	keys    APIKeyContextLookup
-	catalog CatalogRepo
-	log     *log.Helper
+	repo     RoutingPolicyRepo
+	identity *IdentityUsecase
+	cache    APIKeyCacheWriter
+	keys     APIKeyContextLookup
+	catalog  CatalogRepo
+	log      *log.Helper
 }
 
 // NewRoutingUsecase constructs the routing usecase.
-func NewRoutingUsecase(repo RoutingPolicyRepo, ws *WorkspaceUsecase, cache APIKeyCacheWriter, keys APIKeyContextLookup, catalog CatalogRepo, logger log.Logger) *RoutingUsecase {
-	return &RoutingUsecase{repo: repo, ws: ws, cache: cache, keys: keys, catalog: catalog, log: log.NewHelper(logger)}
+func NewRoutingUsecase(repo RoutingPolicyRepo, identity *IdentityUsecase, cache APIKeyCacheWriter, keys APIKeyContextLookup, catalog CatalogRepo, logger log.Logger) *RoutingUsecase {
+	return &RoutingUsecase{repo: repo, identity: identity, cache: cache, keys: keys, catalog: catalog, log: log.NewHelper(logger)}
 }
 
-// List returns the workspace's filtered policies.
-func (uc *RoutingUsecase) List(ctx context.Context, userID, workspaceID int64, filter RoutingPolicyFilter, offset, limit int) ([]*RoutingPolicy, int64, error) {
-	if _, err := uc.ws.requireManager(ctx, userID, workspaceID); err != nil {
+// List returns the platform's filtered policies.
+func (uc *RoutingUsecase) List(ctx context.Context, userID int64, filter RoutingPolicyFilter, offset, limit int) ([]*RoutingPolicy, int64, error) {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return nil, 0, err
 	}
 	filter.Query = strings.TrimSpace(filter.Query)
@@ -121,7 +117,7 @@ func (uc *RoutingUsecase) List(ctx context.Context, userID, workspaceID int64, f
 	default:
 		return nil, 0, apierr.New(apierr.ValidationFailed, "invalid status")
 	}
-	policies, total, err := uc.repo.ListByWorkspace(ctx, workspaceID, filter, offset, limit)
+	policies, total, err := uc.repo.List(ctx, filter, offset, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -134,11 +130,11 @@ func (uc *RoutingUsecase) List(ctx context.Context, userID, workspaceID int64, f
 }
 
 // Get returns one policy by id.
-func (uc *RoutingUsecase) Get(ctx context.Context, userID, workspaceID, policyID int64) (*RoutingPolicy, error) {
-	if _, err := uc.ws.requireManager(ctx, userID, workspaceID); err != nil {
+func (uc *RoutingUsecase) Get(ctx context.Context, userID, policyID int64) (*RoutingPolicy, error) {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return nil, err
 	}
-	policy, err := uc.repo.Get(ctx, workspaceID, policyID)
+	policy, err := uc.repo.Get(ctx, policyID)
 	if err != nil || policy == nil {
 		return policy, err
 	}
@@ -149,7 +145,7 @@ func (uc *RoutingUsecase) Get(ctx context.Context, userID, workspaceID, policyID
 }
 
 func (uc *RoutingUsecase) attachBoundAPIKeyIDs(ctx context.Context, policy *RoutingPolicy) error {
-	ids, err := uc.repo.ListAPIKeysForPolicy(ctx, policy.WorkspaceID, policy.ID)
+	ids, err := uc.repo.ListAPIKeysForPolicy(ctx, policy.ID)
 	if err != nil {
 		return err
 	}
@@ -160,7 +156,6 @@ func (uc *RoutingUsecase) attachBoundAPIKeyIDs(ctx context.Context, policy *Rout
 
 // PolicyInput carries a create/update request.
 type PolicyInput struct {
-	WorkspaceID    int64
 	PolicyID       int64 // 0 on create
 	Name           string
 	Status         string
@@ -181,7 +176,7 @@ type PolicyInput struct {
 
 // Create inserts a new policy after validation.
 func (uc *RoutingUsecase) Create(ctx context.Context, userID int64, in PolicyInput) (*RoutingPolicy, error) {
-	if _, err := uc.ws.requireManager(ctx, userID, in.WorkspaceID); err != nil {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return nil, err
 	}
 	p, err := normalizePolicy(in)
@@ -191,7 +186,7 @@ func (uc *RoutingUsecase) Create(ctx context.Context, userID int64, in PolicyInp
 	if err := uc.validatePolicyModels(ctx, p); err != nil {
 		return nil, err
 	}
-	if err := uc.validateAPIKeyAssignments(ctx, in.WorkspaceID, p.APIKeyScope, in.APIKeyIDs); err != nil {
+	if err := uc.validateAPIKeyAssignments(ctx, p.APIKeyScope, in.APIKeyIDs); err != nil {
 		return nil, err
 	}
 	p.ID = newID()
@@ -203,7 +198,7 @@ func (uc *RoutingUsecase) Create(ctx context.Context, userID int64, in PolicyInp
 		return nil, err
 	}
 	saved.BoundAPIKeyIDs = dedupeInt64(in.APIKeyIDs)
-	if err := uc.refreshWorkspace(ctx, in.WorkspaceID); err != nil {
+	if err := uc.refreshAll(ctx); err != nil {
 		return nil, err
 	}
 	return saved, nil
@@ -212,10 +207,10 @@ func (uc *RoutingUsecase) Create(ctx context.Context, userID int64, in PolicyInp
 // Update replaces a policy's fields, then re-hydrates every bound api key so the
 // new allowed_models / fallback lands in their :cfg.
 func (uc *RoutingUsecase) Update(ctx context.Context, userID int64, in PolicyInput) (*RoutingPolicy, error) {
-	if _, err := uc.ws.requireManager(ctx, userID, in.WorkspaceID); err != nil {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return nil, err
 	}
-	existing, err := uc.repo.Get(ctx, in.WorkspaceID, in.PolicyID)
+	existing, err := uc.repo.Get(ctx, in.PolicyID)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +224,7 @@ func (uc *RoutingUsecase) Update(ctx context.Context, userID int64, in PolicyInp
 		in.Priority = existing.Priority
 	}
 	if in.APIKeyIDs == nil {
-		in.APIKeyIDs, err = uc.repo.ListAPIKeysForPolicy(ctx, existing.WorkspaceID, existing.ID)
+		in.APIKeyIDs, err = uc.repo.ListAPIKeysForPolicy(ctx, existing.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -241,7 +236,7 @@ func (uc *RoutingUsecase) Update(ctx context.Context, userID int64, in PolicyInp
 	if err := uc.validatePolicyModels(ctx, p); err != nil {
 		return nil, err
 	}
-	if err := uc.validateAPIKeyAssignments(ctx, in.WorkspaceID, p.APIKeyScope, in.APIKeyIDs); err != nil {
+	if err := uc.validateAPIKeyAssignments(ctx, p.APIKeyScope, in.APIKeyIDs); err != nil {
 		return nil, err
 	}
 	p.ID = existing.ID
@@ -256,7 +251,7 @@ func (uc *RoutingUsecase) Update(ctx context.Context, userID int64, in PolicyInp
 		return nil, apierr.New(apierr.RuleNotFound, "routing policy not found")
 	}
 	saved.BoundAPIKeyIDs = dedupeInt64(in.APIKeyIDs)
-	if err := uc.refreshWorkspace(ctx, in.WorkspaceID); err != nil {
+	if err := uc.refreshAll(ctx); err != nil {
 		return nil, err
 	}
 	return saved, nil
@@ -347,14 +342,14 @@ func protocolsIntersect(left, right []string) bool {
 }
 
 // SetStatus flips a policy on/off, then re-hydrates the bound api keys.
-func (uc *RoutingUsecase) SetStatus(ctx context.Context, userID, workspaceID, policyID int64, status string) (*RoutingPolicy, error) {
-	if _, err := uc.ws.requireManager(ctx, userID, workspaceID); err != nil {
+func (uc *RoutingUsecase) SetStatus(ctx context.Context, userID, policyID int64, status string) (*RoutingPolicy, error) {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return nil, err
 	}
 	if status != RoutingStatusActive && status != RoutingStatusPaused {
 		return nil, apierr.New(apierr.ValidationFailed, "invalid status")
 	}
-	current, err := uc.repo.Get(ctx, workspaceID, policyID)
+	current, err := uc.repo.Get(ctx, policyID)
 	if err != nil {
 		return nil, err
 	}
@@ -364,41 +359,41 @@ func (uc *RoutingUsecase) SetStatus(ctx context.Context, userID, workspaceID, po
 	if current.Status == status {
 		return current, nil
 	}
-	updated, err := uc.repo.SetStatus(ctx, workspaceID, policyID, status)
+	updated, err := uc.repo.SetStatus(ctx, policyID, status)
 	if err != nil {
 		return nil, err
 	}
-	if err := uc.refreshWorkspace(ctx, workspaceID); err != nil {
+	if err := uc.refreshAll(ctx); err != nil {
 		return nil, err
 	}
 	return updated, nil
 }
 
 // Delete removes a policy and all its bindings, then re-hydrates the formerly
-// bound api keys so they fall back to the workspace-default allowed_models.
-func (uc *RoutingUsecase) Delete(ctx context.Context, userID, workspaceID, policyID int64) error {
-	if _, err := uc.ws.requireManager(ctx, userID, workspaceID); err != nil {
+// bound api keys so they fall back to the platform-default allowed_models.
+func (uc *RoutingUsecase) Delete(ctx context.Context, userID, policyID int64) error {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return err
 	}
-	policy, err := uc.repo.Get(ctx, workspaceID, policyID)
+	policy, err := uc.repo.Get(ctx, policyID)
 	if err != nil {
 		return err
 	}
 	if policy == nil {
 		return apierr.New(apierr.RuleNotFound, "routing policy not found")
 	}
-	if err := uc.repo.Delete(ctx, workspaceID, policyID); err != nil {
+	if err := uc.repo.Delete(ctx, policyID); err != nil {
 		return err
 	}
-	return uc.refreshWorkspace(ctx, workspaceID)
+	return uc.refreshAll(ctx)
 }
 
 // Bind binds an api key to a policy and re-hydrates that key.
-func (uc *RoutingUsecase) Bind(ctx context.Context, userID, workspaceID, policyID, apiKeyID int64) error {
-	if _, err := uc.ws.requireManager(ctx, userID, workspaceID); err != nil {
+func (uc *RoutingUsecase) Bind(ctx context.Context, userID, policyID, apiKeyID int64) error {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return err
 	}
-	p, err := uc.repo.Get(ctx, workspaceID, policyID)
+	p, err := uc.repo.Get(ctx, policyID)
 	if err != nil {
 		return err
 	}
@@ -408,10 +403,10 @@ func (uc *RoutingUsecase) Bind(ctx context.Context, userID, workspaceID, policyI
 	if p.APIKeyScope != "" && p.APIKeyScope != RoutingAPIKeyScopeSelected {
 		return apierr.New(apierr.ValidationFailed, "all-scope policy does not accept explicit bindings")
 	}
-	if err := uc.assertAPIKeyWorkspace(ctx, workspaceID, apiKeyID); err != nil {
+	if err := uc.assertAPIKey(ctx, apiKeyID); err != nil {
 		return err
 	}
-	if err := uc.repo.Bind(ctx, workspaceID, policyID, apiKeyID); err != nil {
+	if err := uc.repo.Bind(ctx, policyID, apiKeyID); err != nil {
 		return err
 	}
 	uc.cache.OnAPIKeyChange(ctx, apiKeyID)
@@ -419,21 +414,21 @@ func (uc *RoutingUsecase) Bind(ctx context.Context, userID, workspaceID, policyI
 }
 
 // Unbind removes an api key's policy binding and re-hydrates that key.
-func (uc *RoutingUsecase) Unbind(ctx context.Context, userID, workspaceID, policyID, apiKeyID int64) error {
-	if _, err := uc.ws.requireManager(ctx, userID, workspaceID); err != nil {
+func (uc *RoutingUsecase) Unbind(ctx context.Context, userID, policyID, apiKeyID int64) error {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return err
 	}
-	if err := uc.assertAPIKeyWorkspace(ctx, workspaceID, apiKeyID); err != nil {
+	if err := uc.assertAPIKey(ctx, apiKeyID); err != nil {
 		return err
 	}
-	if err := uc.repo.Unbind(ctx, workspaceID, policyID, apiKeyID); err != nil {
+	if err := uc.repo.Unbind(ctx, policyID, apiKeyID); err != nil {
 		return err
 	}
 	uc.cache.OnAPIKeyChange(ctx, apiKeyID)
 	return nil
 }
 
-func (uc *RoutingUsecase) assertAPIKeyWorkspace(ctx context.Context, workspaceID, apiKeyID int64) error {
+func (uc *RoutingUsecase) assertAPIKey(ctx context.Context, apiKeyID int64) error {
 	if uc.keys == nil {
 		return apierr.New(apierr.InternalError, "api key lookup is unavailable")
 	}
@@ -441,13 +436,13 @@ func (uc *RoutingUsecase) assertAPIKeyWorkspace(ctx context.Context, workspaceID
 	if err != nil {
 		return err
 	}
-	if key == nil || key.WorkspaceID != workspaceID {
+	if key == nil {
 		return apierr.New(apierr.ResourceNotFound, "api key not found")
 	}
 	return nil
 }
 
-func (uc *RoutingUsecase) validateAPIKeyAssignments(ctx context.Context, workspaceID int64, scope string, apiKeyIDs []int64) error {
+func (uc *RoutingUsecase) validateAPIKeyAssignments(ctx context.Context, scope string, apiKeyIDs []int64) error {
 	if scope == RoutingAPIKeyScopeAll {
 		if len(apiKeyIDs) != 0 {
 			return apierr.New(apierr.ValidationFailed, "all api key scope cannot include api_key_ids")
@@ -455,16 +450,16 @@ func (uc *RoutingUsecase) validateAPIKeyAssignments(ctx context.Context, workspa
 		return nil
 	}
 	for _, apiKeyID := range dedupeInt64(apiKeyIDs) {
-		if err := uc.assertAPIKeyWorkspace(ctx, workspaceID, apiKeyID); err != nil {
+		if err := uc.assertAPIKey(ctx, apiKeyID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (uc *RoutingUsecase) refreshWorkspace(ctx context.Context, workspaceID int64) error {
-	if err := uc.cache.RefreshWorkspace(ctx, workspaceID); err != nil {
-		uc.log.Errorw("msg", "routing policy saved but gateway cfg refresh failed", "workspace_id", workspaceID, "err", err)
+func (uc *RoutingUsecase) refreshAll(ctx context.Context) error {
+	if _, err := uc.cache.HydrateAll(ctx); err != nil {
+		uc.log.Errorw("msg", "routing policy saved but gateway cfg refresh failed", "err", err)
 		return apierr.New(apierr.InternalError, "routing policy saved but gateway configuration refresh failed")
 	}
 	return nil
@@ -527,7 +522,6 @@ func normalizePolicy(in PolicyInput) (*RoutingPolicy, error) {
 		return nil, apierr.New(apierr.ValidationFailed, "invalid fallback_mode")
 	}
 	return &RoutingPolicy{
-		WorkspaceID:    in.WorkspaceID,
 		Name:           name,
 		Status:         status,
 		APIKeyScope:    scope,

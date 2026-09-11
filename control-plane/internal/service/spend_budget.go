@@ -17,8 +17,8 @@ import (
 type SpendBudgetService struct{ uc *biz.SpendBudgetUsecase }
 
 type spendBudgetUpdateRequest struct {
-	WorkspaceID, MemberID string
-	Day, D7, D30          json.RawMessage
+	UserID       string
+	Day, D7, D30 json.RawMessage
 }
 
 func NewSpendBudgetService(uc *biz.SpendBudgetUsecase) *SpendBudgetService {
@@ -63,17 +63,14 @@ func spendLimitInput(raw json.RawMessage, field string) (*int64, error) {
 }
 
 func decodeSpendBudgetUpdate(raw map[string]json.RawMessage) (spendBudgetUpdateRequest, error) {
-	for _, field := range []string{"workspace_id", "member_id", "day_limit_usd", "d7_limit_usd", "d30_limit_usd"} {
+	for _, field := range []string{"user_id", "day_limit_usd", "d7_limit_usd", "d30_limit_usd"} {
 		if _, ok := raw[field]; !ok {
 			return spendBudgetUpdateRequest{}, apierr.New(apierr.ValidationFailed, field+" is required")
 		}
 	}
 	var request spendBudgetUpdateRequest
-	if err := json.Unmarshal(raw["workspace_id"], &request.WorkspaceID); err != nil || request.WorkspaceID == "" {
-		return spendBudgetUpdateRequest{}, apierr.New(apierr.ValidationFailed, "workspace_id is required")
-	}
-	if err := json.Unmarshal(raw["member_id"], &request.MemberID); err != nil || request.MemberID == "" {
-		return spendBudgetUpdateRequest{}, apierr.New(apierr.ValidationFailed, "member_id is required")
+	if err := json.Unmarshal(raw["user_id"], &request.UserID); err != nil || request.UserID == "" {
+		return spendBudgetUpdateRequest{}, apierr.New(apierr.ValidationFailed, "user_id is required")
 	}
 	request.Day, request.D7, request.D30 = raw["day_limit_usd"], raw["d7_limit_usd"], raw["d30_limit_usd"]
 	return request, nil
@@ -107,23 +104,18 @@ func spendBudgetFail(c *gin.Context, err error) {
 	c.JSON(e.HTTPStatus, gin.H{"code": e.Code, "message": e.Message, "details": e.Details})
 }
 
-func (s *SpendBudgetService) GetMember(c *gin.Context) {
+func (s *SpendBudgetService) GetUser(c *gin.Context) {
 	userID, err := supplyUserID(c)
 	if err != nil {
 		spendBudgetFail(c, err)
 		return
 	}
-	workspaceID, err := spendBudgetID(c.Query("workspace_id"), idcodec.PrefixWorkspace)
+	requestedUserID, err := spendBudgetID(c.Query("user_id"), idcodec.PrefixUser)
 	if err != nil {
 		spendBudgetFail(c, err)
 		return
 	}
-	memberID, err := spendBudgetID(c.Query("member_id"), idcodec.PrefixMember)
-	if err != nil {
-		spendBudgetFail(c, err)
-		return
-	}
-	budget, err := s.uc.GetMember(c.Request.Context(), userID, workspaceID, memberID)
+	budget, err := s.uc.GetUser(c.Request.Context(), userID, requestedUserID)
 	if err != nil {
 		spendBudgetFail(c, err)
 		return
@@ -131,7 +123,7 @@ func (s *SpendBudgetService) GetMember(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "success", "data": gin.H{"limits_anchor": budget.LimitsAnchor.UTC().Format(time.RFC3339), "periods": spendPeriodsView(budget.Periods)}})
 }
 
-func (s *SpendBudgetService) UpdateMember(c *gin.Context) {
+func (s *SpendBudgetService) UpdateUser(c *gin.Context) {
 	userID, err := supplyUserID(c)
 	var request spendBudgetUpdateRequest
 	if err == nil {
@@ -142,12 +134,11 @@ func (s *SpendBudgetService) UpdateMember(c *gin.Context) {
 			request, err = decodeSpendBudgetUpdate(raw)
 		}
 	}
-	workspaceID, werr := spendBudgetID(request.WorkspaceID, idcodec.PrefixWorkspace)
-	memberID, merr := spendBudgetID(request.MemberID, idcodec.PrefixMember)
+	requestedUserID, uerr := spendBudgetID(request.UserID, idcodec.PrefixUser)
 	day, derr := spendLimitInput(request.Day, "day_limit_usd")
 	d7, d7err := spendLimitInput(request.D7, "d7_limit_usd")
 	d30, d30err := spendLimitInput(request.D30, "d30_limit_usd")
-	for _, candidate := range []error{werr, merr, derr, d7err, d30err} {
+	for _, candidate := range []error{uerr, derr, d7err, d30err} {
 		if err == nil && candidate != nil {
 			err = candidate
 		}
@@ -156,7 +147,7 @@ func (s *SpendBudgetService) UpdateMember(c *gin.Context) {
 		spendBudgetFail(c, err)
 		return
 	}
-	budget, err := s.uc.UpdateMember(c.Request.Context(), userID, workspaceID, memberID, biz.SpendBudgetLimits{DayLimitUsdCents: day, D7LimitUsdCents: d7, D30LimitUsdCents: d30})
+	budget, err := s.uc.UpdateUser(c.Request.Context(), userID, requestedUserID, biz.SpendBudgetLimits{DayLimitUsdCents: day, D7LimitUsdCents: d7, D30LimitUsdCents: d30})
 	if err != nil {
 		spendBudgetFail(c, err)
 		return
@@ -170,17 +161,12 @@ func (s *SpendBudgetService) GetAPIKey(c *gin.Context) {
 		spendBudgetFail(c, err)
 		return
 	}
-	workspaceID, err := spendBudgetID(c.Query("workspace_id"), idcodec.PrefixWorkspace)
-	if err != nil {
-		spendBudgetFail(c, err)
-		return
-	}
 	apiKeyID, err := spendBudgetID(c.Query("apikey_id"), idcodec.PrefixAPIKey)
 	if err != nil {
 		spendBudgetFail(c, err)
 		return
 	}
-	budget, err := s.uc.GetAPIKey(c.Request.Context(), userID, workspaceID, apiKeyID)
+	budget, err := s.uc.GetAPIKey(c.Request.Context(), userID, apiKeyID)
 	if err != nil {
 		spendBudgetFail(c, err)
 		return

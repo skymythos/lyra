@@ -2,9 +2,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use super::{platform_http::PlatformHttpClient, redis_identity::RedisIdentityStore};
-use crate::identity::{
-    ApiKeyId, ApiKeySnapshotWire, IdentityStore, IdentityStoreError, WorkspaceRuntimeWire,
-};
+use crate::identity::{ApiKeyId, ApiKeySnapshotWire, IdentityStore, IdentityStoreError};
 
 #[derive(Clone)]
 pub(crate) struct RuntimeIdentityStore {
@@ -88,13 +86,6 @@ impl IdentityStore for RuntimeIdentityStore {
             .then_some(hydrated.data.apikey_id)
             .ok_or(IdentityStoreError)
             .map(Some)
-    }
-
-    async fn load_workspace_runtime(
-        &self,
-        workspace_id: &str,
-    ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
-        self.redis.load_workspace_runtime(workspace_id).await
     }
 }
 

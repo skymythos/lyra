@@ -46,11 +46,7 @@ func (s *ChatService) ListModels(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	workspaceID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
-	models, defaultSlug, err := s.uc.ListModels(ctx, userID, workspaceID)
+	models, defaultSlug, err := s.uc.ListModels(ctx, userID)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -129,7 +125,6 @@ func writeChatModels(ctx transporthttp.Context, models []*biz.CatalogModel, defa
 }
 
 type sendMessageRequest struct {
-	WorkspaceID     string `json:"workspace_id"`
 	APIKeyID        string `json:"api_key_id"`
 	Content         string `json:"content"`
 	ModelSlug       string `json:"model_slug"`
@@ -239,10 +234,6 @@ func (s *ChatService) sendMessage(ctx transporthttp.Context) error {
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
 	}
-	wsID, err := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if err != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
 	apiKeyID, err := decodeChatAPIKeySelector(req.APIKeyID)
 	if err != nil {
 		return fail(ctx, err)
@@ -301,7 +292,7 @@ func (s *ChatService) sendMessage(ctx transporthttp.Context) error {
 			writeEvent("citation", map[string]any{"url": citation.URL, "title": citation.Title})
 		},
 	}
-	usage, sendErr := s.uc.SendMessageWithOptions(ctx, userID, wsID, apiKeyID,
+	usage, sendErr := s.uc.SendMessageWithOptions(ctx, userID, apiKeyID,
 		&biz.Message{Role: "user", Content: req.Content, Attachments: toBizChatAttachments(req.Attachments)},
 		req.ModelSlug, req.SystemPrompt, req.ReasoningEffort, history, biz.ChatOptions{APIProtocol: req.APIProtocol, Tools: tools, ToolChoice: req.ToolChoice}, observer)
 	writeEvent("timing", timing.complete(time.Now()))

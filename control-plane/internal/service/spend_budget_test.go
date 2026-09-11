@@ -29,8 +29,7 @@ func TestMoneyDecimalFromCentsUsesStableStringShape(t *testing.T) {
 
 func TestDecodeSpendBudgetUpdateRequiresEveryLimitField(t *testing.T) {
 	raw := map[string]json.RawMessage{
-		"workspace_id":  json.RawMessage(`"w_1"`),
-		"member_id":     json.RawMessage(`"m_1"`),
+		"user_id":       json.RawMessage(`"u_1"`),
 		"day_limit_usd": json.RawMessage(`null`),
 		"d7_limit_usd":  json.RawMessage(`"1.00"`),
 	}

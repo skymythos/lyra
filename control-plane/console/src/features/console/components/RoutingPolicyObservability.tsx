@@ -22,10 +22,10 @@ import { RoutingSectionHeading } from './RoutingSectionHeading'
 
 export function RoutingPolicyObservability({
   policyId,
-  workspaceId
+  platformScope
 }: {
   policyId: string
-  workspaceId: string
+  platformScope: string | null
 }) {
   const { copy, locale } = useI18n()
   const [timeRange, setTimeRange] = useState<DateTimeRangeValue>(() =>
@@ -34,7 +34,7 @@ export function RoutingPolicyObservability({
   const metricsQuery = useQuery({
     queryKey: [
       'routing/policy/metrics',
-      workspaceId,
+      platformScope,
       policyId,
       timeRange.preset,
       timeRange.from,
@@ -43,7 +43,6 @@ export function RoutingPolicyObservability({
     queryFn: () => {
       const range = resolveDateTimeRangeForRequest(timeRange)
       return routingPolicyMetrics({
-        workspace_id: workspaceId,
         policy_id: policyId,
         range: range.preset === '30d' ? 'custom' : range.preset,
         ...(range.preset === 'custom' || range.preset === '30d'
@@ -51,7 +50,7 @@ export function RoutingPolicyObservability({
           : {})
       })
     },
-    enabled: Boolean(workspaceId && policyId),
+    enabled: Boolean(platformScope && policyId),
     ...monitoringQueryOptions(timeRange.preset !== 'custom')
   })
   const numberFormatter = useMemo(() => new Intl.NumberFormat(getIntlLocale(locale)), [locale])

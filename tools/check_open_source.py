@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from check_schema import check_schema
+
 
 ROOT = Path(__file__).resolve().parent.parent
 LICENSE_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
@@ -151,6 +153,7 @@ def main() -> int:
     parser.add_argument("--base-ref", default=os.environ.get("CHECK_BASE_REF") or None)
     options = parser.parse_args()
     errors: list[str] = []
+    errors.extend(check_schema(ROOT))
     check_docs(errors)
     check_license(errors)
     check_commits(errors, options.base_ref)

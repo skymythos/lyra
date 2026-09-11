@@ -23,38 +23,34 @@ type SpendBudgetPeriod struct {
 	PeriodStartedAt, ResetAt time.Time
 }
 
-type MemberSpendBudget struct {
-	WorkspaceID, MemberID int64
-	LimitsAnchor          time.Time
-	Periods               []SpendBudgetPeriod
+type UserSpendBudget struct {
+	UserID       int64
+	LimitsAnchor time.Time
+	Periods      []SpendBudgetPeriod
 }
 
 type APIKeySpendBudget struct {
-	WorkspaceID, APIKeyID int64
-	MemberID              int64
-	LimitsAnchor          time.Time
-	Periods               []SpendBudgetPeriod
+	APIKeyID, UserID int64
+	LimitsAnchor     time.Time
+	Periods          []SpendBudgetPeriod
 }
 
 type SpendBudgetRepo interface {
-	GetMemberSpendBudget(context.Context, int64, int64, time.Time) (*MemberSpendBudget, error)
-	GetAPIKeySpendBudget(context.Context, int64, int64, time.Time) (*APIKeySpendBudget, error)
-	UpdateMemberSpendBudget(context.Context, int64, int64, SpendBudgetLimits) error
+	GetUserSpendBudget(context.Context, int64, time.Time) (*UserSpendBudget, error)
+	GetAPIKeySpendBudget(context.Context, int64, time.Time) (*APIKeySpendBudget, error)
+	UpdateUserSpendBudget(context.Context, int64, SpendBudgetLimits) error
 }
 
-func (uc *SpendBudgetUsecase) GetAPIKey(ctx context.Context, actorUserID, workspaceID, apiKeyID int64) (*APIKeySpendBudget, error) {
-	access, err := uc.workspaces.MemberAccess(ctx, actorUserID, workspaceID)
+func (uc *SpendBudgetUsecase) GetAPIKey(ctx context.Context, actorUserID, apiKeyID int64) (*APIKeySpendBudget, error) {
+	scope, err := uc.identities.ResolveUserScope(ctx, actorUserID)
 	if err != nil {
 		return nil, err
 	}
-	if access == nil {
-		return nil, apierr.New(apierr.WorkspaceForbidden, "not a member of this workspace")
-	}
-	result, err := uc.repo.GetAPIKeySpendBudget(ctx, workspaceID, apiKeyID, uc.now().UTC())
+	result, err := uc.repo.GetAPIKeySpendBudget(ctx, apiKeyID, uc.now().UTC())
 	if err != nil {
 		return nil, err
 	}
-	if access.Role == RoleMember && result.MemberID != access.MemberID {
+	if !scope.AllUsers && result.UserID != scope.ActorUserID {
 		return nil, apierr.New(apierr.PermissionDenied, "members may only view their own API key spend budget")
 	}
 	return result, nil
@@ -62,43 +58,36 @@ func (uc *SpendBudgetUsecase) GetAPIKey(ctx context.Context, actorUserID, worksp
 
 type SpendBudgetUsecase struct {
 	repo       SpendBudgetRepo
-	workspaces WorkspaceRepo
+	identities *IdentityUsecase
 	now        func() time.Time
 }
 
-func NewSpendBudgetUsecase(repo SpendBudgetRepo, workspaces WorkspaceRepo) *SpendBudgetUsecase {
-	return &SpendBudgetUsecase{repo: repo, workspaces: workspaces, now: time.Now}
+func NewSpendBudgetUsecase(repo SpendBudgetRepo, identities *IdentityUsecase) *SpendBudgetUsecase {
+	return &SpendBudgetUsecase{repo: repo, identities: identities, now: time.Now}
 }
 
-func (uc *SpendBudgetUsecase) GetMember(ctx context.Context, actorUserID, workspaceID, memberID int64) (*MemberSpendBudget, error) {
-	access, err := uc.workspaces.MemberAccess(ctx, actorUserID, workspaceID)
+func (uc *SpendBudgetUsecase) GetUser(ctx context.Context, actorUserID, userID int64) (*UserSpendBudget, error) {
+	scope, err := uc.identities.ResolveUserScope(ctx, actorUserID)
 	if err != nil {
 		return nil, err
 	}
-	if access == nil {
-		return nil, apierr.New(apierr.WorkspaceForbidden, "not a member of this workspace")
-	}
-	if access.Role == RoleMember && access.MemberID != memberID {
+	if !scope.AllUsers && scope.ActorUserID != userID {
 		return nil, apierr.New(apierr.PermissionDenied, "members may only view their own spend budget")
 	}
-	return uc.repo.GetMemberSpendBudget(ctx, workspaceID, memberID, uc.now().UTC())
+	return uc.repo.GetUserSpendBudget(ctx, userID, uc.now().UTC())
 }
 
-func (uc *SpendBudgetUsecase) UpdateMember(ctx context.Context, actorUserID, workspaceID, memberID int64, limits SpendBudgetLimits) (*MemberSpendBudget, error) {
-	access, err := uc.workspaces.MemberAccess(ctx, actorUserID, workspaceID)
-	if err != nil {
+func (uc *SpendBudgetUsecase) UpdateUser(ctx context.Context, actorUserID, userID int64, limits SpendBudgetLimits) (*UserSpendBudget, error) {
+	if _, err := uc.identities.RequireAdmin(ctx, actorUserID); err != nil {
 		return nil, err
-	}
-	if access == nil || (access.Role != RoleAdmin && !(access.Role == RoleOwner && access.IsCreator)) {
-		return nil, apierr.New(apierr.PermissionDenied, "only a workspace administrator may update member spend budgets")
 	}
 	if err := validateSpendBudgetLimits(limits); err != nil {
 		return nil, err
 	}
-	if err := uc.repo.UpdateMemberSpendBudget(ctx, workspaceID, memberID, limits); err != nil {
+	if err := uc.repo.UpdateUserSpendBudget(ctx, userID, limits); err != nil {
 		return nil, err
 	}
-	return uc.repo.GetMemberSpendBudget(ctx, workspaceID, memberID, uc.now().UTC())
+	return uc.repo.GetUserSpendBudget(ctx, userID, uc.now().UTC())
 }
 
 func validateSpendBudgetLimits(l SpendBudgetLimits) *apierr.AppError {

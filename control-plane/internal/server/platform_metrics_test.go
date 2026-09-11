@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/observability"
 	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
@@ -79,67 +78,6 @@ func TestPlatformMetricsRejectUnknownLabelValues(t *testing.T) {
 	assertMetricLine(t, body, `gateway_control_plane_billing_finalized_messages_total{outcome="temporary_failure"} 1`)
 	assertMetricLine(t, body, `gateway_control_plane_billing_finalized_processing_results_total{result="temporary_failure"} 1`)
 	assertMetricLine(t, body, `gateway_control_plane_billing_finalized_acknowledgements_total{action="nack_requeue",result="failure"} 1`)
-}
-
-func TestPlatformMetricsExposeBackgroundWorkerCollectors(t *testing.T) {
-	metrics := observability.NewPlatformMetrics()
-	metrics.SetWorkerMembership(2, false)
-	metrics.ObserveWorkerMembershipRefresh("success")
-	metrics.ObserveWorkerMembershipRefresh("failure")
-	metrics.ObserveWorkerMembershipChange()
-	metrics.ObserveWorkspaceWorkerRun(biz.WorkspaceWorkerRun{
-		Worker: "usage_aggregator", Trigger: "membership_change", Outcome: "success",
-		Scanned: 4, Owned: 2, Skipped: 2, Processed: 2, Produced: 3, Noop: 1, Duration: 25 * time.Millisecond,
-	})
-
-	res := httptest.NewRecorder()
-	metrics.Handler().ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	body := res.Body.String()
-	for _, want := range []string{
-		`gateway_control_plane_background_workers_active_members 2`,
-		`gateway_control_plane_background_workers_membership_fail_open 0`,
-		`gateway_control_plane_background_workers_membership_refresh_total{result="success"} 1`,
-		`gateway_control_plane_background_workers_membership_refresh_total{result="failure"} 1`,
-		`gateway_control_plane_background_workers_membership_changes_total 1`,
-		`gateway_control_plane_background_workers_runs_total{outcome="success",trigger="membership_change",worker="usage_aggregator"} 1`,
-		`gateway_control_plane_background_workers_items_total{result="scanned",worker="usage_aggregator"} 4`,
-		`gateway_control_plane_background_workers_items_total{result="owned",worker="usage_aggregator"} 2`,
-		`gateway_control_plane_background_workers_items_total{result="skipped",worker="usage_aggregator"} 2`,
-		`gateway_control_plane_background_workers_items_total{result="processed",worker="usage_aggregator"} 2`,
-		`gateway_control_plane_background_workers_items_total{result="produced",worker="usage_aggregator"} 3`,
-		`gateway_control_plane_background_workers_items_total{result="noop",worker="usage_aggregator"} 1`,
-		`gateway_control_plane_background_workers_run_duration_seconds_count{worker="usage_aggregator"} 1`,
-		`gateway_control_plane_background_workers_last_success_timestamp_seconds{worker="usage_aggregator"} `,
-	} {
-		assertMetricLine(t, body, want)
-	}
-}
-
-func TestPlatformMetricsBoundBackgroundWorkerLabels(t *testing.T) {
-	metrics := observability.NewPlatformMetrics()
-	metrics.ObserveWorkerMembershipRefresh("redis.example")
-	metrics.ObserveWorkspaceWorkerRun(biz.WorkspaceWorkerRun{
-		Worker: "workspace-123", Trigger: "request-456", Outcome: "customer-789", Failed: 1,
-	})
-
-	res := httptest.NewRecorder()
-	metrics.Handler().ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	body := res.Body.String()
-	for _, forbidden := range []string{"redis.example", "workspace-123", "request-456", "customer-789"} {
-		if strings.Contains(body, forbidden) {
-			t.Fatalf("metrics leaked unbounded label %q", forbidden)
-		}
-	}
-	assertMetricLine(t, body, `gateway_control_plane_background_workers_membership_refresh_total{result="failure"} 1`)
-	assertMetricLine(t, body, `gateway_control_plane_background_workers_runs_total{outcome="failure",trigger="manual",worker="unknown"} 1`)
-}
-
-func TestPlatformMetricsInitializeNoopWorkerSeries(t *testing.T) {
-	metrics := observability.NewPlatformMetrics()
-	res := httptest.NewRecorder()
-	metrics.Handler().ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-
-	assertMetricLine(t, res.Body.String(), `gateway_control_plane_background_workers_items_total{result="noop",worker="stripe_customer_backfill"} 0`)
 }
 
 func assertMetricLine(t *testing.T, body, want string) {

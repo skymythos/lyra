@@ -1,6 +1,4 @@
-use std::time::Duration;
-
-use hyper::{HeaderMap, StatusCode, header::HeaderValue};
+use hyper::StatusCode;
 
 use crate::{
     identity::{ApiKeySnapshot, ApiKeyStatus},
@@ -48,24 +46,11 @@ pub(super) fn funding_error(
     snapshot: &ApiKeySnapshot,
 ) -> Option<(StatusCode, &'static str, &'static str)> {
     let config = &snapshot.config;
-    // Workspace supply admission atomically reserves administrator-allocated
-    // USD budgets in Control Plane. Legacy wallet and rolling spend snapshots
-    // must not reject a request before its fixed-period budget is checked.
-    if config.workspace_supply_enabled {
-        return None;
-    }
     if config.status == ApiKeyStatus::QuotaExceeded {
         return Some((
             StatusCode::PAYMENT_REQUIRED,
             "API key quota is exhausted; review or increase the API key quota before retrying",
             "quota_exceeded",
-        ));
-    }
-    if !config.balance_positive {
-        return Some((
-            StatusCode::PAYMENT_REQUIRED,
-            "Workspace balance is insufficient; add funds or increase the credit limit before retrying",
-            "insufficient_balance",
         ));
     }
     let spend = &snapshot.spend;
@@ -97,26 +82,15 @@ pub(super) fn funding_error(
 pub(super) fn quota_layers(snapshot: &ApiKeySnapshot) -> Vec<Layer> {
     let config = &snapshot.config;
     let authority = format!("apikey:{}", snapshot.apikey_id);
-    vec![
-        Layer {
-            scope: Scope::ApiKey,
-            identity: authority.clone(),
-            authority_identity: authority.clone(),
-            generation: config.rate_limit_version,
-            rpm_limit: config.limits.apikey_rpm,
-            tpm_limit: config.limits.apikey_tpm,
-            concurrency_limit: config.limits.apikey_concurrency,
-        },
-        Layer {
-            scope: Scope::Workspace,
-            identity: format!("workspace:{}", config.workspace_id),
-            authority_identity: authority,
-            generation: config.rate_limit_version,
-            rpm_limit: config.limits.workspace_rpm,
-            tpm_limit: config.limits.workspace_tpm,
-            concurrency_limit: config.limits.workspace_concurrency,
-        },
-    ]
+    vec![Layer {
+        scope: Scope::ApiKey,
+        identity: authority.clone(),
+        authority_identity: authority.clone(),
+        generation: config.rate_limit_version,
+        rpm_limit: config.limits.apikey_rpm,
+        tpm_limit: config.limits.apikey_tpm,
+        concurrency_limit: config.limits.apikey_concurrency,
+    }]
 }
 
 pub(super) fn quota_code(decision: &Decision) -> &'static str {
@@ -125,10 +99,7 @@ pub(super) fn quota_code(decision: &Decision) -> &'static str {
         (Some(Scope::ApiKey), Some(Dimension::Rpm)) => "api_key_rpm_exceeded",
         (Some(Scope::ApiKey), Some(Dimension::Tpm)) => "api_key_tpm_exceeded",
         (Some(Scope::ApiKey), Some(Dimension::Concurrency)) => "api_key_concurrency_exceeded",
-        (Some(Scope::Workspace), Some(Dimension::Rpm)) => "workspace_rpm_exceeded",
-        (Some(Scope::Workspace), Some(Dimension::Tpm)) => "workspace_tpm_exceeded",
-        (Some(Scope::Workspace), Some(Dimension::Concurrency)) => "workspace_concurrency_exceeded",
-        _ => "workspace_quota_exceeded",
+        _ => "api_key_quota_exceeded",
     }
 }
 
@@ -153,11 +124,8 @@ pub(super) fn decision_reason(decision: &Decision) -> &'static str {
     }
 }
 
-fn scope_label(scope: Scope) -> &'static str {
-    match scope {
-        Scope::ApiKey => "apikey",
-        Scope::Workspace => "workspace",
-    }
+fn scope_label(_: Scope) -> &'static str {
+    "apikey"
 }
 
 fn dimension_label(dimension: crate::quota::Dimension) -> &'static str {
@@ -211,72 +179,4 @@ pub(super) fn quota_detail(
         available: usage.map(|value| value.available),
         reserved: usage.map(|value| value.reserved),
     })
-}
-
-pub(super) fn apply_quota_probe(
-    headers: &mut HeaderMap,
-    decision: &Decision,
-    layers: &[Layer],
-    quota_duration: Duration,
-) {
-    if let Ok(value) = HeaderValue::from_str(&format!(
-        "gateway-quota;dur={:.3}",
-        quota_duration.as_secs_f64() * 1_000.0
-    )) {
-        headers.append("server-timing", value);
-    }
-    let pairs = [
-        ("x-tidemind-quota-mode", decision_mode(decision).to_owned()),
-        (
-            "x-tidemind-quota-reason",
-            if decision_reason(decision).is_empty() {
-                "none".to_owned()
-            } else {
-                decision_reason(decision).to_owned()
-            },
-        ),
-    ];
-    for (name, value) in pairs {
-        if let Ok(value) = HeaderValue::from_str(&value) {
-            headers.insert(name, value);
-        }
-    }
-    if let Some(scope) = decision.scope {
-        headers.insert(
-            "x-tidemind-quota-scope",
-            HeaderValue::from_static(match scope {
-                Scope::ApiKey => "apikey",
-                Scope::Workspace => "workspace",
-            }),
-        );
-    }
-    if let Some(dimension) = decision.dimension {
-        headers.insert(
-            "x-tidemind-quota-dimension",
-            HeaderValue::from_static(match dimension {
-                crate::quota::Dimension::Rpm => "rpm",
-                crate::quota::Dimension::Tpm => "tpm",
-                crate::quota::Dimension::Concurrency => "concurrency",
-            }),
-        );
-    }
-    for layer in layers {
-        let prefix = match layer.scope {
-            Scope::ApiKey => "x-tidemind-quota-apikey",
-            Scope::Workspace => "x-tidemind-quota-workspace",
-        };
-        for (suffix, limit) in [
-            ("rpm-limit", layer.rpm_limit),
-            ("tpm-limit", layer.tpm_limit),
-            ("concurrency-limit", layer.concurrency_limit),
-        ] {
-            let name = format!("{prefix}-{suffix}");
-            if let (Ok(name), Ok(value)) = (
-                hyper::header::HeaderName::from_bytes(name.as_bytes()),
-                HeaderValue::from_str(&limit.to_string()),
-            ) {
-                headers.insert(name, value);
-            }
-        }
-    }
 }

@@ -15,11 +15,6 @@ func TestSupplyUsageUsesSettledUSDWithoutWaitingForExternalBilling(t *testing.T)
 	if !record.Settled || record.BillingStatus != "settled" || record.CostUSD != in.CostUSD {
 		t.Fatalf("unexpected settlement state: settled=%v status=%s amount=%s", record.Settled, record.BillingStatus, record.CostUSD)
 	}
-	// The supply reservation has already settled the allocated budget; there
-	// must be no secondary customer wallet charge, even with no database.
-	if err := settleUsageCharge(nil, in); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestUnknownSupplyUsageIsNotReportedAsSettled(t *testing.T) {

@@ -18,12 +18,10 @@ use tokio_util::sync::CancellationToken;
 use crate::identity::ShardedL1;
 
 const APIKEY_INVALIDATE_CHANNEL: &str = "apikey:invalidate";
-const WORKSPACE_PROJECTION_INVALIDATE_CHANNEL: &str = "workspace:spend_projection:invalidate";
-const WORKSPACE_RUNTIME_INVALIDATE_CHANNEL: &str = "workspace:runtime:invalidate";
-const CHANNELS: [&str; 3] = [
+const PLATFORM_PROJECTION_INVALIDATE_CHANNEL: &str = "platform:spend_projection:invalidate";
+const CHANNELS: [&str; 2] = [
     APIKEY_INVALIDATE_CHANNEL,
-    WORKSPACE_PROJECTION_INVALIDATE_CHANNEL,
-    WORKSPACE_RUNTIME_INVALIDATE_CHANNEL,
+    PLATFORM_PROJECTION_INVALIDATE_CHANNEL,
 ];
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(200);
@@ -192,19 +190,9 @@ struct ApiKeyMessage {
 }
 
 #[derive(Deserialize)]
-struct WorkspaceProjectionMessage {
-    #[serde(alias = "WorkspaceID")]
-    workspace_id: Value,
+struct PlatformProjectionMessage {
     #[serde(alias = "SpendProjectionVersion")]
     spend_projection_version: Value,
-}
-
-#[derive(Deserialize)]
-struct WorkspaceRuntimeMessage {
-    #[serde(alias = "WorkspaceID")]
-    workspace_id: Value,
-    #[serde(alias = "Generation")]
-    generation: Value,
 }
 
 fn dispatch(cache: &ShardedL1, channel: &str, payload: &str) -> Result<(), PayloadError> {
@@ -216,19 +204,11 @@ fn dispatch(cache: &ShardedL1, channel: &str, payload: &str) -> Result<(), Paylo
             let generation = positive_i64(&message.generation)?;
             cache.invalidate_apikey(apikey_id, generation);
         }
-        WORKSPACE_PROJECTION_INVALIDATE_CHANNEL => {
-            let message: WorkspaceProjectionMessage =
+        PLATFORM_PROJECTION_INVALIDATE_CHANNEL => {
+            let message: PlatformProjectionMessage =
                 serde_json::from_str(payload).map_err(|_| PayloadError::Json)?;
-            let workspace_id = positive_i64(&message.workspace_id)?.to_string();
             let version = positive_i64(&message.spend_projection_version)?;
-            cache.invalidate_workspace_projection(&workspace_id, version);
-        }
-        WORKSPACE_RUNTIME_INVALIDATE_CHANNEL => {
-            let message: WorkspaceRuntimeMessage =
-                serde_json::from_str(payload).map_err(|_| PayloadError::Json)?;
-            let workspace_id = positive_i64(&message.workspace_id)?.to_string();
-            let generation = positive_i64(&message.generation)?;
-            cache.invalidate_workspace_runtime(&workspace_id, generation);
+            cache.invalidate_platform_projection(version);
         }
         _ => return Err(PayloadError::UnknownChannel),
     }
@@ -309,7 +289,7 @@ mod tests {
     use super::*;
     use crate::identity::{
         ApiKeyConfigWire, ApiKeySnapshot, ApiKeySnapshotWire, L1Ttls,
-        REDIS_RATE_LIMIT_CONTRACT_VERSION, SpendWire, WorkspaceRuntime,
+        REDIS_RATE_LIMIT_CONTRACT_VERSION, SpendWire,
     };
 
     fn cache() -> ShardedL1 {
@@ -318,19 +298,16 @@ mod tests {
 
     fn valid_snapshot(
         apikey_id: i64,
-        workspace_id: &str,
+        user_id: &str,
         generation: i64,
         projection: i64,
     ) -> ApiKeySnapshot {
         ApiKeySnapshot::try_from(ApiKeySnapshotWire {
             apikey_id,
             config: ApiKeyConfigWire {
-                workspace_supply_enabled: false,
+                supply_enabled: false,
                 status: "active".into(),
-                workspace_id: workspace_id.into(),
-                member_id: String::new(),
-                balance_positive: true,
-                user_id: String::new(),
+                user_id: user_id.into(),
                 api_key_id: String::new(),
                 upstream_base_url: "https://provider.example".into(),
                 upstream_api_key: "provider-secret".into(),
@@ -351,9 +328,6 @@ mod tests {
                 apikey_rpm_limit: 0,
                 apikey_tpm_limit: 0,
                 apikey_concurrency_limit: 0,
-                workspace_rpm_limit: 0,
-                workspace_tpm_limit: 0,
-                workspace_concurrency_limit: 0,
                 day_limit_cents: 0,
                 d7_limit_cents: 0,
                 d30_limit_cents: 0,
@@ -367,17 +341,10 @@ mod tests {
     }
 
     #[test]
-    fn dispatches_all_three_generation_fenced_channels() {
+    fn dispatches_generation_fenced_channels() {
         let cache = cache();
         assert!(cache.set_snapshot(valid_snapshot(42, "7", 1, 1)));
         assert!(cache.set_snapshot(valid_snapshot(43, "8", 1, 1)));
-        assert!(cache.set_workspace_runtime(
-            "7",
-            WorkspaceRuntime {
-                quota_probe_enabled: true,
-                generation: 1,
-            },
-        ));
 
         dispatch(
             &cache,
@@ -390,19 +357,11 @@ mod tests {
 
         dispatch(
             &cache,
-            WORKSPACE_PROJECTION_INVALIDATE_CHANNEL,
-            r#"{"workspace_id":8,"spend_projection_version":"2"}"#,
+            PLATFORM_PROJECTION_INVALIDATE_CHANNEL,
+            r#"{"spend_projection_version":"2"}"#,
         )
-        .expect("Workspace projection dispatch");
+        .expect("Platform projection dispatch");
         assert!(cache.get_snapshot(43).is_none());
-
-        dispatch(
-            &cache,
-            WORKSPACE_RUNTIME_INVALIDATE_CHANNEL,
-            r#"{"workspace_id":"7","generation":2}"#,
-        )
-        .expect("Workspace runtime dispatch");
-        assert!(cache.get_workspace_runtime("7").is_none());
     }
 
     #[test]

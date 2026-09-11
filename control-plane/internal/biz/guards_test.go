@@ -2,78 +2,36 @@ package biz
 
 import (
 	"context"
-	"errors"
 	"testing"
 )
 
-func TestApplyGuardsUpdateCanClearMonthlyBudgetWithoutChangingOtherFields(t *testing.T) {
-	budget := int64(5000)
-	current := &UsageGuards{
-		WorkspaceID:              42,
-		MonthlyBudgetUsdCents:    &budget,
-		PremiumModelGuardEnabled: true,
-		PremiumModels:            []string{"model-a"},
-		BillingWindow:            WorkspaceCalendarMonth,
-	}
+type guardsRepoFake struct {
+	value *UsageGuards
+	spend int64
+}
 
-	if err := applyGuardsUpdate(current, UpdateGuardsInput{
-		SetMonthlyBudget: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
+func (r *guardsRepoFake) Get(context.Context) (*UsageGuards, error) { return r.value, nil }
+func (r *guardsRepoFake) Upsert(_ context.Context, value *UsageGuards) (*UsageGuards, error) {
+	r.value = value
+	return value, nil
+}
+func (r *guardsRepoFake) CurrentMonthSpendUsdCents(context.Context) (int64, error) {
+	return r.spend, nil
+}
 
-	if current.MonthlyBudgetUsdCents != nil {
-		t.Fatalf("budget was not cleared: %+v", current)
-	}
-	if !current.PremiumModelGuardEnabled || len(current.PremiumModels) != 1 ||
-		current.PremiumModels[0] != "model-a" {
-		t.Fatalf("unrelated guard fields changed: %+v", current)
+func TestGuardsReturnsCurrentMonthSpendWithoutWalletProjection(t *testing.T) {
+	repo := &guardsRepoFake{value: &UsageGuards{BillingWindow: PlatformCalendarMonth}, spend: 400}
+	identity := NewIdentityUsecase(routingIdentityRepo{RoleAdmin})
+	got, err := NewGuardsUsecase(repo, identity, nil).Get(context.Background(), 1)
+	if err != nil || got.MonthSpendUsdCents != 400 {
+		t.Fatalf("got=%+v err=%v", got, err)
 	}
 }
 
-func TestApplyGuardsUpdateSettingBudgetAutomaticallyEnablesFixedStages(t *testing.T) {
-	budget := int64(5000)
-	current := &UsageGuards{BillingWindow: WorkspaceCalendarMonth}
-	if err := applyGuardsUpdate(current, UpdateGuardsInput{
-		SetMonthlyBudget:      true,
-		MonthlyBudgetUsdCents: &budget,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if current.MonthlyBudgetUsdCents == nil || *current.MonthlyBudgetUsdCents != budget {
-		t.Fatalf("monthly budget = %+v", current.MonthlyBudgetUsdCents)
-	}
-}
-
-func TestApplyGuardsUpdateLeavesBudgetAloneWhenOmitted(t *testing.T) {
-	budget := int64(5000)
-	current := &UsageGuards{MonthlyBudgetUsdCents: &budget, BillingWindow: WorkspaceCalendarMonth}
-
-	if err := applyGuardsUpdate(current, UpdateGuardsInput{}); err != nil {
-		t.Fatal(err)
-	}
-	if current.MonthlyBudgetUsdCents == nil || *current.MonthlyBudgetUsdCents != budget {
-		t.Fatalf("budget changed: %+v", current)
-	}
-}
-
-func TestGuardsReadFailsClosedWhenCurrentMonthSpendIsUnavailable(t *testing.T) {
-	wantErr := errors.New("usage store unavailable")
-	uc := &GuardsUsecase{billing: &BillingUsecase{
-		repo: &fakeBillingRepo{currentMonthSpendErr: wantErr},
-	}}
-	result, err := uc.readResult(context.Background(), 42, &UsageGuards{})
-	if !errors.Is(err, wantErr) || result != nil {
-		t.Fatalf("result, error = %+v, %v; want nil, %v", result, err, wantErr)
-	}
-}
-
-func TestApplyGuardsUpdateNormalizesLegacyUTCBillingWindow(t *testing.T) {
-	current := &UsageGuards{BillingWindow: WorkspaceCalendarMonth}
-	if err := applyGuardsUpdate(current, UpdateGuardsInput{BillingWindow: "utc_calendar_month"}); err != nil {
-		t.Fatal(err)
-	}
-	if current.BillingWindow != WorkspaceCalendarMonth {
-		t.Fatalf("billing window = %q", current.BillingWindow)
+func TestGuardsUpdateRejectsMember(t *testing.T) {
+	identity := NewIdentityUsecase(routingIdentityRepo{RoleMember})
+	_, err := NewGuardsUsecase(&guardsRepoFake{}, identity, nil).Update(context.Background(), 1, UpdateGuardsInput{})
+	if err == nil {
+		t.Fatal("expected permission error")
 	}
 }

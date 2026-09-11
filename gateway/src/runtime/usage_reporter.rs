@@ -1085,9 +1085,9 @@ mod tests {
         local.status = "http_429".into();
         local.quota_detail = Some(crate::usage::QuotaDetail {
             version: 1,
-            code: "workspace_tpm_exceeded".into(),
+            code: "api_key_tpm_exceeded".into(),
             reason: "insufficient_capacity".into(),
-            scope: "workspace".into(),
+            scope: "api_key".into(),
             dimension: "tpm".into(),
             requested: 131_594,
             retry_after_seconds: 40,
@@ -1114,7 +1114,7 @@ mod tests {
             r#""tool_type":"web_search""#,
             r#""provider":"aliyun_websearch""#,
             r#""costCredits":1"#,
-            r#""code":"workspace_tpm_exceeded""#,
+            r#""code":"api_key_tpm_exceeded""#,
             r#""current_usage":89136"#,
             r#""observed_usage":157800"#,
         ] {

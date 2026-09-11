@@ -160,9 +160,7 @@ function BillingBreakdownPanel({
                     </span>
                   </dt>
                   <dd>
-                    <span className="request-detail-receipt-meta">
-                      {copy('折后金额', 'Discounted amount')}
-                    </span>
+                    <span className="request-detail-receipt-meta">{copy('金额', 'Amount')}</span>
                     <strong>{formatDetailedUsd(item.cost_usd, item.cost_usd_exact)}</strong>
                   </dd>
                 </div>
@@ -171,17 +169,13 @@ function BillingBreakdownPanel({
           </dl>
           <dl className="request-detail-billing-totals">
             <div>
-              <dt>{copy('合计（官方价）', 'Total (official price)')}</dt>
+              <dt>{copy('合计', 'Total')}</dt>
               <dd>
                 {formatDetailedUsd(billing.original_cost_usd, billing.original_cost_usd_exact)}
               </dd>
             </div>
             <div>
-              <dt>{copy('用户折扣', 'User price multiplier')}</dt>
-              <dd>{Math.max(0, 100 - billing.discount_off_percent)}%</dd>
-            </div>
-            <div>
-              <dt>{copy('折后小计', 'Discounted subtotal')}</dt>
+              <dt>{copy('小计', 'Subtotal')}</dt>
               <dd>{formatDetailedUsd(billing.subtotal_usd, billing.subtotal_usd_exact)}</dd>
             </div>
             <div className="request-detail-billing-total">
@@ -918,7 +912,7 @@ export function LlmRequestDetailDrawer({
                   {copy('基础信息', 'Request information')}
                 </Text>
                 <dl className="request-detail-metadata">
-                  <DetailRow label={copy('成员', 'Member')} value={log.member_name} />
+                  <DetailRow label={copy('成员', 'Member')} value={log.user_name} />
                   <DetailRow label="API Key" value={log.api_key_name} />
                   <DetailRow
                     label={copy('请求接口', 'Request endpoint')}

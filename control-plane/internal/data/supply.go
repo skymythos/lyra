@@ -1,0 +1,540 @@
+package data
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type supplyRepo struct {
+	data  *Data
+	crypt *configcrypt.Manager
+}
+
+func NewSupplyRepo(data *Data, crypt *configcrypt.Manager) biz.SupplyRepo {
+	return &supplyRepo{data: data, crypt: crypt}
+}
+
+func (r *supplyRepo) SupplyProjection(ctx context.Context) (bool, []string, map[string][]string, error) {
+	var providerCount, modelCount int64
+	if err := r.data.primaryDB().WithContext(ctx).Model(&SupplyProvider{}).Count(&providerCount).Error; err != nil {
+		return false, nil, nil, err
+	}
+	if err := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Count(&modelCount).Error; err != nil {
+		return false, nil, nil, err
+	}
+	type row struct {
+		Slug, Protocol      string
+		Protocols, BaseURLs []byte
+		BaseURL             string
+	}
+	var rows []row
+	if err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select("DISTINCT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols").Joins("LEFT JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("LEFT JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND p.enabled=true").Order("m.slug").Scan(&rows).Error; err != nil {
+		return false, nil, nil, err
+	}
+	slugs := make([]string, 0)
+	protocols := map[string][]string{}
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if !seen[row.Slug] {
+			seen[row.Slug] = true
+			slugs = append(slugs, row.Slug)
+		}
+		if declared := decodeAllowedModels(row.Protocols); len(declared) > 0 {
+			provider := SupplyProvider{Protocol: row.Protocol, BaseURL: row.BaseURL, BaseURLs: row.BaseURLs}
+			for _, protocol := range declared {
+				if supplyBaseURLForProtocol(provider, protocol) != "" {
+					protocols[row.Slug] = appendUniqueSupply(protocols[row.Slug], protocol)
+				}
+			}
+			continue
+		}
+		baseURLs := decodeSupplyBaseURLs(row.BaseURLs)
+		if len(baseURLs) == 0 && supplyProtocolFamilyValid(row.Protocol) && strings.TrimSpace(row.BaseURL) != "" {
+			baseURLs[row.Protocol] = row.BaseURL
+		}
+		protocols[row.Slug] = appendUniqueSupply(protocols[row.Slug], biz.SupplyProtocolsForBaseURLs(baseURLs)...)
+	}
+	return providerCount > 0 || modelCount > 0, slugs, protocols, nil
+}
+
+func appendUniqueSupply(values []string, additions ...string) []string {
+	for _, a := range additions {
+		found := false
+		for _, v := range values {
+			if v == a {
+				found = true
+				break
+			}
+		}
+		if !found {
+			values = append(values, a)
+		}
+	}
+	return values
+}
+
+func supplyDecimal(value decimal.Decimal) (money.Decimal, error) {
+	return money.ParseDecimal(value.String())
+}
+
+func supplyProvider(row *SupplyProvider, decrypted bool, key string) biz.SupplyProvider {
+	baseURLs := decodeSupplyBaseURLs(row.BaseURLs)
+	if len(baseURLs) == 0 && strings.TrimSpace(row.BaseURL) != "" && supplyProtocolFamilyValid(row.Protocol) {
+		baseURLs[row.Protocol] = row.BaseURL
+	}
+	protocols := biz.SupplyProtocolsForBaseURLs(baseURLs)
+	return biz.SupplyProvider{ID: row.ID, Name: row.Name, Slug: row.Slug, Vendor: row.Vendor, Protocols: protocols, Protocol: row.Protocol, BaseURLs: baseURLs,
+		BaseURL: row.BaseURL, APIKey: key, APIKeyConfigured: row.APIKeyEncrypted != "", Enabled: row.Enabled,
+		AvailableBalance: row.AvailableBalance.String(), CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+}
+
+func (r *supplyRepo) ListProviders(ctx context.Context) ([]biz.SupplyProvider, error) {
+	var rows []SupplyProvider
+	if err := r.data.primaryDB().WithContext(ctx).Order("id").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]biz.SupplyProvider, 0, len(rows))
+	for i := range rows {
+		out = append(out, supplyProvider(&rows[i], false, ""))
+	}
+	return out, nil
+}
+
+func (r *supplyRepo) UpsertProvider(ctx context.Context, in biz.SupplyProvider) (*biz.SupplyProvider, error) {
+	if len(in.BaseURLs) == 0 && supplyProtocolFamilyValid(in.Protocol) && strings.TrimSpace(in.BaseURL) != "" {
+		in.BaseURLs = map[string]string{in.Protocol: strings.TrimSpace(in.BaseURL)}
+	}
+	if len(in.BaseURLs) > 0 {
+		in.Protocols = biz.SupplyProtocolsForBaseURLs(in.BaseURLs)
+		if !supplyProtocolFamilyValid(in.Protocol) || strings.TrimSpace(in.BaseURLs[in.Protocol]) == "" {
+			for _, family := range []string{"openai", "anthropic", "gemini"} {
+				if strings.TrimSpace(in.BaseURLs[family]) != "" {
+					in.Protocol = family
+					break
+				}
+			}
+		}
+		in.BaseURL = strings.TrimSpace(in.BaseURLs[in.Protocol])
+	}
+	now := time.Now().UTC()
+	var stored SupplyProvider
+	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if in.ID == 0 {
+			if strings.TrimSpace(in.APIKey) == "" {
+				return fmt.Errorf("api_key is required for a new provider")
+			}
+			encrypted, err := r.crypt.Encrypt(in.APIKey)
+			if err != nil {
+				return err
+			}
+			stored = SupplyProvider{ID: idcodec.New(), Name: in.Name, Slug: supplyStoredSlug(in), Vendor: in.Vendor, Protocols: supplyJSON(in.Protocols), Protocol: in.Protocol, BaseURL: in.BaseURL, BaseURLs: supplyBaseURLsJSON(in.BaseURLs), APIKeyEncrypted: encrypted, Enabled: in.Enabled, AvailableBalance: money.ZeroDecimal(), CreatedAt: now, UpdatedAt: now}
+			return tx.Create(&stored).Error
+		}
+		if err := tx.Where("id = ?", in.ID).Take(&stored).Error; err != nil {
+			return err
+		}
+		if in.Slug != "" && in.Slug != stored.Slug {
+			return apierr.New(apierr.ValidationFailed, "provider slug is immutable")
+		}
+		var bindings []SupplyModelOffer
+		if err := tx.Where("provider_id=?", in.ID).Find(&bindings).Error; err != nil {
+			return err
+		}
+		proposed := stored
+		proposed.Protocols = supplyJSON(in.Protocols)
+		proposed.BaseURLs = supplyBaseURLsJSON(in.BaseURLs)
+		for _, binding := range bindings {
+			if err := validateProviderOffer(proposed, biz.SupplyOffer{Protocols: decodeAllowedModels(binding.Protocols)}); err != nil {
+				return apierr.New(apierr.ValidationFailed, "provider protocols are still used by model bindings")
+			}
+		}
+		updates := map[string]any{"vendor": in.Vendor, "protocols": supplyJSON(in.Protocols), "name": in.Name, "protocol": in.Protocol, "base_url": in.BaseURL, "base_urls": supplyBaseURLsJSON(in.BaseURLs), "enabled": in.Enabled, "updated_at": now}
+		if strings.TrimSpace(in.APIKey) != "" {
+			encrypted, err := r.crypt.Encrypt(in.APIKey)
+			if err != nil {
+				return err
+			}
+			updates["api_key_encrypted"] = encrypted
+		}
+		if err := tx.Model(&stored).Updates(updates).Error; err != nil {
+			return err
+		}
+		return tx.Where("id = ?", in.ID).Take(&stored).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := supplyProvider(&stored, false, "")
+	return &out, nil
+}
+
+func toSupplyLedger(row *SupplyLedger) biz.SupplyLedgerEntry {
+	out := biz.SupplyLedgerEntry{ID: row.ID, ProviderID: row.ProviderID, Kind: row.Kind, Amount: row.Amount.String(), BalanceAfter: row.BalanceAfter.String(), CreatedAt: row.CreatedAt}
+	if row.IdempotencyKey != nil {
+		out.IdempotencyKey = *row.IdempotencyKey
+	}
+	if row.ReservationID != nil {
+		out.ReservationID = *row.ReservationID
+	}
+	if row.SettledCost != nil {
+		out.SettledCost = row.SettledCost.String()
+	}
+	return out
+}
+
+func (r *supplyRepo) CreditProvider(ctx context.Context, providerID int64, amount money.Decimal, key string) (*biz.SupplyLedgerEntry, error) {
+	var stored SupplyLedger
+	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var provider SupplyProvider
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", providerID).Take(&provider).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("provider_id = ? AND idempotency_key = ?", providerID, key).Take(&stored).Error; err == nil {
+			if stored.Amount.String() != amount.String() {
+				return apierr.New(apierr.Conflict, "idempotency key was used for a different amount")
+			}
+			return nil
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		current, err := decimal.NewFromString(provider.AvailableBalance.String())
+		if err != nil {
+			return err
+		}
+		delta, err := decimal.NewFromString(amount.String())
+		if err != nil {
+			return err
+		}
+		balance := current.Add(delta)
+		balanceValue, err := supplyDecimal(balance)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&provider).Updates(map[string]any{"available_balance": balanceValue, "updated_at": time.Now().UTC()}).Error; err != nil {
+			return err
+		}
+		idem := key
+		stored = SupplyLedger{ID: idcodec.New(), ProviderID: providerID, Kind: "credit", Amount: amount, BalanceAfter: balanceValue, IdempotencyKey: &idem, CreatedAt: time.Now().UTC()}
+		return tx.Create(&stored).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := toSupplyLedger(&stored)
+	return &out, nil
+}
+
+func (r *supplyRepo) ListLedger(ctx context.Context, providerID int64) ([]biz.SupplyLedgerEntry, error) {
+	var rows []SupplyLedger
+	if err := r.data.primaryDB().WithContext(ctx).Where("provider_id = ?", providerID).Order("created_at DESC, id DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]biz.SupplyLedgerEntry, 0, len(rows))
+	for i := range rows {
+		out = append(out, toSupplyLedger(&rows[i]))
+	}
+	return out, nil
+}
+
+func toSupplyOffer(row *SupplyModelOffer, providerName, protocol string) biz.SupplyOffer {
+	return biz.SupplyOffer{Protocols: decodeAllowedModels(row.Protocols), ID: row.ID, ModelID: row.ModelID, ProviderID: row.ProviderID, ProviderName: providerName, Protocol: protocol, UpstreamModel: row.UpstreamModel, InputPrice: row.InputPrice, OutputPrice: row.OutputPrice, CachedInputPrice: row.CachedInputPrice, Weight: row.Weight, MaxInputTokens: row.MaxInputTokens, MaxOutputTokens: row.MaxOutputTokens, Enabled: row.Enabled, Version: row.Version, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+}
+
+func (r *supplyRepo) ListModels(ctx context.Context) ([]biz.SupplyModel, error) {
+	var models []SupplyModel
+	if err := r.data.primaryDB().WithContext(ctx).Order("slug").Find(&models).Error; err != nil {
+		return nil, err
+	}
+	type joined struct {
+		SupplyModelOffer
+		ProviderName string
+		Protocol     string
+	}
+	var offers []joined
+	if err := r.data.primaryDB().WithContext(ctx).Table("supply_model_offers AS o").Select("o.*, p.name AS provider_name, p.protocol").Joins("JOIN supply_providers AS p ON p.id=o.provider_id").Order("o.weight DESC, o.id").Scan(&offers).Error; err != nil {
+		return nil, err
+	}
+	byModel := map[int64][]biz.SupplyOffer{}
+	for i := range offers {
+		byModel[offers[i].ModelID] = append(byModel[offers[i].ModelID], toSupplyOffer(&offers[i].SupplyModelOffer, offers[i].ProviderName, offers[i].Protocol))
+	}
+	out := make([]biz.SupplyModel, 0, len(models))
+	for i := range models {
+		out = append(out, biz.SupplyModel{EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
+	}
+	return out, nil
+}
+
+func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.SupplyModel, error) {
+	now := time.Now().UTC()
+	price := func(value *money.Decimal) money.Decimal {
+		if value == nil {
+			return money.ZeroDecimal()
+		}
+		return *value
+	}
+	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), CreatedAt: now, UpdatedAt: now}
+	if row.ID == 0 {
+		row.ID = idcodec.New()
+		if err := r.data.primaryDB().WithContext(ctx).Create(&row).Error; err != nil {
+			return nil, err
+		}
+	} else {
+		var existing SupplyModel
+		if err := r.data.primaryDB().WithContext(ctx).Where("id=?", row.ID).Take(&existing).Error; err != nil {
+			return nil, err
+		}
+		if existing.Slug != row.Slug {
+			return nil, apierr.New(apierr.ValidationFailed, "model id is immutable")
+		}
+		res := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Where("id = ?", row.ID).Updates(map[string]any{"slug": row.Slug, "display_name": row.DisplayName, "employee_input_price": row.EmployeeInputPrice, "employee_output_price": row.EmployeeOutputPrice, "employee_cached_input_price": row.EmployeeCachedInputPrice, "updated_at": now})
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil, gorm.ErrRecordNotFound
+		}
+	}
+	items, err := r.ListModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].ID == row.ID {
+			return &items[i], nil
+		}
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (r *supplyRepo) UpsertOffer(ctx context.Context, in biz.SupplyOffer) (*biz.SupplyOffer, error) {
+	now := time.Now().UTC()
+	row := SupplyModelOffer{Protocols: supplyJSON(in.Protocols), ID: in.ID, ModelID: in.ModelID, ProviderID: in.ProviderID, UpstreamModel: strings.TrimSpace(in.UpstreamModel), InputPrice: in.InputPrice, OutputPrice: in.OutputPrice, CachedInputPrice: in.CachedInputPrice, Weight: in.Weight, MaxInputTokens: in.MaxInputTokens, MaxOutputTokens: in.MaxOutputTokens, Enabled: in.Enabled, Version: 1, CreatedAt: now, UpdatedAt: now}
+	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var n int64
+		if err := tx.Model(&SupplyModel{}).Where("id=?", in.ModelID).Count(&n).Error; err != nil || n != 1 {
+			if err != nil {
+				return err
+			}
+			return gorm.ErrRecordNotFound
+		}
+		if err := tx.Model(&SupplyProvider{}).Where("id=?", in.ProviderID).Count(&n).Error; err != nil || n != 1 {
+			if err != nil {
+				return err
+			}
+			return gorm.ErrRecordNotFound
+		}
+		if len(in.Protocols) > 0 {
+			var provider SupplyProvider
+			var model SupplyModel
+			if err := tx.Where("id=?", in.ProviderID).Take(&provider).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("id=?", in.ModelID).Take(&model).Error; err != nil {
+				return err
+			}
+			if err := validateProviderOffer(provider, in); err != nil {
+				return err
+			}
+		}
+		if row.ID == 0 {
+			row.ID = idcodec.New()
+			return tx.Create(&row).Error
+		}
+		res := tx.Model(&SupplyModelOffer{}).Where("id=?", row.ID).Updates(map[string]any{"protocols": row.Protocols, "model_id": row.ModelID, "provider_id": row.ProviderID, "upstream_model": row.UpstreamModel, "input_price": row.InputPrice, "output_price": row.OutputPrice, "cached_input_price": row.CachedInputPrice, "weight": row.Weight, "max_input_tokens": row.MaxInputTokens, "max_output_tokens": row.MaxOutputTokens, "enabled": row.Enabled, "version": gorm.Expr("version + 1"), "updated_at": now})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Where("id=?", row.ID).Take(&row).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := toSupplyOffer(&row, "", "")
+	return &out, nil
+}
+
+func protocolCompatible(provider, request string) bool {
+	switch provider {
+	case "openai":
+		return strings.HasPrefix(request, "openai_")
+	case "anthropic":
+		return request == "anthropic_messages"
+	case "gemini":
+		return request == "gemini_generate_content"
+	}
+	return false
+}
+
+func mustNegative(v money.Decimal) money.Decimal {
+	d, _ := money.ParseDecimal("-" + v.String())
+	return d
+}
+
+func (r *supplyRepo) Settle(ctx context.Context, in biz.SupplySettleInput) error {
+	return r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error { return settleSupplyTx(tx, in) })
+}
+
+func settleSupplyTx(tx *gorm.DB, in biz.SupplySettleInput) error {
+	var res SupplyReservation
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND request_id=?", in.ReservationID, in.RequestID).Take(&res).Error; err != nil {
+		return err
+	}
+	budgetReservationID := res.ID
+	if res.RootReservationID != nil {
+		budgetReservationID = *res.RootReservationID
+	}
+	if res.DispatchStatus == "prepared" && supplyHasBillableUsage(in) {
+		return apierr.New(apierr.Conflict, "unclaimed reservation cannot report delivered usage")
+	}
+	if res.Status == "released" {
+		// A final report for a released previous attempt proves the retry response
+		// was not acted on. Release the unexecuted child admitted in that retry.
+		var child SupplyReservation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("previous_reservation_id=? AND status='reserved' AND dispatch_status='prepared'", res.ID).Take(&child).Error; err == nil {
+			if in.Outcome != biz.SupplyOutcomeFailed || supplyHasBillableUsage(in) {
+				return apierr.New(apierr.Conflict, "released attempt cannot report delivered usage")
+			}
+			if err := releaseSupplyAttemptTx(tx, &child, biz.SupplyOutcomeFailed); err != nil {
+				return err
+			}
+			return SettleSpendBudgetTx(tx, budgetReservationID, decimal.Zero, biz.SupplyOutcomeFailed, time.Now().UTC())
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		return nil
+	}
+	if res.Status == "settled" {
+		return nil
+	}
+	if res.Status == "unknown" && in.Outcome == biz.SupplyOutcomeUnknown {
+		return nil
+	}
+	if in.Outcome == biz.SupplyOutcomeUnknown {
+		if err := SettleSpendBudgetTx(tx, budgetReservationID, decimal.Zero, biz.SupplyOutcomeUnknown, time.Now().UTC()); err != nil {
+			return err
+		}
+		if err := tx.Model(&res).Updates(map[string]any{"status": "unknown", "outcome": in.Outcome}).Error; err != nil {
+			return err
+		}
+		zero := money.ZeroDecimal()
+		entry := SupplyLedger{ID: idcodec.New(), ProviderID: res.ProviderID, Kind: "unknown", Amount: zero, BalanceAfter: money.ZeroDecimal(), ReservationID: &res.ID, CreatedAt: time.Now().UTC()}
+		var provider SupplyProvider
+		if err := tx.Where("id=?", res.ProviderID).Take(&provider).Error; err != nil {
+			return err
+		}
+		entry.BalanceAfter = provider.AvailableBalance
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entry).Error
+	}
+	var provider SupplyProvider
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", res.ProviderID).Take(&provider).Error; err != nil {
+		return err
+	}
+	reserved, _ := decimal.NewFromString(res.ReservedAmount.String())
+	actual := decimal.Zero
+	employeeActual := decimal.Zero
+	employeeReserved, _ := decimal.NewFromString(res.EmployeeReservedAmount.String())
+	status, kind := "released", "release"
+	if supplyHasBillableUsage(in) {
+		actual = supplyCost(res.InputPrice, res.OutputPrice, res.CachedInputPrice, in)
+		employeeActual = supplyCost(res.EmployeeInputPrice, res.EmployeeOutputPrice, res.EmployeeCachedInputPrice, in)
+		status, kind = "settled", "settle"
+	}
+	if actual.GreaterThan(reserved) || employeeActual.GreaterThan(employeeReserved) {
+		if err := SettleSpendBudgetTx(tx, budgetReservationID, employeeActual, "overrun", time.Now().UTC()); err != nil {
+			return err
+		}
+		if err := tx.Model(&res).Updates(map[string]any{"status": "unknown", "outcome": "overrun", "employee_settled_amount": actualValueOrZero(employeeActual), "settled_amount": actualValueOrZero(actual)}).Error; err != nil {
+			return err
+		}
+		zero := money.ZeroDecimal()
+		entry := SupplyLedger{ID: idcodec.New(), ProviderID: res.ProviderID, Kind: "unknown", Amount: zero, BalanceAfter: provider.AvailableBalance, SettledCost: ptrSupplyDecimal(actual), ReservationID: &res.ID, CreatedAt: time.Now().UTC()}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entry).Error
+	}
+	refund := reserved.Sub(actual)
+	balance, _ := decimal.NewFromString(provider.AvailableBalance.String())
+	after := balance.Add(refund)
+	afterValue, _ := supplyDecimal(after)
+	actualValue, _ := supplyDecimal(actual)
+	refundValue, _ := supplyDecimal(refund)
+	now := time.Now().UTC()
+	if err := SettleSpendBudgetTx(tx, budgetReservationID, employeeActual, in.Outcome, now); err != nil {
+		return err
+	}
+	if err := tx.Model(&provider).Updates(map[string]any{"available_balance": afterValue, "updated_at": now}).Error; err != nil {
+		return err
+	}
+	outcome := in.Outcome
+	if err := tx.Model(&res).Updates(map[string]any{"status": status, "outcome": outcome, "employee_settled_amount": actualValueOrZero(employeeActual), "settled_amount": actualValue, "settled_at": now}).Error; err != nil {
+		return err
+	}
+	amount := refundValue
+	entry := SupplyLedger{ID: idcodec.New(), ProviderID: res.ProviderID, Kind: kind, Amount: amount, BalanceAfter: afterValue, ReservationID: &res.ID, CreatedAt: now}
+	entry.SettledCost = &actualValue
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entry).Error
+}
+
+func supplyHasBillableUsage(in biz.SupplySettleInput) bool {
+	return in.Outcome == biz.SupplyOutcomeSucceeded || in.InputTokens > 0 || in.OutputTokens > 0 || in.CachedInputTokens > 0 || in.ReasoningTokens > 0 || in.CacheWrite5mTokens > 0 || in.CacheWrite1hTokens > 0
+}
+
+func supplyCost(inputPrice, outputPrice, cachedPrice money.Decimal, in biz.SupplySettleInput) decimal.Decimal {
+	ip, _ := decimal.NewFromString(inputPrice.String())
+	op, _ := decimal.NewFromString(outputPrice.String())
+	cp, _ := decimal.NewFromString(cachedPrice.String())
+	input := decimal.NewFromInt(in.InputTokens).
+		Add(decimal.NewFromInt(in.CacheWrite5mTokens)).
+		Add(decimal.NewFromInt(in.CacheWrite1hTokens))
+	output := decimal.NewFromInt(in.OutputTokens).Add(decimal.NewFromInt(in.ReasoningTokens))
+	return ip.Mul(input).Add(cp.Mul(decimal.NewFromInt(in.CachedInputTokens))).Add(op.Mul(output)).Div(decimal.NewFromInt(1_000_000))
+}
+
+func actualValueOrZero(v decimal.Decimal) money.Decimal { out, _ := supplyDecimal(v); return out }
+func ptrSupplyDecimal(v decimal.Decimal) *money.Decimal { out := actualValueOrZero(v); return &out }
+
+func decodeAllowedModels(raw []byte) []string {
+	var out []string
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func supplyAPIKeyAllowsModel(tx *gorm.DB, apiKeyID int64, model string) (bool, error) {
+	type row struct{ AllowedModels []byte }
+	var policy row
+	err := tx.Table("routing_rules AS rr").Select("rr.allowed_models").
+		Joins("LEFT JOIN routing_policy_bindings AS b ON b.policy_id=rr.id AND b.api_key_id=?", apiKeyID).
+		Where("rr.status='active' AND (rr.api_key_scope='all' OR b.api_key_id IS NOT NULL)").
+		Order("rr.priority DESC, rr.id ASC").Limit(1).Take(&policy).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	allowed := decodeAllowedModels(policy.AllowedModels)
+	if len(allowed) == 0 {
+		return true, nil
+	}
+	for _, value := range allowed {
+		if strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(model)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}

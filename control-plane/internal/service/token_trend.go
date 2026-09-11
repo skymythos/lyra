@@ -52,10 +52,6 @@ func (s *LLMHealthService) TokenTrend(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	workspaceID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
 	if s.tokenTrend == nil {
 		return fail(ctx, apierr.New(apierr.UpstreamError, "token trend unavailable"))
 	}
@@ -74,7 +70,7 @@ func (s *LLMHealthService) TokenTrend(ctx transporthttp.Context) error {
 		apiKeyID = &decoded
 	}
 	result, err := s.tokenTrend.Get(
-		ctx, userID, workspaceID, apiKeyID,
+		ctx, userID, apiKeyID,
 		query.Get("range"), query.Get("from"), query.Get("to"), query.Get("model"),
 		scope,
 	)

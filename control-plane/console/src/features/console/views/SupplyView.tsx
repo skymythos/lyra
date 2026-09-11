@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Plus, Pencil, Wallet } from 'lucide-react'
+import { Download, Plus, Pencil, Wallet } from 'lucide-react'
+import { Link, useParams } from 'react-router-dom'
+import { usePlatform } from '@/state/PlatformContext'
 
 import {
   Badge,
@@ -25,28 +27,28 @@ import {
 } from '@/components/ui/dialog'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
-import { useWorkspace } from '@/features/console/state/legacyWorkspace'
+import { useConsoleState } from '@/features/console/state/platformConsoleState'
 import { useI18n } from '@/i18n/I18nProvider'
 import { createRandomUUID } from '@/lib/randomUUID'
 import * as supply from '@/api/endpoints/workspaceSupply'
+import {
+  normalizeProviderBaseURLs,
+  providerBaseURLs,
+  providerEndpointFields
+} from './providerConfiguration'
 
 type Mode = 'providers' | 'models' | 'ledger'
-type ProviderDraft = Omit<
-  Parameters<typeof supply.workspaceSupplyUpsertProvider>[0],
-  'workspace_id'
->
-type ModelDraft = Omit<Parameters<typeof supply.workspaceSupplyUpsertModel>[0], 'workspace_id'>
-type OfferDraft = Omit<Parameters<typeof supply.workspaceSupplyUpsertOffer>[0], 'workspace_id'>
+type ProviderDraft = Parameters<typeof supply.workspaceSupplyUpsertProvider>[0]
+type OfferDraft = Parameters<typeof supply.workspaceSupplyUpsertOffer>[0]
 
 const panelStyle = { padding: 0, overflow: 'hidden' } as const
 const emptyProvider: ProviderDraft = {
   name: '',
-  protocol: 'openai',
-  base_url: '',
+  slug: '',
+  base_urls: {},
   api_key: '',
   enabled: true
 }
-const emptyModel: ModelDraft = { slug: '', display_name: '' }
 const emptyOffer = (model_id: string): OfferDraft => ({
   model_id,
   provider_id: '',
@@ -54,7 +56,8 @@ const emptyOffer = (model_id: string): OfferDraft => ({
   input_price: '0',
   output_price: '0',
   cached_input_price: '0',
-  priority: 100,
+  protocols: ['openai_chat_completions'],
+  weight: 100,
   max_input_tokens: 128000,
   max_output_tokens: 16384,
   enabled: true
@@ -125,20 +128,24 @@ function StateBadge({
 
 export default function SupplyView({ mode }: { mode: Mode }) {
   const { copy } = useI18n()
-  const { workspace, permissions } = useWorkspace()
+  const { sessionKey } = useConsoleState()
+  const { isAdmin } = usePlatform()
+  const { providerId } = useParams<{ providerId: string }>()
   const [providers, setProviders] = useState<supply.WorkspaceSupplyProvider[]>([])
   const [models, setModels] = useState<supply.WorkspaceSupplyModel[]>([])
   const [ledger, setLedger] = useState<supply.WorkspaceSupplyLedgerEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [providerDraft, setProviderDraft] = useState<ProviderDraft | null>(null)
-  const [modelDraft, setModelDraft] = useState<ModelDraft | null>(null)
   const [offerDraft, setOfferDraft] = useState<OfferDraft | null>(null)
   const [creditProvider, setCreditProvider] = useState<supply.WorkspaceSupplyProvider | null>(null)
+  const [catalogProvider, setCatalogProvider] = useState<supply.WorkspaceSupplyProvider | null>(
+    null
+  )
   const [creditAmount, setCreditAmount] = useState('')
   const [creditKey, setCreditKey] = useState('')
   const [saving, setSaving] = useState(false)
-  const workspaceIdRef = useRef(workspace.id)
+  const platformScopeRef = useRef(sessionKey)
   const requestGeneration = useRef(0)
   const mounted = useRef(true)
 
@@ -149,37 +156,37 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     }
   }, [])
   useEffect(() => {
-    workspaceIdRef.current = workspace.id
+    platformScopeRef.current = sessionKey
     requestGeneration.current += 1
     setProviders([])
     setModels([])
     setLedger([])
     setProviderDraft(null)
-    setModelDraft(null)
     setOfferDraft(null)
     setCreditProvider(null)
+    setCatalogProvider(null)
     setCreditAmount('')
     setCreditKey('')
     setError(null)
-  }, [workspace.id])
+  }, [sessionKey])
 
   async function load(
-    workspaceId = workspace.id,
+    platformScope = sessionKey,
     signal?: AbortSignal,
     generation = requestGeneration.current
   ) {
-    if (!workspaceId) return
+    if (!platformScope) return
     const current = () =>
       mounted.current &&
       !signal?.aborted &&
-      workspaceIdRef.current === workspaceId &&
+      platformScopeRef.current === platformScope &&
       requestGeneration.current === generation
     setLoading(true)
     setError(null)
     try {
       const [providerResult, modelResult] = await Promise.all([
-        supply.workspaceSupplyProviders(workspaceId, signal),
-        supply.workspaceSupplyModels(workspaceId, signal)
+        supply.workspaceSupplyProviders(signal),
+        supply.workspaceSupplyModels(signal)
       ])
       const entries =
         mode === 'ledger'
@@ -187,7 +194,6 @@ export default function SupplyView({ mode }: { mode: Mode }) {
               await Promise.all(
                 providerResult.items.map(provider =>
                   supply.workspaceSupplyLedger({
-                    workspace_id: workspaceId,
                     provider_id: provider.id,
                     signal
                   })
@@ -213,15 +219,25 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     const controller = new AbortController()
     const generation = requestGeneration.current + 1
     requestGeneration.current = generation
-    void load(workspace.id, controller.signal, generation)
+    void load(sessionKey, controller.signal, generation)
     return () => controller.abort()
-  }, [workspace.id, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sessionKey, mode]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const providerById = useMemo(
     () => new Map(providers.map(provider => [provider.id, provider])),
     [providers]
   )
-  const canManage = permissions.canManageWorkspace
+  const canManage = isAdmin
+  const selectedProvider = providerId ? providerById.get(providerId) : undefined
+  const visibleModels = providerId
+    ? models
+        .filter(model => model.offers.some(offer => offer.provider_id === providerId))
+        .map(model => ({
+          ...model,
+          offers: model.offers.filter(offer => offer.provider_id === providerId)
+        }))
+    : []
+  const visibleProviders = selectedProvider ? [selectedProvider] : providers
   const title =
     mode === 'providers'
       ? copy('供应商', 'Providers')
@@ -231,11 +247,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
 
   async function mutate(action: () => Promise<unknown>) {
     if (saving) return
-    const mutationWorkspace = workspace.id
+    const mutationWorkspace = sessionKey
     const mutationGeneration = requestGeneration.current
     const currentMutation = () =>
       mounted.current &&
-      workspaceIdRef.current === mutationWorkspace &&
+      platformScopeRef.current === mutationWorkspace &&
       requestGeneration.current === mutationGeneration
     setSaving(true)
     setError(null)
@@ -246,7 +262,6 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       }
       if (currentMutation()) {
         setProviderDraft(null)
-        setModelDraft(null)
         setOfferDraft(null)
         setCreditProvider(null)
       }
@@ -276,19 +291,30 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                 onClick={() => setProviderDraft(emptyProvider)}>
                 {copy('添加供应商', 'Add provider')}
               </Button>
-            ) : mode === 'models' ? (
-              <Button
-                appearance="primary"
-                icon={<Plus />}
-                onClick={() => setModelDraft(emptyModel)}>
-                {copy('添加模型', 'Add model')}
-              </Button>
             ) : null
           ) : null
         }
       />
       <ConsoleSection fillViewport>
         <div className="flex min-h-0 flex-1 flex-col gap-4">
+          {mode === 'models' ? (
+            <div className="flex items-center justify-between gap-4">
+              <Link className="text-sm text-ui-brand" to="/workspace/providers">
+                {copy('← 供应商', '← Providers')}
+              </Link>
+              <Text weight="semibold">
+                {selectedProvider?.name ?? copy('正在读取供应商…', 'Loading provider…')}
+              </Text>
+              {selectedProvider ? (
+                <Button
+                  appearance="secondary"
+                  icon={<Download />}
+                  onClick={() => setCatalogProvider(selectedProvider)}>
+                  {copy('从目录导入', 'Import catalog')}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           {error ? (
             <MessageBar intent="error">
               <MessageBarBody>
@@ -301,8 +327,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             <MessageBar intent="warning">
               <MessageBarBody>
                 {copy(
-                  '只有工作区管理员可以管理供应商采购。',
-                  'Only workspace managers can manage provider procurement.'
+                  '只有平台管理员可以管理供应商采购。',
+                  'Only platform administrators can manage provider procurement.'
                 )}
               </MessageBarBody>
             </MessageBar>
@@ -318,31 +344,35 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   setProviderDraft({
                     id: provider.id,
                     name: provider.name,
-                    protocol: provider.protocol,
-                    base_url: provider.base_url,
+                    slug: provider.slug,
+                    base_urls: providerBaseURLs(provider),
                     api_key: '',
                     enabled: provider.enabled
                   })
                 }
                 onCredit={openCredit}
+                onCatalog={provider => setCatalogProvider(provider)}
               />
             ) : null}
             {mode === 'models' ? (
               <ModelsTable
-                models={models}
-                providers={providers}
+                models={visibleModels}
+                providers={visibleProviders}
                 loading={loading}
                 canManage={canManage}
                 copy={copy}
-                onEdit={model =>
-                  setModelDraft({
-                    id: model.id,
-                    slug: model.slug,
-                    display_name: model.display_name
+                onOffer={offer => setOfferDraft(offer)}
+                onAddOffer={modelId =>
+                  setOfferDraft({
+                    ...emptyOffer(modelId),
+                    provider_id: providerId ?? '',
+                    protocols: [],
+                    upstream_model:
+                      models
+                        .find(model => model.id === modelId)
+                        ?.slug.slice((selectedProvider?.slug.length ?? -1) + 1) ?? ''
                   })
                 }
-                onOffer={offer => setOfferDraft(offer)}
-                onAddOffer={modelId => setOfferDraft(emptyOffer(modelId))}
               />
             ) : null}
             {mode === 'ledger' ? (
@@ -369,46 +399,56 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             className="flex flex-col gap-4"
             onSubmit={event => {
               event.preventDefault()
+              const baseURLs = normalizeProviderBaseURLs(providerDraft.base_urls)
+              if (Object.keys(baseURLs).length === 0) {
+                setError(copy('请至少填写一个 Base URL。', 'Enter at least one Base URL.'))
+                return
+              }
               void mutate(() =>
                 supply.workspaceSupplyUpsertProvider({
-                  workspace_id: workspace.id,
                   ...providerDraft,
+                  base_urls: baseURLs,
                   ...(providerDraft.api_key ? {} : { api_key: undefined })
                 })
               )
             }}>
             <DialogContent className="grid gap-4 sm:grid-cols-2">
               <DialogError error={error} copy={copy} />
+              <Field label={copy('供应商标识', 'Provider identifier')} required>
+                <Input
+                  required
+                  disabled={Boolean(providerDraft.id)}
+                  value={providerDraft.slug}
+                  onChange={(_, data) => setProviderDraft({ ...providerDraft, slug: data.value })}
+                />
+              </Field>
               <Field label={copy('名称', 'Name')} required>
                 <Input
+                  required
                   value={providerDraft.name}
                   onChange={(_, data) => setProviderDraft({ ...providerDraft, name: data.value })}
                 />
               </Field>
-              <Field label={copy('协议', 'Protocol')}>
-                <select
-                  className="h-9 rounded-ui-md border border-ui-input bg-transparent px-3 text-sm"
-                  value={providerDraft.protocol}
-                  onChange={event =>
-                    setProviderDraft({
-                      ...providerDraft,
-                      protocol: event.target.value as ProviderDraft['protocol']
-                    })
-                  }>
-                  <option value="openai">OpenAI</option>
-                  <option value="anthropic">Anthropic</option>
-                  <option value="gemini">Gemini</option>
-                </select>
-              </Field>
-              <Field className="sm:col-span-2" label={copy('基础 URL', 'Base URL')} required>
-                <Input
-                  type="url"
-                  value={providerDraft.base_url}
-                  onChange={(_, data) =>
-                    setProviderDraft({ ...providerDraft, base_url: data.value })
-                  }
-                />
-              </Field>
+              <Text className="sm:col-span-2" size={200}>
+                {copy(
+                  '填写需要使用的 Base URL，至少一项。',
+                  'Enter the Base URLs you need, at least one.'
+                )}
+              </Text>
+              {providerEndpointFields.map(({ key, label }) => (
+                <Field key={key} className="sm:col-span-2" label={label}>
+                  <Input
+                    type="url"
+                    value={providerDraft.base_urls[key] ?? ''}
+                    onChange={(_, data) =>
+                      setProviderDraft({
+                        ...providerDraft,
+                        base_urls: { ...providerDraft.base_urls, [key]: data.value }
+                      })
+                    }
+                  />
+                </Field>
+              ))}
               <Field
                 className="sm:col-span-2"
                 label={copy('API Key', 'API key')}
@@ -426,13 +466,16 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   }
                 />
               </Field>
-              <Checkbox
-                checked={providerDraft.enabled}
-                onCheckedChange={checked =>
-                  setProviderDraft({ ...providerDraft, enabled: checked === true })
-                }
-                label={copy('启用供应商', 'Enable provider')}
-              />
+              <Field className="sm:col-span-2" label={copy('余额（USD）', 'Balance (USD)')}>
+                <Input
+                  readOnly
+                  value={
+                    providerDraft.id
+                      ? (providerById.get(providerDraft.id)?.available_balance ?? '0')
+                      : '0'
+                  }
+                />
+              </Field>
             </DialogContent>
             <DialogActions>
               <Button
@@ -440,49 +483,6 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                 type="button"
                 disabled={saving}
                 onClick={() => setProviderDraft(null)}>
-                {copy('取消', 'Cancel')}
-              </Button>
-              <Button appearance="primary" type="submit" disabled={saving}>
-                {copy('保存', 'Save')}
-              </Button>
-            </DialogActions>
-          </form>
-        ) : null}
-      </SupplyDialog>
-      <SupplyDialog
-        open={modelDraft !== null}
-        title={modelDraft?.id ? copy('编辑模型', 'Edit model') : copy('添加模型', 'Add model')}
-        onOpenChange={open => !open && !saving && setModelDraft(null)}>
-        {modelDraft ? (
-          <form
-            className="flex flex-col gap-4"
-            onSubmit={event => {
-              event.preventDefault()
-              void mutate(() =>
-                supply.workspaceSupplyUpsertModel({ workspace_id: workspace.id, ...modelDraft })
-              )
-            }}>
-            <DialogContent className="grid gap-4">
-              <DialogError error={error} copy={copy} />
-              <Field label={copy('模型标识', 'Model slug')} required>
-                <Input
-                  value={modelDraft.slug}
-                  onChange={(_, data) => setModelDraft({ ...modelDraft, slug: data.value })}
-                />
-              </Field>
-              <Field label={copy('显示名称', 'Display name')} required>
-                <Input
-                  value={modelDraft.display_name}
-                  onChange={(_, data) => setModelDraft({ ...modelDraft, display_name: data.value })}
-                />
-              </Field>
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                type="button"
-                disabled={saving}
-                onClick={() => setModelDraft(null)}>
                 {copy('取消', 'Cancel')}
               </Button>
               <Button appearance="primary" type="submit" disabled={saving}>
@@ -503,7 +503,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         {offerDraft ? (
           <OfferForm
             draft={offerDraft}
-            providers={providers}
+            providers={visibleProviders}
             copy={copy}
             error={error}
             saving={saving}
@@ -511,16 +511,26 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             onCancel={() => setOfferDraft(null)}
             onSubmit={event => {
               event.preventDefault()
-              void mutate(() =>
-                supply.workspaceSupplyUpsertOffer({ workspace_id: workspace.id, ...offerDraft })
-              )
+              if ((offerDraft.protocols ?? []).length === 0) {
+                setError(copy('请至少选择一种模型协议。', 'Select at least one model protocol.'))
+                return
+              }
+              void mutate(() => supply.workspaceSupplyUpsertOffer(offerDraft))
             }}
           />
         ) : null}
       </SupplyDialog>
+      <CatalogImportDialog
+        provider={catalogProvider}
+        logicalModels={models}
+        sessionKey={sessionKey}
+        copy={copy}
+        onClose={() => setCatalogProvider(null)}
+        onImported={() => void load(sessionKey)}
+      />
       <SupplyDialog
         open={creditProvider !== null}
-        title={copy('录入供应商额度', 'Record provider credit')}
+        title={copy('增加供应商余额', 'Add provider balance')}
         onOpenChange={open => !open && !saving && setCreditProvider(null)}>
         {creditProvider ? (
           <form
@@ -533,7 +543,6 @@ export default function SupplyView({ mode }: { mode: Mode }) {
               }
               void mutate(() =>
                 supply.workspaceSupplyCreditProvider({
-                  workspace_id: workspace.id,
                   provider_id: creditProvider.id,
                   amount: creditAmount,
                   idempotency_key: creditKey
@@ -550,8 +559,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                 label={copy('调整金额（USD）', 'Adjustment (USD)')}
                 required
                 hint={copy(
-                  '该操作仅记录供应商可用额度，不会发起付款。',
-                  'This only records available provider credit and does not initiate a payment.'
+                  '该操作仅记录供应商余额，不会发起付款。',
+                  'This only records provider balance and does not initiate a payment.'
                 )}>
                 <Input
                   inputMode="decimal"
@@ -569,7 +578,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                 {copy('取消', 'Cancel')}
               </Button>
               <Button appearance="primary" type="submit" disabled={saving}>
-                {copy('录入额度', 'Record credit')}
+                {copy('增加余额', 'Add balance')}
               </Button>
             </DialogActions>
           </form>
@@ -579,13 +588,281 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   )
 }
 
+type CatalogDraft = supply.ProviderCatalogImportModel
+
+function emptyCatalogDraft(model: supply.ProviderCatalogModel): CatalogDraft {
+  return {
+    model_id: '',
+    upstream_model: model.id,
+    protocols: [...model.protocols],
+    input_price: model.input_price ?? '',
+    output_price: model.output_price ?? '',
+    cached_input_price: model.cached_input_price ?? '',
+    max_input_tokens: model.context_window ?? 0,
+    max_output_tokens: 0,
+    weight: 100,
+    enabled: true
+  }
+}
+
+function isNonNegativeDecimal(value: string): boolean {
+  return /^\d+(\.\d+)?$/.test(value)
+}
+
+function CatalogImportDialog({
+  provider,
+  logicalModels,
+  sessionKey,
+  copy,
+  onClose,
+  onImported
+}: {
+  provider: supply.WorkspaceSupplyProvider | null
+  logicalModels: supply.WorkspaceSupplyModel[]
+  sessionKey: string | null
+  copy: (zh: string, en: string) => string
+  onClose: () => void
+  onImported: () => void
+}) {
+  const [catalog, setCatalog] = useState<supply.ProviderCatalogModel[]>([])
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [drafts, setDrafts] = useState<Record<string, CatalogDraft>>({})
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!provider) return
+    let active = true
+    setCatalog([])
+    setSelected(new Set())
+    setDrafts({})
+    setError(null)
+    setLoading(true)
+    void supply
+      .workspaceSupplyProviderCatalog(provider.id)
+      .then(result => {
+        if (!active) return
+        setCatalog(result.models)
+        setDrafts(
+          Object.fromEntries(result.models.map(model => [model.id, emptyCatalogDraft(model)]))
+        )
+        setSelected(
+          new Set(result.models.filter(model => model.protocols.length > 0).map(model => model.id))
+        )
+      })
+      .catch(cause => active && setError(errorMessage(cause)))
+      .finally(() => active && setLoading(false))
+    return () => {
+      active = false
+    }
+  }, [provider?.id, sessionKey])
+  const selectedModels = catalog.filter(model => selected.has(model.id))
+  const invalid = selectedModels.some(model => {
+    const draft = drafts[model.id]
+    return (
+      !draft ||
+      !draft.model_id ||
+      draft.protocols.length === 0 ||
+      ![draft.input_price, draft.output_price, draft.cached_input_price].every(
+        isNonNegativeDecimal
+      ) ||
+      draft.max_input_tokens <= 0 ||
+      draft.max_output_tokens <= 0 ||
+      !Number.isSafeInteger(draft.weight) ||
+      draft.weight < 0
+    )
+  })
+  const update = <K extends keyof CatalogDraft>(id: string, key: K, value: CatalogDraft[K]) =>
+    setDrafts(previous => ({ ...previous, [id]: { ...previous[id], [key]: value } }))
+  async function importSelected() {
+    if (!provider || selectedModels.length === 0 || invalid || saving) return
+    setSaving(true)
+    setError(null)
+    try {
+      await supply.workspaceSupplyImportProviderCatalog({
+        provider_id: provider.id,
+        models: selectedModels.map(model => drafts[model.id])
+      })
+      onImported()
+      onClose()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <SupplyDialog
+      open={provider !== null}
+      title={
+        provider ? `${copy('导入供应商目录', 'Import provider catalog')} · ${provider.name}` : ''
+      }
+      onOpenChange={open => !open && !saving && onClose()}>
+      <DialogContent className="flex max-h-[70vh] flex-col gap-4 overflow-auto">
+        <Text size={200}>
+          {copy(
+            '目录未声明协议的模型不能导入。未知、分层或按时段的价格不会自动设为零，必须为每个价格和 token 上限明确填写。',
+            'Models without catalog-declared protocols cannot be imported. Unknown, tiered, or time-dependent prices are never set to zero automatically; enter every price and token limit explicitly.'
+          )}
+        </Text>
+        <DialogError error={error} copy={copy} />
+        {loading ? (
+          <Text>{copy('正在读取目录…', 'Loading catalog…')}</Text>
+        ) : catalog.length === 0 ? (
+          <Text>
+            {copy('目录中没有可导入的模型。', 'No importable models were found in the catalog.')}
+          </Text>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {catalog.map(model => {
+              const draft = drafts[model.id]
+              const selectable = model.protocols.length > 0
+              return (
+                <ConsolePanel key={model.id} style={{ padding: 16 }}>
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      disabled={!selectable}
+                      checked={selected.has(model.id)}
+                      onCheckedChange={checked =>
+                        setSelected(previous => {
+                          const next = new Set(previous)
+                          if (checked === true) next.add(model.id)
+                          else next.delete(model.id)
+                          return next
+                        })
+                      }
+                      label={
+                        selectable
+                          ? copy(`导入 ${model.name}`, `Import ${model.name}`)
+                          : copy(
+                              `${model.name}：目录未声明协议，不能导入`,
+                              `${model.name}: no catalog-declared protocol; cannot import`
+                            )
+                      }
+                    />
+                    <div>
+                      <Text className="font-mono" weight="semibold">
+                        {model.id}
+                      </Text>
+                      <Text size={200} block>
+                        {copy('目录协议：', 'Catalog protocols: ')}
+                        {model.protocols.join(', ') || copy('无', 'none')}
+                      </Text>
+                    </div>
+                  </div>
+                  {selected.has(model.id) && draft ? (
+                    <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                      <Field
+                        className="sm:col-span-3"
+                        label={copy('绑定到逻辑模型', 'Bind to logical model')}
+                        required>
+                        <select
+                          required
+                          className="h-9 w-full rounded-ui-md border border-ui-input bg-transparent px-3 text-sm"
+                          value={draft.model_id}
+                          onChange={event => update(model.id, 'model_id', event.target.value)}>
+                          <option value="">
+                            {copy('选择已有逻辑模型', 'Select an existing logical model')}
+                          </option>
+                          {logicalModels.map(logicalModel => (
+                            <option key={logicalModel.id} value={logicalModel.id}>
+                              {logicalModel.slug} · {logicalModel.display_name}
+                            </option>
+                          ))}
+                        </select>
+                        <Text size={200} className="mt-1">
+                          {copy(
+                            '需要新的逻辑模型时，请先在模型目录创建，再返回此处绑定。',
+                            'For a new logical model, create it in the model catalog first, then return here to bind it.'
+                          )}
+                        </Text>
+                      </Field>
+                      <Field label={copy('采购输入 USD/M', 'Procurement input USD/M')} required>
+                        <Input
+                          inputMode="decimal"
+                          value={draft.input_price}
+                          onChange={(_, data) => update(model.id, 'input_price', data.value)}
+                        />
+                      </Field>
+                      <Field label={copy('采购输出 USD/M', 'Procurement output USD/M')} required>
+                        <Input
+                          inputMode="decimal"
+                          value={draft.output_price}
+                          onChange={(_, data) => update(model.id, 'output_price', data.value)}
+                        />
+                      </Field>
+                      <Field label={copy('采购缓存 USD/M', 'Procurement cached USD/M')} required>
+                        <Input
+                          inputMode="decimal"
+                          value={draft.cached_input_price}
+                          onChange={(_, data) => update(model.id, 'cached_input_price', data.value)}
+                        />
+                      </Field>
+                      <Field label={copy('最大输入 tokens', 'Max input tokens')} required>
+                        <Input
+                          type="number"
+                          min="1"
+                          value={draft.max_input_tokens ? String(draft.max_input_tokens) : ''}
+                          onChange={(_, data) =>
+                            update(model.id, 'max_input_tokens', Number(data.value))
+                          }
+                        />
+                      </Field>
+                      <Field label={copy('最大输出 tokens', 'Max output tokens')} required>
+                        <Input
+                          type="number"
+                          min="1"
+                          value={draft.max_output_tokens ? String(draft.max_output_tokens) : ''}
+                          onChange={(_, data) =>
+                            update(model.id, 'max_output_tokens', Number(data.value))
+                          }
+                        />
+                      </Field>
+                      <Field
+                        label={copy('权重', 'Weight')}
+                        required
+                        hint={copy(
+                          '权重为 0 时不参与新请求分配或兜底；已有有效绑定不会因其他正权重调整而漂移。',
+                          'Weight 0 excludes this offer from new-request allocation and fallback; existing valid bindings do not drift when other positive weights change.'
+                        )}>
+                        <Input
+                          type="number"
+                          min="0"
+                          value={String(draft.weight)}
+                          onChange={(_, data) => update(model.id, 'weight', Number(data.value))}
+                        />
+                      </Field>
+                    </div>
+                  ) : null}
+                </ConsolePanel>
+              )
+            })}
+          </div>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button appearance="secondary" disabled={saving} onClick={onClose}>
+          {copy('取消', 'Cancel')}
+        </Button>
+        <Button
+          appearance="primary"
+          disabled={saving || loading || selected.size === 0 || invalid}
+          onClick={() => void importSelected()}>
+          {copy(`导入 ${selected.size} 个模型`, `Import ${selected.size} models`)}
+        </Button>
+      </DialogActions>
+    </SupplyDialog>
+  )
+}
+
 function ProvidersTable({
   providers,
   loading,
   canManage,
   copy,
   onEdit,
-  onCredit
+  onCredit,
+  onCatalog
 }: {
   providers: supply.WorkspaceSupplyProvider[]
   loading: boolean
@@ -593,16 +870,17 @@ function ProvidersTable({
   copy: (zh: string, en: string) => string
   onEdit: (provider: supply.WorkspaceSupplyProvider) => void
   onCredit: (provider: supply.WorkspaceSupplyProvider) => void
+  onCatalog: (provider: supply.WorkspaceSupplyProvider) => void
 }) {
   return (
     <Table>
       <TableHeader>
         <TableRow>
-          <TableHeaderCell>{copy('供应商', 'Provider')}</TableHeaderCell>
-          <TableHeaderCell>{copy('协议', 'Protocol')}</TableHeaderCell>
+          <TableHeaderCell>{copy('标识', 'Identifier')}</TableHeaderCell>
+          <TableHeaderCell>{copy('名称', 'Name')}</TableHeaderCell>
+          <TableHeaderCell>Base URL</TableHeaderCell>
           <TableHeaderCell>{copy('可用余额', 'Available balance')}</TableHeaderCell>
           <TableHeaderCell>{copy('密钥', 'Key')}</TableHeaderCell>
-          <TableHeaderCell>{copy('状态', 'Status')}</TableHeaderCell>
           <TableHeaderCell />
         </TableRow>
       </TableHeader>
@@ -614,13 +892,22 @@ function ProvidersTable({
         ) : (
           providers.map(provider => (
             <TableRow key={provider.id}>
+              <TableCell className="whitespace-nowrap font-mono">{provider.slug}</TableCell>
               <TableCell>
-                <Text weight="semibold" block>
-                  {provider.name}
-                </Text>
-                <Text size={200}>{provider.base_url}</Text>
+                <Text weight="semibold">{provider.name}</Text>
               </TableCell>
-              <TableCell>{provider.protocol}</TableCell>
+              <TableCell>
+                <div className="flex flex-col gap-1">
+                  {providerEndpointFields.map(({ key, label }) => {
+                    const url = providerBaseURLs(provider)[key]
+                    return url ? (
+                      <Text key={key} size={200} className="whitespace-nowrap">
+                        {label.replace(' Base URL', '')} · {url}
+                      </Text>
+                    ) : null
+                  })}
+                </div>
+              </TableCell>
               <TableCell className="font-mono">{provider.available_balance} USD</TableCell>
               <TableCell>
                 <Badge
@@ -632,17 +919,28 @@ function ProvidersTable({
                 </Badge>
               </TableCell>
               <TableCell>
-                <StateBadge enabled={provider.enabled} copy={copy} />
-              </TableCell>
-              <TableCell>
                 <div className="flex justify-end gap-2">
+                  <Link
+                    className="inline-flex items-center text-sm text-ui-brand"
+                    to={`/workspace/providers/${encodeURIComponent(provider.id)}/models`}>
+                    {copy('已接入模型', 'Connected models')}
+                  </Link>
+                  {canManage ? (
+                    <Button
+                      appearance="subtle"
+                      size="small"
+                      icon={<Download />}
+                      onClick={() => onCatalog(provider)}>
+                      {copy('目录', 'Catalog')}
+                    </Button>
+                  ) : null}
                   {canManage ? (
                     <Button
                       appearance="subtle"
                       size="small"
                       icon={<Wallet />}
                       onClick={() => onCredit(provider)}>
-                      {copy('额度', 'Credit')}
+                      {copy('增加余额', 'Add balance')}
                     </Button>
                   ) : null}
                   {canManage ? (
@@ -670,7 +968,6 @@ function ModelsTable({
   loading,
   canManage,
   copy,
-  onEdit,
   onOffer,
   onAddOffer
 }: {
@@ -679,7 +976,6 @@ function ModelsTable({
   loading: boolean
   canManage: boolean
   copy: (zh: string, en: string) => string
-  onEdit: (model: supply.WorkspaceSupplyModel) => void
   onOffer: (offer: OfferDraft) => void
   onAddOffer: (id: string) => void
 }) {
@@ -716,8 +1012,10 @@ function ModelsTable({
                         <Text>
                           {offer.provider_name} · {offer.upstream_model}
                         </Text>
+                        <Text size={200}>{offer.protocols.join(', ')}</Text>
                         <Text size={200} className="font-mono">
-                          {offer.input_price}/{offer.output_price}/{offer.cached_input_price} USD/M
+                          {copy('采购', 'Procurement')} {offer.input_price}/{offer.output_price}/
+                          {offer.cached_input_price} USD/M
                         </Text>
                         <StateBadge enabled={offer.enabled} copy={copy} />
                         {canManage ? (
@@ -733,7 +1031,8 @@ function ModelsTable({
                                 input_price: offer.input_price,
                                 output_price: offer.output_price,
                                 cached_input_price: offer.cached_input_price,
-                                priority: offer.priority,
+                                protocols: offer.protocols,
+                                weight: offer.weight,
                                 max_input_tokens: offer.max_input_tokens,
                                 max_output_tokens: offer.max_output_tokens,
                                 enabled: offer.enabled
@@ -759,15 +1058,6 @@ function ModelsTable({
                       disabled={!providers.length}
                       onClick={() => onAddOffer(model.id)}>
                       {copy('添加报价', 'Add offer')}
-                    </Button>
-                  ) : null}
-                  {canManage ? (
-                    <Button
-                      appearance="subtle"
-                      size="small"
-                      icon={<Pencil />}
-                      onClick={() => onEdit(model)}>
-                      {copy('编辑', 'Edit')}
                     </Button>
                   ) : null}
                 </div>
@@ -837,6 +1127,43 @@ function EmptyRow({ columns, text }: { columns: number; text: string }) {
   )
 }
 
+function ProtocolCheckboxes({
+  value,
+  options,
+  copy,
+  onChange
+}: {
+  value: string[]
+  options: string[]
+  copy: (zh: string, en: string) => string
+  onChange: (protocols: string[]) => void
+}) {
+  if (options.length === 0)
+    return (
+      <Text size={200}>
+        {copy('请先配置供应商的 Base URL。', 'Configure the provider Base URLs first.')}
+      </Text>
+    )
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-2">
+      {options.map(protocol => (
+        <Checkbox
+          key={protocol}
+          checked={value.includes(protocol)}
+          onCheckedChange={checked =>
+            onChange(
+              checked === true
+                ? [...value.filter(item => item !== protocol), protocol]
+                : value.filter(item => item !== protocol)
+            )
+          }
+          label={protocol}
+        />
+      ))}
+    </div>
+  )
+}
+
 function OfferForm({
   draft,
   providers,
@@ -867,7 +1194,16 @@ function OfferForm({
             required
             className="h-9 rounded-ui-md border border-ui-input bg-transparent px-3 text-sm"
             value={draft.provider_id}
-            onChange={event => update('provider_id', event.target.value)}>
+            onChange={event => {
+              const provider = providers.find(item => item.id === event.target.value)
+              onChange({
+                ...draft,
+                provider_id: event.target.value,
+                protocols: (draft.protocols ?? []).filter(protocol =>
+                  provider?.protocols.includes(protocol)
+                )
+              })
+            }}>
             <option value="">{copy('选择供应商', 'Select provider')}</option>
             {providers.map(provider => (
               <option key={provider.id} value={provider.id}>
@@ -882,32 +1218,49 @@ function OfferForm({
             onChange={(_, data) => update('upstream_model', data.value)}
           />
         </Field>
-        <Field label={copy('输入价格 (USD/M)', 'Input price (USD/M)')} required>
+        <Field className="sm:col-span-2" label={copy('模型协议', 'Model protocols')}>
+          <ProtocolCheckboxes
+            value={draft.protocols ?? []}
+            options={providers.find(provider => provider.id === draft.provider_id)?.protocols ?? []}
+            copy={copy}
+            onChange={protocols => update('protocols', protocols)}
+          />
+        </Field>
+        <Field label={copy('采购输入价格 (USD/M)', 'Procurement input price (USD/M)')} required>
           <Input
             inputMode="decimal"
             value={draft.input_price}
             onChange={(_, data) => update('input_price', data.value)}
           />
         </Field>
-        <Field label={copy('输出价格 (USD/M)', 'Output price (USD/M)')} required>
+        <Field label={copy('采购输出价格 (USD/M)', 'Procurement output price (USD/M)')} required>
           <Input
             inputMode="decimal"
             value={draft.output_price}
             onChange={(_, data) => update('output_price', data.value)}
           />
         </Field>
-        <Field label={copy('缓存输入价格 (USD/M)', 'Cached input price (USD/M)')} required>
+        <Field
+          label={copy('采购缓存读取价格 (USD/M)', 'Procurement cache read price (USD/M)')}
+          required>
           <Input
             inputMode="decimal"
             value={draft.cached_input_price}
             onChange={(_, data) => update('cached_input_price', data.value)}
           />
         </Field>
-        <Field label={copy('优先级', 'Priority')} required>
+        <Field
+          label={copy('权重', 'Weight')}
+          required
+          hint={copy(
+            '权重为 0 时不参与新请求分配或兜底；已有有效绑定不会因其他正权重调整而漂移。',
+            'Weight 0 excludes this offer from new-request allocation and fallback; existing valid bindings do not drift when other positive weights change.'
+          )}>
           <Input
             type="number"
-            value={String(draft.priority)}
-            onChange={(_, data) => update('priority', Number(data.value))}
+            min="0"
+            value={String(draft.weight)}
+            onChange={(_, data) => update('weight', Number(data.value))}
           />
         </Field>
         <Field label={copy('最大输入 tokens', 'Max input tokens')} required>

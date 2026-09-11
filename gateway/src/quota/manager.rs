@@ -1072,11 +1072,8 @@ fn normalize_layers(input: Vec<Layer>) -> Result<Vec<Layer>, ()> {
     Ok(layers)
 }
 
-fn scope_bytes(scope: Scope) -> &'static [u8] {
-    match scope {
-        Scope::ApiKey => b"apikey",
-        Scope::Workspace => b"workspace",
-    }
+fn scope_bytes(_: Scope) -> &'static [u8] {
+    b"apikey"
 }
 
 fn state_mut<'a>(

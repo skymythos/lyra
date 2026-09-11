@@ -10,9 +10,9 @@ import (
 // settleSupplyUsageCost keeps usage facts and both reservation ledgers in the
 // same transaction. Public catalog changes cannot reprice an admitted request.
 func settleSupplyUsageCost(tx *gorm.DB, in *biz.GatewayReportInput) error {
-	var reservation WorkspaceSupplyReservation
-	if err := tx.Where("id = ? AND workspace_id = ? AND api_key_id = ? AND request_id = ?",
-		in.SupplyReservationID, in.WorkspaceID, in.APIKeyID, in.RequestID).Take(&reservation).Error; err != nil {
+	var reservation SupplyReservation
+	if err := tx.Where("id = ? AND api_key_id = ? AND request_id = ?",
+		in.SupplyReservationID, in.APIKeyID, in.RequestID).Take(&reservation).Error; err != nil {
 		return fmt.Errorf("resolve usage reservation: %w", err)
 	}
 	outcome := biz.SupplyOutcomeFailed
@@ -21,8 +21,8 @@ func settleSupplyUsageCost(tx *gorm.DB, in *biz.GatewayReportInput) error {
 	} else if in.OK {
 		outcome = biz.SupplyOutcomeSucceeded
 	}
-	if err := settleWorkspaceSupplyTx(tx, biz.WorkspaceSupplySettleInput{
-		ReservationID: in.SupplyReservationID, RequestID: in.RequestID, WorkspaceID: in.WorkspaceID,
+	if err := settleSupplyTx(tx, biz.SupplySettleInput{
+		ReservationID: in.SupplyReservationID, RequestID: in.RequestID,
 		InputTokens: int64(in.InputTokens), OutputTokens: int64(in.OutputTokens), CachedInputTokens: int64(in.CachedTokens),
 		ReasoningTokens: int64(in.ReasoningTokens), CacheWrite5mTokens: int64(in.CacheWrite5mTokens), CacheWrite1hTokens: int64(in.CacheWrite1hTokens), Outcome: outcome,
 	}); err != nil {
@@ -32,15 +32,18 @@ func settleSupplyUsageCost(tx *gorm.DB, in *biz.GatewayReportInput) error {
 		return err
 	}
 	in.CostUSD = "0"
-	if reservation.Status == "settled" && reservation.SettledAmount != nil {
-		in.CostUSD = reservation.SettledAmount.String()
+	if reservation.Status == "settled" && reservation.EmployeeSettledAmount != nil {
+		in.CostUSD = reservation.EmployeeSettledAmount.String()
 	}
 	if reservation.Status == "unknown" {
 		in.DeliveryStatus = "unknown"
 	}
-	in.OriginalCostUSD = in.CostUSD
+	in.OriginalCostUSD = "0"
+	if reservation.Status == "settled" && reservation.SettledAmount != nil {
+		in.OriginalCostUSD = reservation.SettledAmount.String()
+	}
 	in.CostUsdCents = decimalCents(in.CostUSD)
-	originalCents := in.CostUsdCents
+	originalCents := decimalCents(in.OriginalCostUSD)
 	in.OriginalCostUsdCents = &originalCents
 	in.RetailPriceUnavailable = false
 	return nil

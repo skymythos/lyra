@@ -8,59 +8,32 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
-	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
-	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 type apiKeyRepo struct {
-	data              *Data
-	cache             biz.APIKeyCacheWriter
-	crypt             *configcrypt.Manager
-	notificationCache biz.NotificationCache
-	log               *log.Helper
+	data  *Data
+	cache biz.APIKeyCacheWriter
+	crypt *configcrypt.Manager
+	log   *log.Helper
 }
 
-func lockAdditionalKeyCapacity(tx *gorm.DB, workspaceID int64) error {
-	var workspace Workspace
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
-		Where("id = ?", workspaceID).Take(&workspace).Error; err != nil {
-		return err
-	}
-	var count int64
-	if err := tx.Model(&APIKey{}).
-		Where("workspace_id = ? AND status = ? AND auto_created = ?", workspaceID, biz.APIKeyActive, false).
-		Count(&count).Error; err != nil {
-		return err
-	}
-	if count >= biz.MaxActiveAdditionalKeysPerWorkspace {
-		return biz.ErrActiveAdditionalKeyLimit
-	}
-	return nil
+func NewAPIKeyRepo(data *Data, cache biz.APIKeyCacheWriter, crypt *configcrypt.Manager, logger log.Logger) biz.APIKeyRepo {
+	return &apiKeyRepo{data: data, cache: cache, crypt: crypt, log: log.NewHelper(logger)}
 }
 
-// NewAPIKeyRepo builds the api-key repository.
-func NewAPIKeyRepo(data *Data, cache biz.APIKeyCacheWriter, crypt *configcrypt.Manager, notificationCache biz.NotificationCache, logger log.Logger) biz.APIKeyRepo {
-	return &apiKeyRepo{data: data, cache: cache, crypt: crypt, notificationCache: notificationCache, log: log.NewHelper(logger)}
-}
-
-const apiKeySafeColumns = `api_keys.id, api_keys.workspace_id, api_keys.member_id,
-	api_keys.owner_user_id, api_keys.owner_kind, api_keys.name, api_keys.billing_type, api_keys.use,
-	api_keys.secret_prefix, api_keys.status, api_keys.auto_created,
-	api_keys.day_limit_usd_cents, api_keys.d7_limit_usd_cents,
-	api_keys.d30_limit_usd_cents, api_keys.limits_anchor, api_keys.last_used_at, api_keys.created_at`
+const apiKeySafeColumns = `api_keys.id, api_keys.user_id, api_keys.name, api_keys.use,
+ api_keys.secret_prefix, api_keys.status, api_keys.auto_created,
+ api_keys.day_limit_usd_cents, api_keys.d7_limit_usd_cents,
+ api_keys.d30_limit_usd_cents, api_keys.limits_anchor, api_keys.last_used_at, api_keys.created_at`
 
 func toBizAPIKey(m *APIKey) *biz.APIKey {
 	k := &biz.APIKey{
 		ID:               m.ID,
-		WorkspaceID:      m.WorkspaceID,
-		OwnerKind:        m.OwnerKind,
 		OwnerName:        m.OwnerName,
 		Name:             m.Name,
-		BillingType:      m.BillingType,
 		SecretPrefix:     m.SecretPrefix,
 		SecretEncrypted:  m.SecretEncrypted,
 		Status:           m.Status,
@@ -72,35 +45,26 @@ func toBizAPIKey(m *APIKey) *biz.APIKey {
 		LastUsedAt:       m.LastUsedAt,
 		CreatedAt:        m.CreatedAt,
 	}
-	if m.MemberID != nil {
-		k.MemberID = *m.MemberID
-	}
-	if m.OwnerUserID != nil {
-		k.OwnerUserID = *m.OwnerUserID
-	}
+	k.UserID = m.UserID
 	if m.Use != nil {
 		k.Use = *m.Use
 	}
 	return k
 }
-
-func (r *apiKeyRepo) List(ctx context.Context, workspaceID int64, memberID *int64, query, status, billingType string, offset, limit int) ([]*biz.APIKey, int64, error) {
+func (r *apiKeyRepo) List(ctx context.Context, userID *int64, query, status string, offset, limit int) ([]*biz.APIKey, int64, error) {
 	db := r.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
-		Joins("LEFT JOIN workspace_members AS owner_member ON owner_member.id = api_keys.member_id AND owner_member.workspace_id = api_keys.workspace_id").
-		Where("api_keys.workspace_id = ? AND api_keys.status <> ?", workspaceID, "deleted")
-	if memberID != nil {
-		db = db.Where("api_keys.member_id = ?", *memberID)
+		Joins("JOIN users AS owner_user ON owner_user.id = api_keys.user_id").
+		Where("api_keys.status <> ?", "deleted")
+	if userID != nil {
+		db = db.Where("api_keys.user_id = ?", *userID)
 	}
 	if status != "" && status != "all" {
 		db = db.Where("api_keys.status = ?", status)
 	}
-	if billingType != "" && billingType != "all" {
-		db = db.Where("api_keys.billing_type = ?", billingType)
-	}
 	if q := strings.TrimSpace(query); q != "" {
 		like := "%" + strings.ToLower(q) + "%"
 		db = db.Where(
-			"LOWER(api_keys.name) LIKE ? OR LOWER(COALESCE(api_keys.use,'')) LIKE ? OR LOWER(api_keys.secret_prefix) LIKE ? OR LOWER(COALESCE(owner_member.name,'')) LIKE ? OR LOWER(COALESCE(owner_member.email,'')) LIKE ?",
+			"LOWER(api_keys.name) LIKE ? OR LOWER(COALESCE(api_keys.use,'')) LIKE ? OR LOWER(api_keys.secret_prefix) LIKE ? OR LOWER(COALESCE(owner_user.name,'')) LIKE ? OR LOWER(COALESCE(owner_user.email,'')) LIKE ?",
 			like, like, like, like, like,
 		)
 	}
@@ -110,7 +74,7 @@ func (r *apiKeyRepo) List(ctx context.Context, workspaceID int64, memberID *int6
 	}
 	var rows []APIKey
 	if err := db.
-		Select(apiKeySafeColumns + ", COALESCE(NULLIF(owner_member.name, ''), owner_member.email, '') AS owner_name").
+		Select(apiKeySafeColumns + ", COALESCE(NULLIF(owner_user.name, ''), owner_user.email, '') AS owner_name").
 		Order("api_keys.created_at DESC").Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
@@ -121,13 +85,13 @@ func (r *apiKeyRepo) List(ctx context.Context, workspaceID int64, memberID *int6
 	return out, total, nil
 }
 
-func (r *apiKeyRepo) Get(ctx context.Context, workspaceID, keyID int64) (*biz.APIKey, error) {
+func (r *apiKeyRepo) Get(ctx context.Context, keyID int64) (*biz.APIKey, error) {
 	var m APIKey
 	err := r.data.primaryDB().WithContext(ctx).
 		Model(&APIKey{}).
-		Joins("LEFT JOIN workspace_members AS owner_member ON owner_member.id = api_keys.member_id AND owner_member.workspace_id = api_keys.workspace_id").
-		Select(apiKeySafeColumns+", COALESCE(NULLIF(owner_member.name, ''), owner_member.email, '') AS owner_name").
-		Where("api_keys.id = ? AND api_keys.workspace_id = ? AND api_keys.status <> ?", keyID, workspaceID, "deleted").
+		Joins("JOIN users AS owner_user ON owner_user.id = api_keys.user_id").
+		Select(apiKeySafeColumns+", COALESCE(NULLIF(owner_user.name, ''), owner_user.email, '') AS owner_name").
+		Where("api_keys.id = ? AND api_keys.status <> ?", keyID, "deleted").
 		First(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
@@ -138,14 +102,14 @@ func (r *apiKeyRepo) Get(ctx context.Context, workspaceID, keyID int64) (*biz.AP
 	return toBizAPIKey(&m), nil
 }
 
-func (r *apiKeyRepo) GetSecretMaterial(ctx context.Context, workspaceID, keyID int64) (*biz.APIKeySecretMaterial, error) {
+func (r *apiKeyRepo) GetSecretMaterial(ctx context.Context, keyID int64) (*biz.APIKeySecretMaterial, error) {
 	var row struct {
-		OwnerUserID     int64
+		UserID          int64
 		SecretEncrypted string
 	}
 	err := r.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
-		Select("owner_user_id, secret_encrypted").
-		Where("id = ? AND workspace_id = ? AND status = ?", keyID, workspaceID, biz.APIKeyActive).
+		Select("user_id, secret_encrypted").
+		Where("id = ? AND status = ?", keyID, biz.APIKeyActive).
 		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
@@ -154,12 +118,10 @@ func (r *apiKeyRepo) GetSecretMaterial(ctx context.Context, workspaceID, keyID i
 		return nil, err
 	}
 	return &biz.APIKeySecretMaterial{
-		OwnerUserID: row.OwnerUserID, SecretEncrypted: row.SecretEncrypted,
+		UserID: row.UserID, SecretEncrypted: row.SecretEncrypted,
 	}, nil
 }
 
-// GetBySecretHash resolves an API key by its sha256 secret hash. Falls back to
-// the api_key_secret_history table (60s grace window on rotate).
 func (r *apiKeyRepo) GetBySecretHash(ctx context.Context, secretHash string) (*biz.APIKey, error) {
 	var m APIKey
 	err := r.data.primaryDB().WithContext(ctx).
@@ -184,20 +146,11 @@ func (r *apiKeyRepo) GetBySecretHash(ctx context.Context, secretHash string) (*b
 	return r.getByID(ctx, hist.APIKeyID)
 }
 
-func (r *apiKeyRepo) CountActiveAdditional(ctx context.Context, workspaceID int64) (int64, error) {
-	var n int64
-	err := r.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
-		Where("workspace_id = ? AND status = ? AND auto_created = ?", workspaceID, "active", false).
-		Count(&n).Error
-	return n, err
-}
-
-func (r *apiKeyRepo) LookupMemberDefault(ctx context.Context, workspaceID, memberID int64) (*biz.APIKey, error) {
+func (r *apiKeyRepo) LookupUserDefault(ctx context.Context, userID int64) (*biz.APIKey, error) {
 	var m APIKey
 	err := r.data.primaryDB().WithContext(ctx).
 		Select(apiKeySafeColumns).
-		Where("workspace_id = ? AND member_id = ? AND name = ? AND auto_created = ? AND status <> ?",
-			workspaceID, memberID, "default", true, biz.APIKeyDeleted).
+		Where("user_id = ? AND status <> ?", userID, biz.APIKeyDeleted).
 		First(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
@@ -208,86 +161,11 @@ func (r *apiKeyRepo) LookupMemberDefault(ctx context.Context, workspaceID, membe
 	return toBizAPIKey(&m), nil
 }
 
-func (r *apiKeyRepo) ActiveNameExists(ctx context.Context, workspaceID, memberID int64, name string) (bool, error) {
-	var n int64
-	err := r.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
-		Where("workspace_id = ? AND member_id = ? AND name = ? AND status <> ?", workspaceID, memberID, name, "deleted").Count(&n).Error
-	return n > 0, err
-}
-
-func (r *apiKeyRepo) Create(ctx context.Context, k *biz.APIKey, secretHash, secretEncrypted string, change *biz.APIKeyChange) error {
-	now := time.Now()
-	m := &APIKey{
-		ID:               k.ID,
-		WorkspaceID:      k.WorkspaceID,
-		OwnerKind:        k.OwnerKind,
-		Name:             k.Name,
-		BillingType:      k.BillingType,
-		SecretHash:       secretHash,
-		SecretPrefix:     k.SecretPrefix,
-		SecretEncrypted:  secretEncrypted,
-		DayLimitUsdCents: k.DayLimitUsdCents,
-		D7LimitUsdCents:  k.D7LimitUsdCents,
-		D30LimitUsdCents: k.D30LimitUsdCents,
-		LimitsAnchor:     k.LimitsAnchor,
-		Status:           "active",
-		AutoCreated:      k.AutoCreated,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}
-	if k.MemberID != 0 {
-		m.MemberID = &k.MemberID
-	}
-	if k.OwnerUserID != 0 {
-		m.OwnerUserID = &k.OwnerUserID
-	}
-	if k.Use != "" {
-		m.Use = &k.Use
-	}
-	var recipientUserID int64
-	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if !k.AutoCreated {
-			if err := lockAdditionalKeyCapacity(tx, k.WorkspaceID); err != nil {
-				return err
-			}
-		}
-		if k.OwnerKind == "member" {
-			var member WorkspaceMember
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Select("id").
-				Where("id = ? AND workspace_id = ? AND user_id = ? AND status = ? AND removed_at IS NULL", k.MemberID, k.WorkspaceID, k.OwnerUserID, biz.MemberActive).
-				Take(&member).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return biz.ErrMemberInactiveDuringKeyCreate
-				}
-				return err
-			}
-		}
-		if err := tx.Create(m).Error; err != nil {
-			var conflict *pgconn.PgError
-			if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.ConstraintName == "uk_apikey_ws_member_active" {
-				return apierr.New(apierr.Conflict, "this member already has an API key").WithDetails(map[string]any{"reason": "member_api_key_exists"})
-			}
-			return err
-		}
-		var err error
-		recipientUserID, err = r.appendAPIKeyChange(tx, m, change)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	r.cache.OnAPIKeyChange(ctx, k.ID)
-	r.invalidateNotificationCache(ctx, recipientUserID)
-	return nil
-}
-
-func (r *apiKeyRepo) UpdateLimits(ctx context.Context, workspaceID, keyID int64, limits biz.APIKeyLimits, change *biz.APIKeyChange) (*biz.APIKey, error) {
+func (r *apiKeyRepo) UpdateLimits(ctx context.Context, keyID int64, limits biz.APIKeyLimits) (*biz.APIKey, error) {
 	var current APIKey
-	var recipientUserID int64
 	changed := false
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND workspace_id = ?", keyID, workspaceID).First(&current).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", keyID).First(&current).Error; err != nil {
 			return err
 		}
 		upd := map[string]any{}
@@ -305,186 +183,64 @@ func (r *apiKeyRepo) UpdateLimits(ctx context.Context, workspaceID, keyID int64,
 		}
 		changed = true
 		upd["updated_at"] = time.Now()
-		if err := tx.Model(&APIKey{}).Where("id = ? AND workspace_id = ?", keyID, workspaceID).Updates(upd).Error; err != nil {
+		if err := tx.Model(&APIKey{}).Where("id = ?", keyID).Updates(upd).Error; err != nil {
 			return err
 		}
-		var err error
-		recipientUserID, err = r.appendAPIKeyChange(tx, &current, change)
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	if changed {
-		r.cache.OnAPIKeyChange(ctx, keyID)
-		r.invalidateNotificationCache(ctx, recipientUserID)
+		if r.cache != nil {
+			r.cache.OnAPIKeyChange(ctx, keyID)
+		}
 	}
-	return r.Get(ctx, workspaceID, keyID)
+	return r.Get(ctx, keyID)
 }
 
-func (r *apiKeyRepo) SetStatus(ctx context.Context, workspaceID, keyID int64, status string, change *biz.APIKeyChange) (*biz.APIKey, error) {
-	var recipientUserID int64
+func (r *apiKeyRepo) SetStatus(ctx context.Context, keyID int64, status string) (*biz.APIKey, error) {
 	changed := false
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if status == biz.APIKeyActive {
-			var workspace Workspace
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
-				Where("id = ?", workspaceID).Take(&workspace).Error; err != nil {
-				return err
-			}
+		var owner struct{ UserID int64 }
+		if err := tx.Model(&APIKey{}).Select("user_id").Where("id = ? AND status <> ?", keyID, biz.APIKeyDeleted).Take(&owner).Error; err != nil {
+			return err
+		}
+		var user User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", owner.UserID).Take(&user).Error; err != nil {
+			return err
 		}
 		var key APIKey
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND workspace_id = ?", keyID, workspaceID).First(&key).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ? AND status <> ?", keyID, user.ID, biz.APIKeyDeleted).Take(&key).Error; err != nil {
 			return err
+		}
+		if status == biz.APIKeyActive && (user.Status != "active" || user.AccessStatus != "active" || user.RemovedAt != nil) {
+			return biz.ErrUserInactiveDuringKeyEnable
 		}
 		if key.Status == status {
 			return nil
 		}
-		if status == biz.APIKeyActive {
-			if key.Status != biz.APIKeyActive && !key.AutoCreated {
-				var count int64
-				if err := tx.Model(&APIKey{}).
-					Where("workspace_id = ? AND status = ? AND auto_created = ?", workspaceID, biz.APIKeyActive, false).
-					Count(&count).Error; err != nil {
-					return err
-				}
-				if count >= biz.MaxActiveAdditionalKeysPerWorkspace {
-					return biz.ErrActiveAdditionalKeyLimit
-				}
-			}
-			if key.MemberID != nil {
-				var member WorkspaceMember
-				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
-					Where("id = ? AND workspace_id = ? AND status = ? AND removed_at IS NULL", key.MemberID, key.WorkspaceID, biz.MemberActive).
-					Take(&member).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						return biz.ErrMemberInactiveDuringKeyCreate
-					}
-					return err
-				}
-			}
-		}
-		if err := tx.Model(&APIKey{}).Where("id = ? AND workspace_id = ?", keyID, workspaceID).
-			Updates(map[string]any{"status": status, "updated_at": time.Now()}).Error; err != nil {
+		if err := tx.Model(&APIKey{}).Where("id = ?", keyID).Updates(map[string]any{"status": status, "updated_at": time.Now()}).Error; err != nil {
 			return err
 		}
 		changed = true
 		key.Status = status
-		var err error
-		recipientUserID, err = r.appendAPIKeyChange(tx, &key, change)
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	if changed {
-		r.cache.OnAPIKeyChange(ctx, keyID)
-		r.invalidateNotificationCache(ctx, recipientUserID)
+		if r.cache != nil {
+			r.cache.OnAPIKeyChange(ctx, keyID)
+		}
 	}
-	return r.Get(ctx, workspaceID, keyID)
+	return r.Get(ctx, keyID)
 }
-
-func (r *apiKeyRepo) Rotate(ctx context.Context, workspaceID, keyID int64, newHash, newPrefix, newEncrypted, _ string, graceUntil time.Time, change *biz.APIKeyChange) (*biz.APIKey, error) {
-	now := time.Now()
-	var recipientUserID int64
-	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var current APIKey
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND workspace_id = ?", keyID, workspaceID).First(&current).Error; err != nil {
-			return err
-		}
-		// Preserve the old secret for a grace window so in-flight clients keep
-		// working while they roll over to the new secret.
-		hist := &APIKeySecretHistory{
-			ID:         idcodec.New(),
-			APIKeyID:   keyID,
-			SecretHash: current.SecretHash,
-			ValidUntil: graceUntil,
-			CreatedAt:  now,
-		}
-		if err := tx.Create(hist).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&APIKey{}).Where("id = ? AND workspace_id = ?", keyID, workspaceID).Updates(map[string]any{
-			"secret_hash":      newHash,
-			"secret_prefix":    newPrefix,
-			"secret_encrypted": newEncrypted,
-			"rotated_at":       now,
-			"updated_at":       now,
-		}).Error; err != nil {
-			return err
-		}
-		current.SecretPrefix = newPrefix
-		var err error
-		recipientUserID, err = r.appendAPIKeyChange(tx, &current, change)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	r.cache.OnAPIKeyChange(ctx, keyID)
-	r.invalidateNotificationCache(ctx, recipientUserID)
-	return r.Get(ctx, workspaceID, keyID)
-}
-
-func (r *apiKeyRepo) SoftDelete(ctx context.Context, workspaceID, keyID int64, nameReusableAt time.Time, change *biz.APIKeyChange) error {
-	now := time.Now()
-	// Read the current secret_hash before we flip status; the cache writer
-	// needs it to clear the by_hash pointer.
-	var current APIKey
-	var recipientUserID int64
-	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND workspace_id = ?", keyID, workspaceID).First(&current).Error; err != nil {
-			return err
-		}
-		if current.Status == biz.APIKeyDeleted {
-			return nil
-		}
-		if err := tx.Model(&APIKey{}).Where("id = ? AND workspace_id = ?", keyID, workspaceID).Updates(map[string]any{
-			"status":           "deleted",
-			"deleted_at":       now,
-			"name_reusable_at": nameReusableAt,
-			"updated_at":       now,
-		}).Error; err != nil {
-			return err
-		}
-		current.Status = biz.APIKeyDeleted
-		var err error
-		recipientUserID, err = r.appendAPIKeyChange(tx, &current, change)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	hashes := []string{}
-	if current.SecretHash != "" {
-		hashes = append(hashes, current.SecretHash)
-	}
-	r.cache.DeleteByHashes(ctx, keyID, hashes)
-	r.invalidateNotificationCache(ctx, recipientUserID)
-	return nil
-}
-
 func addChangedAPIKeyLimit(updates map[string]any, column string, current, next *int64) {
 	if (current == nil) != (next == nil) || (current != nil && next != nil && *current != *next) {
 		updates[column] = next
 	}
-}
-
-func (r *apiKeyRepo) invalidateNotificationCache(ctx context.Context, userID int64) {
-	if userID != 0 && r.notificationCache != nil {
-		r.notificationCache.Invalidate(ctx, userID)
-	}
-}
-
-func (r *apiKeyRepo) OwnerMemberID(ctx context.Context, workspaceID int64) (int64, error) {
-	var m WorkspaceMember
-	err := r.data.primaryDB().WithContext(ctx).
-		Where("workspace_id = ? AND role = ? AND status = ?", workspaceID, "owner", "active").
-		First(&m).Error
-	if err != nil {
-		return 0, err
-	}
-	return m.ID, nil
 }
 
 func (r *apiKeyRepo) getByID(ctx context.Context, keyID int64) (*biz.APIKey, error) {
@@ -495,28 +251,14 @@ func (r *apiKeyRepo) getByID(ctx context.Context, keyID int64) (*biz.APIKey, err
 	return toBizAPIKey(&m), nil
 }
 
-// LookupByID exposes the internal getByID under a stable public name so the
-// service layer can pull apikey context (workspace_id / member_id / owner
-// user id / billing_type) inside the usage/report handler. Missing rows are
-// returned as (nil, nil).
 func (r *apiKeyRepo) LookupByID(ctx context.Context, keyID int64) (*biz.APIKey, error) {
-	var row struct {
-		APIKey
-		WorkspaceType string `gorm:"column:workspace_type"`
-	}
-	err := r.data.primaryDB().WithContext(ctx).
-		Table("api_keys AS ak").
-		Select("ak.*, ws.type AS workspace_type").
-		Joins("JOIN workspaces AS ws ON ws.id = ak.workspace_id").
-		Where("ak.id = ?", keyID).
-		Take(&row).Error
+	var key APIKey
+	err := r.data.primaryDB().WithContext(ctx).Where("id = ?", keyID).Take(&key).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	key := toBizAPIKey(&row.APIKey)
-	key.WorkspaceType = row.WorkspaceType
-	return key, nil
+	return toBizAPIKey(&key), nil
 }

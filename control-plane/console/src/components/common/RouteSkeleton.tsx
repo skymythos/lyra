@@ -56,32 +56,6 @@ function AuthSkeleton() {
   )
 }
 
-function NewsSkeleton() {
-  return (
-    <div className="min-h-[70vh]">
-      <div className="border-b border-ink-200 bg-[var(--surface)]">
-        <div className="section-shell py-10">
-          <SkeletonLine className="w-28" />
-        </div>
-      </div>
-      <div className="section-shell py-10">
-        <SkeletonLine className="mb-5 w-24" />
-        {[0, 1, 2, 3, 4, 5].map(item => (
-          <div
-            className="grid grid-cols-[2rem_minmax(0,1fr)] gap-4 border-t border-ink-200 py-6"
-            key={item}>
-            <SkeletonLine className="w-6" />
-            <div className="space-y-3">
-              <SkeletonLine className="w-44" />
-              <SkeletonLine className="h-6 w-3/4" />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 function ArticleSkeleton() {
   return (
     <div className="section-shell max-w-4xl space-y-8 py-10 md:py-16">
@@ -200,7 +174,6 @@ function WorkspaceSkeleton() {
 
 function RouteSkeletonContent({ kind }: { kind: RouteSkeletonKind }) {
   if (kind === 'auth') return <AuthSkeleton />
-  if (kind === 'news') return <NewsSkeleton />
   if (kind === 'article') return <ArticleSkeleton />
   if (kind === 'models') return <ModelsSkeleton />
   if (kind === 'model-detail') return <ModelsSkeleton detail />

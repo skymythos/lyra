@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Verify supply APIs and durable settlement against an isolated local fixture.
 
-The fixture substitutes registration email delivery and provider usage facts.
+The fixture bootstraps a disposable installation and supplies provider usage facts.
 It never sends credentials or inference requests to a real upstream provider.
 """
-import hashlib
 import json
 import os
 import secrets
 import subprocess
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,7 +18,8 @@ from decimal import Decimal
 BASE = os.environ['SUPPLY_SMOKE_BASE_URL'].rstrip('/')
 INNER = os.environ['SUPPLY_SMOKE_INNER_URL'].rstrip('/')
 PG = os.environ['SUPPLY_SMOKE_PG_CONTAINER']
-REDIS = os.environ['SUPPLY_SMOKE_REDIS_CONTAINER']
+PG_USER = os.environ.get('SUPPLY_SMOKE_PG_USER', 'controlplane')
+PG_DATABASE = os.environ.get('SUPPLY_SMOKE_PG_DATABASE', 'controlplane')
 GATEWAY_TOKEN = os.environ['SUPPLY_SMOKE_GATEWAY_TOKEN']
 for endpoint in (BASE, INNER):
     if urllib.parse.urlparse(endpoint).hostname not in {'localhost', '127.0.0.1', '::1'}:
@@ -51,71 +50,97 @@ def success(path, data=None, token=None, inner=False):
     return body.get('data', body)
 
 
-def register():
-    email = 'supply-' + secrets.token_hex(8) + '@example.invalid'
-    password = secrets.token_urlsafe(24) + 'aA1!'
-    code = str(secrets.randbelow(900000) + 100000)
-    tag = hashlib.sha256(('register\0' + email).encode()).hexdigest()[:32]
-    subprocess.run(['docker', 'exec', REDIS, 'redis-cli', 'SET', 'emailcode:{' + tag + '}:code', code, 'EX', '60'], stdout=subprocess.DEVNULL, check=True)
-    data = success('/api/v1/auth/register', {'email': email, 'password': password, 'name': 'Supply fixture', 'code': code, 'agree_terms': True, 'locale': 'en-US', 'timezone': 'UTC'})
-    return data['access_token']
+def login(email, password):
+    return success('/api/v1/auth/login', {'email': email, 'password': password})['access_token']
 
 
 def sql(statement):
-    return subprocess.check_output(['docker', 'exec', PG, 'psql', '-U', 'controlplane', '-d', 'controlplane', '-At', '-c', statement], text=True).strip()
+    return subprocess.check_output(['docker', 'exec', PG, 'psql', '-U', PG_USER, '-d', PG_DATABASE, '-At', '-c', statement], text=True).strip()
 
 
 def main():
-    token = register()
-    workspace = success('/api/v1/workspace/list', token=token)['items'][0]
-    wid = str(workspace['id'])
-    raw_wid = int(wid.split('_', 1)[1], 36) if wid.startswith('ws_') else int(wid)
-    other_token = register()
-    status, body = call('/api/v1/workspace/providers?workspace_id=' + wid, token=other_token)
-    assert status in (200, 400, 403) and body.get('code') in (40301, 40302), (status, body.get('code'))
+    assert success('/api/v1/auth/bootstrap/status')['required'], 'Use an empty disposable database'
+    email = 'admin-' + secrets.token_hex(8) + '@example.invalid'
+    password = secrets.token_urlsafe(24) + 'aA1!'
+    success('/api/v1/auth/bootstrap', {'email': email, 'password': password, 'name': 'Fixture admin', 'locale': 'en-US', 'timezone': 'UTC'})
+    token = login(email, password)
+    assert success('/api/v1/auth/bootstrap/status')['required'] is False
+    context = success('/api/v1/platform/context', token=token)
+    assert set(context) == {'user_id', 'role', 'is_admin'}
+    member_email = 'member-' + secrets.token_hex(8) + '@example.invalid'
+    member_password = secrets.token_urlsafe(24) + 'aA1!'
+    member = success('/api/v1/member/create', {'name': 'Fixture member', 'email': member_email, 'password': member_password}, token)['member']
+    member_token = login(member_email, member_password)
+    status, denied = call('/api/v1/supply/providers', token=member_token)
+    assert status in (200, 403) and denied.get('code') == 40301, 'Members must not manage procurement'
     providers = []
     for name in ('First', 'Second'):
-        success('/api/v1/workspace/providers/upsert', {'workspace_id': wid, 'name': name, 'protocol': 'openai', 'base_url': 'https://1.1.1.1', 'api_key': 'fixture-' + secrets.token_hex(16), 'enabled': True}, token)
-    providers = success('/api/v1/workspace/providers?workspace_id=' + wid, token=token)['items']
+        success('/api/v1/supply/providers/upsert', {'name': name, 'slug': name.lower(), 'base_urls': {'openai': 'https://1.1.1.1'}, 'api_key': 'fixture-' + secrets.token_hex(16), 'enabled': True}, token)
+    providers = success('/api/v1/supply/providers', token=token)['items']
     assert len(providers) == 2
     providers.sort(key=lambda p: p['name'])
     for provider in providers:
         assert provider['api_key_configured'] and not provider.get('api_key')
         assert isinstance(provider['id'], str), 'Public IDs must preserve integer precision'
         amount = '0.001' if provider['name'] == 'First' else '1'
-        credit = {'workspace_id': wid, 'provider_id': provider['id'], 'amount': amount, 'idempotency_key': str(uuid.uuid4())}
-        success('/api/v1/workspace/providers/credit', credit, token)
-        success('/api/v1/workspace/providers/credit', credit, token)
+        credit = {'provider_id': provider['id'], 'amount': amount, 'idempotency_key': str(uuid.uuid4())}
+        success('/api/v1/supply/providers/credit', credit, token)
+        success('/api/v1/supply/providers/credit', credit, token)
     slug = 'supply-' + secrets.token_hex(4)
-    success('/api/v1/workspace/models/upsert', {'workspace_id': wid, 'slug': slug, 'display_name': 'Supply fixture model'}, token)
-    model = success('/api/v1/workspace/models?workspace_id=' + wid, token=token)['items'][0]
-    for priority, provider in enumerate(providers):
-        success('/api/v1/workspace/model-offers/upsert', {'workspace_id': wid, 'model_id': model['id'], 'provider_id': provider['id'], 'upstream_model': 'upstream-model', 'input_price': '1', 'output_price': '2', 'cached_input_price': '0.5', 'priority': priority, 'max_input_tokens': 128000, 'max_output_tokens': 4096, 'enabled': True}, token)
-    created = success('/api/v1/apikey/create', {'workspace_id': wid, 'name': 'Supply fixture key', 'billing_type': 'credit_balance', 'limits': {}}, token)
-    kid = str(created['key']['id'])
-    raw_kid = int(kid.split('_', 1)[1], 36) if kid.startswith('key_') else int(kid)
+    success('/api/v1/supply/models/upsert', {'slug': slug, 'display_name': 'Supply fixture model', 'employee_input_price': '3', 'employee_output_price': '5', 'employee_cached_input_price': '1'}, token)
+    model = success('/api/v1/supply/models', token=token)['items'][0]
+    for provider in providers:
+        success('/api/v1/supply/model-offers/upsert', {'model_id': model['id'], 'provider_id': provider['id'], 'upstream_model': 'upstream-model', 'input_price': '1', 'output_price': '2', 'cached_input_price': '0.5', 'weight': 1, 'protocols': ['openai_chat_completions'], 'max_input_tokens': 128000, 'max_output_tokens': 4096, 'enabled': True}, token)
+    key = success('/api/v1/apikey/personal', token=token)['key']
+    kid = str(key['id'])
+    raw_kid = int(kid.split('_', 1)[1], 36)
     request_id = str(uuid.uuid4())
-    reserve_payload = {'workspace_id': raw_wid, 'apikey_id': raw_kid, 'request_id': request_id, 'model': slug, 'protocol': 'openai_chat_completions', 'max_output_tokens': 100, 'input_bound': 1000}
-    reserve = success('/inner/api/v1/workspace-supply/reserve', reserve_payload, GATEWAY_TOKEN, True)
+    reserve_payload = {'apikey_id': raw_kid, 'request_id': request_id, 'model': slug, 'protocol': 'openai_chat_completions', 'max_output_tokens': 100, 'input_bound': 1000}
+    reserve = success('/inner/api/v1/supply/reserve', reserve_payload, GATEWAY_TOKEN, True)
     assert str(reserve['provider_id']) == providers[1]['id'], 'Insufficient first provider must be skipped'
-    replay = success('/inner/api/v1/workspace-supply/reserve', reserve_payload, GATEWAY_TOKEN, True)
+    replay = success('/inner/api/v1/supply/reserve', reserve_payload, GATEWAY_TOKEN, True)
     assert replay['replayed'] and replay['reservation_id'] == reserve['reservation_id']
+    success('/inner/api/v1/supply/claim', {'apikey_id': raw_kid, 'request_id': request_id, 'reservation_id': reserve['reservation_id'], 'affinity_version': reserve['affinity_version']}, GATEWAY_TOKEN, True)
     report = {'schema_version': 3, 'apikey_id': raw_kid, 'request_id': request_id, 'supply_reservation_id': reserve['reservation_id'], 'upstream_request_id': 'fixture-upstream-' + request_id, 'ts': datetime.now(timezone.utc).isoformat(), 'model': slug, 'response_model': 'upstream-model', 'request_path': '/v1/chat/completions', 'is_stream': False, 'latency_ms': 1, 'status': 'success', 'delivery_status': 'completed', 'token_detail': {'family': 'openai', 'usage': {'prompt_tokens': 1000, 'completion_tokens': 100, 'prompt_tokens_details': {'cached_tokens': 200}}}}
-    success('/inner/api/v1/gateway/usage/report', report, GATEWAY_TOKEN, True)
-    success('/inner/api/v1/gateway/usage/report', report, GATEWAY_TOKEN, True)
-    for _ in range(100):
-        current = success('/api/v1/workspace/providers?workspace_id=' + wid, token=token)['items']
-        second = next(p for p in current if p['id'] == providers[1]['id'])
-        if Decimal(second['available_balance']) == Decimal('0.9989'):
-            break
-        time.sleep(0.1)
-    else:
-        raise AssertionError('Durable supply usage settlement did not reach the exact expected balance')
-    assert sql("SELECT count(*) FROM workspace_supply_ledger WHERE workspace_id=" + str(raw_wid) + " AND kind='settle'") == '1'
-    ledger = success('/api/v1/workspace/providers/ledger?workspace_id=' + wid + '&provider_id=' + providers[1]['id'], token=token)['items']
+    first_report = success('/inner/api/v1/gateway/usage/report', report, GATEWAY_TOKEN, True)
+    assert first_report['settled'] is True, 'Usage acknowledgement must follow transaction commit'
+    replay_report = success('/inner/api/v1/gateway/usage/report', report, GATEWAY_TOKEN, True)
+    assert replay_report['settled'] is True
+    current = success('/api/v1/supply/providers', token=token)['items']
+    second = next(p for p in current if p['id'] == providers[1]['id'])
+    assert Decimal(second['available_balance']) == Decimal('0.9989'), 'Procurement must settle before acknowledgement'
+    today = datetime.now(timezone.utc).date().isoformat()
+    for period in ('day', 'month'):
+        path = '/api/v1/billing/records?' + urllib.parse.urlencode({'period': period, 'from': today, 'to': today})
+        bills = success(path, token=token)['items']
+        assert len(bills) == 1 and bills[0]['requests'] == 1
+        assert isinstance(bills[0]['amount_usd'], str) and Decimal(bills[0]['amount_usd']) == Decimal('0.0031')
+        assert bills[0]['currency'] == 'USD'
+        assert success(path, token=member_token)['items'] == [], 'Member statements must exclude other users'
+    assert sql("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename IN ('wallets','event_outbox','notifications','oauth_accounts','user_mfa_factors')") == '0'
+    assert sql("SELECT count(*) FROM supply_ledger WHERE kind='settle'") == '1'
+    ledger = success('/api/v1/supply/providers/ledger?provider_id=' + providers[1]['id'], token=token)['items']
     settled = [entry for entry in ledger if entry['kind'] == 'settle']
     assert len(settled) == 1 and Decimal(str(settled[0]['settled_cost'])) == Decimal('0.0011')
-    print('PASS: authentication, Workspace isolation, provider/model CRUD, precise IDs, credit idempotency, priority fallback, reservation replay and durable exactly-once purchase settlement')
+    assert sql("SELECT count(*) FROM usage_records WHERE request_id='" + request_id + "'") == '1'
+    assert Decimal(sql("SELECT cost_usd FROM usage_records WHERE request_id='" + request_id + "'")) == Decimal('0.0031')
+    logs = success('/api/v1/logs/list', token=token)['items']
+    assert len(logs) == 1 and Decimal(str(logs[0]['cost_usd_exact'])) == Decimal('0.0031')
+    assert 'discounted_cost_usd' not in logs[0]
+    member_logs = success('/api/v1/logs/list', token=member_token)['items']
+    assert member_logs == [], 'Members must not see another member\'s request'
+    assert sql("SELECT count(*) FROM spend_budget_reservations WHERE status='reserved'") == '0'
+    member_key = success('/api/v1/apikey/personal', token=member_token)['key']
+    _, denied = call('/api/v1/apikey/reveal', {'key_id': member_key['id']}, token)
+    assert denied.get('code') != 0, 'Administrator must not reveal another user secret'
+    success('/api/v1/member/update', {'user_id': member['user_id'], 'access_status': 'suspended'}, token)
+    status, denied = call('/api/v1/platform/context', token=member_token)
+    assert status in (401, 403) and denied.get('code') != 0, 'Suspended user retained access'
+    member_key_id = int(member_key['id'].split('_', 1)[1], 36)
+    assert sql('SELECT status FROM api_keys WHERE id=' + str(member_key_id)) == 'disabled'
+    _, denied = call('/api/v1/member/update', {'user_id': context['user_id'], 'access_status': 'suspended'}, token)
+    assert denied.get('code') != 0, 'Administrator was able to suspend self'
+    print('PASS: one-time bootstrap, member isolation, fixed Key, daily/monthly statements without wallets or workers, provider/model CRUD, procurement credit idempotency, reservation replay, claim, unified usage and exactly-once procurement/budget settlement')
 
 
 if __name__ == '__main__':

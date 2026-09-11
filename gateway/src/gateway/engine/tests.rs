@@ -1,4 +1,7 @@
 use std::collections::VecDeque;
+
+#[path = "supply_tests.rs"]
+mod supply_tests;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -29,8 +32,7 @@ use crate::{
         proxy_headers::{sanitize_transformed_response_headers, strip_internal_headers},
     },
     identity::{
-        ApiKeySnapshotWire, ApiKeyStatus, IdentityStoreError, L1Ttls, ShardedL1,
-        WorkspaceRuntimeWire, valid_snapshot,
+        ApiKeySnapshotWire, ApiKeyStatus, IdentityStoreError, L1Ttls, ShardedL1, valid_snapshot,
     },
     metrics::TokenMetricsConfig,
     quota::{ManagerConfig, Scope},
@@ -156,13 +158,6 @@ impl IdentityStore for FixedIdentityStore {
     ) -> Result<Option<i64>, IdentityStoreError> {
         Ok(None)
     }
-
-    async fn load_workspace_runtime(
-        &self,
-        _workspace_id: &str,
-    ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
-        Ok(None)
-    }
 }
 
 async fn start_scripted_provider(replies: Vec<ScriptedProviderReply>) -> ScriptedProvider {
@@ -229,7 +224,7 @@ async fn managed_search_harness(
     replies: Vec<ScriptedProviderReply>,
 ) -> ManagedSearchHarness {
     let provider = start_scripted_provider(replies).await;
-    let mut snapshot = valid_snapshot(1, "workspace-managed-search", 1, 0);
+    let mut snapshot = valid_snapshot(1, "user-managed-search", 1, 0);
     snapshot.config.upstream_base_url = provider.base_url.clone();
     snapshot.config.api_key_id = "api-key-managed-search".into();
     snapshot.config.authorized_models_present = true;
@@ -457,13 +452,6 @@ impl IdentityStore for UnusedIdentityStore {
         &self,
         _key_hash: [u8; 32],
     ) -> Result<Option<i64>, IdentityStoreError> {
-        Ok(None)
-    }
-
-    async fn load_workspace_runtime(
-        &self,
-        _workspace_id: &str,
-    ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError> {
         Ok(None)
     }
 }
@@ -943,7 +931,7 @@ async fn managed_web_search_stream_codec_failure_returns_protocol_json_error() {
 #[test]
 fn payment_required_errors_explain_scope_and_remediation() {
     let authorized_snapshot = || {
-        let mut snapshot = valid_snapshot(1, "workspace-1", 1, 0);
+        let mut snapshot = valid_snapshot(1, "user-1", 1, 0);
         snapshot.config.authorized_models_present = true;
         snapshot.config.authorized_models = vec!["model-1".into()];
         snapshot
@@ -951,9 +939,6 @@ fn payment_required_errors_explain_scope_and_remediation() {
 
     let mut quota = authorized_snapshot();
     quota.config.status = ApiKeyStatus::QuotaExceeded;
-
-    let mut balance = authorized_snapshot();
-    balance.config.balance_positive = false;
 
     let mut day = authorized_snapshot();
     day.config.spend_limits.day_cents = 100;
@@ -972,11 +957,6 @@ fn payment_required_errors_explain_scope_and_remediation() {
             quota,
             "API key quota is exhausted; review or increase the API key quota before retrying",
             "quota_exceeded",
-        ),
-        (
-            balance,
-            "Workspace balance is insufficient; add funds or increase the credit limit before retrying",
-            "insufficient_balance",
         ),
         (
             day,
@@ -1001,17 +981,6 @@ fn payment_required_errors_explain_scope_and_remediation() {
             Some((StatusCode::PAYMENT_REQUIRED, message, code))
         );
     }
-}
-
-#[test]
-fn workspace_supply_uses_authoritative_fixed_period_budgets() {
-    let mut snapshot = crate::identity::valid_snapshot(7, "12", 1, 0);
-    snapshot.config.workspace_supply_enabled = true;
-    snapshot.config.balance_positive = false;
-    snapshot.config.status = ApiKeyStatus::QuotaExceeded;
-    snapshot.config.spend_limits.day_cents = 100;
-    snapshot.spend.day_cents = 100;
-    assert_eq!(funding_error(&snapshot), None);
 }
 
 #[tokio::test]
@@ -1091,7 +1060,7 @@ async fn final_data_frame_completes_non_stream_usage_before_body_drop() {
             .with_timezone(&Utc),
     };
     let finalizer = Finalizer::new(
-        valid_snapshot(1, "workspace-1", 1, 0),
+        valid_snapshot(1, "user-1", 1, 0),
         RequestMetadata {
             request_id: "request-final-frame".into(),
             trace_id: None,
@@ -1160,7 +1129,7 @@ async fn client_drop_drains_resource_response_and_reports_billable_usage() {
         drain: Some(drain.clone()),
     };
     let finalizer = Finalizer::new(
-        valid_snapshot(1, "workspace-1", 1, 0),
+        valid_snapshot(1, "user-1", 1, 0),
         RequestMetadata {
             request_id: "request-client-cancel".into(),
             trace_id: None,
@@ -1241,7 +1210,7 @@ fn cancellation_drain_harness(
     let mut registry = Registry::default();
     let drain = DrainController::new();
     let finalizer = Finalizer::new(
-        valid_snapshot(1, "workspace-1", 1, 0),
+        valid_snapshot(1, "user-1", 1, 0),
         RequestMetadata {
             request_id: request_id.into(),
             trace_id: None,
@@ -1414,7 +1383,7 @@ async fn provider_http_429_report_preserves_model_request_type_and_native_usage(
         drain: None,
     };
     let finalizer = Finalizer::new(
-        valid_snapshot(1, "workspace-1", 1, 0),
+        valid_snapshot(1, "user-1", 1, 0),
         RequestMetadata {
             request_id: "request-provider-429".into(),
             trace_id: None,
@@ -1481,7 +1450,7 @@ async fn incomplete_stream_report_preserves_model_request_type_and_native_usage(
         drain: None,
     };
     let finalizer = Finalizer::new(
-        valid_snapshot(1, "workspace-1", 1, 0),
+        valid_snapshot(1, "user-1", 1, 0),
         RequestMetadata {
             request_id: "request-provider-incomplete".into(),
             trace_id: None,
@@ -1571,7 +1540,7 @@ async fn failed_terminal_report_preserves_completed_tool_attempt_facts() {
         ),
     );
     let finalizer = Finalizer::new(
-        valid_snapshot(1, "workspace-1", 1, 0),
+        valid_snapshot(1, "user-1", 1, 0),
         RequestMetadata {
             request_id: "request-tool-facts-failed".into(),
             trace_id: None,
@@ -1655,7 +1624,7 @@ async fn local_quota_429_report_preserves_parsed_model_and_request_type() {
     let decision = Decision {
         mode: crate::quota::DecisionMode::Rejected,
         reason: Some(crate::quota::EmergencyReason::InsufficientCapacity),
-        scope: Some(Scope::Workspace),
+        scope: Some(Scope::ApiKey),
         dimension: Some(crate::quota::Dimension::Tpm),
         retry_after_seconds: 1,
         usage: Some(crate::quota::ResourceUsageSnapshot {
@@ -1669,8 +1638,8 @@ async fn local_quota_429_report_preserves_parsed_model_and_request_type() {
         local_usage: None,
     };
     let layers = [Layer {
-        scope: Scope::Workspace,
-        identity: "workspace-1".into(),
+        scope: Scope::ApiKey,
+        identity: "user-1".into(),
         authority_identity: "apikey:1".into(),
         generation: 1,
         rpm_limit: 0,
@@ -1678,7 +1647,7 @@ async fn local_quota_429_report_preserves_parsed_model_and_request_type() {
         concurrency_limit: 0,
     }];
     let response = engine.quota_error(
-        &valid_snapshot(1, "workspace-1", 1, 0),
+        &valid_snapshot(1, "user-1", 1, 0),
         &RequestMetadata {
             request_id: "request-local-429-metadata".into(),
             trace_id: None,
@@ -1692,15 +1661,9 @@ async fn local_quota_429_report_preserves_parsed_model_and_request_type() {
         &decision,
         &layers,
         17,
-        Duration::from_micros(1_234),
-        true,
         false,
     );
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        response.headers()["server-timing"],
-        "gateway-quota;dur=1.234"
-    );
     reporter
         .shutdown(Duration::from_secs(1))
         .await
@@ -1715,8 +1678,19 @@ async fn local_quota_429_report_preserves_parsed_model_and_request_type() {
 }
 
 #[test]
+fn models_response_rejects_inactive_keys() {
+    for status in [ApiKeyStatus::Disabled, ApiKeyStatus::Rotating] {
+        let mut snapshot = valid_snapshot(1, "user-1", 1, 0);
+        snapshot.config.status = status;
+        let response = models_response(&Method::GET, &snapshot, "inactive-model-list");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.headers()["x-request-id"], "inactive-model-list");
+    }
+}
+
+#[test]
 fn models_response_lists_only_authorized_gateway_models() {
-    let mut snapshot = valid_snapshot(1, "workspace-1", 1, 0);
+    let mut snapshot = valid_snapshot(1, "user-1", 1, 0);
     snapshot.config.authorized_models_present = true;
     snapshot.config.authorized_models = vec!["permitted-model".into()];
     snapshot.config.allowed_models = vec!["permitted-model".into()];
@@ -1792,33 +1766,6 @@ async fn removed_private_route_returns_not_found_before_authentication() {
 }
 
 #[test]
-fn quota_probe_emits_go_compatible_server_timing() {
-    let mut headers = HeaderMap::new();
-    headers.append(
-        "server-timing",
-        HeaderValue::from_static("provider;dur=9.000"),
-    );
-    let decision = Decision {
-        mode: crate::quota::DecisionMode::Allocated,
-        reason: None,
-        scope: None,
-        dimension: None,
-        retry_after_seconds: 0,
-        usage: None,
-        local_usage: None,
-    };
-
-    apply_quota_probe(&mut headers, &decision, &[], Duration::from_micros(1_234));
-
-    let timings = headers
-        .get_all("server-timing")
-        .iter()
-        .map(|value| value.to_str().expect("server timing must be ASCII"))
-        .collect::<Vec<_>>();
-    assert_eq!(timings, ["provider;dur=9.000", "gateway-quota;dur=1.234"]);
-}
-
-#[test]
 fn platform_usage_status_preserves_exact_client_error_code() {
     assert_eq!(status_label(StatusCode::BAD_REQUEST), "http_400");
     assert_eq!(status_label(StatusCode::FORBIDDEN), "http_403");
@@ -1830,7 +1777,7 @@ fn quota_report_detail_uses_coordinator_snapshot() {
     let decision = Decision {
         mode: crate::quota::DecisionMode::Rejected,
         reason: Some(crate::quota::EmergencyReason::InsufficientCapacity),
-        scope: Some(Scope::Workspace),
+        scope: Some(Scope::ApiKey),
         dimension: Some(crate::quota::Dimension::Tpm),
         retry_after_seconds: 40,
         usage: Some(crate::quota::ResourceUsageSnapshot {
@@ -1846,8 +1793,8 @@ fn quota_report_detail_uses_coordinator_snapshot() {
     let detail = quota_detail(
         &decision,
         &[Layer {
-            scope: Scope::Workspace,
-            identity: "workspace:338748160557056".into(),
+            scope: Scope::ApiKey,
+            identity: "apikey:338748160557056".into(),
             authority_identity: String::new(),
             generation: 40,
             rpm_limit: 0,
@@ -1855,7 +1802,7 @@ fn quota_report_detail_uses_coordinator_snapshot() {
             concurrency_limit: 0,
         }],
         131_594,
-        "workspace_tpm_exceeded",
+        "api_key_tpm_exceeded",
     )
     .expect("classified quota rejection");
 
@@ -1965,7 +1912,7 @@ fn actual_tokens_matches_go_family_fields_without_alias_double_counting() {
 }
 
 #[tokio::test]
-async fn workspace_supply_executes_frozen_target_and_durably_reports_reservation() {
+async fn supply_executes_frozen_target_and_durably_reports_reservation() {
     let mut harness = managed_search_harness("public-model", vec![json_reply(json!({
         "id":"chatcmpl-supply", "model":"upstream-model", "choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],
         "usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11}
@@ -1973,7 +1920,7 @@ async fn workspace_supply_executes_frozen_target_and_durably_reports_reservation
     let mut snapshot = valid_snapshot(1, "12", 1, 0);
     snapshot.config.authorized_models_present = true;
     snapshot.config.authorized_models = vec!["public-model".into()];
-    snapshot.config.workspace_supply_enabled = true;
+    snapshot.config.supply_enabled = true;
     snapshot.config.upstream_base_url = "http://127.0.0.1:1".into();
     let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(60))));
     assert!(cache.set_snapshot(snapshot));
@@ -1990,12 +1937,17 @@ async fn workspace_supply_executes_frozen_target_and_durably_reports_reservation
         let service = service_fn(move |request: Request<Incoming>| {
             let upstream = upstream.clone();
             async move {
+                let claim = request.uri().path().ends_with("/claim");
                 let body = request.into_body().collect().await.unwrap().to_bytes();
                 let body: Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(body["workspace_id"], 12);
+                if claim {
+                    return Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(
+                        br#"{"code":0,"data":{"claimed":true}}"#,
+                    ))));
+                }
                 assert_eq!(body["model"], "public-model");
                 Ok::<_,Infallible>(Response::new(Full::new(Bytes::from(serde_json::to_vec(&json!({"code":0,"data":{
-                    "reservation_id":"reservation-1", "protocol":"openai", "base_url":upstream,
+                    "reservation_id":"reservation-1", "provider_id":"1", "offer_id":"2", "attempt":1, "affinity_version":1, "protocol":"openai", "base_url":upstream,
                     "api_key":"fixture-upstream-key", "upstream_model":"upstream-model", "max_input_tokens":128000,"max_output_tokens":4096
                 }})).unwrap()))))
             }

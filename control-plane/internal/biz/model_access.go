@@ -31,38 +31,36 @@ type VirtualModel struct {
 	DefaultVisibility string
 }
 
-// WorkspaceModelEntitlement is one source-specific allow or deny decision.
+// ModelEntitlement is one source-specific allow or deny decision.
 // Multiple sources may coexist; an active deny always wins.
-type WorkspaceModelEntitlement struct {
-	ID          int64
-	WorkspaceID int64
-	ModelSlug   string
-	Effect      string
-	Source      string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+type ModelEntitlement struct {
+	ID        int64
+	ModelSlug string
+	Effect    string
+	Source    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
-// ModelAccessRepo persists Platform-owned virtual models and Workspace grants.
+// ModelAccessRepo persists Platform-owned virtual models and Platform grants.
 type ModelAccessRepo interface {
 	ListVirtualModels(ctx context.Context) ([]*VirtualModel, error)
 	GetVirtualModel(ctx context.Context, slug string) (*VirtualModel, error)
-	ListEntitlements(ctx context.Context, workspaceID int64) ([]WorkspaceModelEntitlement, error)
-	WorkspaceExists(ctx context.Context, workspaceID int64) (bool, error)
-	UpsertEntitlement(ctx context.Context, entitlement WorkspaceModelEntitlement) (*WorkspaceModelEntitlement, error)
-	DeleteEntitlement(ctx context.Context, workspaceID int64, modelSlug, source string) error
+	ListEntitlements(ctx context.Context) ([]ModelEntitlement, error)
+	UpsertEntitlement(ctx context.Context, entitlement ModelEntitlement) (*ModelEntitlement, error)
+	DeleteEntitlement(ctx context.Context, modelSlug, source string) error
 }
 
 // GatewayModelInventory is the narrow read seam used to build each API-key's
-// explicit Workspace authorization projection.
+// explicit Platform authorization projection.
 type GatewayModelInventory interface {
-	AuthorizedModels(context.Context, int64) ([]*CatalogModel, error)
+	AuthorizedModels(context.Context) ([]*CatalogModel, error)
 }
 
-// WorkspaceAPIKeyRefresher strictly rebuilds every API-key authorization
-// snapshot after a Workspace entitlement changes.
-type WorkspaceAPIKeyRefresher interface {
-	RefreshWorkspace(ctx context.Context, workspaceID int64) error
+// PlatformAPIKeyRefresher strictly rebuilds every API-key authorization
+// snapshot after a Platform entitlement changes.
+type PlatformAPIKeyRefresher interface {
+	RefreshPlatform(ctx context.Context) error
 }
 
 // ModelAccessResolver is the single read-side policy used by discovery, Chat,
@@ -108,7 +106,7 @@ func (r *ModelAccessResolver) attachToolBindings(ctx context.Context, models []*
 
 // ResolveModelEntitlement applies the stable precedence: active deny, active
 // allow, then the model's default visibility.
-func ResolveModelEntitlement(defaultVisibility string, entitlements []WorkspaceModelEntitlement) bool {
+func ResolveModelEntitlement(defaultVisibility string, entitlements []ModelEntitlement) bool {
 	allowed := false
 	for _, entitlement := range entitlements {
 		switch entitlement.Effect {
@@ -124,8 +122,8 @@ func ResolveModelEntitlement(defaultVisibility string, entitlements []WorkspaceM
 	return defaultVisibility == ModelVisibilityPublic
 }
 
-func entitlementsByModel(items []WorkspaceModelEntitlement) map[string][]WorkspaceModelEntitlement {
-	out := make(map[string][]WorkspaceModelEntitlement)
+func entitlementsByModel(items []ModelEntitlement) map[string][]ModelEntitlement {
+	out := make(map[string][]ModelEntitlement)
 	for _, item := range items {
 		slug := strings.TrimSpace(item.ModelSlug)
 		if slug != "" {
@@ -137,12 +135,12 @@ func entitlementsByModel(items []WorkspaceModelEntitlement) map[string][]Workspa
 
 // AuthorizedModels returns an explicit model inventory for Gateway snapshots.
 // Provider-catalog models are public by default; Platform-owned restricted
-// models require an active Workspace grant.
-func (r *ModelAccessResolver) AuthorizedModels(ctx context.Context, workspaceID int64) ([]*CatalogModel, error) {
-	if r == nil || r.catalog == nil || r.repo == nil || workspaceID <= 0 {
+// models require an active Platform grant.
+func (r *ModelAccessResolver) AuthorizedModels(ctx context.Context) ([]*CatalogModel, error) {
+	if r == nil || r.catalog == nil || r.repo == nil {
 		return nil, apierr.New(apierr.InternalError, "model access resolver not configured")
 	}
-	entitlements, err := r.repo.ListEntitlements(ctx, workspaceID)
+	entitlements, err := r.repo.ListEntitlements(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -179,13 +177,13 @@ func (r *ModelAccessResolver) AuthorizedModels(ctx context.Context, workspaceID 
 }
 
 // AuthorizedVirtualModels returns only the virtual-model portion that may be
-// merged into an authenticated Workspace catalog. An empty status filter keeps
+// merged into an authenticated Platform catalog. An empty status filter keeps
 // every runtime status so an explicitly granted preview model remains visible.
-func (r *ModelAccessResolver) AuthorizedVirtualModels(ctx context.Context, workspaceID int64, filter ModelFilter) ([]*CatalogModel, error) {
-	if r == nil || r.repo == nil || workspaceID <= 0 {
+func (r *ModelAccessResolver) AuthorizedVirtualModels(ctx context.Context, filter ModelFilter) ([]*CatalogModel, error) {
+	if r == nil || r.repo == nil {
 		return nil, apierr.New(apierr.InternalError, "model access resolver not configured")
 	}
-	entitlements, err := r.repo.ListEntitlements(ctx, workspaceID)
+	entitlements, err := r.repo.ListEntitlements(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -210,11 +208,11 @@ func (r *ModelAccessResolver) AuthorizedVirtualModels(ctx context.Context, works
 	return out, nil
 }
 
-// AuthorizedVirtualModel resolves one virtual model under the same Workspace
+// AuthorizedVirtualModel resolves one virtual model under the same Platform
 // entitlement boundary used by the combined list. A nil result deliberately
 // does not reveal whether the model exists or is merely unauthorized.
-func (r *ModelAccessResolver) AuthorizedVirtualModel(ctx context.Context, workspaceID int64, slug string) (*CatalogModel, error) {
-	if r == nil || r.repo == nil || workspaceID <= 0 {
+func (r *ModelAccessResolver) AuthorizedVirtualModel(ctx context.Context, slug string) (*CatalogModel, error) {
+	if r == nil || r.repo == nil {
 		return nil, apierr.New(apierr.InternalError, "model access resolver not configured")
 	}
 	slug = strings.TrimSpace(slug)
@@ -225,7 +223,7 @@ func (r *ModelAccessResolver) AuthorizedVirtualModel(ctx context.Context, worksp
 	if err != nil || item == nil || item.Model == nil || !modelRuntimeStatus(item.Model.Status) {
 		return nil, err
 	}
-	entitlements, err := r.repo.ListEntitlements(ctx, workspaceID)
+	entitlements, err := r.repo.ListEntitlements(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -270,10 +268,10 @@ func virtualChatCapable(model *CatalogModel) bool {
 }
 
 // VisibleChatModels filters the explicit authorized inventory for the Console
-// Chat picker. The default is chosen after filtering so Workspace switches
+// Chat picker. The default is chosen after filtering so account changes
 // cannot retain a hidden model.
-func (r *ModelAccessResolver) VisibleChatModels(ctx context.Context, workspaceID int64) ([]*CatalogModel, string, error) {
-	models, err := r.AuthorizedModels(ctx, workspaceID)
+func (r *ModelAccessResolver) VisibleChatModels(ctx context.Context) ([]*CatalogModel, string, error) {
+	models, err := r.AuthorizedModels(ctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -305,12 +303,12 @@ func (r *ModelAccessResolver) VisibleChatModels(ctx context.Context, workspaceID
 	return out, defaultSlug, nil
 }
 
-func (r *ModelAccessResolver) IsAuthorized(ctx context.Context, workspaceID int64, modelSlug string) (bool, error) {
+func (r *ModelAccessResolver) IsAuthorized(ctx context.Context, modelSlug string) (bool, error) {
 	modelSlug = strings.TrimSpace(modelSlug)
 	if modelSlug == "" {
 		return false, nil
 	}
-	models, err := r.AuthorizedModels(ctx, workspaceID)
+	models, err := r.AuthorizedModels(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -346,33 +344,16 @@ func (r *ModelAccessResolver) SupportsTool(ctx context.Context, modelSlug, toolT
 // not reported successful until all API-key snapshots have been refreshed.
 type ModelEntitlementUsecase struct {
 	repo  ModelAccessRepo
-	cache WorkspaceAPIKeyRefresher
+	cache PlatformAPIKeyRefresher
 	log   *log.Helper
 }
 
-func NewModelEntitlementUsecase(repo ModelAccessRepo, cache WorkspaceAPIKeyRefresher, logger log.Logger) *ModelEntitlementUsecase {
+func NewModelEntitlementUsecase(repo ModelAccessRepo, cache PlatformAPIKeyRefresher, logger log.Logger) *ModelEntitlementUsecase {
 	return &ModelEntitlementUsecase{repo: repo, cache: cache, log: log.NewHelper(logger)}
 }
 
-func (uc *ModelEntitlementUsecase) requireWorkspace(ctx context.Context, workspaceID int64) error {
-	if workspaceID <= 0 {
-		return apierr.New(apierr.ValidationFailed, "workspace_id is required")
-	}
-	exists, err := uc.repo.WorkspaceExists(ctx, workspaceID)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return apierr.New(apierr.ResourceNotFound, "workspace not found")
-	}
-	return nil
-}
-
-func (uc *ModelEntitlementUsecase) List(ctx context.Context, workspaceID int64) ([]WorkspaceModelEntitlement, error) {
-	if err := uc.requireWorkspace(ctx, workspaceID); err != nil {
-		return nil, err
-	}
-	items, err := uc.repo.ListEntitlements(ctx, workspaceID)
+func (uc *ModelEntitlementUsecase) List(ctx context.Context) ([]ModelEntitlement, error) {
+	items, err := uc.repo.ListEntitlements(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -385,13 +366,10 @@ func (uc *ModelEntitlementUsecase) List(ctx context.Context, workspaceID int64) 
 	return items, nil
 }
 
-func (uc *ModelEntitlementUsecase) Set(ctx context.Context, item WorkspaceModelEntitlement) (*WorkspaceModelEntitlement, error) {
+func (uc *ModelEntitlementUsecase) Set(ctx context.Context, item ModelEntitlement) (*ModelEntitlement, error) {
 	item.ModelSlug = strings.TrimSpace(item.ModelSlug)
 	item.Effect = strings.ToLower(strings.TrimSpace(item.Effect))
 	item.Source = strings.ToLower(strings.TrimSpace(item.Source))
-	if err := uc.requireWorkspace(ctx, item.WorkspaceID); err != nil {
-		return nil, err
-	}
 	virtual, err := uc.repo.GetVirtualModel(ctx, item.ModelSlug)
 	if err != nil {
 		return nil, err
@@ -414,26 +392,23 @@ func (uc *ModelEntitlementUsecase) Set(ctx context.Context, item WorkspaceModelE
 	if uc.cache == nil {
 		return nil, apierr.New(apierr.InternalError, "api key cache refresher not configured")
 	}
-	if err := uc.cache.RefreshWorkspace(ctx, item.WorkspaceID); err != nil {
+	if err := uc.cache.RefreshPlatform(ctx); err != nil {
 		return nil, err
 	}
 	return stored, nil
 }
 
-func (uc *ModelEntitlementUsecase) Delete(ctx context.Context, workspaceID int64, modelSlug, source string) error {
+func (uc *ModelEntitlementUsecase) Delete(ctx context.Context, modelSlug, source string) error {
 	modelSlug = strings.TrimSpace(modelSlug)
 	source = strings.ToLower(strings.TrimSpace(source))
-	if workspaceID <= 0 || modelSlug == "" || source == "" {
-		return apierr.New(apierr.ValidationFailed, "workspace_id, model_slug and source are required")
+	if modelSlug == "" || source == "" {
+		return apierr.New(apierr.ValidationFailed, "model_slug and source are required")
 	}
-	if err := uc.requireWorkspace(ctx, workspaceID); err != nil {
-		return err
-	}
-	if err := uc.repo.DeleteEntitlement(ctx, workspaceID, modelSlug, source); err != nil {
+	if err := uc.repo.DeleteEntitlement(ctx, modelSlug, source); err != nil {
 		return err
 	}
 	if uc.cache == nil {
 		return apierr.New(apierr.InternalError, "api key cache refresher not configured")
 	}
-	return uc.cache.RefreshWorkspace(ctx, workspaceID)
+	return uc.cache.RefreshPlatform(ctx)
 }

@@ -8,7 +8,6 @@ import { toLegacyKey } from './apiKeyAdapter'
 test('API Key adapter preserves supported spending limits', () => {
   const key: ApiKey = {
     id: 'key_1',
-    workspace_id: 'ws_1',
     name: 'runtime',
     billing_type: 'credit_balance',
     day_spend_usd: 0,

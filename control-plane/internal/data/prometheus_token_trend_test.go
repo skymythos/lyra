@@ -25,7 +25,7 @@ func TestPrometheusTokenTrendQueriesCounterDeltasAndBuildsPartialSeries(t *testi
 		if !strings.Contains(query, apiKeyTokenContract) {
 			key11 := idcodec.Encode(idcodec.PrefixAPIKey, 11)
 			key12 := idcodec.Encode(idcodec.PrefixAPIKey, 12)
-			for _, matcher := range []string{`workspace_id="9"`, `workspace_bucket="2"`, `scrape_mode="pod"`, `apikey_id=~"^(` + key11 + `|` + key12 + `)$"`, `model_id="gpt-5.5"`} {
+			for _, matcher := range []string{`scrape_mode="pod"`, `apikey_id=~"^(` + key11 + `|` + key12 + `)$"`, `model_id="gpt-5.5"`} {
 				if !strings.Contains(query, matcher) {
 					t.Errorf("query missing matcher %s: %s", matcher, query)
 				}
@@ -69,7 +69,7 @@ func TestPrometheusTokenTrendQueriesCounterDeltasAndBuildsPartialSeries(t *testi
 	repo := NewPrometheusLLMHealthMetrics(&conf.Data{Prometheus: &conf.Prometheus{
 		BaseURL: server.URL, Database: "maas_metrics", TimeoutMS: 1000,
 	}})
-	got, err := repo.QueryTokenTrend(context.Background(), 9, biz.TokenTrendWindow{
+	got, err := repo.QueryTokenTrend(context.Background(), biz.TokenTrendWindow{
 		Key: "1h", From: time.Unix(100, 0), To: time.Unix(280, 0), Bucket: time.Minute,
 		ModelID: "gpt-5.5", APIKeyIDs: []int64{12, 11},
 	})
@@ -107,7 +107,7 @@ func TestPrometheusTokenTrendMissingContractIsUnavailable(t *testing.T) {
 	}))
 	defer server.Close()
 	repo := NewPrometheusLLMHealthMetrics(&conf.Data{Prometheus: &conf.Prometheus{BaseURL: server.URL, TimeoutMS: 1000}})
-	got, err := repo.QueryTokenTrend(context.Background(), 9, biz.TokenTrendWindow{
+	got, err := repo.QueryTokenTrend(context.Background(), biz.TokenTrendWindow{
 		From: time.Unix(100, 0), To: time.Unix(200, 0), Bucket: 10 * time.Second,
 	})
 	if err != nil {
@@ -119,7 +119,7 @@ func TestPrometheusTokenTrendMissingContractIsUnavailable(t *testing.T) {
 }
 
 func TestTokenTrendSelectorEscapesModelAndSortsNumericAPIKeyIDs(t *testing.T) {
-	selector := tokenTrendSelector(9, biz.TokenTrendWindow{
+	selector := tokenTrendSelector(biz.TokenTrendWindow{
 		APIKeyIDs: []int64{30, 10, 20}, ModelID: `gpt"} or vector(1) #`,
 	})
 	wantKeys := `apikey_id=~"^(` + idcodec.Encode(idcodec.PrefixAPIKey, 10) + `|` +
@@ -134,7 +134,7 @@ func TestTokenTrendSelectorEscapesModelAndSortsNumericAPIKeyIDs(t *testing.T) {
 }
 
 func TestTokenTrendSelectorEncodesSingleAPIKeyID(t *testing.T) {
-	selector := tokenTrendSelector(9, biz.TokenTrendWindow{APIKeyIDs: []int64{12}})
+	selector := tokenTrendSelector(biz.TokenTrendWindow{APIKeyIDs: []int64{12}})
 	want := `apikey_id="` + idcodec.Encode(idcodec.PrefixAPIKey, 12) + `"`
 	if !strings.Contains(selector, want) || strings.Contains(selector, `apikey_id="12"`) {
 		t.Fatalf("selector = %s want %s", selector, want)

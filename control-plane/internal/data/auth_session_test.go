@@ -144,7 +144,7 @@ func TestRevokeAllForUserUsesAuthUserLock(t *testing.T) {
 	}
 }
 
-func TestUpdatePasswordHashInvalidatesChallengesAndSessionsAtomically(t *testing.T) {
+func TestUpdatePasswordHashRevokesSessionsAtomically(t *testing.T) {
 	sessionRepo, mock := newSessionRepoSQLMock(t)
 	repo := &authRepo{data: sessionRepo.data}
 	mock.ExpectBegin()
@@ -153,42 +153,12 @@ func TestUpdatePasswordHashInvalidatesChallengesAndSessionsAtomically(t *testing
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE "users" SET`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`UPDATE "mfa_login_challenges" SET`).
-		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE "sessions" SET`).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectCommit()
 
 	if err := repo.UpdatePasswordHash(context.Background(), 7, "new-hash"); err != nil {
 		t.Fatalf("UpdatePasswordHash() error = %v", err)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestCreateMFAChallengeUsesAuthUserLock(t *testing.T) {
-	sessionRepo, mock := newSessionRepoSQLMock(t)
-	repo := &mfaRepo{data: sessionRepo.data}
-	now := time.Now().UTC()
-	mock.ExpectBegin()
-	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).
-		WithArgs(int64(7)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(`SELECT count\(\*\) FROM "users"`).
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectExec(`INSERT INTO "mfa_login_challenges"`).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
-
-	err := repo.CreateLoginChallenge(context.Background(), biz.MFAChallenge{
-		TokenHash: "challenge-hash",
-		UserID:    7,
-		ExpiresAt: now.Add(time.Minute),
-		CreatedAt: now,
-	})
-	if err != nil {
-		t.Fatalf("CreateLoginChallenge() error = %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

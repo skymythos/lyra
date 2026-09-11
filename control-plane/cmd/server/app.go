@@ -15,15 +15,14 @@ import (
 	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
-// App owns the HTTP listeners and background-worker lifecycle.
+// App owns the HTTP listeners lifecycle.
 type App struct {
 	logger  log.Logger
 	servers []*transporthttp.Server
-	tasks   *server.BackgroundTasks
 }
 
-func newApp(logger log.Logger, servers *server.HTTPServers, tasks *server.BackgroundTasks) *App {
-	app := &App{logger: logger, tasks: tasks, servers: appHTTPServers(servers)}
+func newApp(logger log.Logger, servers *server.HTTPServers) *App {
+	app := &App{logger: logger, servers: appHTTPServers(servers)}
 	return app
 }
 
@@ -32,7 +31,7 @@ func appHTTPServers(servers *server.HTTPServers) []*transporthttp.Server {
 	if servers == nil {
 		return result
 	}
-	for _, srv := range []*transporthttp.Server{servers.Public, servers.Internal, servers.StripeWebhook} {
+	for _, srv := range []*transporthttp.Server{servers.Public, servers.Internal} {
 		if srv != nil {
 			result = append(result, srv)
 		}
@@ -40,15 +39,10 @@ func appHTTPServers(servers *server.HTTPServers) []*transporthttp.Server {
 	return result
 }
 
-// Run starts workers before listeners and shuts everything down in reverse ownership order.
+// Run serves HTTP requests and closes listeners during graceful shutdown.
 func (a *App) Run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if a.tasks != nil {
-		if err := a.tasks.Start(ctx); err != nil {
-			return err
-		}
-	}
 	errCh := make(chan error, len(a.servers))
 	listeners := make([]net.Listener, 0, len(a.servers))
 	for _, srv := range a.servers {
@@ -56,9 +50,6 @@ func (a *App) Run() error {
 		if err != nil {
 			for _, opened := range listeners {
 				_ = opened.Close()
-			}
-			if a.tasks != nil {
-				_ = a.tasks.Stop(context.Background())
 			}
 			return err
 		}
@@ -82,11 +73,6 @@ func (a *App) Run() error {
 	defer cancel()
 	for i := len(a.servers) - 1; i >= 0; i-- {
 		if err := a.servers[i].Stop(shutdownCtx); err != nil && runErr == nil {
-			runErr = err
-		}
-	}
-	if a.tasks != nil {
-		if err := a.tasks.Stop(shutdownCtx); err != nil && runErr == nil {
 			runErr = err
 		}
 	}

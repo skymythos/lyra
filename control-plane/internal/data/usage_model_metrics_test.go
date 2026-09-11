@@ -31,9 +31,8 @@ func TestUsageModelMetricsAggregatesDisjointPromptBuckets(t *testing.T) {
 		From: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC),
 		To:   time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC),
 	}
-	expectPersonalUsageTable(mock, 9)
-	mock.ExpectQuery(`SELECT.*COALESCE\(SUM\(cached_tokens\),0\).*cache_write_5m_tokens.*cache_write_1h_tokens.*FROM personal_usage_records.*GROUP BY model`).
-		WithArgs(int64(9), rng.From, rng.To).
+	mock.ExpectQuery(`SELECT.*COALESCE\(SUM\(cached_tokens\),0\).*cache_write_5m_tokens.*cache_write_1h_tokens.*FROM usage_records.*GROUP BY model`).
+		WithArgs(rng.From, rng.To).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"model", "requests", "first_token_p50", "first_token_p95", "full_p50", "full_p95",
 			"success_rate", "input_tokens", "output_tokens", "cached_tokens",
@@ -42,7 +41,7 @@ func TestUsageModelMetricsAggregatesDisjointPromptBuckets(t *testing.T) {
 		}).AddRow("gpt-5.5", int64(4), 120.0, 200.0, 300.0, 400.0, 100.0,
 			int64(600), int64(100), int64(200), int64(50), int64(150), int64(50), 0.5, "0.500000000000000001"))
 
-	rows, err := repo.ModelMetrics(context.Background(), 9, nil, rng)
+	rows, err := repo.ModelMetrics(context.Background(), biz.UserScope{ActorUserID: 9, AllUsers: true}, rng)
 	if err != nil {
 		t.Fatalf("ModelMetrics: %v", err)
 	}

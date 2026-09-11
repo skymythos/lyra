@@ -13,12 +13,12 @@ import (
 )
 
 type AuditMutationRecorder interface {
-	RecordHTTPMutation(ctx context.Context, actorUserID, workspaceID int64, action, outcome string, businessCode int, traceID, sourceIP, userAgent, targetType, targetID, targetName string, attributes map[string]any)
+	RecordHTTPMutation(ctx context.Context, actorUserID int64, action, outcome string, businessCode int, traceID, sourceIP, userAgent, targetType, targetID, targetName string, attributes map[string]any)
 }
 
 // AuditMutationFilter records authenticated Console management calls. It reads
-// bounded request/response bodies only to extract an explicit workspace and a
-// small safe field allowlist; bodies are never retained as audit attributes.
+// bounded request/response bodies only to extract a small safe field allowlist;
+// bodies are never retained as audit attributes.
 func AuditMutationFilter(recorder AuditMutationRecorder) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +31,6 @@ func AuditMutationFilter(recorder AuditMutationRecorder) func(http.Handler) http
 				next.ServeHTTP(w, r)
 				return
 			}
-			workspaceID := auditWorkspaceID(r)
 			requestBody := auditRequestBody(r)
 			capture := &auditResponseWriter{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(capture, r)
@@ -41,12 +40,6 @@ func AuditMutationFilter(recorder AuditMutationRecorder) func(http.Handler) http
 
 			actorUserID, err := idcodec.Decode(idcodec.PrefixUser, UserIDFromContext(r.Context()))
 			if err != nil {
-				return
-			}
-			if workspaceID == 0 {
-				workspaceID = responseWorkspaceID(capture.body.Bytes())
-			}
-			if workspaceID == 0 {
 				return
 			}
 			businessCode := responseBusinessCode(capture.body.Bytes())
@@ -61,11 +54,11 @@ func AuditMutationFilter(recorder AuditMutationRecorder) func(http.Handler) http
 				if value, ok := attributes["role"]; ok {
 					attributes["after_role"] = value
 				}
-				if value := capture.Header().Get("X-Audit-Before-Status"); value != "" {
-					attributes["before_status"] = value
+				if value := capture.Header().Get("X-Audit-Before-Access-Status"); value != "" {
+					attributes["before_access_status"] = value
 				}
-				if value, ok := attributes["status"]; ok {
-					attributes["after_status"] = value
+				if value, ok := attributes["access_status"]; ok {
+					attributes["after_access_status"] = value
 				}
 			}
 			outcome := "succeeded"
@@ -75,7 +68,7 @@ func AuditMutationFilter(recorder AuditMutationRecorder) func(http.Handler) http
 				outcome = "failed"
 			}
 			recorder.RecordHTTPMutation(
-				r.Context(), actorUserID, workspaceID, action, outcome, businessCode,
+				r.Context(), actorUserID, action, outcome, businessCode,
 				TraceIDFromContext(r.Context()), ClientIPFromContext(r.Context()), r.UserAgent(),
 				targetType, targetID, targetName, attributes,
 			)
@@ -94,30 +87,34 @@ func responseAuditDetails(path string, requestBody, responseBody []byte) (string
 	targetID := ""
 	switch targetType {
 	case "member":
-		targetID = firstAuditString(request, "member_id")
+		targetID = firstAuditString(request, "user_id")
 	case "api_key":
 		targetID = firstAuditString(request, "key_id", "api_key_id")
 	case "routing_policy":
 		targetID = firstAuditString(request, "policy_id")
-	case "workspace":
-		targetID = firstAuditString(request, "workspace_id")
+	case "platform_settings":
+		targetID = "platform"
 	}
 	if targetID == "" {
-		targetID = firstAuditString(envelope.Data, "id", "key_id")
+		targetID = firstAuditString(envelope.Data, "id", "key_id", "user_id")
 	}
 	for _, key := range []string{"member", "key", "policy"} {
 		if targetID != "" {
 			break
 		}
 		if nested, ok := envelope.Data[key].(map[string]any); ok {
-			targetID = firstAuditString(nested, "id")
+			if key == "member" {
+				targetID = firstAuditString(nested, "user_id", "id")
+			} else {
+				targetID = firstAuditString(nested, "id", "user_id")
+			}
 		}
 	}
 	if targetType == "user" {
 		targetID = firstAuditString(envelope.Data, "id")
 	}
 	targetName := ""
-	if targetType == "member" || targetType == "api_key" || targetType == "routing_policy" || targetType == "workspace" || targetType == "user" {
+	if targetType == "member" || targetType == "api_key" || targetType == "routing_policy" || targetType == "platform_settings" || targetType == "user" {
 		targetName = firstAuditString(envelope.Data, "name", "label", "email")
 		if targetName == "" && targetType == "member" {
 			targetName = firstAuditString(request, "email")
@@ -140,20 +137,20 @@ func responseAuditDetails(path string, requestBody, responseBody []byte) (string
 		}
 	}
 	attributes := map[string]any{}
-	for _, key := range []string{"role", "status", "model_slug", "api_protocol", "type", "api_key_id", "api_key_ids", "api_key_scope", "priority", "policy_id", "fallback_mode", "allowed_models", "fallback_chains", "fallback_models"} {
+	for _, key := range []string{"role", "access_status", "model_slug", "api_protocol", "type", "api_key_id", "api_key_ids", "api_key_scope", "priority", "policy_id", "fallback_mode", "allowed_models", "fallback_chains", "fallback_models"} {
 		if value, ok := request[key]; ok {
 			attributes[key] = value
 		}
 	}
 	if path == "/api/v1/member/update" {
-		for _, key := range []string{"email", "role", "status"} {
+		for _, key := range []string{"email", "role", "access_status", "account_status"} {
 			if value, ok := envelope.Data[key]; ok {
 				attributes[key] = value
 			}
 		}
 	}
 	if path == "/api/v1/account/update" {
-		attributes["changed_fields"] = presentAuditFields(request, "name", "account_contact", "billing_contact", "default_workspace_id")
+		attributes["changed_fields"] = presentAuditFields(request, "name", "account_contact", "billing_contact")
 	}
 	if path == "/api/v1/account/locale/update" {
 		attributes["changed_fields"] = []string{"locale"}
@@ -161,7 +158,7 @@ func responseAuditDetails(path string, requestBody, responseBody []byte) (string
 			attributes["locale"] = value
 		}
 	}
-	if path == "/api/v1/workspace/update" {
+	if path == "/api/v1/platform/settings" {
 		attributes["changed_fields"] = presentAuditFields(request, "label", "api_key_default_limits", "settings")
 		if value, ok := request["api_key_default_limits"]; ok {
 			attributes["api_key_default_limits"] = value
@@ -182,9 +179,8 @@ func appendAPIKeyAuditAttributes(attributes, request, response map[string]any) {
 		key = nested
 	}
 	copyStringAuditAttribute(attributes, "key_name", key, request, "name")
-	copyStringAuditAttribute(attributes, "member_id", key, request, "member_id")
+	copyStringAuditAttribute(attributes, "user_id", key, request, "user_id")
 	copyStringAuditAttribute(attributes, "owner_name", key, nil, "owner_name")
-	copyStringAuditAttribute(attributes, "billing_type", key, request, "billing_type")
 	copyStringAuditAttribute(attributes, "use", key, request, "use")
 }
 
@@ -202,8 +198,8 @@ func auditTargetType(path string) string {
 	switch {
 	case path == "/api/v1/account/update" || path == "/api/v1/account/locale/update":
 		return "user"
-	case path == "/api/v1/workspace/update":
-		return "workspace"
+	case path == "/api/v1/platform/settings":
+		return "platform_settings"
 	case strings.HasPrefix(path, "/api/v1/member/"):
 		return "member"
 	case strings.HasPrefix(path, "/api/v1/apikey/"):
@@ -251,11 +247,10 @@ func isAuditMutation(method, path string) bool {
 	switch path {
 	case "/api/v1/account/update",
 		"/api/v1/account/locale/update",
-		"/api/v1/workspace/update",
-		"/api/v1/member/invite",
+		"/api/v1/platform/settings",
+		"/api/v1/member/create",
 		"/api/v1/member/update",
 		"/api/v1/member/remove",
-		"/api/v1/member/resend_invite",
 		"/api/v1/apikey/create",
 		"/api/v1/apikey/update_limits",
 		"/api/v1/apikey/set_status",
@@ -289,43 +284,6 @@ func auditRequestBody(r *http.Request) []byte {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	return body
-}
-
-func auditWorkspaceID(r *http.Request) int64 {
-	if id := decodeAuditWorkspaceID(r.URL.Query().Get("workspace_id")); id != 0 {
-		return id
-	}
-	if body := auditRequestBody(r); len(body) != 0 {
-		var input struct {
-			WorkspaceID string `json:"workspace_id"`
-		}
-		if json.Unmarshal(body, &input) == nil {
-			if id := decodeAuditWorkspaceID(input.WorkspaceID); id != 0 {
-				return id
-			}
-		}
-	}
-	return 0
-}
-
-func decodeAuditWorkspaceID(encoded string) int64 {
-	id, err := idcodec.Decode(idcodec.PrefixWorkspace, encoded)
-	if err != nil {
-		return 0
-	}
-	return id
-}
-
-func responseWorkspaceID(body []byte) int64 {
-	var envelope struct {
-		Data struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(body, &envelope) != nil {
-		return 0
-	}
-	return decodeAuditWorkspaceID(envelope.Data.ID)
 }
 
 func responseBusinessCode(body []byte) int {

@@ -11,21 +11,21 @@ import (
 )
 
 type modelMetricsUsageRepo struct {
-	items    []ModelMetric
-	memberID *int64
+	items []ModelMetric
+	scope UserScope
 }
 
-func (*modelMetricsUsageRepo) Summary(context.Context, int64, *int64, UsageRange) (*UsageSummary, error) {
+func (*modelMetricsUsageRepo) Summary(context.Context, UserScope, UsageRange) (*UsageSummary, error) {
 	return nil, nil
 }
-func (*modelMetricsUsageRepo) Trend(context.Context, int64, *int64, UsageRange, string, string) ([]TrendPoint, error) {
+func (*modelMetricsUsageRepo) Trend(context.Context, UserScope, UsageRange, string, string) ([]TrendPoint, error) {
 	return nil, nil
 }
-func (*modelMetricsUsageRepo) Split(context.Context, int64, *int64, UsageRange, string, string, int, int) ([]SplitRow, float64, string, int64, error) {
+func (*modelMetricsUsageRepo) Split(context.Context, UserScope, UsageRange, string, string, int, int) ([]SplitRow, float64, string, int64, error) {
 	return nil, 0, "0", 0, nil
 }
-func (r *modelMetricsUsageRepo) ModelMetrics(_ context.Context, _ int64, memberID *int64, _ UsageRange) ([]ModelMetric, error) {
-	r.memberID = memberID
+func (r *modelMetricsUsageRepo) ModelMetrics(_ context.Context, scope UserScope, _ UsageRange) ([]ModelMetric, error) {
+	r.scope = scope
 	return r.items, nil
 }
 
@@ -35,7 +35,7 @@ type modelHealthMetricsStub struct {
 	called bool
 }
 
-func (s *modelHealthMetricsStub) QueryWorkspaceModels(context.Context, int64, ModelHealthWindow) ([]ModelHealthRaw, error) {
+func (s *modelHealthMetricsStub) QueryModels(context.Context, ModelHealthWindow) ([]ModelHealthRaw, error) {
 	s.called = true
 	return s.items, s.err
 }
@@ -44,20 +44,17 @@ func (*modelHealthMetricsStub) QueryPublicModel(context.Context, string, ModelHe
 }
 
 func TestModelMetricsCombinesExactUsageWithObservedHealth(t *testing.T) {
-	wsRepo := newWorkspaceTestRepo()
-	wsRepo.roles[[2]int64{7, 9}] = RoleManager
-	ws := NewWorkspaceUsecase(wsRepo, nil, nil, nil, nil, log.NewStdLogger(io.Discard))
 	usageRepo := &modelMetricsUsageRepo{items: []ModelMetric{{
 		Model: "gpt-5.5", Requests: 12, InputTokens: 1000, CachedTokens: 250,
 		CacheWrite5mTokens: 30, CacheWrite1hTokens: 20, CostUSD: 0.12,
 	}}}
 	health := &modelHealthMetricsStub{items: []ModelHealthRaw{{Model: "gpt-5.5", Outcomes: map[string]float64{"success": 10, "upstream_error": 1, "limited": 1}, FallbackRequests: 2}}}
-	uc := NewUsageUsecase(usageRepo, ws, health, log.NewStdLogger(io.Discard))
-	result, err := uc.ModelMetrics(context.Background(), 7, 9, UsageRange{From: time.Now().Add(-time.Hour), To: time.Now()})
+	uc := NewUsageUsecase(usageRepo, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), health, log.NewStdLogger(io.Discard))
+	result, err := uc.ModelMetrics(context.Background(), 7, UsageRange{From: time.Now().Add(-time.Hour), To: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.DataStatus != "complete" || result.HealthDataStatus != "complete" || result.HealthScope != "workspace" {
+	if result.DataStatus != "complete" || result.HealthDataStatus != "complete" || result.HealthScope != "platform" {
 		t.Fatalf("status=%+v", result)
 	}
 	if len(result.Items) != 1 || result.Items[0].Health == nil {
@@ -76,13 +73,10 @@ func TestModelMetricsCombinesExactUsageWithObservedHealth(t *testing.T) {
 }
 
 func TestModelMetricsKeepsExactUsageWhenPrometheusFails(t *testing.T) {
-	wsRepo := newWorkspaceTestRepo()
-	wsRepo.roles[[2]int64{7, 9}] = RoleAdmin
-	ws := NewWorkspaceUsecase(wsRepo, nil, nil, nil, nil, log.NewStdLogger(io.Discard))
 	usageRepo := &modelMetricsUsageRepo{items: []ModelMetric{{Model: "gpt-5.5", Requests: 3}}}
 	health := &modelHealthMetricsStub{err: errors.New("prometheus unavailable")}
-	uc := NewUsageUsecase(usageRepo, ws, health, log.NewStdLogger(io.Discard))
-	result, err := uc.ModelMetrics(context.Background(), 7, 9, UsageRange{From: time.Now().Add(-time.Hour), To: time.Now()})
+	uc := NewUsageUsecase(usageRepo, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), health, log.NewStdLogger(io.Discard))
+	result, err := uc.ModelMetrics(context.Background(), 7, UsageRange{From: time.Now().Add(-time.Hour), To: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,29 +85,23 @@ func TestModelMetricsKeepsExactUsageWhenPrometheusFails(t *testing.T) {
 	}
 }
 
-func TestModelMetricsMemberNeverQueriesWorkspaceHealth(t *testing.T) {
-	wsRepo := newWorkspaceTestRepo()
-	wsRepo.roles[[2]int64{7, 9}] = RoleMember
-	ws := NewWorkspaceUsecase(wsRepo, nil, nil, nil, nil, log.NewStdLogger(io.Discard))
+func TestModelMetricsMemberNeverQueriesPlatformHealth(t *testing.T) {
 	usageRepo := &modelMetricsUsageRepo{items: []ModelMetric{{Model: "gpt-5.5", Requests: 1}}}
 	health := &modelHealthMetricsStub{}
-	uc := NewUsageUsecase(usageRepo, ws, health, log.NewStdLogger(io.Discard))
-	result, err := uc.ModelMetrics(context.Background(), 7, 9, UsageRange{From: time.Now().Add(-time.Hour), To: time.Now()})
+	uc := NewUsageUsecase(usageRepo, NewIdentityUsecase(routingIdentityRepo{RoleMember}), health, log.NewStdLogger(io.Discard))
+	result, err := uc.ModelMetrics(context.Background(), 7, UsageRange{From: time.Now().Add(-time.Hour), To: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if health.called || result.HealthScope != "none" || result.DataStatus != "complete" || usageRepo.memberID == nil || *usageRepo.memberID != 777 {
-		t.Fatalf("member result=%+v called=%v member=%v", result, health.called, usageRepo.memberID)
+	if health.called || result.HealthScope != "none" || result.DataStatus != "complete" || usageRepo.scope.AllUsers || usageRepo.scope.ActorUserID != 1 {
+		t.Fatalf("member result=%+v called=%v scope=%+v", result, health.called, usageRepo.scope)
 	}
 }
 
 func TestModelMetricsPromOnlyRowsAreNotReportedAsEmpty(t *testing.T) {
-	wsRepo := newWorkspaceTestRepo()
-	wsRepo.roles[[2]int64{7, 9}] = RoleManager
-	ws := NewWorkspaceUsecase(wsRepo, nil, nil, nil, nil, log.NewStdLogger(io.Discard))
 	health := &modelHealthMetricsStub{items: []ModelHealthRaw{{Model: "gpt-5.5", Outcomes: map[string]float64{"success": 1}}}}
-	result, err := NewUsageUsecase(&modelMetricsUsageRepo{}, ws, health, log.NewStdLogger(io.Discard)).ModelMetrics(
-		context.Background(), 7, 9, UsageRange{From: time.Now().Add(-time.Hour), To: time.Now()},
+	result, err := NewUsageUsecase(&modelMetricsUsageRepo{}, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), health, log.NewStdLogger(io.Discard)).ModelMetrics(
+		context.Background(), 7, UsageRange{From: time.Now().Add(-time.Hour), To: time.Now()},
 	)
 	if err != nil {
 		t.Fatal(err)

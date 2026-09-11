@@ -3,7 +3,6 @@
 // Client responsibilities (Spec §0.1):
 //   * Attach Authorization: Bearer <access_token>
 //   * Attach Idempotency-Key on POST when caller opted-in
-//   * Optionally inject workspace_id (via a context resolver)
 //   * Envelope handling (throw ApiError on non-zero code)
 
 import { ApiError, ErrorCode } from './errors'
@@ -276,19 +275,8 @@ async function refreshIfNeeded(): Promise<void> {
   await refreshAccessToken()
 }
 
-// ─── Workspace context resolver ────────────────────────────────────────
-// Set by WorkspaceProvider so the client can auto-inject workspace_id (Q3 = B).
-type WsResolver = () => string | null
-let wsResolver: WsResolver = () => null
-
-export function setWorkspaceResolver(fn: WsResolver): void {
-  wsResolver = fn
-}
-
 // ─── Request helpers ───────────────────────────────────────────────────
 export interface RequestOptions {
-  /** If true, attach the current workspace_id automatically (default true). */
-  withWorkspace?: boolean
   /** If true, generate + attach Idempotency-Key header (default: true for POST). */
   idempotent?: boolean
   /** Abort signal for cancellation. */
@@ -392,10 +380,6 @@ export async function apiGet<T>(
   opts: RequestOptions = {}
 ): Promise<T> {
   const finalParams: Record<string, unknown> = { ...params }
-  if (opts.withWorkspace !== false && !('workspace_id' in finalParams)) {
-    const wsId = wsResolver()
-    if (wsId) finalParams.workspace_id = wsId
-  }
   const qs = serializeQuery(finalParams)
   const fullPath = qs ? `${path}?${qs}` : path
 
@@ -420,10 +404,6 @@ export async function apiDownload(
   opts: RequestOptions = {}
 ): Promise<{ blob: Blob; filename: string }> {
   const finalParams: Record<string, unknown> = { ...params }
-  if (opts.withWorkspace !== false && !('workspace_id' in finalParams)) {
-    const wsId = wsResolver()
-    if (wsId) finalParams.workspace_id = wsId
-  }
   const qs = serializeQuery(finalParams)
   const response = await fetchWithAuthRetry(
     qs ? `${path}?${qs}` : path,
@@ -456,10 +436,6 @@ export async function apiPostDownload(
   opts: RequestOptions = {}
 ): Promise<{ blob: Blob; filename: string }> {
   const finalBody: Record<string, unknown> = { ...body }
-  if (opts.withWorkspace !== false && !('workspace_id' in finalBody)) {
-    const wsId = wsResolver()
-    if (wsId) finalBody.workspace_id = wsId
-  }
   const response = await fetchWithAuthRetry(
     path,
     {
@@ -492,10 +468,6 @@ export async function apiPost<T>(
   opts: RequestOptions = {}
 ): Promise<T> {
   const finalBody: Record<string, unknown> = { ...body }
-  if (opts.withWorkspace !== false && !('workspace_id' in finalBody)) {
-    const wsId = wsResolver()
-    if (wsId) finalBody.workspace_id = wsId
-  }
   const headers = buildHeaders('POST', opts)
 
   const resp = await fetchWithAuthRetry(
@@ -531,10 +503,6 @@ export async function apiSse(
   opts: RequestOptions = {}
 ): Promise<void> {
   const finalBody: Record<string, unknown> = { ...body }
-  if (opts.withWorkspace !== false && !('workspace_id' in finalBody)) {
-    const wsId = wsResolver()
-    if (wsId) finalBody.workspace_id = wsId
-  }
   const headers = buildHeaders('POST', opts)
 
   let resp: Response

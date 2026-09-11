@@ -85,26 +85,26 @@ func TestRoutingPolicyListFiltersCountsAndPages(t *testing.T) {
 	repo := &routingRepo{data: &Data{primary: db}}
 	now := time.Now()
 	like := "%prod%"
-	mock.ExpectQuery(`SELECT count\(\*\) FROM "routing_rules" WHERE workspace_id = \$1 AND LOWER\(name\) LIKE \$2 AND status = \$3`).
-		WithArgs(int64(10), like, biz.RoutingStatusActive).
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "routing_rules" WHERE LOWER\(name\) LIKE \$1 AND status = \$2`).
+		WithArgs(like, biz.RoutingStatusActive).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
-	mock.ExpectQuery(`SELECT \* FROM "routing_rules" WHERE workspace_id = \$1 AND LOWER\(name\) LIKE \$2 AND status = \$3 ORDER BY priority DESC,id ASC LIMIT \$4 OFFSET \$5`).
-		WithArgs(int64(10), like, biz.RoutingStatusActive, 1, 1).
+	mock.ExpectQuery(`SELECT \* FROM "routing_rules" WHERE LOWER\(name\) LIKE \$1 AND status = \$2 ORDER BY priority DESC,id ASC LIMIT \$3 OFFSET \$4`).
+		WithArgs(like, biz.RoutingStatusActive, 1, 1).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "workspace_id", "name", "status", "api_key_scope", "priority",
+			"id", "name", "status", "api_key_scope", "priority",
 			"allowed_models", "fallback_mode", "fallback_chains", "fallback_models",
 			"version", "created_at", "updated_at",
 		}).AddRow(
-			int64(7), int64(10), "Production", biz.RoutingStatusActive,
+			int64(7), "Production", biz.RoutingStatusActive,
 			biz.RoutingAPIKeyScopeAll, 100, []byte(`[]`), biz.FallbackModeAuto,
 			[]byte(`[]`), []byte(`[]`), 1, now, now,
 		))
 
-	items, total, err := repo.ListByWorkspace(context.Background(), 10, biz.RoutingPolicyFilter{
+	items, total, err := repo.List(context.Background(), biz.RoutingPolicyFilter{
 		Query: " Prod ", Status: biz.RoutingStatusActive,
 	}, 1, 1)
 	if err != nil {
-		t.Fatalf("ListByWorkspace: %v", err)
+		t.Fatalf("List: %v", err)
 	}
 	if total != 3 || len(items) != 1 || items[0].ID != 7 {
 		t.Fatalf("result = (%d, %+v)", total, items)
@@ -128,18 +128,15 @@ func TestRoutingPolicyResolverUsesPrioritySpecificityAndStableID(t *testing.T) {
 	}
 	repo := &routingRepo{data: &Data{primary: db}}
 
-	mock.ExpectQuery(`SELECT "workspace_id" FROM "api_keys"`).
-		WithArgs(int64(55), 1).
-		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(int64(10)))
 	now := time.Now()
 	mock.ExpectQuery(`SELECT .* FROM "routing_rules" LEFT JOIN routing_policy_bindings AS rpb .* ORDER BY routing_rules\.priority DESC,CASE WHEN routing_rules\.api_key_scope = 'selected' THEN 0 ELSE 1 END ASC,routing_rules\.id ASC`).
-		WithArgs(int64(55), int64(10), biz.RoutingStatusActive, biz.RoutingAPIKeyScopeAll, biz.RoutingAPIKeyScopeSelected, 1).
+		WithArgs(int64(55), biz.RoutingStatusActive, biz.RoutingAPIKeyScopeAll, biz.RoutingAPIKeyScopeSelected, 1).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "workspace_id", "name", "status", "api_key_scope", "priority",
+			"id", "name", "status", "api_key_scope", "priority",
 			"allowed_models", "fallback_mode", "fallback_chains", "fallback_models",
 			"version", "created_at", "updated_at",
 		}).AddRow(
-			int64(7), int64(10), "selected override", biz.RoutingStatusActive,
+			int64(7), "selected override", biz.RoutingStatusActive,
 			biz.RoutingAPIKeyScopeSelected, 300, []byte(`[]`), biz.FallbackModeAuto,
 			[]byte(`[]`), []byte(`[]`), 1, now, now,
 		))
@@ -175,7 +172,7 @@ func TestRoutingPolicyUpdateMapsConcurrentDeleteToNotFound(t *testing.T) {
 	mock.ExpectRollback()
 
 	policy, err := repo.Update(context.Background(), &biz.RoutingPolicy{
-		ID: 7, WorkspaceID: 10, Name: "deleted concurrently", Status: biz.RoutingStatusActive,
+		ID: 7, Name: "deleted concurrently", Status: biz.RoutingStatusActive,
 		APIKeyScope: biz.RoutingAPIKeyScopeSelected, Priority: 100,
 		FallbackMode: biz.FallbackModeAuto, Version: 2, UpdatedAt: time.Now(),
 	}, nil)

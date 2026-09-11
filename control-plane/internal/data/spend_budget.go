@@ -19,7 +19,6 @@ type spendBudgetRepo struct{ data *Data }
 func NewSpendBudgetRepo(data *Data) biz.SpendBudgetRepo { return &spendBudgetRepo{data: data} }
 
 type spendBudgetBucket struct {
-	WorkspaceID    int64
 	ScopeType      string
 	ScopeID        int64
 	PeriodDays     int
@@ -34,8 +33,7 @@ func (spendBudgetBucket) TableName() string { return "spend_budget_buckets" }
 
 type spendBudgetReservation struct {
 	ID, RequestID, Status string
-	WorkspaceID, APIKeyID int64
-	MemberID              *int64
+	APIKeyID, UserID      int64
 	ReservedAmount        string
 	ActualAmount          *string
 	CreatedAt, SettledAt  *time.Time
@@ -45,7 +43,7 @@ func (spendBudgetReservation) TableName() string { return "spend_budget_reservat
 
 type spendBudgetAllocation struct {
 	ReservationID                 string
-	WorkspaceID, ScopeID          int64
+	ScopeID                       int64
 	ScopeType                     string
 	PeriodDays                    int
 	PeriodStart, PeriodEnd        time.Time
@@ -110,33 +108,33 @@ func budgetPeriodView(days int, limit *int64, anchor, now time.Time, bucket *spe
 	return result, nil
 }
 
-func (r *spendBudgetRepo) GetMemberSpendBudget(ctx context.Context, workspaceID, memberID int64, now time.Time) (*biz.MemberSpendBudget, error) {
+func (r *spendBudgetRepo) GetUserSpendBudget(ctx context.Context, userID int64, now time.Time) (*biz.UserSpendBudget, error) {
 	var row struct {
 		DayLimitUsdCents, D7LimitUsdCents, D30LimitUsdCents *int64
 		LimitsAnchor                                        *time.Time
 	}
-	err := r.data.primaryDB().WithContext(ctx).Table("workspace_members").Select("day_limit_usd_cents, d7_limit_usd_cents, d30_limit_usd_cents, limits_anchor").Where("workspace_id=? AND id=? AND removed_at IS NULL", workspaceID, memberID).Take(&row).Error
+	err := r.data.primaryDB().WithContext(ctx).Table("users").Select("day_limit_usd_cents, d7_limit_usd_cents, d30_limit_usd_cents, limits_anchor").Where("id=? AND removed_at IS NULL", userID).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, apierr.New(apierr.ResourceNotFound, "workspace member not found")
+		return nil, apierr.New(apierr.ResourceNotFound, "user not found")
 	}
 	if err != nil {
 		return nil, err
 	}
 	if row.LimitsAnchor == nil {
-		return nil, fmt.Errorf("member spend budget anchor is missing")
+		return nil, fmt.Errorf("user spend budget anchor is missing")
 	}
 	limits := []struct {
 		days  int
 		value *int64
 	}{{1, row.DayLimitUsdCents}, {7, row.D7LimitUsdCents}, {30, row.D30LimitUsdCents}}
-	result := &biz.MemberSpendBudget{WorkspaceID: workspaceID, MemberID: memberID, LimitsAnchor: row.LimitsAnchor.UTC()}
+	result := &biz.UserSpendBudget{UserID: userID, LimitsAnchor: row.LimitsAnchor.UTC()}
 	for _, item := range limits {
 		start, _, periodErr := fixedBudgetPeriod(*row.LimitsAnchor, now, item.days)
 		if periodErr != nil {
 			return nil, periodErr
 		}
 		var bucket spendBudgetBucket
-		bucketErr := r.data.primaryDB().WithContext(ctx).Where("workspace_id=? AND scope_type='member' AND scope_id=? AND period_days=? AND period_start=?", workspaceID, memberID, item.days, start).Take(&bucket).Error
+		bucketErr := r.data.primaryDB().WithContext(ctx).Where("scope_type='user' AND scope_id=? AND period_days=? AND period_start=?", userID, item.days, start).Take(&bucket).Error
 		if bucketErr != nil && !errors.Is(bucketErr, gorm.ErrRecordNotFound) {
 			return nil, bucketErr
 		}
@@ -153,13 +151,13 @@ func (r *spendBudgetRepo) GetMemberSpendBudget(ctx context.Context, workspaceID,
 	return result, nil
 }
 
-func (r *spendBudgetRepo) GetAPIKeySpendBudget(ctx context.Context, workspaceID, apiKeyID int64, now time.Time) (*biz.APIKeySpendBudget, error) {
+func (r *spendBudgetRepo) GetAPIKeySpendBudget(ctx context.Context, apiKeyID int64, now time.Time) (*biz.APIKeySpendBudget, error) {
 	var row struct {
-		MemberID                                            *int64
+		UserID                                              int64
 		DayLimitUsdCents, D7LimitUsdCents, D30LimitUsdCents *int64
 		LimitsAnchor                                        *time.Time
 	}
-	err := r.data.primaryDB().WithContext(ctx).Table("api_keys").Select("member_id, day_limit_usd_cents, d7_limit_usd_cents, d30_limit_usd_cents, limits_anchor").Where("workspace_id=? AND id=? AND status<>?", workspaceID, apiKeyID, biz.APIKeyDeleted).Take(&row).Error
+	err := r.data.primaryDB().WithContext(ctx).Table("api_keys").Select("user_id, day_limit_usd_cents, d7_limit_usd_cents, d30_limit_usd_cents, limits_anchor").Where("id=? AND status<>?", apiKeyID, biz.APIKeyDeleted).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, apierr.New(apierr.KeyNotFound, "API key not found")
 	}
@@ -169,11 +167,7 @@ func (r *spendBudgetRepo) GetAPIKeySpendBudget(ctx context.Context, workspaceID,
 	if row.LimitsAnchor == nil {
 		return nil, fmt.Errorf("api key spend budget anchor is missing")
 	}
-	memberID := int64(0)
-	if row.MemberID != nil {
-		memberID = *row.MemberID
-	}
-	result := &biz.APIKeySpendBudget{WorkspaceID: workspaceID, APIKeyID: apiKeyID, MemberID: memberID, LimitsAnchor: row.LimitsAnchor.UTC()}
+	result := &biz.APIKeySpendBudget{APIKeyID: apiKeyID, UserID: row.UserID, LimitsAnchor: row.LimitsAnchor.UTC()}
 	limits := []struct {
 		days  int
 		value *int64
@@ -184,7 +178,7 @@ func (r *spendBudgetRepo) GetAPIKeySpendBudget(ctx context.Context, workspaceID,
 			return nil, periodErr
 		}
 		var bucket spendBudgetBucket
-		bucketErr := r.data.primaryDB().WithContext(ctx).Where("workspace_id=? AND scope_type='apikey' AND scope_id=? AND period_days=? AND period_start=?", workspaceID, apiKeyID, item.days, start).Take(&bucket).Error
+		bucketErr := r.data.primaryDB().WithContext(ctx).Where("scope_type='apikey' AND scope_id=? AND period_days=? AND period_start=?", apiKeyID, item.days, start).Take(&bucket).Error
 		if bucketErr != nil && !errors.Is(bucketErr, gorm.ErrRecordNotFound) {
 			return nil, bucketErr
 		}
@@ -201,22 +195,22 @@ func (r *spendBudgetRepo) GetAPIKeySpendBudget(ctx context.Context, workspaceID,
 	return result, nil
 }
 
-func (r *spendBudgetRepo) UpdateMemberSpendBudget(ctx context.Context, workspaceID, memberID int64, limits biz.SpendBudgetLimits) error {
-	res := r.data.primaryDB().WithContext(ctx).Table("workspace_members").Where("workspace_id=? AND id=? AND removed_at IS NULL", workspaceID, memberID).Updates(map[string]any{
+func (r *spendBudgetRepo) UpdateUserSpendBudget(ctx context.Context, userID int64, limits biz.SpendBudgetLimits) error {
+	res := r.data.primaryDB().WithContext(ctx).Table("users").Where("id=? AND removed_at IS NULL", userID).Updates(map[string]any{
 		"day_limit_usd_cents": limits.DayLimitUsdCents, "d7_limit_usd_cents": limits.D7LimitUsdCents, "d30_limit_usd_cents": limits.D30LimitUsdCents, "updated_at": time.Now().UTC(),
 	})
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected != 1 {
-		return apierr.New(apierr.ResourceNotFound, "workspace member not found")
+		return apierr.New(apierr.ResourceNotFound, "user not found")
 	}
 	return nil
 }
 
 type SpendBudgetReserveInput struct {
 	ReservationID, RequestID string
-	WorkspaceID, APIKeyID    int64
+	APIKeyID                 int64
 	Amount                   decimal.Decimal
 	Now                      time.Time
 }
@@ -229,7 +223,7 @@ type budgetScope struct {
 }
 
 // ReserveSpendBudgetTx atomically reserves the same worst-case USD amount in
-// every fixed-period key/member bucket. It must run inside the provider supply
+// every fixed-period key/user bucket. It must run inside the provider supply
 // reservation transaction so neither side can commit alone.
 func ReserveSpendBudgetTx(tx *gorm.DB, in SpendBudgetReserveInput) error {
 	if tx == nil || in.Amount.IsNegative() || in.ReservationID == "" || in.RequestID == "" {
@@ -239,29 +233,29 @@ func ReserveSpendBudgetTx(tx *gorm.DB, in SpendBudgetReserveInput) error {
 		in.Now = time.Now().UTC()
 	}
 	var key struct {
-		MemberID     *int64
+		UserID       int64
 		Day, D7, D30 *int64
 		Anchor       *time.Time
 	}
-	if err := tx.Table("api_keys").Clauses(clause.Locking{Strength: "SHARE"}).Select("member_id, day_limit_usd_cents AS day, d7_limit_usd_cents AS d7, d30_limit_usd_cents AS d30, limits_anchor AS anchor").Where("workspace_id=? AND id=? AND status=?", in.WorkspaceID, in.APIKeyID, biz.APIKeyActive).Take(&key).Error; err != nil {
+	if err := tx.Table("api_keys").Clauses(clause.Locking{Strength: "SHARE"}).Select("user_id, day_limit_usd_cents AS day, d7_limit_usd_cents AS d7, d30_limit_usd_cents AS d30, limits_anchor AS anchor").Where("id=? AND status=?", in.APIKeyID, biz.APIKeyActive).Take(&key).Error; err != nil {
 		return err
 	}
 	if key.Anchor == nil {
 		return fmt.Errorf("api key spend budget anchor is missing")
 	}
 	scopes := []budgetScope{{kind: "apikey", id: in.APIKeyID, anchor: key.Anchor.UTC(), limits: [3]*int64{key.Day, key.D7, key.D30}}}
-	if key.MemberID != nil {
-		var member struct {
+	if key.UserID > 0 {
+		var user struct {
 			Day, D7, D30 *int64
 			Anchor       *time.Time
 		}
-		if err := tx.Table("workspace_members").Clauses(clause.Locking{Strength: "SHARE"}).Select("day_limit_usd_cents AS day, d7_limit_usd_cents AS d7, d30_limit_usd_cents AS d30, limits_anchor AS anchor").Where("workspace_id=? AND id=? AND status=? AND removed_at IS NULL", in.WorkspaceID, *key.MemberID, biz.MemberActive).Take(&member).Error; err != nil {
+		if err := tx.Table("users").Clauses(clause.Locking{Strength: "SHARE"}).Select("day_limit_usd_cents AS day, d7_limit_usd_cents AS d7, d30_limit_usd_cents AS d30, limits_anchor AS anchor").Where("id=? AND access_status=? AND removed_at IS NULL", key.UserID, biz.AccessActive).Take(&user).Error; err != nil {
 			return err
 		}
-		if member.Anchor == nil {
-			return fmt.Errorf("member spend budget anchor is missing")
+		if user.Anchor == nil {
+			return fmt.Errorf("user spend budget anchor is missing")
 		}
-		scopes = append(scopes, budgetScope{kind: "member", id: *key.MemberID, anchor: member.Anchor.UTC(), limits: [3]*int64{member.Day, member.D7, member.D30}})
+		scopes = append(scopes, budgetScope{kind: "user", id: key.UserID, anchor: user.Anchor.UTC(), limits: [3]*int64{user.Day, user.D7, user.D30}})
 	}
 	sort.Slice(scopes, func(i, j int) bool {
 		if scopes[i].kind == scopes[j].kind {
@@ -278,12 +272,12 @@ func ReserveSpendBudgetTx(tx *gorm.DB, in SpendBudgetReserveInput) error {
 			if err != nil {
 				return err
 			}
-			seed := spendBudgetBucket{WorkspaceID: in.WorkspaceID, ScopeType: scope.kind, ScopeID: scope.id, PeriodDays: days, PeriodStart: start, PeriodEnd: end, SpentAmount: "0", ReservedAmount: "0", UpdatedAt: now}
+			seed := spendBudgetBucket{ScopeType: scope.kind, ScopeID: scope.id, PeriodDays: days, PeriodStart: start, PeriodEnd: end, SpentAmount: "0", ReservedAmount: "0", UpdatedAt: now}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&seed).Error; err != nil {
 				return err
 			}
 			var bucket spendBudgetBucket
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id=? AND scope_type=? AND scope_id=? AND period_days=? AND period_start=?", in.WorkspaceID, scope.kind, scope.id, days, start).Take(&bucket).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("scope_type=? AND scope_id=? AND period_days=? AND period_start=?", scope.kind, scope.id, days, start).Take(&bucket).Error; err != nil {
 				return err
 			}
 			spent, err := parseBudgetAmount(bucket.SpentAmount)
@@ -296,18 +290,18 @@ func ReserveSpendBudgetTx(tx *gorm.DB, in SpendBudgetReserveInput) error {
 			}
 			if limit := centsLimitUSD(scope.limits[index]); limit != nil && spent.Add(reserved).Add(in.Amount).GreaterThan(*limit) {
 				reason := "apikey_spend_limit_reached"
-				if scope.kind == "member" {
-					reason = "member_spend_limit_reached"
+				if scope.kind == "user" {
+					reason = "user_spend_limit_reached"
 				}
 				return apierr.New(apierr.InsufficientBalance, "spend budget limit reached").WithDetails(map[string]any{"reason": reason, "period_days": days})
 			}
-			if err := tx.Model(&spendBudgetBucket{}).Where("workspace_id=? AND scope_type=? AND scope_id=? AND period_days=? AND period_start=?", in.WorkspaceID, scope.kind, scope.id, days, start).Updates(map[string]any{"reserved_amount": reserved.Add(in.Amount).String(), "updated_at": now}).Error; err != nil {
+			if err := tx.Model(&spendBudgetBucket{}).Where("scope_type=? AND scope_id=? AND period_days=? AND period_start=?", scope.kind, scope.id, days, start).Updates(map[string]any{"reserved_amount": reserved.Add(in.Amount).String(), "updated_at": now}).Error; err != nil {
 				return err
 			}
-			allocations = append(allocations, spendBudgetAllocation{ReservationID: in.ReservationID, WorkspaceID: in.WorkspaceID, ScopeType: scope.kind, ScopeID: scope.id, PeriodDays: days, PeriodStart: start, PeriodEnd: end, ReservedAmount: in.Amount.String(), SettledAmount: "0"})
+			allocations = append(allocations, spendBudgetAllocation{ReservationID: in.ReservationID, ScopeType: scope.kind, ScopeID: scope.id, PeriodDays: days, PeriodStart: start, PeriodEnd: end, ReservedAmount: in.Amount.String(), SettledAmount: "0"})
 		}
 	}
-	reservation := spendBudgetReservation{ID: in.ReservationID, RequestID: in.RequestID, WorkspaceID: in.WorkspaceID, APIKeyID: in.APIKeyID, MemberID: key.MemberID, ReservedAmount: in.Amount.String(), Status: "reserved"}
+	reservation := spendBudgetReservation{ID: in.ReservationID, RequestID: in.RequestID, APIKeyID: in.APIKeyID, UserID: key.UserID, ReservedAmount: in.Amount.String(), Status: "reserved"}
 	created := now
 	reservation.CreatedAt = &created
 	if err := tx.Create(&reservation).Error; err != nil {
@@ -345,7 +339,7 @@ func SettleSpendBudgetTx(tx *gorm.DB, reservationID string, actual decimal.Decim
 	}
 	for _, allocation := range allocations {
 		var bucket spendBudgetBucket
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id=? AND scope_type=? AND scope_id=? AND period_days=? AND period_start=?", allocation.WorkspaceID, allocation.ScopeType, allocation.ScopeID, allocation.PeriodDays, allocation.PeriodStart).Take(&bucket).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("scope_type=? AND scope_id=? AND period_days=? AND period_start=?", allocation.ScopeType, allocation.ScopeID, allocation.PeriodDays, allocation.PeriodStart).Take(&bucket).Error; err != nil {
 			return err
 		}
 		bucketReserved, err := parseBudgetAmount(bucket.ReservedAmount)
@@ -360,7 +354,7 @@ func SettleSpendBudgetTx(tx *gorm.DB, reservationID string, actual decimal.Decim
 		if remainingReserved.IsNegative() {
 			return fmt.Errorf("spend budget reservation underflow")
 		}
-		if err := tx.Model(&spendBudgetBucket{}).Where("workspace_id=? AND scope_type=? AND scope_id=? AND period_days=? AND period_start=?", allocation.WorkspaceID, allocation.ScopeType, allocation.ScopeID, allocation.PeriodDays, allocation.PeriodStart).Updates(map[string]any{"reserved_amount": remainingReserved.String(), "spent_amount": spent.Add(actual).String(), "updated_at": now.UTC()}).Error; err != nil {
+		if err := tx.Model(&spendBudgetBucket{}).Where("scope_type=? AND scope_id=? AND period_days=? AND period_start=?", allocation.ScopeType, allocation.ScopeID, allocation.PeriodDays, allocation.PeriodStart).Updates(map[string]any{"reserved_amount": remainingReserved.String(), "spent_amount": spent.Add(actual).String(), "updated_at": now.UTC()}).Error; err != nil {
 			return err
 		}
 		if err := tx.Model(&spendBudgetAllocation{}).Where("reservation_id=? AND scope_type=? AND scope_id=? AND period_days=?", reservationID, allocation.ScopeType, allocation.ScopeID, allocation.PeriodDays).Update("settled_amount", actual.String()).Error; err != nil {

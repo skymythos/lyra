@@ -13,8 +13,6 @@ const validBootstrapSecretJSON = `{
   "redis-password": "redis-secret",
   "platform-jwt-secret": "jwt-secret",
   "platform-internal-token": "internal-token",
-  "platform-mfa-encrypt-key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "turnstile-secret": "turnstile-secret",
   "gateway-token": "gateway-token",
   "config-encrypt-key": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
   "provider-upstream-allowed-hosts": "api.example.com",
@@ -42,9 +40,7 @@ func TestDecodeBootstrapSecretAppliesPlatformFieldsAtomically(t *testing.T) {
 	}
 
 	if bootstrap.Auth.JWTSecret != "jwt-secret" ||
-		bootstrap.Auth.InternalAPIToken != "internal-token" ||
-		bootstrap.Auth.MFAEncryptKey == "" ||
-		bootstrap.Auth.TurnstileSecret != "turnstile-secret" {
+		bootstrap.Auth.InternalAPIToken != "internal-token" {
 		t.Fatalf("Auth not applied: %+v", bootstrap.Auth)
 	}
 	if bootstrap.Data.Database.PrimaryDSN == "" ||

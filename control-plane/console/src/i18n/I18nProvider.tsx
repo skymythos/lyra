@@ -45,7 +45,7 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps) {
     const path = window.location.pathname
     const base = path.replace(/^\/zh(?=\/|$)/, '') || '/'
     const localized =
-      /^\/(?:models(?:\/|$)|pricing$|enterprise$|token-factory$|legal\/)/.test(base) || base === '/'
+      /^\/(?:models(?:\/|$)|pricing$|enterprise$|token-factory$)/.test(base) || base === '/'
     if (localized) {
       const target = next === 'zh' ? '/zh' + (base === '/' ? '' : base) : base
       if (target !== path) {

@@ -16,10 +16,30 @@ import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
-import { Badge, Card, Link, Spinner, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text } from '@/components/ui/display'
+import {
+  Badge,
+  Card,
+  Link,
+  Spinner,
+  Table,
+  TableBody,
+  TableCell,
+  TableHeader,
+  TableHeaderCell,
+  TableRow,
+  Text
+} from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
 import { Combobox, Dropdown, Option } from '@/components/ui/select'
-import { Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, OverlayDrawer } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
+  OverlayDrawer
+} from '@/components/ui/dialog'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Field, Input } from '@/components/ui/forms'
 import { tokens } from '@/components/ui/tokens'
@@ -38,8 +58,8 @@ import {
 import { FamilyModelPicker } from '@/components/models/FamilyModelPicker'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import * as featureApis from '@/api/endpoints/features'
-import type { LegacyRoutingRule } from '@/features/console/state/legacyWorkspace'
-import { toLegacyRoutingRule, useWorkspace } from '@/features/console/state/legacyWorkspace'
+import type { LegacyRoutingRule } from '@/features/console/state/platformConsoleState'
+import { toLegacyRoutingRule, useConsoleState } from '@/features/console/state/platformConsoleState'
 import { useCatalogModels } from '@/hooks/useCatalog'
 import { useI18n } from '@/i18n/I18nProvider'
 import { getIntlLocale } from '@/i18n/locale'
@@ -146,8 +166,15 @@ function RoutingModelScopeSummary({ models }: { models: readonly string[] }) {
 
 export default function RoutingView() {
   const { copy, locale } = useI18n()
-  const { workspace, saveRoutingRule, deleteRoutingRule, setRoutingRuleStatus, permissions } =
-    useWorkspace()
+  const {
+    platform,
+    ready,
+    sessionKey,
+    saveRoutingRule,
+    deleteRoutingRule,
+    setRoutingRuleStatus,
+    permissions
+  } = useConsoleState()
   const modelsQuery = useCatalogModels()
   const [searchParams, setSearchParams] = useSearchParams()
   const targetPolicyId = routingPolicyIdFromSearch(`?${searchParams.toString()}`)
@@ -180,27 +207,25 @@ export default function RoutingView() {
   const formFallbackChains = routingForm.fallbackChains
 
   const rulesQuery = useQuery({
-    queryKey: ['routing/policy/list', workspace.id, page, pageSize],
+    queryKey: ['routing/policy/list', sessionKey, page, pageSize],
     queryFn: () =>
       featureApis.routingPolicyList({
-        workspace_id: workspace.id,
         page,
         page_size: pageSize
       }),
-    enabled: Boolean(workspace.id)
+    enabled: ready
   })
   const rules = useMemo(
     () => (rulesQuery.data?.items ?? []).map(toLegacyRoutingRule),
     [rulesQuery.data?.items]
   )
   const targetPolicyQuery = useQuery({
-    queryKey: ['routing/policy/get', workspace.id, targetPolicyId],
+    queryKey: ['routing/policy/get', sessionKey, targetPolicyId],
     queryFn: () =>
       featureApis.routingPolicyGet({
-        workspace_id: workspace.id,
         policy_id: targetPolicyId!
       }),
-    enabled: Boolean(workspace.id && targetPolicyId),
+    enabled: ready && Boolean(targetPolicyId),
     retry: false
   })
   const rulesTotal = rulesQuery.data?.total ?? 0
@@ -285,12 +310,12 @@ export default function RoutingView() {
   }, [catalogModelsBySlug, formAllowedModels, formFallbackChains, routingCatalogModels])
   const formApiKeyIds = formAssignment.selectedApiKeyIds
   const selectedApiKeys = useMemo(
-    () => workspace.apiKeys.filter(apiKey => formApiKeyIds.includes(apiKey.id)),
-    [formApiKeyIds, workspace.apiKeys]
+    () => platform.apiKeys.filter(apiKey => formApiKeyIds.includes(apiKey.id)),
+    [formApiKeyIds, platform.apiKeys]
   )
   const filteredApiKeys = useMemo(
-    () => filterRoutingAPIKeys(workspace.apiKeys, formApiKeySearch),
-    [formApiKeySearch, workspace.apiKeys]
+    () => filterRoutingAPIKeys(platform.apiKeys, formApiKeySearch),
+    [formApiKeySearch, platform.apiKeys]
   )
 
   const openCreateDrawer = () => {
@@ -353,7 +378,7 @@ export default function RoutingView() {
     queueMicrotask(() => {
       if (cancelled) return
 
-      const targetKey = `${workspace.id}:${targetPolicyId}`
+      const targetKey = `${sessionKey}:${targetPolicyId}`
       if (handledTargetRef.current === targetKey) return
       handledTargetRef.current = targetKey
 
@@ -383,7 +408,7 @@ export default function RoutingView() {
     targetPolicyQuery.data?.policy,
     targetPolicyQuery.isError,
     targetPolicyQuery.isSuccess,
-    workspace.id
+    sessionKey
   ])
 
   const fallbackCandidatesForChain = (primaryModel: string) => {
@@ -815,9 +840,9 @@ export default function RoutingView() {
             }}>
             {drawerMode === 'view' && editingRule ? (
               <RoutingPolicyDetails
-                apiKeys={workspace.apiKeys}
+                apiKeys={platform.apiKeys}
                 rule={editingRule}
-                workspaceId={workspace.id}
+                platformScope={sessionKey}
               />
             ) : (
               <div className="routing-policy-form-layout">
@@ -1304,7 +1329,7 @@ export default function RoutingView() {
                       <Text size={200}>
                         {copy(
                           '该策略会动态匹配当前及以后在此 Workspace 新增的所有 API Key，无需再次编辑。',
-                          'This policy dynamically matches every current and future API key in this workspace.'
+                          'This policy dynamically matches every current and future API key in this platform.'
                         )}
                       </Text>
                     </div>
@@ -1338,7 +1363,7 @@ export default function RoutingView() {
                       </Field>
                       {selectedApiKeys.length === 0 ? (
                         <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-                          {workspace.apiKeys.length === 0
+                          {platform.apiKeys.length === 0
                             ? copy(
                                 '当前 Workspace 暂无 API Key。',
                                 'This workspace has no API keys.'

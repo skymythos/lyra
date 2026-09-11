@@ -300,8 +300,8 @@ mod tests {
 
         // New demand after failure belongs to the next sequence, never the frozen batch.
         let layer = Layer {
-            scope: Scope::Workspace,
-            identity: "workspace:1".to_owned(),
+            scope: Scope::ApiKey,
+            identity: "apikey:1".to_owned(),
             authority_identity: "apikey:1".to_owned(),
             generation: 1,
             rpm_limit: 60,
@@ -331,7 +331,7 @@ mod tests {
         assert!(
             next.entries
                 .iter()
-                .any(|entry| entry.scope == Scope::Workspace && entry.identity == "workspace:1")
+                .any(|entry| entry.scope == Scope::ApiKey && entry.identity == "apikey:1")
         );
     }
 
@@ -342,8 +342,8 @@ mod tests {
             .prepare_sync_request()
             .expect("initial pending batch");
         let layer = Layer {
-            scope: Scope::Workspace,
-            identity: "workspace:wake".to_owned(),
+            scope: Scope::ApiKey,
+            identity: "apikey:wake".to_owned(),
             authority_identity: "apikey:1".to_owned(),
             generation: 1,
             rpm_limit: 60,
@@ -370,7 +370,7 @@ mod tests {
             requests[1]
                 .entries
                 .iter()
-                .any(|entry| entry.scope == Scope::Workspace && entry.identity == "workspace:wake")
+                .any(|entry| entry.scope == Scope::ApiKey && entry.identity == "apikey:wake")
         );
     }
 

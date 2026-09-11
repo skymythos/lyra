@@ -5,7 +5,7 @@ use super::{Decision, Dimension, Layer, Scope};
 pub(crate) struct RejectionLogContext<'a> {
     pub request_kind: &'static str,
     pub request_id: &'a str,
-    pub workspace_id: &'a str,
+    pub user_id: &'a str,
     pub api_key_id: &'a str,
     pub request_path: &'a str,
     pub model: &'a str,
@@ -49,7 +49,7 @@ pub(crate) fn log_rejection(
         target: "gateway.quota.rejection",
         request_kind = context.request_kind,
         request_id = context.request_id,
-        workspace_id = context.workspace_id,
+        user_id = context.user_id,
         api_key_id = context.api_key_id,
         request_path = context.request_path,
         model = context.model,
@@ -170,11 +170,8 @@ fn reason_label(decision: &Decision) -> &'static str {
     }
 }
 
-fn scope_label(scope: Scope) -> &'static str {
-    match scope {
-        Scope::ApiKey => "apikey",
-        Scope::Workspace => "workspace",
-    }
+fn scope_label(_: Scope) -> &'static str {
+    "apikey"
 }
 
 fn dimension_label(dimension: Dimension) -> &'static str {
@@ -228,7 +225,7 @@ mod tests {
         Decision {
             mode: DecisionMode::Rejected,
             reason: Some(EmergencyReason::InsufficientCapacity),
-            scope: Some(Scope::Workspace),
+            scope: Some(Scope::ApiKey),
             dimension: Some(Dimension::Tpm),
             retry_after_seconds: 40,
             usage,
@@ -252,8 +249,8 @@ mod tests {
             snapshot_at_ms: 1_786_908_000_000,
         }));
         let layers = [Layer {
-            scope: Scope::Workspace,
-            identity: "workspace-1".into(),
+            scope: Scope::ApiKey,
+            identity: "user-1".into(),
             authority_identity: "apikey:1".into(),
             generation: 40,
             rpm_limit: 0,
@@ -279,8 +276,8 @@ mod tests {
             .finish();
         let decision = rejected_tpm_decision(None);
         let layers = [Layer {
-            scope: Scope::Workspace,
-            identity: "workspace-1".into(),
+            scope: Scope::ApiKey,
+            identity: "user-1".into(),
             authority_identity: "apikey:1".into(),
             generation: 40,
             rpm_limit: 0,
@@ -293,7 +290,7 @@ mod tests {
                 RejectionLogContext {
                     request_kind: "public_llm",
                     request_id: "request-1",
-                    workspace_id: "workspace-1",
+                    user_id: "user-1",
                     api_key_id: "key-1",
                     request_path: "/v1/chat/completions",
                     model: "model-1",

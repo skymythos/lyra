@@ -71,9 +71,8 @@ func managedToolChargeFromSnapshot(successfulCalls int64, raw json.RawMessage) (
 }
 
 // applyManagedToolBilling normalizes the independent managed-tool charge from
-// the canonical Gateway facts. Re-deriving at outbox consumption time keeps
-// rolling upgrades safe: events written by an older Platform may contain
-// tool_facts without the newer charge-intent fields.
+// the canonical Gateway facts. Re-deriving during persistence keeps reports
+// written by older Gateway versions compatible with synchronous settlement.
 func applyManagedToolBilling(in *GatewayReportInput) error {
 	charge, err := managedToolCharge(in.ToolFacts)
 	if err != nil {
@@ -101,23 +100,24 @@ func applyManagedToolBilling(in *GatewayReportInput) error {
 		if _, err := managedToolChargeFromSnapshot(charge.SuccessfulCalls, in.ToolPricingSnapshot); err != nil {
 			return err
 		}
-		if in.ToolBillingStatus != "" && in.ToolBillingStatus != "waiting_bill" {
+		settled, err := managedToolChargeFromSnapshot(charge.SuccessfulCalls, in.ToolPricingSnapshot)
+		if err != nil {
+			return err
+		}
+		if in.ToolBillingStatus != "" && in.ToolBillingStatus != "waiting_bill" && in.ToolBillingStatus != "settled" {
 			return fmt.Errorf("tool billing status does not match v3 tool_facts")
 		}
-		for field, raw := range map[string]string{"tool_original_cost_usd": in.ToolOriginalCostUSD, "tool_cost_usd": in.ToolCostUSD, "original_cost_usd": in.OriginalCostUSD, "cost_usd": in.CostUSD} {
-			if raw != "" && raw != "0" {
-				return fmt.Errorf("%s must remain zero before MQ settlement", field)
-			}
-		}
-		if in.ToolBilling != nil || in.Billing != nil || in.CostUsdCents != 0 || in.OriginalCostUsdCents != nil {
-			return fmt.Errorf("v3 billing amount must remain empty before MQ settlement")
-		}
 		in.ToolSuccessfulCalls = charge.SuccessfulCalls
-		in.ToolOriginalCostUSD = "0"
-		in.ToolCostUSD = "0"
-		in.ToolBillingStatus = "waiting_bill"
-		in.OriginalCostUSD = "0"
-		in.CostUSD = "0"
+		in.ToolOriginalCostUSD = settled.AmountUSD
+		in.ToolCostUSD = settled.AmountUSD
+		in.ToolBillingStatus = "settled"
+		in.ToolBilling = settled.Billing
+		in.OriginalCostUSD = settled.AmountUSD
+		in.CostUSD = settled.AmountUSD
+		in.CostUsdCents = settled.SuccessfulCalls
+		originalCents := settled.SuccessfulCalls
+		in.OriginalCostUsdCents = &originalCents
+		in.Billing = settled.Billing
 		return nil
 	}
 	if !in.OK {

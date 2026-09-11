@@ -31,7 +31,7 @@ export async function applyEnterprise(
   return apiPost(
     '/api/v1/auth/enterprise/apply',
     { ...application, 'cf-turnstile-response': turnstile_token },
-    { withWorkspace: false, auth: false }
+    { auth: false }
   )
 }
 
@@ -39,7 +39,7 @@ export async function sendEnterpriseCode(email: string): Promise<VerificationCod
   return apiPost(
     '/api/v1/auth/enterprise/send_code',
     { email, timezone: browserMailTimeZone() },
-    { withWorkspace: false, auth: false }
+    { auth: false }
   )
 }
 
@@ -56,8 +56,7 @@ export async function activateEnterprise(input: {
     '/api/v1/auth/enterprise/activate',
     input,
     {
-      withWorkspace: false,
-      auth: false,
+            auth: false,
       cache: 'no-store',
       credentials: 'include',
       authTransport: 'cookie'

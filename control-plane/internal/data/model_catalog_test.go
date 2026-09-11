@@ -20,7 +20,6 @@ import (
 )
 
 var _ biz.CatalogSyncer = (*ModelCatalogSource)(nil)
-var _ biz.CatalogRefreshIntervalSource = (*ModelCatalogSource)(nil)
 
 func newTestSource(mc *conf.ModelCatalog) *ModelCatalogSource {
 	snap := &live.Snapshot{Generation: 1}
@@ -93,20 +92,6 @@ func TestRefreshUnconfiguredUsesBuiltInMock(t *testing.T) {
 		if s.snapshot().bySlug[slug] == nil {
 			t.Fatalf("mock catalog missing %q", slug)
 		}
-	}
-}
-
-func TestRefreshIntervalReadsLiveModelCatalogConfig(t *testing.T) {
-	s := newTestSource(&conf.ModelCatalog{RefreshInterval: "45s"})
-	if got := s.RefreshInterval(); got != 45*time.Second {
-		t.Fatalf("RefreshInterval() = %s, want 45s", got)
-	}
-	setSourceEndpoint(s, "", "")
-	snap := *s.live.Snapshot()
-	snap.ModelCatalog.RefreshInterval = "invalid"
-	s.live.Swap(&snap)
-	if got := s.RefreshInterval(); got != 15*time.Minute {
-		t.Fatalf("invalid RefreshInterval() = %s, want 15m", got)
 	}
 }
 
@@ -879,30 +864,6 @@ func TestRefreshPersistsPrimaryCatalog(t *testing.T) {
 	}
 	if store.saves != 1 || len(store.models) != 1 || store.models[0].Slug != "m1" {
 		t.Fatalf("persisted store = saves:%d models:%+v, want primary catalog saved", store.saves, store.models)
-	}
-}
-
-func TestLegacyCatalogModelMapsBootstrapRow(t *testing.T) {
-	deprecatedAt := time.Unix(1_800_000_000, 0).UTC()
-	model, err := legacyCatalogModel(Model{
-		Slug: "claude-opus-4-6", Family: "Claude",
-		Capabilities: []byte(`["text","vision"]`), ModalityInput: []byte(`["text","image"]`),
-		ModalityOutput: []byte(`["text"]`), ContextWindow: 200000, Status: "live",
-		PublishTimestamp: 1735689600, BillingUnit: "per_1m_tokens",
-		PricingHeadline: []byte(`{"input_usd_per_1m":5}`), PriceItems: []byte(`[]`),
-		DeprecatedAt: &deprecatedAt,
-	})
-	if err != nil {
-		t.Fatalf("legacyCatalogModel() error = %v", err)
-	}
-	if model.Name != model.Slug || model.Status != "live" || model.ContextWindow != 200000 {
-		t.Fatalf("legacy model = %+v", model)
-	}
-	if len(model.APIProtocols) != 1 || model.APIProtocols[0] != biz.APIProtocolAnthropicMessages {
-		t.Fatalf("APIProtocols = %v", model.APIProtocols)
-	}
-	if model.DeprecatedAt == nil || *model.DeprecatedAt != deprecatedAt.Unix() {
-		t.Fatalf("DeprecatedAt = %v", model.DeprecatedAt)
 	}
 }
 

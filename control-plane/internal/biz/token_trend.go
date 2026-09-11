@@ -18,8 +18,8 @@ const (
 )
 
 // TokenTrendWindow is the fixed, server-owned Prometheus query contract.
-// APIKeyIDs is nil for a whole Workspace and non-empty for an API Key or
-// member-scoped query. An empty non-nil slice is resolved as an empty result
+// APIKeyIDs is nil for the whole instance and non-empty for an API Key or
+// user-scoped query. An empty non-nil slice is resolved as an empty result
 // before reaching the metrics backend.
 type TokenTrendWindow struct {
 	Key       string
@@ -55,23 +55,22 @@ type TokenTrendRaw struct {
 }
 
 type TokenTrendMetricsPort interface {
-	QueryTokenTrend(context.Context, int64, TokenTrendWindow) (*TokenTrendRaw, error)
+	QueryTokenTrend(context.Context, TokenTrendWindow) (*TokenTrendRaw, error)
 }
 
 type TokenTrendAPIKey struct {
-	ID          int64
-	WorkspaceID int64
-	MemberID    int64
-	Name        string
-	Status      string
+	ID     int64
+	UserID int64
+	Name   string
+	Status string
 }
 
 // TokenTrendAPIKeyRepo intentionally exposes only non-secret API Key metadata.
 // It reads api_keys for authorization and labels; Usage tables are not part of
 // the interactive Token trend path.
 type TokenTrendAPIKeyRepo interface {
-	GetTokenTrendAPIKey(context.Context, int64, int64) (*TokenTrendAPIKey, error)
-	ListTokenTrendAPIKeyIDs(context.Context, int64, int64) ([]int64, error)
+	GetTokenTrendAPIKey(context.Context, int64) (*TokenTrendAPIKey, error)
+	ListTokenTrendAPIKeyIDs(context.Context, int64) ([]int64, error)
 }
 
 type TokenTrendTokens struct {
@@ -107,23 +106,23 @@ type TokenTrendResult struct {
 }
 
 type TokenTrendUsecase struct {
-	metrics TokenTrendMetricsPort
-	keys    TokenTrendAPIKeyRepo
-	ws      *WorkspaceUsecase
-	log     *log.Helper
-	now     func() time.Time
+	metrics  TokenTrendMetricsPort
+	keys     TokenTrendAPIKeyRepo
+	identity *IdentityUsecase
+	log      *log.Helper
+	now      func() time.Time
 }
 
-func NewTokenTrendUsecase(metrics TokenTrendMetricsPort, keys TokenTrendAPIKeyRepo, ws *WorkspaceUsecase, logger log.Logger) *TokenTrendUsecase {
+func NewTokenTrendUsecase(metrics TokenTrendMetricsPort, keys TokenTrendAPIKeyRepo, identity *IdentityUsecase, logger log.Logger) *TokenTrendUsecase {
 	return &TokenTrendUsecase{
-		metrics: metrics, keys: keys, ws: ws, log: log.NewHelper(logger),
+		metrics: metrics, keys: keys, identity: identity, log: log.NewHelper(logger),
 		now: func() time.Time { return time.Now().UTC() },
 	}
 }
 
 func (uc *TokenTrendUsecase) Get(
 	ctx context.Context,
-	userID, workspaceID int64,
+	userID int64,
 	apiKeyID *int64,
 	rangeKey, from, to, modelID string,
 	scopes ...AnalyticsScopeInput,
@@ -132,7 +131,7 @@ func (uc *TokenTrendUsecase) Get(
 	if len(scopes) > 0 {
 		scope = scopes[0]
 	}
-	memberID, err := uc.ws.ResolveAnalyticsMemberScope(ctx, userID, workspaceID, scope)
+	scopedUserID, err := uc.identity.ResolveAnalyticsUserScope(ctx, userID, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -149,19 +148,19 @@ func (uc *TokenTrendUsecase) Get(
 
 	var selectedKey *TokenTrendAPIKey
 	if apiKeyID != nil {
-		selectedKey, err = uc.keys.GetTokenTrendAPIKey(ctx, workspaceID, *apiKeyID)
+		selectedKey, err = uc.keys.GetTokenTrendAPIKey(ctx, *apiKeyID)
 		if err != nil {
 			return nil, err
 		}
 		if selectedKey == nil {
 			return nil, apierr.New(apierr.KeyNotFound, "key not found")
 		}
-		if memberID != nil && selectedKey.MemberID != *memberID {
+		if scopedUserID != nil && selectedKey.UserID != *scopedUserID {
 			return nil, apierr.New(apierr.PermissionDenied, "not allowed to view this key")
 		}
 		window.APIKeyIDs = []int64{selectedKey.ID}
-	} else if memberID != nil {
-		window.APIKeyIDs, err = uc.keys.ListTokenTrendAPIKeyIDs(ctx, workspaceID, *memberID)
+	} else if scopedUserID != nil {
+		window.APIKeyIDs, err = uc.keys.ListTokenTrendAPIKeyIDs(ctx, *scopedUserID)
 		if err != nil {
 			return nil, err
 		}
@@ -173,9 +172,9 @@ func (uc *TokenTrendUsecase) Get(
 	if uc.metrics == nil {
 		return buildTokenTrendResult(window, selectedKey, &TokenTrendRaw{DataStatus: TokenTrendDataUnavailable}, now), nil
 	}
-	raw, queryErr := uc.metrics.QueryTokenTrend(ctx, workspaceID, window)
+	raw, queryErr := uc.metrics.QueryTokenTrend(ctx, window)
 	if queryErr != nil {
-		uc.log.Warnw("msg", "query API Key token trend failed", "workspace_id", workspaceID, "err", queryErr)
+		uc.log.Warnw("msg", "query API Key token trend failed", "err", queryErr)
 		if errors.Is(queryErr, ErrMetricsNotConfigured) {
 			return nil, apierr.New(apierr.UpstreamError, "Token trend metrics are not configured").
 				WithDetails(map[string]any{"reason": "metrics_not_configured"}).WithCause(queryErr)

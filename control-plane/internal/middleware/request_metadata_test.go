@@ -45,25 +45,6 @@ func TestRequestMetadataFilterKeepsRequestIDIndependentFromTraceparent(t *testin
 	}
 }
 
-func TestRequestMetadataFilterCapturesStripeRequestID(t *testing.T) {
-	var gotStripeReqID string
-	handler := RequestMetadataFilter()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotStripeReqID = StripeRequestIDFromContext(r.Context())
-		w.WriteHeader(http.StatusNoContent)
-	}))
-
-	req := httptest.NewRequest(http.MethodPost, "/inner/api/v1/payment/webhooks/stripe", nil)
-	req.Header.Set("Stripe-Signature", "t=123,v1=abc")
-	req.Header.Set("Request-Id", "req_stripe_123")
-	recorder := httptest.NewRecorder()
-
-	handler.ServeHTTP(recorder, req)
-
-	if gotStripeReqID != "req_stripe_123" {
-		t.Fatalf("StripeRequestIDFromContext = %q", gotStripeReqID)
-	}
-}
-
 func TestRequestMetadataFilterCapturesCanonicalClientIP(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/message/send", nil)
 	req.RemoteAddr = "127.0.0.1:43210"

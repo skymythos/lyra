@@ -27,7 +27,6 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 		id     int64
 	}{
 		{PrefixUser, 1},
-		{PrefixWorkspace, 123456789},
 		{PrefixBillingExport, 987654321},
 		{PrefixAPIKey, New()},
 	}
@@ -45,7 +44,7 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 
 func TestDecodeRejectsWrongPrefix(t *testing.T) {
 	enc := Encode(PrefixUser, 42)
-	if _, err := Decode(PrefixWorkspace, enc); err == nil {
+	if _, err := Decode(PrefixAPIKey, enc); err == nil {
 		t.Fatalf("Decode with wrong prefix should error, got nil for %q", enc)
 	}
 }

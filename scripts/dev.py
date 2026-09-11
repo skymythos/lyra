@@ -58,6 +58,7 @@ def runtime_env(values: dict[str, str]) -> dict[str, str]:
         "REDIS_TLS": "false",
         "PLATFORM_GATEWAY_TOKEN": values["PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN"],
         "PLATFORM_USAGE_REPORT_URL": f"http://127.0.0.1:{inner_port}/inner/api/v1/gateway/usage/report",
+        "PLATFORM_HYDRATE_URL": f"http://127.0.0.1:{inner_port}/inner/api/v1/apikey/hydrate",
         "USAGE_OUTBOX_DIR": str(ROOT / ".local/usage-outbox"),
         "USAGE_BACKFILL_DIR": str(ROOT / ".local/usage-backfill"),
         "VITE_DEV_PLATFORM_PROXY_TARGET": f"http://127.0.0.1:{cp_port}",

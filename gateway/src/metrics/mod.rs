@@ -84,47 +84,69 @@ struct OutcomeLabels {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
-struct WorkspaceLabels {
-    workspace_id: String,
+struct UserLabels {
+    user_id: String,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
-struct WorkspaceApiKeyLabels {
-    workspace_id: String,
+struct UserApiKeyLabels {
+    user_id: String,
     apikey_id: String,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
-struct WorkspaceLimitLabels {
-    workspace_id: String,
+struct UserApiKeyLimitLabels {
+    user_id: String,
     apikey_id: String,
     limit_type: String,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
-struct WorkspaceModelOutcomeLabels {
-    workspace_id: String,
+struct UserModelOutcomeLabels {
+    user_id: String,
     apikey_id: String,
     model_id: String,
+    provider_id: String,
     outcome: String,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
-struct WorkspaceModelLabels {
-    workspace_id: String,
+struct UserModelLabels {
+    user_id: String,
     model_id: String,
+    provider_id: String,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
-struct WorkspaceApiKeyModelLabels {
-    workspace_id: String,
+struct UserApiKeyModelLabels {
+    user_id: String,
     apikey_id: String,
     model_id: String,
+    provider_id: String,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
-struct WorkspacePolicyLabels {
-    workspace_id: String,
+struct SupplyAttemptOutcomeLabels {
+    user_id: String,
+    apikey_id: String,
+    model_id: String,
+    provider_id: String,
+    offer_id: String,
+    status_code: String,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
+struct SupplyAttemptLabels {
+    user_id: String,
+    apikey_id: String,
+    model_id: String,
+    provider_id: String,
+    offer_id: String,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
+struct UserPolicyLabels {
+    user_id: String,
     policy_id: String,
 }
 
@@ -159,7 +181,7 @@ struct ActorEventLabels {
 }
 
 type RequestHistogram = Family<MethodPathLabels, Histogram, fn() -> Histogram>;
-type WorkspaceModelHistogram = Family<WorkspaceApiKeyModelLabels, Histogram, fn() -> Histogram>;
+type UserModelHistogram = Family<UserApiKeyModelLabels, Histogram, fn() -> Histogram>;
 type FinalModelHistogram = Family<FinalModelLabels, Histogram, fn() -> Histogram>;
 
 fn request_histogram() -> Histogram {
@@ -194,14 +216,18 @@ fn quota_sync_histogram() -> Histogram {
 /// a terminal state. The guard is normally held behind an `Arc` by the engine,
 /// so every error and stream-drop path releases the gauges exactly once.
 pub(crate) struct QuotaAdmissionGuard {
-    workspace_inflight: Gauge,
+    user_inflight: Gauge,
     apikey_inflight: Option<Gauge>,
+    apikey_model_inflight: Option<Gauge>,
 }
 
 impl Drop for QuotaAdmissionGuard {
     fn drop(&mut self) {
-        self.workspace_inflight.dec();
+        self.user_inflight.dec();
         if let Some(gauge) = &self.apikey_inflight {
+            gauge.dec();
+        }
+        if let Some(gauge) = &self.apikey_model_inflight {
             gauge.dec();
         }
     }
@@ -224,16 +250,19 @@ pub struct GatewayMetrics {
     local_quota_decisions: Family<ModeReasonLabels, Counter>,
     local_quota_admission_wait: Family<OutcomeLabels, Histogram, fn() -> Histogram>,
     local_quota_sync_duration: Family<OutcomeLabels, Histogram, fn() -> Histogram>,
-    llm_limit_denied: Family<WorkspaceLimitLabels, Counter>,
-    workspace_inflight: Family<WorkspaceLabels, Gauge>,
-    workspace_quota_admitted: Family<WorkspaceLabels, Counter>,
-    apikey_inflight: Family<WorkspaceApiKeyLabels, Gauge>,
-    apikey_quota_admitted: Family<WorkspaceApiKeyLabels, Counter>,
-    workspace_model_requests: Family<WorkspaceModelOutcomeLabels, Counter>,
-    workspace_model_duration: WorkspaceModelHistogram,
-    workspace_model_first_output: WorkspaceModelHistogram,
-    workspace_model_fallback: Family<WorkspaceApiKeyModelLabels, Counter>,
-    routing_policy_matches: Family<WorkspacePolicyLabels, Counter>,
+    llm_limit_denied: Family<UserApiKeyLimitLabels, Counter>,
+    user_inflight: Family<UserLabels, Gauge>,
+    user_quota_admitted: Family<UserLabels, Counter>,
+    apikey_inflight: Family<UserApiKeyLabels, Gauge>,
+    apikey_model_inflight: Family<UserApiKeyModelLabels, Gauge>,
+    apikey_quota_admitted: Family<UserApiKeyLabels, Counter>,
+    user_model_requests: Family<UserModelOutcomeLabels, Counter>,
+    user_model_duration: UserModelHistogram,
+    user_model_first_output: UserModelHistogram,
+    user_model_fallback: Family<UserApiKeyModelLabels, Counter>,
+    supply_attempts: Family<SupplyAttemptOutcomeLabels, Counter>,
+    supply_attempt_duration: Family<SupplyAttemptLabels, Histogram, fn() -> Histogram>,
+    routing_policy_matches: Family<UserPolicyLabels, Counter>,
     final_model_requests: Family<FinalModelOutcomeLabels, Counter>,
     final_model_duration: FinalModelHistogram,
     final_model_first_output: FinalModelHistogram,
@@ -312,55 +341,73 @@ impl GatewayMetrics {
         let llm_limit_denied = Family::default();
         registry.register(
             "tclaw_gateway_llm_limit_denied",
-            "Authenticated LLM requests denied by workspace, public API key, and limit type",
+            "Authenticated LLM requests denied by user, public API key, and limit type",
             llm_limit_denied.clone(),
         );
-        let workspace_inflight = Family::default();
+        let user_inflight = Family::default();
         registry.register(
-            "tclaw_gateway_workspace_inflight_requests",
-            "Current admitted LLM requests in flight on this Gateway instance by workspace",
-            workspace_inflight.clone(),
+            "tclaw_gateway_user_inflight_requests",
+            "Current admitted LLM requests in flight on this Gateway instance by user",
+            user_inflight.clone(),
         );
-        let workspace_quota_admitted = Family::default();
+        let user_quota_admitted = Family::default();
         registry.register(
-            "tclaw_gateway_workspace_quota_admitted_requests",
-            "LLM requests admitted by local quota by workspace",
-            workspace_quota_admitted.clone(),
+            "tclaw_gateway_user_quota_admitted_requests",
+            "LLM requests admitted by local quota by user",
+            user_quota_admitted.clone(),
         );
         let apikey_inflight = Family::default();
         registry.register(
             "tclaw_gateway_apikey_inflight_requests",
-            "Current admitted LLM requests in flight on this Gateway instance by workspace and public API key",
+            "Current admitted LLM requests in flight on this Gateway instance by user and public API key",
             apikey_inflight.clone(),
+        );
+        let apikey_model_inflight = Family::default();
+        registry.register(
+            "tclaw_gateway_apikey_model_inflight_requests",
+            "Current admitted LLM requests in flight by user, public API key, and canonical requested model",
+            apikey_model_inflight.clone(),
         );
         let apikey_quota_admitted = Family::default();
         registry.register(
             "tclaw_gateway_apikey_quota_admitted_requests",
-            "LLM requests admitted by local quota by workspace and public API key",
+            "LLM requests admitted by local quota by user and public API key",
             apikey_quota_admitted.clone(),
         );
-        let workspace_model_requests = Family::default();
-        registry.register("tclaw_gateway_workspace_model_requests", "Authenticated logical LLM requests by workspace, public API key, canonical requested model, and terminal outcome", workspace_model_requests.clone());
-        let workspace_model_duration =
-            Family::new_with_constructor(llm_histogram as fn() -> Histogram);
+        let user_model_requests = Family::default();
+        registry.register("tclaw_gateway_user_model_requests", "Authenticated logical LLM requests by user, public API key, canonical requested model, and terminal outcome", user_model_requests.clone());
+        let user_model_duration = Family::new_with_constructor(llm_histogram as fn() -> Histogram);
         registry.register(
-            "tclaw_gateway_workspace_model_request_duration_seconds",
-            "End-to-end logical LLM request duration by workspace, public API key, and canonical requested model",
-            workspace_model_duration.clone(),
+            "tclaw_gateway_user_model_request_duration_seconds",
+            "End-to-end logical LLM request duration by user, public API key, and canonical requested model",
+            user_model_duration.clone(),
         );
-        let workspace_model_first_output =
+        let user_model_first_output =
             Family::new_with_constructor(first_output_histogram as fn() -> Histogram);
         registry.register(
-            "tclaw_gateway_workspace_model_first_output_seconds",
-            "Time to the first response output by workspace, public API key, and canonical requested model",
-            workspace_model_first_output.clone(),
+            "tclaw_gateway_user_model_first_output_seconds",
+            "Time to the first response output by user, public API key, and canonical requested model",
+            user_model_first_output.clone(),
         );
-        let workspace_model_fallback = Family::default();
-        registry.register("tclaw_gateway_workspace_model_fallback", "Logical requests that completed on a fallback model, attributed by workspace, public API key, and canonical requested model", workspace_model_fallback.clone());
+        let user_model_fallback = Family::default();
+        registry.register("tclaw_gateway_user_model_fallback", "Logical requests that completed on a fallback model, attributed by user, public API key, and canonical requested model", user_model_fallback.clone());
+        let supply_attempts = Family::default();
+        registry.register(
+            "tclaw_gateway_supply_attempts",
+            "Upstream supply attempts by user, public API key, logical model, provider, offer, and HTTP status",
+            supply_attempts.clone(),
+        );
+        let supply_attempt_duration =
+            Family::new_with_constructor(llm_histogram as fn() -> Histogram);
+        registry.register(
+            "tclaw_gateway_supply_attempt_duration_seconds",
+            "Upstream supply attempt duration by user, public API key, logical model, provider, and offer",
+            supply_attempt_duration.clone(),
+        );
         let routing_policy_matches = Family::default();
         registry.register(
             "tclaw_gateway_routing_policy_matches",
-            "Observed active routing policy matches by trusted workspace and policy identifiers",
+            "Observed active routing policy matches by trusted user and policy identifiers",
             routing_policy_matches.clone(),
         );
         let final_model_requests = Family::default();
@@ -433,8 +480,8 @@ impl GatewayMetrics {
                 "LLM health metric contract availability; always 1 for a compatible Gateway",
             ),
             (
-                "tclaw_gateway_workspace_model_metrics_info",
-                "Workspace model health metric contract availability; always 1 for a compatible Gateway",
+                "tclaw_gateway_user_model_metrics_info",
+                "User model health metric contract availability; always 1 for a compatible Gateway",
             ),
             (
                 "tclaw_gateway_routing_policy_metrics_info",
@@ -445,8 +492,8 @@ impl GatewayMetrics {
                 "Auth rejection metric contract availability; always 1 for a compatible Gateway",
             ),
             (
-                "tclaw_gateway_workspace_quota_history_metrics_info",
-                "Workspace admitted-request and in-flight history metric contract availability; always 1 for a compatible Gateway",
+                "tclaw_gateway_user_quota_history_metrics_info",
+                "User admitted-request and in-flight history metric contract availability; always 1 for a compatible Gateway",
             ),
             (
                 "tclaw_gateway_apikey_quota_history_metrics_info",
@@ -470,14 +517,17 @@ impl GatewayMetrics {
             local_quota_admission_wait,
             local_quota_sync_duration,
             llm_limit_denied,
-            workspace_inflight,
-            workspace_quota_admitted,
+            user_inflight,
+            user_quota_admitted,
             apikey_inflight,
+            apikey_model_inflight,
             apikey_quota_admitted,
-            workspace_model_requests,
-            workspace_model_duration,
-            workspace_model_first_output,
-            workspace_model_fallback,
+            user_model_requests,
+            user_model_duration,
+            user_model_first_output,
+            user_model_fallback,
+            supply_attempts,
+            supply_attempt_duration,
             routing_policy_matches,
             final_model_requests,
             final_model_duration,
@@ -612,41 +662,80 @@ impl GatewayMetrics {
 
     pub(crate) fn track_quota_admission(
         &self,
-        workspace_id: &str,
+        user_id: &str,
         apikey_id: &str,
+        model_id: &str,
+        provider_id: &str,
     ) -> Option<QuotaAdmissionGuard> {
-        let workspace_id = canonical_numeric_id(workspace_id)?;
-        let workspace_labels = WorkspaceLabels {
-            workspace_id: workspace_id.clone(),
+        let user_id = canonical_numeric_id(user_id)?;
+        let user_labels = UserLabels {
+            user_id: user_id.clone(),
         };
-        self.workspace_quota_admitted
-            .get_or_create(&workspace_labels)
-            .inc();
-        let workspace_inflight = self
-            .workspace_inflight
-            .get_or_create(&workspace_labels)
-            .clone();
-        workspace_inflight.inc();
+        self.user_quota_admitted.get_or_create(&user_labels).inc();
+        let user_inflight = self.user_inflight.get_or_create(&user_labels).clone();
+        user_inflight.inc();
 
         let apikey_inflight = bounded_apikey_id(apikey_id).map(|apikey_id| {
-            let labels = WorkspaceApiKeyLabels {
-                workspace_id,
-                apikey_id,
+            let labels = UserApiKeyLabels {
+                user_id: user_id.clone(),
+                apikey_id: apikey_id.clone(),
             };
             self.apikey_quota_admitted.get_or_create(&labels).inc();
             let gauge = self.apikey_inflight.get_or_create(&labels).clone();
             gauge.inc();
             gauge
         });
+        let apikey_model_inflight = bounded_apikey_id(apikey_id).map(|apikey_id| {
+            let labels = UserApiKeyModelLabels {
+                user_id,
+                apikey_id,
+                model_id: bounded_model_id(model_id),
+                provider_id: bounded_provider_id(provider_id),
+            };
+            let gauge = self.apikey_model_inflight.get_or_create(&labels).clone();
+            gauge.inc();
+            gauge
+        });
         Some(QuotaAdmissionGuard {
-            workspace_inflight,
+            user_inflight,
             apikey_inflight,
+            apikey_model_inflight,
         })
     }
 
-    pub fn observe_llm_limit_denied(&self, workspace_id: &str, apikey_id: &str, limit_type: &str) {
-        let (Some(workspace_id), Some(apikey_id)) =
-            (bounded_scope_id(workspace_id), bounded_apikey_id(apikey_id))
+    /// Moves the model-level in-flight attribution for a retried request.
+    /// Admission counters and the user/API-key gauges remain attached to
+    /// the original logical request.
+    pub(crate) fn retarget_quota_admission(
+        &self,
+        guard: &mut QuotaAdmissionGuard,
+        user_id: &str,
+        apikey_id: &str,
+        model_id: &str,
+        provider_id: &str,
+    ) {
+        let (Some(user_id), Some(apikey_id)) =
+            (canonical_numeric_id(user_id), bounded_apikey_id(apikey_id))
+        else {
+            return;
+        };
+        if let Some(gauge) = guard.apikey_model_inflight.take() {
+            gauge.dec();
+        }
+        let labels = UserApiKeyModelLabels {
+            user_id,
+            apikey_id,
+            model_id: bounded_model_id(model_id),
+            provider_id: bounded_provider_id(provider_id),
+        };
+        let gauge = self.apikey_model_inflight.get_or_create(&labels).clone();
+        gauge.inc();
+        guard.apikey_model_inflight = Some(gauge);
+    }
+
+    pub fn observe_llm_limit_denied(&self, user_id: &str, apikey_id: &str, limit_type: &str) {
+        let (Some(user_id), Some(apikey_id)) =
+            (bounded_scope_id(user_id), bounded_apikey_id(apikey_id))
         else {
             return;
         };
@@ -654,14 +743,11 @@ impl GatewayMetrics {
             "api_key_rpm_exceeded" => "apikey_rpm",
             "api_key_tpm_exceeded" => "apikey_tpm",
             "api_key_concurrency_exceeded" => "apikey_concurrency",
-            "workspace_rpm_exceeded" => "workspace_rpm",
-            "workspace_tpm_exceeded" => "workspace_tpm",
-            "workspace_concurrency_exceeded" => "workspace_concurrency",
             value => value,
         };
         self.llm_limit_denied
-            .get_or_create(&WorkspaceLimitLabels {
-                workspace_id,
+            .get_or_create(&UserApiKeyLimitLabels {
+                user_id,
                 apikey_id,
                 limit_type: closed(
                     limit_type,
@@ -669,9 +755,6 @@ impl GatewayMetrics {
                         "apikey_rpm",
                         "apikey_tpm",
                         "apikey_concurrency",
-                        "workspace_rpm",
-                        "workspace_tpm",
-                        "workspace_concurrency",
                         "day",
                         "d7",
                         "d30",
@@ -688,63 +771,107 @@ impl GatewayMetrics {
         clippy::too_many_arguments,
         reason = "the metric seam keeps every bounded label and observation explicit"
     )]
-    pub fn observe_workspace_model_request(
+    pub fn observe_user_model_request(
         &self,
-        workspace_id: &str,
+        user_id: &str,
         apikey_id: &str,
         model_id: &str,
+        provider_id: &str,
         outcome: &str,
         duration: Duration,
         first_output: Option<Duration>,
         used_fallback: bool,
     ) {
-        let (Some(workspace_id), Some(apikey_id)) =
-            (bounded_scope_id(workspace_id), bounded_apikey_id(apikey_id))
+        let (Some(user_id), Some(apikey_id)) =
+            (bounded_scope_id(user_id), bounded_apikey_id(apikey_id))
         else {
             return;
         };
         let model_id = bounded_model_id(model_id);
+        let provider_id = bounded_provider_id(provider_id);
         let outcome = bounded_outcome(outcome, true);
-        let labels = WorkspaceApiKeyModelLabels {
-            workspace_id: workspace_id.clone(),
+        let labels = UserApiKeyModelLabels {
+            user_id: user_id.clone(),
             apikey_id: apikey_id.clone(),
             model_id: model_id.clone(),
+            provider_id: provider_id.clone(),
         };
-        self.workspace_model_requests
-            .get_or_create(&WorkspaceModelOutcomeLabels {
-                workspace_id,
+        self.user_model_requests
+            .get_or_create(&UserModelOutcomeLabels {
+                user_id,
                 apikey_id,
                 model_id,
+                provider_id,
                 outcome: outcome.clone(),
             })
             .inc();
         if outcome != "limited" && !duration.is_zero() {
-            self.workspace_model_duration
+            self.user_model_duration
                 .get_or_create(&labels)
                 .observe(duration.as_secs_f64());
         }
         if let Some(first_output) = first_output.filter(|d| !d.is_zero()) {
-            self.workspace_model_first_output
+            self.user_model_first_output
                 .get_or_create(&labels)
                 .observe(first_output.as_secs_f64());
         }
         if used_fallback {
-            self.workspace_model_fallback.get_or_create(&labels).inc();
+            self.user_model_fallback.get_or_create(&labels).inc();
         }
     }
 
-    pub fn observe_routing_policy_match(&self, workspace_id: &str, policy_id: &str) {
-        let (Some(workspace_id), Some(policy_id)) = (
-            canonical_numeric_id(workspace_id),
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the supply attempt metric records its complete bounded attribution explicitly"
+    )]
+    pub fn observe_supply_attempt(
+        &self,
+        user_id: &str,
+        apikey_id: &str,
+        model_id: &str,
+        provider_id: &str,
+        offer_id: &str,
+        status_code: u16,
+        duration: Duration,
+    ) {
+        let (Some(user_id), Some(apikey_id)) =
+            (bounded_scope_id(user_id), bounded_apikey_id(apikey_id))
+        else {
+            return;
+        };
+        let labels = SupplyAttemptLabels {
+            user_id: user_id.clone(),
+            apikey_id: apikey_id.clone(),
+            model_id: bounded_model_id(model_id),
+            provider_id: bounded_provider_id(provider_id),
+            offer_id: bounded_provider_id(offer_id),
+        };
+        self.supply_attempts
+            .get_or_create(&SupplyAttemptOutcomeLabels {
+                user_id,
+                apikey_id,
+                model_id: labels.model_id.clone(),
+                provider_id: labels.provider_id.clone(),
+                offer_id: labels.offer_id.clone(),
+                status_code: status_code.to_string(),
+            })
+            .inc();
+        if !duration.is_zero() {
+            self.supply_attempt_duration
+                .get_or_create(&labels)
+                .observe(duration.as_secs_f64());
+        }
+    }
+
+    pub fn observe_routing_policy_match(&self, user_id: &str, policy_id: &str) {
+        let (Some(user_id), Some(policy_id)) = (
+            canonical_numeric_id(user_id),
             canonical_numeric_id(policy_id),
         ) else {
             return;
         };
         self.routing_policy_matches
-            .get_or_create(&WorkspacePolicyLabels {
-                workspace_id,
-                policy_id,
-            })
+            .get_or_create(&UserPolicyLabels { user_id, policy_id })
             .inc();
     }
 
@@ -907,9 +1034,10 @@ pub fn protocol_for_path(path: &str) -> Option<ApiProtocol> {
 /// be supplied. Native usage has priority when both are present.
 #[derive(Clone, Debug, Default)]
 pub struct TokenObservation {
-    pub workspace_id: String,
+    pub user_id: String,
     pub apikey_id: String,
     pub model_id: String,
+    pub provider_id: String,
     pub protocol: Option<ApiProtocol>,
     pub raw_usage: Vec<u8>,
     pub native_usage: Option<Map<String, Value>>,
@@ -937,56 +1065,63 @@ impl Default for TokenMetricsConfig {
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
 struct ModelProtocolTokenLabels {
     model_id: String,
+    provider_id: String,
     api_protocol: String,
     token_type: String,
 }
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
-struct WorkspaceModelTokenLabels {
-    workspace_id: String,
+struct UserModelTokenLabels {
+    user_id: String,
     model_id: String,
+    provider_id: String,
     token_type: String,
 }
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
 struct ApiKeyModelTokenLabels {
-    workspace_id: String,
+    user_id: String,
     apikey_id: String,
     model_id: String,
+    provider_id: String,
     token_type: String,
 }
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
 struct ModelProtocolLabels {
     model_id: String,
+    provider_id: String,
     api_protocol: String,
 }
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
 struct ModelProtocolResultLabels {
     model_id: String,
+    provider_id: String,
     api_protocol: String,
     result: String,
 }
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
 struct ApiKeyModelLabels {
-    workspace_id: String,
+    user_id: String,
     apikey_id: String,
     model_id: String,
+    provider_id: String,
 }
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
 struct ApiKeyModelResultLabels {
-    workspace_id: String,
+    user_id: String,
     apikey_id: String,
     model_id: String,
+    provider_id: String,
     result: String,
 }
 type FloatCounter = Counter<f64>;
-type CacheFractionCounter = Family<WorkspaceModelLabels, FloatCounter>;
+type CacheFractionCounter = Family<UserModelLabels, FloatCounter>;
 
 #[derive(Clone)]
 struct TokenMetricSet {
     tokens: Family<ModelProtocolTokenLabels, Counter>,
-    workspace_model_tokens: Family<WorkspaceModelTokenLabels, Counter>,
+    user_model_tokens: Family<UserModelTokenLabels, Counter>,
     apikey_model_tokens: Family<ApiKeyModelTokenLabels, Counter>,
-    workspace_cache_sum: CacheFractionCounter,
-    workspace_cache_count: Family<WorkspaceModelLabels, Counter>,
+    user_cache_sum: CacheFractionCounter,
+    user_cache_count: Family<UserModelLabels, Counter>,
     token_observations: Family<ModelProtocolLabels, Counter>,
     token_failures: Family<ModelProtocolResultLabels, Counter>,
     apikey_observations: Family<ApiKeyModelLabels, Counter>,
@@ -1009,20 +1144,20 @@ impl TokenMetricSet {
             "tclaw_gateway_llm_tokens",
             "Observed LLM tokens by canonical final model, API protocol, and disjoint token type"
         );
-        let workspace_model_tokens = family!(
-            "tclaw_gateway_workspace_model_tokens",
-            "Observed LLM tokens by workspace, canonical final model, and disjoint token type"
+        let user_model_tokens = family!(
+            "tclaw_gateway_user_model_tokens",
+            "Observed LLM tokens by user, canonical final model, and disjoint token type"
         );
         let apikey_model_tokens = family!(
             "tclaw_gateway_apikey_model_tokens",
-            "Observed LLM tokens by workspace, public API key identifier, canonical final model, and disjoint token type"
+            "Observed LLM tokens by user, public API key identifier, canonical final model, and disjoint token type"
         );
-        let workspace_cache_sum = family!(
-            "tclaw_gateway_workspace_model_cache_hit_fraction_sum",
+        let user_cache_sum = family!(
+            "tclaw_gateway_user_model_cache_hit_fraction_sum",
             "Sum of per-request cache-hit fractions for complete prompt-token observations"
         );
-        let workspace_cache_count = family!(
-            "tclaw_gateway_workspace_model_cache_hit_fraction_count",
+        let user_cache_count = family!(
+            "tclaw_gateway_user_model_cache_hit_fraction_count",
             "Requests with complete, non-zero prompt-token observations included in the cache-hit average"
         );
         let token_observations = family!(
@@ -1035,11 +1170,11 @@ impl TokenMetricSet {
         );
         let apikey_observations = family!(
             "tclaw_gateway_apikey_token_observations",
-            "Complete token usage observations by workspace, public API key identifier, and canonical final model"
+            "Complete token usage observations by user, public API key identifier, and canonical final model"
         );
         let apikey_failures = family!(
             "tclaw_gateway_apikey_token_observation_failures",
-            "Incomplete token usage observations by workspace, public API key identifier, canonical final model, and bounded failure reason"
+            "Incomplete token usage observations by user, public API key identifier, canonical final model, and bounded failure reason"
         );
         let jobs = family!(
             "tclaw_gateway_token_metric_jobs",
@@ -1067,12 +1202,12 @@ impl TokenMetricSet {
                 "Per-model complete and incomplete token observation contract availability; always 1 for a compatible Gateway",
             ),
             (
-                "tclaw_gateway_workspace_token_metrics_info",
-                "Workspace token metric contract availability; always 1 for a compatible Gateway",
+                "tclaw_gateway_user_token_metrics_info",
+                "User token metric contract availability; always 1 for a compatible Gateway",
             ),
             (
-                "tclaw_gateway_workspace_cache_hit_metrics_info",
-                "Per-request workspace cache-hit average metric contract availability; always 1 for a compatible Gateway",
+                "tclaw_gateway_user_cache_hit_metrics_info",
+                "Per-request user cache-hit average metric contract availability; always 1 for a compatible Gateway",
             ),
             (
                 "tclaw_gateway_apikey_token_observation_metrics_info",
@@ -1085,10 +1220,10 @@ impl TokenMetricSet {
         }
         Self {
             tokens,
-            workspace_model_tokens,
+            user_model_tokens,
             apikey_model_tokens,
-            workspace_cache_sum,
-            workspace_cache_count,
+            user_cache_sum,
+            user_cache_count,
             token_observations,
             token_failures,
             apikey_observations,
@@ -1101,19 +1236,22 @@ impl TokenMetricSet {
 
     fn failure(&self, observation: &TokenObservation, result: &str) {
         let (model_id, api_protocol) = labels_for_observation(observation);
+        let provider_id = bounded_provider_id(&observation.provider_id);
         self.token_failures
             .get_or_create(&ModelProtocolResultLabels {
                 model_id: model_id.clone(),
+                provider_id: provider_id.clone(),
                 api_protocol: api_protocol.clone(),
                 result: result.to_owned(),
             })
             .inc();
-        if let Some((workspace_id, apikey_id)) = apikey_scope(observation) {
+        if let Some((user_id, apikey_id)) = apikey_scope(observation) {
             self.apikey_failures
                 .get_or_create(&ApiKeyModelResultLabels {
-                    workspace_id,
+                    user_id,
                     apikey_id,
                     model_id,
+                    provider_id,
                     result: result.to_owned(),
                 })
                 .inc();
@@ -1173,7 +1311,7 @@ impl TokenMetricsPool {
     /// Attempts to transfer ownership to the worker queue without blocking.
     pub fn try_submit(&self, mut observation: TokenObservation) -> bool {
         observation.model_id = bounded_model_id(&observation.model_id);
-        observation.workspace_id = bounded_scope_id(&observation.workspace_id).unwrap_or_default();
+        observation.user_id = bounded_scope_id(&observation.user_id).unwrap_or_default();
         observation.apikey_id = bounded_scope_id(&observation.apikey_id).unwrap_or_default();
         if observation.raw_usage.len() > self.max_observation_bytes
             || observation
@@ -1339,6 +1477,7 @@ fn process_observation(
     };
     let (buckets, complete) = normalize_usage(protocol, &usage);
     let (model_id, api_protocol) = labels_for_observation(&observation);
+    let provider_id = bounded_provider_id(&observation.provider_id);
     for (token_type, count) in &buckets {
         if *count == 0 {
             continue;
@@ -1347,27 +1486,30 @@ fn process_observation(
             .tokens
             .get_or_create(&ModelProtocolTokenLabels {
                 model_id: model_id.clone(),
+                provider_id: provider_id.clone(),
                 api_protocol: api_protocol.clone(),
                 token_type: token_type.clone(),
             })
             .inc_by(*count);
-        if !observation.workspace_id.is_empty() {
+        if !observation.user_id.is_empty() {
             metrics
-                .workspace_model_tokens
-                .get_or_create(&WorkspaceModelTokenLabels {
-                    workspace_id: observation.workspace_id.clone(),
+                .user_model_tokens
+                .get_or_create(&UserModelTokenLabels {
+                    user_id: observation.user_id.clone(),
                     model_id: model_id.clone(),
+                    provider_id: provider_id.clone(),
                     token_type: token_type.clone(),
                 })
                 .inc_by(*count);
         }
-        if let Some((workspace_id, apikey_id)) = apikey_scope(&observation) {
+        if let Some((user_id, apikey_id)) = apikey_scope(&observation) {
             metrics
                 .apikey_model_tokens
                 .get_or_create(&ApiKeyModelTokenLabels {
-                    workspace_id,
+                    user_id,
                     apikey_id,
                     model_id: model_id.clone(),
+                    provider_id: provider_id.clone(),
                     token_type: token_type.clone(),
                 })
                 .inc_by(*count);
@@ -1376,7 +1518,7 @@ fn process_observation(
     if !complete {
         return Err((observation, "missing"));
     }
-    if !observation.workspace_id.is_empty() {
+    if !observation.user_id.is_empty() {
         let prompt = buckets
             .get("input")
             .copied()
@@ -1385,31 +1527,34 @@ fn process_observation(
             .saturating_add(buckets.get("cache_write_5m").copied().unwrap_or(0))
             .saturating_add(buckets.get("cache_write_1h").copied().unwrap_or(0));
         if prompt > 0 {
-            let labels = WorkspaceModelLabels {
-                workspace_id: observation.workspace_id.clone(),
+            let labels = UserModelLabels {
+                user_id: observation.user_id.clone(),
                 model_id: model_id.clone(),
+                provider_id: provider_id.clone(),
             };
             metrics
-                .workspace_cache_sum
+                .user_cache_sum
                 .get_or_create(&labels)
                 .inc_by(buckets.get("cached_input").copied().unwrap_or(0) as f64 / prompt as f64);
-            metrics.workspace_cache_count.get_or_create(&labels).inc();
+            metrics.user_cache_count.get_or_create(&labels).inc();
         }
     }
     metrics
         .token_observations
         .get_or_create(&ModelProtocolLabels {
             model_id: model_id.clone(),
+            provider_id: provider_id.clone(),
             api_protocol: api_protocol.clone(),
         })
         .inc();
-    if let Some((workspace_id, apikey_id)) = apikey_scope(&observation) {
+    if let Some((user_id, apikey_id)) = apikey_scope(&observation) {
         metrics
             .apikey_observations
             .get_or_create(&ApiKeyModelLabels {
-                workspace_id,
+                user_id,
                 apikey_id,
                 model_id,
+                provider_id,
             })
             .inc();
     }
@@ -1643,12 +1788,8 @@ fn labels_for_observation(observation: &TokenObservation) -> (String, String) {
     )
 }
 fn apikey_scope(observation: &TokenObservation) -> Option<(String, String)> {
-    (!observation.workspace_id.is_empty() && !observation.apikey_id.is_empty()).then(|| {
-        (
-            observation.workspace_id.clone(),
-            observation.apikey_id.clone(),
-        )
-    })
+    (!observation.user_id.is_empty() && !observation.apikey_id.is_empty())
+        .then(|| (observation.user_id.clone(), observation.apikey_id.clone()))
 }
 
 fn closed(value: &str, allowed: &[&str]) -> String {
@@ -1733,6 +1874,9 @@ fn bounded_model_id(value: &str) -> String {
         value.to_owned()
     }
 }
+fn bounded_provider_id(value: &str) -> String {
+    canonical_numeric_id(value).unwrap_or_else(|| "unknown".to_owned())
+}
 fn bounded_scope_id(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()
@@ -1779,10 +1923,11 @@ mod tests {
     fn gateway_metrics_keep_baseline_names_and_closed_labels() {
         let mut registry = Registry::default();
         let metrics = GatewayMetrics::register(&mut registry);
-        metrics.observe_workspace_model_request(
-            "workspace-42",
+        metrics.observe_user_model_request(
+            "user-42",
             "key-public-7",
             "gpt-5",
+            "21",
             "success",
             Duration::from_secs(1),
             Some(Duration::from_millis(20)),
@@ -1796,17 +1941,28 @@ mod tests {
             None,
             true,
         );
-        metrics.observe_llm_limit_denied("workspace-42", "key-public-7", "api_key_rpm_exceeded");
+        metrics.observe_llm_limit_denied("user-42", "key-public-7", "api_key_rpm_exceeded");
+        metrics.observe_supply_attempt(
+            "user-42",
+            "key-public-7",
+            "gpt-5",
+            "21",
+            "31",
+            502,
+            Duration::from_millis(250),
+        );
         metrics.observe_auth_rejection("sk-apg-secret-value");
         metrics.set_usage_report_queue_capacity(16_384);
         metrics.set_usage_report_queue_depth(7);
         metrics.observe_usage_report_batch("success", 2);
         let text = exposition(&registry);
-        assert!(text.contains("tclaw_gateway_workspace_model_requests_total{workspace_id=\"workspace-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",outcome=\"success\"} 1"));
-        assert!(text.contains("tclaw_gateway_workspace_model_request_duration_seconds_count{workspace_id=\"workspace-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\"} 1"));
-        assert!(text.contains("tclaw_gateway_workspace_model_first_output_seconds_count{workspace_id=\"workspace-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\"} 1"));
-        assert!(text.contains("tclaw_gateway_workspace_model_fallback_total{workspace_id=\"workspace-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\"} 1"));
-        assert!(text.contains("tclaw_gateway_llm_limit_denied_total{workspace_id=\"workspace-42\",apikey_id=\"key-public-7\",limit_type=\"apikey_rpm\"} 1"));
+        assert!(text.contains("tclaw_gateway_user_model_requests_total{user_id=\"user-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",provider_id=\"21\",outcome=\"success\"} 1"));
+        assert!(text.contains("tclaw_gateway_user_model_request_duration_seconds_count{user_id=\"user-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",provider_id=\"21\"} 1"));
+        assert!(text.contains("tclaw_gateway_user_model_first_output_seconds_count{user_id=\"user-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",provider_id=\"21\"} 1"));
+        assert!(text.contains("tclaw_gateway_user_model_fallback_total{user_id=\"user-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",provider_id=\"21\"} 1"));
+        assert!(text.contains("tclaw_gateway_supply_attempts_total{user_id=\"user-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",provider_id=\"21\",offer_id=\"31\",status_code=\"502\"} 1"));
+        assert!(text.contains("tclaw_gateway_supply_attempt_duration_seconds_count{user_id=\"user-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",provider_id=\"21\",offer_id=\"31\"} 1"));
+        assert!(text.contains("tclaw_gateway_llm_limit_denied_total{user_id=\"user-42\",apikey_id=\"key-public-7\",limit_type=\"apikey_rpm\"} 1"));
         assert!(text.contains("tclaw_gateway_final_model_requests_total{model_id=\"claude-haiku-4-5\",api_protocol=\"anthropic_messages\",outcome=\"success\",fallback=\"true\"} 1"));
         assert!(text.contains("tclaw_gateway_auth_rejections_total{reason=\"unknown\"} 1"));
         assert!(text.contains("tclaw_gateway_usage_report_queue_capacity 16384"));
@@ -1823,26 +1979,59 @@ mod tests {
         let mut registry = Registry::default();
         let metrics = GatewayMetrics::register(&mut registry);
         let guard = metrics
-            .track_quota_admission("42", "key-public_7")
-            .expect("canonical workspace should be tracked");
+            .track_quota_admission("42", "key-public_7", "gpt-5", "21")
+            .expect("canonical user should be tracked");
         let active = exposition(&registry);
-        assert!(active.contains(
-            "tclaw_gateway_workspace_quota_admitted_requests_total{workspace_id=\"42\"} 1"
-        ));
         assert!(
-            active.contains("tclaw_gateway_workspace_inflight_requests{workspace_id=\"42\"} 1")
+            active.contains("tclaw_gateway_user_quota_admitted_requests_total{user_id=\"42\"} 1")
         );
-        assert!(active.contains("tclaw_gateway_apikey_quota_admitted_requests_total{workspace_id=\"42\",apikey_id=\"key-public_7\"} 1"));
-        assert!(active.contains("tclaw_gateway_apikey_inflight_requests{workspace_id=\"42\",apikey_id=\"key-public_7\"} 1"));
-        assert!(active.contains("tclaw_gateway_workspace_quota_history_metrics_info 1"));
+        assert!(active.contains("tclaw_gateway_user_inflight_requests{user_id=\"42\"} 1"));
+        assert!(active.contains("tclaw_gateway_apikey_quota_admitted_requests_total{user_id=\"42\",apikey_id=\"key-public_7\"} 1"));
+        assert!(active.contains(
+            "tclaw_gateway_apikey_inflight_requests{user_id=\"42\",apikey_id=\"key-public_7\"} 1"
+        ));
+        assert!(active.contains("tclaw_gateway_apikey_model_inflight_requests{user_id=\"42\",apikey_id=\"key-public_7\",model_id=\"gpt-5\",provider_id=\"21\"} 1"));
+        assert!(active.contains("tclaw_gateway_user_quota_history_metrics_info 1"));
         assert!(active.contains("tclaw_gateway_apikey_quota_history_metrics_info 1"));
 
         drop(guard);
         let released = exposition(&registry);
+        assert!(released.contains("tclaw_gateway_user_inflight_requests{user_id=\"42\"} 0"));
+        assert!(released.contains(
+            "tclaw_gateway_apikey_inflight_requests{user_id=\"42\",apikey_id=\"key-public_7\"} 0"
+        ));
+        assert!(released.contains("tclaw_gateway_apikey_model_inflight_requests{user_id=\"42\",apikey_id=\"key-public_7\",model_id=\"gpt-5\",provider_id=\"21\"} 0"));
+    }
+
+    #[test]
+    fn retargeted_quota_admission_keeps_one_logical_admission() {
+        let mut registry = Registry::default();
+        let metrics = GatewayMetrics::register(&mut registry);
+        let mut guard = metrics
+            .track_quota_admission("42", "key-public_7", "supplier/shared", "21")
+            .expect("canonical user should be tracked");
+
+        metrics.retarget_quota_admission(&mut guard, "42", "key-public_7", "supplier/shared", "22");
+        let retargeted = exposition(&registry);
         assert!(
-            released.contains("tclaw_gateway_workspace_inflight_requests{workspace_id=\"42\"} 0")
+            retargeted
+                .contains("tclaw_gateway_user_quota_admitted_requests_total{user_id=\"42\"} 1")
         );
-        assert!(released.contains("tclaw_gateway_apikey_inflight_requests{workspace_id=\"42\",apikey_id=\"key-public_7\"} 0"));
+        assert!(retargeted.contains("tclaw_gateway_apikey_quota_admitted_requests_total{user_id=\"42\",apikey_id=\"key-public_7\"} 1"));
+        assert!(retargeted.contains("tclaw_gateway_user_inflight_requests{user_id=\"42\"} 1"));
+        assert!(retargeted.contains(
+            "tclaw_gateway_apikey_inflight_requests{user_id=\"42\",apikey_id=\"key-public_7\"} 1"
+        ));
+        assert!(retargeted.contains("tclaw_gateway_apikey_model_inflight_requests{user_id=\"42\",apikey_id=\"key-public_7\",model_id=\"supplier/shared\",provider_id=\"21\"} 0"));
+        assert!(retargeted.contains("tclaw_gateway_apikey_model_inflight_requests{user_id=\"42\",apikey_id=\"key-public_7\",model_id=\"supplier/shared\",provider_id=\"22\"} 1"));
+
+        drop(guard);
+        let released = exposition(&registry);
+        assert!(released.contains("tclaw_gateway_user_inflight_requests{user_id=\"42\"} 0"));
+        assert!(released.contains(
+            "tclaw_gateway_apikey_inflight_requests{user_id=\"42\",apikey_id=\"key-public_7\"} 0"
+        ));
+        assert!(released.contains("tclaw_gateway_apikey_model_inflight_requests{user_id=\"42\",apikey_id=\"key-public_7\",model_id=\"supplier/shared\",provider_id=\"22\"} 0"));
     }
 
     #[test]
@@ -1850,19 +2039,37 @@ mod tests {
         let mut registry = Registry::default();
         let metrics = GatewayMetrics::register(&mut registry);
         let guard = metrics
-            .track_quota_admission("42", "secret/value")
-            .expect("valid workspace remains observable");
+            .track_quota_admission("42", "secret/value", "gpt-5", "")
+            .expect("valid user remains observable");
         let text = exposition(&registry);
-        assert!(text.contains(
-            "tclaw_gateway_workspace_quota_admitted_requests_total{workspace_id=\"42\"} 1"
-        ));
+        assert!(
+            text.contains("tclaw_gateway_user_quota_admitted_requests_total{user_id=\"42\"} 1")
+        );
         assert!(!text.contains("apikey_quota_admitted_requests_total{"));
         drop(guard);
         assert!(
             metrics
-                .track_quota_admission("workspace-42", "key-7")
+                .track_quota_admission("user-42", "key-7", "gpt-5", "")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn missing_supply_provider_is_labeled_unknown() {
+        let mut registry = Registry::default();
+        let metrics = GatewayMetrics::register(&mut registry);
+        metrics.observe_user_model_request(
+            "user-42",
+            "key-public-7",
+            "gpt-5",
+            "",
+            "success",
+            Duration::from_secs(1),
+            None,
+            false,
+        );
+        let text = exposition(&registry);
+        assert!(text.contains("provider_id=\"unknown\""));
     }
 
     #[test]
@@ -1896,11 +2103,11 @@ mod tests {
                 max_observation_bytes: 128,
             },
         );
-        assert!(pool.try_submit(TokenObservation { workspace_id: "workspace-42".into(), apikey_id: "key-public-7".into(), model_id: "gpt-5".into(), protocol: Some(ApiProtocol::OpenAiChat), raw_usage: br#"{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3}}"#.to_vec(), native_usage: None }));
+        assert!(pool.try_submit(TokenObservation { user_id: "user-42".into(), apikey_id: "key-public-7".into(), model_id: "gpt-5".into(), provider_id: "21".into(), protocol: Some(ApiProtocol::OpenAiChat), raw_usage: br#"{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3}}"#.to_vec(), native_usage: None }));
         pool.shutdown();
         let text = exposition(&registry);
-        assert!(text.contains("tclaw_gateway_llm_tokens_total{model_id=\"gpt-5\",api_protocol=\"openai_chat\",token_type=\"input\"} 7"));
-        assert!(text.contains("tclaw_gateway_apikey_token_observations_total{workspace_id=\"workspace-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\"} 1"));
+        assert!(text.contains("tclaw_gateway_llm_tokens_total{model_id=\"gpt-5\",provider_id=\"21\",api_protocol=\"openai_chat\",token_type=\"input\"} 7"));
+        assert!(text.contains("tclaw_gateway_apikey_token_observations_total{user_id=\"user-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",provider_id=\"21\"} 1"));
         assert!(text.contains("tclaw_gateway_token_metric_jobs_total{result=\"processed\"} 1"));
         assert!(!text.contains("tclaw_gateway_llm_usage_observations_total"));
     }

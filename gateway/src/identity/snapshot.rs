@@ -36,16 +36,11 @@ pub(crate) struct ApiKeySnapshotWire {
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct ApiKeyConfigWire {
     pub status: String,
-    pub workspace_id: String,
-    #[serde(default)]
-    pub member_id: String,
-    pub balance_positive: bool,
-    #[serde(default)]
     pub user_id: String,
     #[serde(default)]
     pub api_key_id: String,
     #[serde(default)]
-    pub workspace_supply_enabled: bool,
+    pub supply_enabled: bool,
     pub upstream_base_url: String,
     pub upstream_api_key: String,
     #[serde(default)]
@@ -77,9 +72,6 @@ pub(crate) struct ApiKeyConfigWire {
     pub apikey_rpm_limit: i64,
     pub apikey_tpm_limit: i64,
     pub apikey_concurrency_limit: i64,
-    pub workspace_rpm_limit: i64,
-    pub workspace_tpm_limit: i64,
-    pub workspace_concurrency_limit: i64,
     #[serde(default)]
     pub day_limit_cents: i64,
     #[serde(default)]
@@ -112,13 +104,6 @@ pub(crate) struct SpendWire {
     pub d30_cents: i64,
 }
 
-/// Raw `rl:workspace:{workspace_id}:cfg` facts.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WorkspaceRuntimeWire {
-    pub quota_probe_enabled: bool,
-    pub generation: Generation,
-}
-
 /// A validated snapshot that request code may trust for authorization and
 /// forwarding.  It deliberately retains Platform facts instead of pricing or
 /// deriving any business state inside Gateway.
@@ -143,14 +128,15 @@ impl fmt::Debug for ApiKeySnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ApiKeyConfig {
     pub status: ApiKeyStatus,
-    pub workspace_id: String,
-    pub member_id: String,
-    pub balance_positive: bool,
     pub user_id: String,
     pub api_key_id: String,
-    pub workspace_supply_enabled: bool,
+    pub supply_enabled: bool,
     pub supply_reservation_id: String,
     pub supply_upstream_model: String,
+    pub supply_provider_id: String,
+    pub supply_offer_id: String,
+    pub supply_attempt: u32,
+    pub supply_affinity_version: i64,
     pub upstream_base_url: String,
     pub upstream_api_key: ProviderCredential,
     pub authorized_models: Vec<String>,
@@ -177,7 +163,7 @@ pub(crate) struct ApiKeyConfig {
 }
 
 impl ApiKeyConfig {
-    /// Platform's explicit Workspace entitlement is independent from the
+    /// Platform's explicit API-key entitlement is independent from the
     /// API-key routing allow-list. Missing legacy projections fail closed.
     pub(crate) fn allows_authorized_model(&self, requested: &str) -> bool {
         self.authorized_models_present
@@ -289,9 +275,6 @@ pub(crate) struct QuotaLimits {
     pub apikey_rpm: i64,
     pub apikey_tpm: i64,
     pub apikey_concurrency: i64,
-    pub workspace_rpm: i64,
-    pub workspace_tpm: i64,
-    pub workspace_concurrency: i64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -306,14 +289,6 @@ pub(crate) struct Spend {
     pub day_cents: i64,
     pub d7_cents: i64,
     pub d30_cents: i64,
-}
-
-/// The validated opt-in Workspace projection. It remains separate from each
-/// API-key snapshot, so a runtime update never needs a mass config rewrite.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct WorkspaceRuntime {
-    pub quota_probe_enabled: bool,
-    pub generation: Generation,
 }
 
 /// Provider credentials are only readable by the provider adapter and never
@@ -340,8 +315,8 @@ impl fmt::Debug for ProviderCredential {
 pub(crate) enum SnapshotValidationError {
     #[error("apikey_id must be positive")]
     InvalidApiKeyId,
-    #[error("workspace_id must be non-empty")]
-    EmptyWorkspaceId,
+    #[error("user_id must be non-empty")]
+    EmptyUserId,
     #[error("upstream_base_url must be non-empty")]
     EmptyUpstreamBaseUrl,
     #[error("upstream_api_key must be non-empty")]
@@ -378,10 +353,6 @@ pub(crate) trait IdentityStore: Send + Sync {
         &self,
         key_hash: [u8; 32],
     ) -> Result<Option<ApiKeyId>, IdentityStoreError>;
-    async fn load_workspace_runtime(
-        &self,
-        workspace_id: &str,
-    ) -> Result<Option<WorkspaceRuntimeWire>, IdentityStoreError>;
 }
 
 /// Adapters retain typed internal causes for logs; request code only receives
@@ -415,8 +386,8 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
     type Error = SnapshotValidationError;
 
     fn try_from(wire: ApiKeyConfigWire) -> Result<Self, Self::Error> {
-        let workspace_id = required(wire.workspace_id, SnapshotValidationError::EmptyWorkspaceId)?;
-        let upstream_base_url = if wire.workspace_supply_enabled {
+        let user_id = required(wire.user_id, SnapshotValidationError::EmptyUserId)?;
+        let upstream_base_url = if wire.supply_enabled {
             wire.upstream_base_url
         } else {
             required(
@@ -424,7 +395,7 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
                 SnapshotValidationError::EmptyUpstreamBaseUrl,
             )?
         };
-        let upstream_api_key = if wire.workspace_supply_enabled {
+        let upstream_api_key = if wire.supply_enabled {
             wire.upstream_api_key
         } else {
             required(
@@ -445,12 +416,6 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
             ("apikey_rpm_limit", wire.apikey_rpm_limit),
             ("apikey_tpm_limit", wire.apikey_tpm_limit),
             ("apikey_concurrency_limit", wire.apikey_concurrency_limit),
-            ("workspace_rpm_limit", wire.workspace_rpm_limit),
-            ("workspace_tpm_limit", wire.workspace_tpm_limit),
-            (
-                "workspace_concurrency_limit",
-                wire.workspace_concurrency_limit,
-            ),
             ("day_limit_cents", wire.day_limit_cents),
             ("d7_limit_cents", wire.d7_limit_cents),
             ("d30_limit_cents", wire.d30_limit_cents),
@@ -464,14 +429,15 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
             .transpose()?;
         Ok(Self {
             status,
-            workspace_id,
-            member_id: normalize(wire.member_id),
-            balance_positive: wire.balance_positive,
-            user_id: normalize(wire.user_id),
+            user_id,
             api_key_id: normalize(wire.api_key_id),
-            workspace_supply_enabled: wire.workspace_supply_enabled,
+            supply_enabled: wire.supply_enabled,
             supply_reservation_id: String::new(),
             supply_upstream_model: String::new(),
+            supply_provider_id: String::new(),
+            supply_offer_id: String::new(),
+            supply_attempt: 0,
+            supply_affinity_version: 0,
             upstream_base_url,
             upstream_api_key: ProviderCredential(Zeroizing::new(upstream_api_key)),
             authorized_models: normalize_models(wire.authorized_models),
@@ -496,9 +462,6 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
                 apikey_rpm: wire.apikey_rpm_limit,
                 apikey_tpm: wire.apikey_tpm_limit,
                 apikey_concurrency: wire.apikey_concurrency_limit,
-                workspace_rpm: wire.workspace_rpm_limit,
-                workspace_tpm: wire.workspace_tpm_limit,
-                workspace_concurrency: wire.workspace_concurrency_limit,
             },
             spend_limits: SpendLimits {
                 day_cents: wire.day_limit_cents,
@@ -540,20 +503,6 @@ impl TryFrom<SpendWire> for Spend {
             day_cents: wire.day_cents,
             d7_cents: wire.d7_cents,
             d30_cents: wire.d30_cents,
-        })
-    }
-}
-
-impl TryFrom<WorkspaceRuntimeWire> for WorkspaceRuntime {
-    type Error = SnapshotValidationError;
-
-    fn try_from(wire: WorkspaceRuntimeWire) -> Result<Self, Self::Error> {
-        if wire.generation <= 0 {
-            return Err(SnapshotValidationError::InvalidGeneration);
-        }
-        Ok(Self {
-            quota_probe_enabled: wire.quota_probe_enabled,
-            generation: wire.generation,
         })
     }
 }
@@ -614,19 +563,16 @@ fn validate_nonnegative<const N: usize>(
 #[cfg(test)]
 pub(crate) fn valid_snapshot(
     id: ApiKeyId,
-    workspace_id: &str,
+    user_id: &str,
     generation: Generation,
     projection: Generation,
 ) -> ApiKeySnapshot {
     ApiKeySnapshot::try_from(ApiKeySnapshotWire {
         apikey_id: id,
         config: ApiKeyConfigWire {
-            workspace_supply_enabled: false,
+            supply_enabled: false,
             status: "active".into(),
-            workspace_id: workspace_id.into(),
-            member_id: String::new(),
-            balance_positive: true,
-            user_id: String::new(),
+            user_id: user_id.into(),
             api_key_id: String::new(),
             upstream_base_url: "https://provider.example".into(),
             upstream_api_key: "provider-secret".into(),
@@ -647,9 +593,6 @@ pub(crate) fn valid_snapshot(
             apikey_rpm_limit: 0,
             apikey_tpm_limit: 0,
             apikey_concurrency_limit: 0,
-            workspace_rpm_limit: 0,
-            workspace_tpm_limit: 0,
-            workspace_concurrency_limit: 0,
             day_limit_cents: 0,
             d7_limit_cents: 0,
             d30_limit_cents: 0,
@@ -711,12 +654,9 @@ mod tests {
         ApiKeySnapshotWire {
             apikey_id: 42,
             config: ApiKeyConfigWire {
-                workspace_supply_enabled: false,
+                supply_enabled: false,
                 status: "active".into(),
-                workspace_id: "workspace-7".into(),
-                member_id: String::new(),
-                balance_positive: true,
-                user_id: String::new(),
+                user_id: "user-7".into(),
                 api_key_id: String::new(),
                 upstream_base_url: "https://provider.example".into(),
                 upstream_api_key: "provider-secret".into(),
@@ -737,9 +677,6 @@ mod tests {
                 apikey_rpm_limit: 0,
                 apikey_tpm_limit: 0,
                 apikey_concurrency_limit: 0,
-                workspace_rpm_limit: 0,
-                workspace_tpm_limit: 0,
-                workspace_concurrency_limit: 0,
                 day_limit_cents: 0,
                 d7_limit_cents: 0,
                 d30_limit_cents: 0,

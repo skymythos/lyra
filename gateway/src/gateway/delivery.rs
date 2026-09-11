@@ -99,19 +99,15 @@ pub(super) fn reported_error_response(
     if matches!(
         code,
         "quota_exceeded"
-            | "insufficient_balance"
             | "day_limit_reached"
             | "d7_limit_reached"
             | "d30_limit_reached"
             | "api_key_rpm_exceeded"
             | "api_key_tpm_exceeded"
             | "api_key_concurrency_exceeded"
-            | "workspace_rpm_exceeded"
-            | "workspace_tpm_exceeded"
-            | "workspace_concurrency_exceeded"
     ) {
         observability.metrics.observe_llm_limit_denied(
-            &snapshot.config.workspace_id,
+            &snapshot.config.user_id,
             &snapshot.config.api_key_id,
             code,
         );
@@ -315,10 +311,11 @@ impl Finalizer {
             first_token.map(|millis| Duration::from_millis(millis.max(0) as u64)),
             false,
         );
-        self.observability.metrics.observe_workspace_model_request(
-            &self.snapshot.config.workspace_id,
+        self.observability.metrics.observe_user_model_request(
+            &self.snapshot.config.user_id,
             &self.snapshot.config.api_key_id,
             &self.model,
+            &self.snapshot.config.supply_provider_id,
             metric_outcome,
             latency,
             first_token.map(|millis| Duration::from_millis(millis.max(0) as u64)),
@@ -326,18 +323,29 @@ impl Finalizer {
         );
         if !self.snapshot.config.routing_policy_id.is_empty() {
             self.observability.metrics.observe_routing_policy_match(
-                &self.snapshot.config.workspace_id,
+                &self.snapshot.config.user_id,
                 &self.snapshot.config.routing_policy_id,
             );
         }
+        tracing::info!(
+            target: "gateway.delivery",
+            request_id = %self.metadata.request_id,
+            supply_provider_id = %self.snapshot.config.supply_provider_id,
+            supply_offer_id = %self.snapshot.config.supply_offer_id,
+            upstream_model = %self.snapshot.config.supply_upstream_model,
+            logical_model = %self.model,
+            outcome = metric_outcome,
+            "gateway delivery finalized"
+        );
         if !result.usage.is_empty() || outcome == "success" {
             let _ = self
                 .observability
                 .token_metrics
                 .try_submit(TokenObservation {
-                    workspace_id: self.snapshot.config.workspace_id.clone(),
+                    user_id: self.snapshot.config.user_id.clone(),
                     apikey_id: self.snapshot.config.api_key_id.clone(),
                     model_id: self.model.clone(),
+                    provider_id: self.snapshot.config.supply_provider_id.clone(),
                     protocol: protocol_for_path(&self.path),
                     raw_usage: Vec::new(),
                     native_usage: Some(result.usage.clone()),

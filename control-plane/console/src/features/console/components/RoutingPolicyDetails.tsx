@@ -2,7 +2,7 @@ import { Badge, Card, Text } from '@/components/ui/display'
 import { tokens } from '@/components/ui/tokens'
 import { KeyRound, Layers3, Route } from 'lucide-react'
 
-import type { LegacyRoutingRule } from '@/features/console/state/legacyWorkspace'
+import type { LegacyRoutingRule } from '@/features/console/state/platformConsoleState'
 import { useI18n } from '@/i18n/I18nProvider'
 import { getIntlLocale } from '@/i18n/locale'
 import { RoutingSectionHeading } from './RoutingSectionHeading'
@@ -11,10 +11,10 @@ import { RoutingPolicyObservability } from './RoutingPolicyObservability'
 interface RoutingPolicyDetailsProps {
   apiKeys: readonly { id: string; name: string; requestPrefix: string }[]
   rule: LegacyRoutingRule
-  workspaceId: string
+  platformScope: string | null
 }
 
-export function RoutingPolicyDetails({ apiKeys, rule, workspaceId }: RoutingPolicyDetailsProps) {
+export function RoutingPolicyDetails({ apiKeys, rule, platformScope }: RoutingPolicyDetailsProps) {
   const { copy, locale } = useI18n()
   const apiKeysById = new Map(apiKeys.map(apiKey => [apiKey.id, apiKey]))
 
@@ -81,7 +81,7 @@ export function RoutingPolicyDetails({ apiKeys, rule, workspaceId }: RoutingPoli
         </Card>
       </section>
 
-      <RoutingPolicyObservability policyId={rule.id} workspaceId={workspaceId} />
+      <RoutingPolicyObservability policyId={rule.id} platformScope={platformScope} />
 
       <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         <RoutingSectionHeading

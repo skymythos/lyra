@@ -18,9 +18,9 @@ type llmHealthMetricsStub struct {
 	err    error
 }
 
-func (s *llmHealthMetricsStub) Query(_ context.Context, workspaceID int64, window LLMHealthWindow) (*LLMHealthRaw, error) {
+func (s *llmHealthMetricsStub) Query(_ context.Context, window LLMHealthWindow) (*LLMHealthRaw, error) {
 	s.called = true
-	if workspaceID != 9 || window.Key != "24h" || window.Bucket != 10*time.Minute {
+	if window.Key != "24h" || window.Bucket != 10*time.Minute {
 		return nil, apierr.New(apierr.InternalError, "unexpected query scope")
 	}
 	s.model = window.ModelID
@@ -28,29 +28,25 @@ func (s *llmHealthMetricsStub) Query(_ context.Context, workspaceID int64, windo
 }
 
 func TestLLMHealthRejectsMemberAndInvalidRange(t *testing.T) {
-	ws, wsRepo := newTestWorkspaceUsecase()
-	wsRepo.roles[[2]int64{7, 9}] = RoleMember
 	metrics := &llmHealthMetricsStub{}
-	uc := NewLLMHealthUsecase(metrics, ws, log.NewStdLogger(io.Discard))
-	if _, err := uc.Get(context.Background(), 7, 9, "24h", "", ""); apierr.From(err).Code != apierr.PermissionDenied {
+	uc := NewLLMHealthUsecase(metrics, NewIdentityUsecase(routingIdentityRepo{RoleMember}), log.NewStdLogger(io.Discard))
+	if _, err := uc.Get(context.Background(), 7, "24h", "", ""); apierr.From(err).Code != apierr.PermissionDenied {
 		t.Fatalf("member error=%v", err)
 	}
 	if metrics.called {
 		t.Fatal("member query reached Prometheus")
 	}
-	wsRepo.roles[[2]int64{7, 9}] = RoleManager
-	if _, err := uc.Get(context.Background(), 7, 9, "custom", "", ""); apierr.From(err).Code != apierr.ValidationFailed {
+	uc = NewLLMHealthUsecase(metrics, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), log.NewStdLogger(io.Discard))
+	if _, err := uc.Get(context.Background(), 7, "custom", "", ""); apierr.From(err).Code != apierr.ValidationFailed {
 		t.Fatalf("invalid range error=%v", err)
 	}
 }
 
 func TestLLMHealthReportsMetricsConfigurationWithoutZeroMetrics(t *testing.T) {
-	ws, wsRepo := newTestWorkspaceUsecase()
-	wsRepo.roles[[2]int64{7, 9}] = RoleManager
 	metrics := &llmHealthMetricsStub{err: ErrMetricsNotConfigured}
-	uc := NewLLMHealthUsecase(metrics, ws, log.NewStdLogger(io.Discard))
+	uc := NewLLMHealthUsecase(metrics, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), log.NewStdLogger(io.Discard))
 
-	_, err := uc.Get(context.Background(), 7, 9, "24h", "", "")
+	_, err := uc.Get(context.Background(), 7, "24h", "", "")
 	if !errors.Is(err, ErrMetricsNotConfigured) {
 		t.Fatalf("error = %v, want ErrMetricsNotConfigured cause", err)
 	}

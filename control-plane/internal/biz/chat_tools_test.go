@@ -34,7 +34,7 @@ func TestChatSendForwardsSelectedProtocolWithoutTools(t *testing.T) {
 	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
 
 	_, err := uc.SendMessageWithOptions(
-		context.Background(), 7, 3, nil, &Message{Role: "user", Content: "hello"},
+		context.Background(), 7, nil, &Message{Role: "user", Content: "hello"},
 		"gpt-5.6-sol", "", "", nil,
 		ChatOptions{APIProtocol: APIProtocolOpenAIResponses}, ChatStreamObserver{},
 	)
@@ -52,7 +52,7 @@ func TestChatSendRejectsWebSearchWhenModelIsNotBound(t *testing.T) {
 	uc := newChatUC(relay, keys)
 	uc.modelAccess = &chatModelAuthorizerStub{allowed: true, toolDisabled: true}
 
-	_, err := uc.SendMessageWithOptions(context.Background(), 7, 3, nil, &Message{Role: "user", Content: "latest"}, "gpt-unbound", "", "", nil,
+	_, err := uc.SendMessageWithOptions(context.Background(), 7, nil, &Message{Role: "user", Content: "latest"}, "gpt-unbound", "", "", nil,
 		ChatOptions{APIProtocol: APIProtocolOpenAIChatCompletions, Tools: []ChatTool{{Type: ChatToolWebSearch}}, ToolChoice: "auto"}, ChatStreamObserver{})
 	if apierr.From(err).Code != apierr.ValidationFailed {
 		t.Fatalf("error=%v, want validation failure", err)
@@ -67,7 +67,7 @@ func TestChatSendRejectsSelectedProtocolWhenRelayCannotAcceptOptions(t *testing.
 	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
 
 	_, err := uc.SendMessageWithOptions(
-		context.Background(), 7, 3, nil, &Message{Role: "user", Content: "hello"},
+		context.Background(), 7, nil, &Message{Role: "user", Content: "hello"},
 		"gpt-5.6-sol", "", "", nil,
 		ChatOptions{APIProtocol: APIProtocolOpenAIResponses}, ChatStreamObserver{},
 	)

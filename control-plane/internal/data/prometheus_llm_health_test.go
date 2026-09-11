@@ -32,12 +32,12 @@ func TestPrometheusLLMHealthMetricsRoutesMetricFamiliesToSeparateDatabases(t *te
 	}))
 	defer server.Close()
 	repo := NewPrometheusLLMHealthMetrics(&conf.Data{Prometheus: &conf.Prometheus{
-		BaseURL: server.URL, RuntimeDatabase: "maas_runtime_metrics", WorkspaceDatabase: "maas_metrics", TimeoutMS: 1000,
+		BaseURL: server.URL, RuntimeDatabase: "maas_runtime_metrics", InstanceDatabase: "maas_metrics", TimeoutMS: 1000,
 	}})
 	if _, err := repo.query(context.Background(), "up", time.Unix(200, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.queryWorkspace(context.Background(), "workspace_metric", time.Unix(200, 0)); err != nil {
+	if _, err := repo.queryInstance(context.Background(), "instance_metric", time.Unix(200, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(databases, ","), "maas_runtime_metrics,maas_metrics"; got != want {
@@ -176,7 +176,7 @@ func TestPrometheusLLMHealthMetricsFailsOnBackendError(t *testing.T) {
 	}))
 	defer server.Close()
 	repo := NewPrometheusLLMHealthMetrics(&conf.Data{Prometheus: &conf.Prometheus{BaseURL: server.URL, TimeoutMS: 1000}})
-	if _, err := repo.Query(context.Background(), 9, biz.LLMHealthWindow{Key: "1h", From: time.Now().Add(-time.Hour), To: time.Now(), Bucket: time.Minute}); err == nil {
+	if _, err := repo.Query(context.Background(), biz.LLMHealthWindow{Key: "1h", From: time.Now().Add(-time.Hour), To: time.Now(), Bucket: time.Minute}); err == nil {
 		t.Fatal("Prometheus error was treated as zero metrics")
 	}
 }
@@ -246,29 +246,25 @@ func TestPrometheusLLMHealthMetricsFailsWhenGatewayMetricsAreUnavailable(t *test
 	}))
 	defer server.Close()
 	repo := NewPrometheusLLMHealthMetrics(&conf.Data{Prometheus: &conf.Prometheus{BaseURL: server.URL, TimeoutMS: 1000}})
-	if _, err := repo.Query(context.Background(), 9, biz.LLMHealthWindow{Key: "1h", From: time.Now().Add(-time.Hour), To: time.Now(), Bucket: time.Minute}); err == nil {
+	if _, err := repo.Query(context.Background(), biz.LLMHealthWindow{Key: "1h", From: time.Now().Add(-time.Hour), To: time.Now(), Bucket: time.Minute}); err == nil {
 		t.Fatal("missing Gateway metrics were treated as complete zero data")
 	}
 }
 
-func TestPrometheusModelHealthQueriesWorkspaceAndConvertsSeconds(t *testing.T) {
+func TestPrometheusModelHealthQueriesPlatformAndConvertsSeconds(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query().Get("query")
-		if !strings.Contains(query, "workspace_model_metrics_info") &&
-			(!strings.Contains(query, `workspace_id="9"`) || !strings.Contains(query, `workspace_bucket="2"`)) {
-			t.Errorf("model query is not workspace scoped: %s", query)
-		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case strings.Contains(query, "workspace_model_metrics_info"):
+		case strings.Contains(query, "user_model_metrics_info"):
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[200,"1"]}]}}`)
-		case strings.Contains(query, "workspace_model_requests_total"):
+		case strings.Contains(query, "user_model_requests_total"):
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"model_id":"gpt-5.5","outcome":"success"},"value":[200,"8"]},{"metric":{"model_id":"gpt-5.5","outcome":"limited"},"value":[200,"1"]}]}}`)
-		case strings.Contains(query, "workspace_model_fallback_total"):
+		case strings.Contains(query, "user_model_fallback_total"):
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"model_id":"gpt-5.5"},"value":[200,"2"]}]}}`)
-		case strings.Contains(query, "workspace_model_first_output_seconds"):
+		case strings.Contains(query, "user_model_first_output_seconds"):
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"model_id":"gpt-5.5"},"value":[200,"0.12"]}]}}`)
-		case strings.Contains(query, "workspace_model_request_duration_seconds"):
+		case strings.Contains(query, "user_model_request_duration_seconds"):
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"model_id":"gpt-5.5"},"value":[200,"0.9"]}]}}`)
 		default:
 			http.Error(w, "unexpected query", http.StatusBadRequest)
@@ -276,7 +272,7 @@ func TestPrometheusModelHealthQueriesWorkspaceAndConvertsSeconds(t *testing.T) {
 	}))
 	defer server.Close()
 	repo := NewPrometheusLLMHealthMetrics(&conf.Data{Prometheus: &conf.Prometheus{BaseURL: server.URL, TimeoutMS: 1000}})
-	rows, err := repo.QueryWorkspaceModels(context.Background(), 9, biz.ModelHealthWindow{From: time.Unix(100, 0), To: time.Unix(200, 0)})
+	rows, err := repo.QueryModels(context.Background(), biz.ModelHealthWindow{From: time.Unix(100, 0), To: time.Unix(200, 0)})
 	if err != nil {
 		t.Fatal(err)
 	}

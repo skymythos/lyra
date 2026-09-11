@@ -190,7 +190,7 @@ func TestWriteCfgStoresModelProtocolsAsJSON(t *testing.T) {
 		t.Fatalf("routing policy metadata = %#v", values)
 	}
 	if got := rdb.HGet(ctx, keyCfg(77), "authorized_models").Val(); got != "gpt-5,gpt-4o" {
-		t.Fatalf("authorized_models = %q, want explicit Workspace inventory", got)
+		t.Fatalf("authorized_models = %q, want explicit Platform inventory", got)
 	}
 	if got := rdb.HGet(ctx, keyCfg(77), "model_web_search_adapters").Val(); got != `{"gpt-4o":"openai_chat"}` {
 		t.Fatalf("model_web_search_adapters = %q", got)
@@ -224,6 +224,28 @@ func TestWriteCfgStoresEmptyAuthorizedModelsAsExplicitDenyAll(t *testing.T) {
 	}
 }
 
+func TestWriteCfgStoresDisabledRuntimeQuotaContractForGatewaySnapshot(t *testing.T) {
+	t.Parallel()
+
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	client := NewClient(rdb, log.NewStdLogger(io.Discard))
+	ctx := context.Background()
+
+	if _, err := client.WriteCfg(ctx, 79, CfgHash{Status: "active"}, "hash", nil); err != nil {
+		t.Fatalf("WriteCfg: %v", err)
+	}
+	fields := []string{
+		"rate_limit_contract_version", "rate_limit_version",
+		"apikey_rpm_limit", "apikey_tpm_limit", "apikey_concurrency_limit",
+	}
+	want := []any{"2", "1", "0", "0", "0"}
+	if got := rdb.HMGet(ctx, keyCfg(79), fields...).Val(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Gateway runtime quota snapshot fields = %#v, want %#v", got, want)
+	}
+}
+
 func TestWriteCfgStoresOnlyPublicObservabilityIDs(t *testing.T) {
 	t.Parallel()
 
@@ -246,30 +268,6 @@ func TestWriteCfgStoresOnlyPublicObservabilityIDs(t *testing.T) {
 	}
 }
 
-func TestWriteCfgStoresPositiveBalanceAdmissionFact(t *testing.T) {
-	t.Parallel()
-
-	server := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
-	client := NewClient(rdb, log.NewStdLogger(io.Discard))
-	ctx := context.Background()
-
-	if _, err := client.WriteCfg(ctx, 78, CfgHash{Status: "active", BalancePositive: true}, "positive-hash", nil); err != nil {
-		t.Fatalf("write positive balance config: %v", err)
-	}
-	if got := rdb.HGet(ctx, keyCfg(78), "balance_positive").Val(); got != "true" {
-		t.Fatalf("positive balance field = %q, want true", got)
-	}
-
-	if _, err := client.WriteCfg(ctx, 79, CfgHash{Status: "active", BalancePositive: false}, "zero-hash", nil); err != nil {
-		t.Fatalf("write non-positive balance config: %v", err)
-	}
-	if got := rdb.HGet(ctx, keyCfg(79), "balance_positive").Val(); got != "false" {
-		t.Fatalf("non-positive balance field = %q, want false", got)
-	}
-}
-
 func TestIncrSpendDoesNotOverwriteAPIKeyLifecycleStatus(t *testing.T) {
 	t.Parallel()
 
@@ -280,7 +278,7 @@ func TestIncrSpendDoesNotOverwriteAPIKeyLifecycleStatus(t *testing.T) {
 	ctx := context.Background()
 
 	if _, err := client.WriteCfg(ctx, 80, CfgHash{
-		Status: "active", BalancePositive: true, DayLimitCents: 1,
+		Status: "active", DayLimitCents: 1,
 	}, "spend-hash", nil); err != nil {
 		t.Fatalf("seed config: %v", err)
 	}
@@ -295,7 +293,7 @@ func TestIncrSpendDoesNotOverwriteAPIKeyLifecycleStatus(t *testing.T) {
 	}
 }
 
-func TestTimezoneSpendKeysUseWorkspaceCivilDateAndIsolatedNamespace(t *testing.T) {
+func TestTimezoneSpendKeysUsePlatformCivilDateAndIsolatedNamespace(t *testing.T) {
 	t.Parallel()
 
 	instant := time.Date(2026, 8, 3, 16, 30, 0, 0, time.UTC)
@@ -318,7 +316,7 @@ func TestTimezoneSpendKeysUseWorkspaceCivilDateAndIsolatedNamespace(t *testing.T
 	}
 }
 
-func TestIncrSpendInTimezoneDualWritesLegacyAndWorkspaceBuckets(t *testing.T) {
+func TestIncrSpendInTimezoneDualWritesLegacyAndPlatformBuckets(t *testing.T) {
 	t.Parallel()
 
 	server := miniredis.RunT(t)
@@ -339,26 +337,26 @@ func TestIncrSpendInTimezoneDualWritesLegacyAndWorkspaceBuckets(t *testing.T) {
 	}
 }
 
-func TestWorkspaceSpendProjectionActivationRejectsLateOlderVersion(t *testing.T) {
+func TestPlatformSpendProjectionActivationRejectsLateOlderVersion(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 	client := NewClient(rdb, log.NewStdLogger(io.Discard))
 	ctx := context.Background()
-	if err := client.ActivateSpendProjection(ctx, 7, SpendProjection{Timezone: "America/New_York", Version: 2}); err != nil {
+	if err := client.ActivateSpendProjection(ctx, SpendProjection{Timezone: "America/New_York", Version: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.ActivateSpendProjection(ctx, 7, SpendProjection{Timezone: "Asia/Shanghai", Version: 1}); err == nil {
+	if err := client.ActivateSpendProjection(ctx, SpendProjection{Timezone: "Asia/Shanghai", Version: 1}); err == nil {
 		t.Fatal("late older projection must be rejected")
 	}
-	projection, ok, err := client.LoadSpendProjection(ctx, 7)
+	projection, ok, err := client.LoadSpendProjection(ctx)
 	if err != nil || !ok {
 		t.Fatalf("load projection: ok=%v err=%v", ok, err)
 	}
 	if projection.Timezone != "America/New_York" || projection.Version != 2 {
 		t.Fatalf("projection regressed: %+v", projection)
 	}
-	if got := mr.HGet(KeyWorkspaceSpendProjection(7), WorkspaceSpendTimezoneField); got != "America/New_York" {
+	if got := mr.HGet(KeyPlatformSpendProjection(), PlatformSpendTimezoneField); got != "America/New_York" {
 		t.Fatalf("stored timezone=%q", got)
 	}
 }

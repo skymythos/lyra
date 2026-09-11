@@ -27,7 +27,7 @@ func TestPrometheusRoutingMetricsScopesQueriesAndZeroFillsBuckets(t *testing.T) 
 			}
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[280,"1"]}]}}`)
 		case strings.HasSuffix(r.URL.Path, "/query_range"):
-			if !strings.Contains(query, `workspace_id="9",policy_id="42"`) {
+			if !strings.Contains(query, `policy_id="42"`) {
 				t.Errorf("trend query is not policy scoped: %s", query)
 			}
 			if got := r.URL.Query().Get("db"); got != "maas_metrics" {
@@ -35,7 +35,7 @@ func TestPrometheusRoutingMetricsScopesQueriesAndZeroFillsBuckets(t *testing.T) 
 			}
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[160,"2"],[280,"1"]]}]}}`)
 		default:
-			if !strings.Contains(query, `workspace_id="9",policy_id="42"`) ||
+			if !strings.Contains(query, `policy_id="42"`) ||
 				!strings.Contains(query, "increase(tclaw_gateway_routing_policy_matches_total") {
 				t.Errorf("total query is not fixed and scoped: %s", query)
 			}
@@ -49,7 +49,7 @@ func TestPrometheusRoutingMetricsScopesQueriesAndZeroFillsBuckets(t *testing.T) 
 			BaseURL: server.URL, Database: "maas_metrics", TimeoutMS: 1000,
 		},
 	}))
-	got, err := repo.QueryRoutingPolicy(context.Background(), 9, 42, biz.RoutingMetricsWindow{
+	got, err := repo.QueryRoutingPolicy(context.Background(), 42, biz.RoutingMetricsWindow{
 		Key: "custom", From: time.Unix(100, 0), To: time.Unix(290, 0), Bucket: time.Minute,
 	})
 	if err != nil {
@@ -74,7 +74,7 @@ func TestPrometheusRoutingMetricsFailsClosedWithoutFullGatewayContract(t *testin
 	repo := NewPrometheusRoutingMetrics(NewPrometheusLLMHealthMetrics(&conf.Data{
 		Prometheus: &conf.Prometheus{BaseURL: server.URL, TimeoutMS: 1000},
 	}))
-	_, err := repo.QueryRoutingPolicy(context.Background(), 9, 42, biz.RoutingMetricsWindow{
+	_, err := repo.QueryRoutingPolicy(context.Background(), 42, biz.RoutingMetricsWindow{
 		Key: "1h", From: time.Unix(100, 0), To: time.Unix(200, 0), Bucket: time.Minute,
 	})
 	if err == nil || !strings.Contains(err.Error(), "unavailable") {

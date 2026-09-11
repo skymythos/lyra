@@ -4,7 +4,6 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
-  Mail,
   ScrollText,
   Split,
   Users
@@ -19,8 +18,7 @@ import { AppThemeSurface } from '@/components/providers/AppThemeSurface'
 import { getUserPrimaryIdentifier, useAuth } from '@/state/AuthContext'
 import { useI18n } from '@/i18n/I18nProvider'
 import { trackEvent } from '@/lib/analytics'
-import { useWorkspace } from '@/state/WorkspaceContext'
-import { workspacePermissions } from '@/lib/workspacePermissions'
+import { usePlatform } from '@/state/PlatformContext'
 
 interface UserMenuControlProps {
   className?: string
@@ -46,7 +44,7 @@ export function UserMenuControl({
   const location = useLocation()
   const { copy } = useI18n()
   const { isAuthenticated, logout, user } = useAuth()
-  const { workspace } = useWorkspace()
+  const { isAdmin } = usePlatform()
   const [isOpen, setIsOpen] = useState(false)
   const [lastPath, setLastPath] = useState(location.pathname)
 
@@ -73,17 +71,14 @@ export function UserMenuControl({
     navigate(path)
   }
 
-  const permissions = workspace ? workspacePermissions(workspace) : null
+  const permissions = { canViewBilling: isAdmin, canManageWorkspace: isAdmin }
   const consoleShortcuts = [
     { to: '/workspace/api-keys', icon: KeyRound, label: copy('API Keys', 'API Keys') },
     { to: '/workspace/usage', icon: BarChart3, label: copy('用量', 'Usage') },
-    ...(permissions?.canViewBilling
-      ? [{ to: '/workspace/billing', icon: CreditCard, label: copy('账单', 'Billing') }]
-      : []),
+    { to: '/workspace/billing', icon: CreditCard, label: copy('账单', 'Billing') },
     { to: '/workspace/routing', icon: Split, label: copy('路由', 'Routing') },
     { to: '/workspace/logs', icon: ScrollText, label: copy('日志', 'Logs') },
-    { to: '/workspace/invitations', icon: Mail, label: copy('我的邀请', 'My invitations') },
-    ...(workspace?.type === 'enterprise' && permissions?.canManageWorkspace
+    ...(permissions.canManageWorkspace
       ? [{ to: '/workspace/company', icon: Users, label: copy('企业信息', 'Company') }]
       : [])
   ]

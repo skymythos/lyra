@@ -8,9 +8,9 @@
 //   - rl:apikey:{id}:spend:{YYYY-MM-DD}  HASH   legacy UTC projection during rollout
 //   - apikey:invalidate                  PUBSUB {"apikey_id","generation"}
 //
-// Windows are ROLLING over Workspace-local civil dates. PostgreSQL UTC Usage
+// Windows are ROLLING over Platform-local civil dates. PostgreSQL UTC Usage
 // remains authoritative; the Redis projection is rebuilt under a timezone
-// namespace when Workspace timezone changes.
+// namespace when Platform timezone changes.
 //
 // Every :cfg write bumps `:cfg.generation` (HINCRBY) and publishes on the
 // invalidate channel so gateway L1 caches flush promptly.
@@ -40,10 +40,12 @@ const (
 	SpendVersionExact                     = "exact_v1"
 	SpendTimezoneField                    = "spend_timezone"
 	SpendProjectionVersionField           = "spend_projection_version"
-	WorkspaceSpendTimezoneField           = "timezone"
+	PlatformSpendTimezoneField            = "timezone"
 	InvalidateChannel                     = "apikey:invalidate"
-	WorkspaceSpendInvalidateChannel       = "workspace:spend_projection:invalidate"
+	PlatformSpendInvalidateChannel        = "platform:spend_projection:invalidate"
 	DeletionGeneration              int64 = 1<<63 - 1
+	GatewayRateLimitContractVersion       = 2
+	GatewayRateLimitInitialVersion        = 1
 
 	// spendTTL keeps every day bucket alive for 31 days so the rolling 30-day
 	// sum always has all its inputs. 31 vs 30 gives a small clock-skew margin.
@@ -58,11 +60,11 @@ const (
 
 func keyCfg(id int64) string            { return fmt.Sprintf("rl:apikey:%d:cfg", id) }
 func keyByHash(sha256Hex string) string { return KeyByHashPrefix + sha256Hex }
-func KeyWorkspaceSpendProjection(workspaceID int64) string {
-	return fmt.Sprintf("rl:workspace:{%d}:spend_projection", workspaceID)
+func KeyPlatformSpendProjection() string {
+	return "rl:platform:spend_projection"
 }
-func keyWorkspaceSpendProjectionSeq(workspaceID int64) string {
-	return fmt.Sprintf("rl:workspace:{%d}:spend_projection_seq", workspaceID)
+func keyPlatformSpendProjectionSeq() string {
+	return "rl:platform:spend_projection_seq"
 }
 
 // KeySpendDay returns the legacy per-UTC-day spend key. Platform keeps this
@@ -71,7 +73,7 @@ func KeySpendDay(id int64, ts time.Time) string {
 	return fmt.Sprintf("rl:apikey:%d:spend:%s", id, ts.UTC().Format("2006-01-02"))
 }
 
-// SpendDate resolves one instant to a Workspace-local civil date.
+// SpendDate resolves one instant to a Platform-local civil date.
 func SpendDate(ts time.Time, timezone string) (string, error) {
 	timezone = strings.TrimSpace(timezone)
 	if timezone == "" || timezone == "Local" {
@@ -85,7 +87,7 @@ func SpendDate(ts time.Time, timezone string) (string, error) {
 }
 
 // KeySpendDayInTimezone isolates each timezone projection so changing a
-// Workspace timezone cannot reuse a differently bucketed civil date.
+// Platform timezone cannot reuse a differently bucketed civil date.
 func KeySpendDayInTimezone(id int64, ts time.Time, timezone string) (string, error) {
 	day, err := SpendDate(ts, timezone)
 	if err != nil {
@@ -109,23 +111,17 @@ func KeySpendDateInTimezone(id int64, day, timezone string) (string, error) {
 // CfgHash mirrors the rl:apikey:{id}:cfg HASH fields (Discussion #36 §3.3).
 // generation is written by the WriteCfg call, not by the caller.
 type CfgHash struct {
-	Status      string // active | disabled | rotating
-	WorkspaceID int64
-	MemberID    int64
+	Status string // active | disabled | rotating
 	// UserID and APIKeyID are idcodec-encoded public identifiers. The Gateway
 	// may log them; internal numeric primary keys must not be substituted.
-	UserID   string
-	APIKeyID string
-	// BalancePositive is derived from exact
-	// wallets.balance_usd + wallets.credit_limit_usd > 0. Gateway uses it only
-	// as a start-of-request gate; it never reserves postpaid cost.
-	BalancePositive bool
+	UserID          string
+	APIKeyID        string
 	UpstreamBaseURL string
 	UpstreamAPIKey  string
-	// AuthorizedModels is the explicit Workspace entitlement projection.
+	// AuthorizedModels is the explicit Platform entitlement projection.
 	// The field is always written: empty means deny all, unlike AllowedModels.
 	AuthorizedModels       []string // written as CSV; empty = deny all
-	WorkspaceSupplyEnabled bool
+	SupplyEnabled          bool
 	ModelWebSearchAdapters map[string]string
 	AllowedModels          []string // written as CSV; empty = no routing restriction
 	// FallbackMode + FallbackChains come from the routing policy bound to this
@@ -147,7 +143,7 @@ type CfgHash struct {
 	D7LimitCents           int64               // rolling 7-day cap (seven-day cap)
 	D30LimitCents          int64               // rolling 30-day cap (thirty-day cap)
 	SpendTimezone          string              // IANA timezone defining spend civil-day buckets
-	SpendProjectionVersion int64               // monotonic Workspace projection activation version
+	SpendProjectionVersion int64               // monotonic Platform projection activation version
 }
 
 type SpendProjection struct {
@@ -163,15 +159,15 @@ redis.call('SET', KEYS[1], next)
 return next
 `)
 
-func (c *Client) NextSpendProjectionVersion(ctx context.Context, workspaceID int64) (int64, error) {
+func (c *Client) NextSpendProjectionVersion(ctx context.Context) (int64, error) {
 	if c == nil || c.rdb == nil {
 		return 0, nil
 	}
 	version, err := nextSpendProjectionVersionLua.Run(ctx, c.rdb,
-		[]string{keyWorkspaceSpendProjectionSeq(workspaceID), KeyWorkspaceSpendProjection(workspaceID)},
+		[]string{keyPlatformSpendProjectionSeq(), KeyPlatformSpendProjection()},
 		SpendProjectionVersionField).Int64()
 	if err != nil {
-		return 0, fmt.Errorf("allocate workspace spend projection version: %w", err)
+		return 0, fmt.Errorf("allocate platform spend projection version: %w", err)
 	}
 	return version, nil
 }
@@ -187,7 +183,7 @@ redis.call('PUBLISH', ARGV[5], ARGV[6])
 return 1
 `)
 
-func (c *Client) ActivateSpendProjection(ctx context.Context, workspaceID int64, projection SpendProjection) error {
+func (c *Client) ActivateSpendProjection(ctx context.Context, projection SpendProjection) error {
 	if c == nil || c.rdb == nil {
 		return nil
 	}
@@ -195,25 +191,25 @@ func (c *Client) ActivateSpendProjection(ctx context.Context, workspaceID int64,
 		return err
 	}
 	payload, _ := json.Marshal(map[string]string{
-		"workspace_id": strconv.FormatInt(workspaceID, 10), "spend_projection_version": strconv.FormatInt(projection.Version, 10),
+		"spend_projection_version": strconv.FormatInt(projection.Version, 10),
 	})
-	activated, err := activateSpendProjectionLua.Run(ctx, c.rdb, []string{KeyWorkspaceSpendProjection(workspaceID)},
-		SpendProjectionVersionField, WorkspaceSpendTimezoneField, strconv.FormatInt(projection.Version, 10), projection.Timezone,
-		WorkspaceSpendInvalidateChannel, string(payload)).Int64()
+	activated, err := activateSpendProjectionLua.Run(ctx, c.rdb, []string{KeyPlatformSpendProjection()},
+		SpendProjectionVersionField, PlatformSpendTimezoneField, strconv.FormatInt(projection.Version, 10), projection.Timezone,
+		PlatformSpendInvalidateChannel, string(payload)).Int64()
 	if err != nil {
-		return fmt.Errorf("activate workspace spend projection: %w", err)
+		return fmt.Errorf("activate platform spend projection: %w", err)
 	}
 	if activated != 1 {
-		return fmt.Errorf("workspace spend projection version %d is stale", projection.Version)
+		return fmt.Errorf("platform spend projection version %d is stale", projection.Version)
 	}
 	return nil
 }
 
-func (c *Client) LoadSpendProjection(ctx context.Context, workspaceID int64) (SpendProjection, bool, error) {
+func (c *Client) LoadSpendProjection(ctx context.Context) (SpendProjection, bool, error) {
 	if c == nil || c.rdb == nil {
 		return SpendProjection{}, false, nil
 	}
-	values, err := c.rdb.HGetAll(ctx, KeyWorkspaceSpendProjection(workspaceID)).Result()
+	values, err := c.rdb.HGetAll(ctx, KeyPlatformSpendProjection()).Result()
 	if err != nil {
 		return SpendProjection{}, false, err
 	}
@@ -222,9 +218,9 @@ func (c *Client) LoadSpendProjection(ctx context.Context, workspaceID int64) (Sp
 	}
 	version, err := strconv.ParseInt(values[SpendProjectionVersionField], 10, 64)
 	if err != nil || version <= 0 {
-		return SpendProjection{}, false, fmt.Errorf("invalid workspace spend projection version")
+		return SpendProjection{}, false, fmt.Errorf("invalid platform spend projection version")
 	}
-	projection := SpendProjection{Timezone: values[WorkspaceSpendTimezoneField], Version: version}
+	projection := SpendProjection{Timezone: values[PlatformSpendTimezoneField], Version: version}
 	if _, err := SpendDate(time.Unix(0, 0), projection.Timezone); err != nil {
 		return SpendProjection{}, false, err
 	}
@@ -492,8 +488,8 @@ func projectionLockKey(apikeyID int64) string {
 	return fmt.Sprintf("rl:apikey:%d:projection_lock", apikeyID)
 }
 
-func workspaceProjectionLockKey(workspaceID int64) string {
-	return fmt.Sprintf("rl:workspace:{%d}:projection_lock", workspaceID)
+func platformProjectionLockKey() string {
+	return "rl:platform:projection_lock"
 }
 
 // WithProjectionLock serializes the complete PostgreSQL read -> Redis publish
@@ -503,10 +499,10 @@ func (c *Client) WithProjectionLock(ctx context.Context, apikeyID int64, fn func
 	return c.withNamedProjectionLock(ctx, projectionLockKey(apikeyID), fn)
 }
 
-// WithWorkspaceProjectionLock applies the same stale-read fence to the single
-// Workspace runtime snapshot.
-func (c *Client) WithWorkspaceProjectionLock(ctx context.Context, workspaceID int64, fn func(context.Context) error) error {
-	return c.withNamedProjectionLock(ctx, workspaceProjectionLockKey(workspaceID), fn)
+// WithPlatformProjectionLock applies the same stale-read fence to the single
+// Platform runtime snapshot.
+func (c *Client) WithPlatformProjectionLock(ctx context.Context, fn func(context.Context) error) error {
+	return c.withNamedProjectionLock(ctx, platformProjectionLockKey(), fn)
 }
 
 func (c *Client) withNamedProjectionLock(ctx context.Context, lockKey string, fn func(context.Context) error) error {
@@ -608,7 +604,7 @@ func (c *Client) IncrSpend(ctx context.Context, apikeyID int64, deltaCents int64
 }
 
 // IncrSpendInTimezone dual-writes the legacy UTC bucket and the authoritative
-// Workspace-timezone bucket while old and new Gateways coexist.
+// Platform-timezone bucket while old and new Gateways coexist.
 func (c *Client) IncrSpendInTimezone(ctx context.Context, apikeyID int64, deltaCents int64, ts time.Time, timezone string) error {
 	return c.IncrSpendForTimezones(ctx, apikeyID, deltaCents, ts, timezone)
 }
@@ -720,7 +716,7 @@ func (c *Client) SetSpendWindowAtLeast(ctx context.Context, apikeyID int64, dail
 	return nil
 }
 
-// SetSpendWindowAtLeastInTimezone reconciles a Workspace-local civil-day window.
+// SetSpendWindowAtLeastInTimezone reconciles a Platform-local civil-day window.
 func (c *Client) SetSpendWindowAtLeastInTimezone(ctx context.Context, apikeyID int64, timezone string, daily map[string]int64) error {
 	if c == nil || c.rdb == nil || len(daily) == 0 {
 		return nil
@@ -770,15 +766,12 @@ func cfgToHashFields(c CfgHash) map[string]any {
 	}
 	return map[string]any{
 		"status":                    c.Status,
-		"workspace_id":              strconv.FormatInt(c.WorkspaceID, 10),
-		"member_id":                 strconv.FormatInt(c.MemberID, 10),
 		"user_id":                   c.UserID,
 		"api_key_id":                c.APIKeyID,
-		"balance_positive":          strconv.FormatBool(c.BalancePositive),
 		"upstream_base_url":         c.UpstreamBaseURL,
 		"upstream_api_key":          c.UpstreamAPIKey,
 		"authorized_models":         strings.Join(c.AuthorizedModels, ","),
-		"workspace_supply_enabled":  strconv.FormatBool(c.WorkspaceSupplyEnabled),
+		"supply_enabled":            strconv.FormatBool(c.SupplyEnabled),
 		"model_web_search_adapters": string(modelWebSearchAdapters),
 		"allowed_models":            strings.Join(c.AllowedModels, ","),
 		"fallback_mode":             c.FallbackMode,
@@ -789,10 +782,19 @@ func cfgToHashFields(c CfgHash) map[string]any {
 		"routing_policy_version":    strconv.Itoa(c.RoutingPolicyVersion),
 		"model_protocols":           string(modelProtocols),
 		"max_output_tokens":         strconv.Itoa(c.MaxOutputTokens),
-		"day_limit_cents":           strconv.FormatInt(c.DayLimitCents, 10),
-		"d7_limit_cents":            strconv.FormatInt(c.D7LimitCents, 10),
-		"d30_limit_cents":           strconv.FormatInt(c.D30LimitCents, 10),
-		SpendTimezoneField:          c.SpendTimezone,
-		SpendProjectionVersionField: strconv.FormatInt(c.SpendProjectionVersion, 10),
+		// The open-source product has no configurable runtime quota. Gateway's
+		// snapshot contract still requires the complete v2 field set; zero means
+		// unlimited for each dimension, while the positive version gives the
+		// quota coordinator a stable generation.
+		"rate_limit_contract_version": strconv.Itoa(GatewayRateLimitContractVersion),
+		"rate_limit_version":          strconv.Itoa(GatewayRateLimitInitialVersion),
+		"apikey_rpm_limit":            "0",
+		"apikey_tpm_limit":            "0",
+		"apikey_concurrency_limit":    "0",
+		"day_limit_cents":             strconv.FormatInt(c.DayLimitCents, 10),
+		"d7_limit_cents":              strconv.FormatInt(c.D7LimitCents, 10),
+		"d30_limit_cents":             strconv.FormatInt(c.D30LimitCents, 10),
+		SpendTimezoneField:            c.SpendTimezone,
+		SpendProjectionVersionField:   strconv.FormatInt(c.SpendProjectionVersion, 10),
 	}
 }

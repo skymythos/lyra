@@ -43,17 +43,14 @@ func TestAPIKeyOwnershipSchemaAndUniquenessPostgres(t *testing.T) {
 	if err := db.Exec(string(sql)).Error; err != nil {
 		t.Fatalf("schema is not reentrant: %v", err)
 	}
-	for _, q := range []string{
-		`INSERT INTO users (id,email,email_normalized,password_hash,name) VALUES (1,'a@example.test','a@example.test','x','A'),(2,'b@example.test','b@example.test','x','B')`,
-		`INSERT INTO workspaces (id,type,label,owner_user_id) VALUES (10,'personal','one',1),(20,'personal','two',2)`,
-		`INSERT INTO workspace_members (id,workspace_id,user_id,email,role,status) VALUES (101,10,1,'a@example.test','owner','active'),(201,20,2,'b@example.test','owner','active')`,
-	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+	if err := db.Exec(`INSERT INTO users (id,email,email_normalized,password_hash,name,role) VALUES (1,'a@example.test','a@example.test','x','A','admin'),(2,'b@example.test','b@example.test','x','B','member')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO platform_settings (id,creator_user_id,label) VALUES (1,1,'Test')`).Error; err != nil {
+		t.Fatal(err)
 	}
 	insert := func(id int64) error {
-		return db.Exec(`INSERT INTO api_keys (id,workspace_id,member_id,owner_user_id,owner_kind,name,billing_type,secret_hash,secret_prefix,status) VALUES (?,10,101,1,'member','default','credit_balance',?,'sk','active')`, id, fmt.Sprintf("hash-%d", id)).Error
+		return db.Exec(`INSERT INTO api_keys (id,user_id,name,secret_hash,secret_prefix,status) VALUES (?,1,'default',?,'sk','active')`, id, fmt.Sprintf("hash-%d", id)).Error
 	}
 	errs := make(chan error, 2)
 	var wg sync.WaitGroup
@@ -70,40 +67,32 @@ func TestAPIKeyOwnershipSchemaAndUniquenessPostgres(t *testing.T) {
 		}
 	}
 	if ok != 1 {
-		t.Fatalf("same member successes=%d, want 1", ok)
+		t.Fatalf("same user successes=%d, want 1", ok)
 	}
-	if err := db.Exec(`INSERT INTO api_keys (id,workspace_id,member_id,owner_user_id,owner_kind,name,billing_type,secret_hash,secret_prefix,status) VALUES (3,20,201,2,'member','default','credit_balance','hash-3','sk','active')`).Error; err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []int64{4, 5} {
-		if err := db.Exec(`INSERT INTO api_keys (id,workspace_id,member_id,owner_user_id,owner_kind,name,billing_type,secret_hash,secret_prefix,status) VALUES (?,10,NULL,NULL,'workspace','service','credit_balance',?,'sk','active')`, id, fmt.Sprintf("hash-%d", id)).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-	var n int64
-	if err := db.Raw(`SELECT count(*) FROM api_keys WHERE owner_kind='workspace' AND member_id IS NULL AND owner_user_id IS NULL`).Scan(&n).Error; err != nil || n != 2 {
-		t.Fatalf("service keys=%d err=%v", n, err)
-	}
-	if err := db.Exec(`INSERT INTO workspace_members (id,workspace_id,user_id,email,role,status) VALUES (102,10,1,'legacy@example.test','member','active')`).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(`INSERT INTO api_keys (id,workspace_id,member_id,owner_user_id,owner_kind,name,billing_type,secret_hash,secret_prefix,status) VALUES (6,10,102,1,'member','legacy','credit_balance','hash-6','sk','disabled')`).Error; err != nil {
+	if err := db.Exec(`INSERT INTO api_keys (id,user_id,name,secret_hash,secret_prefix,status) VALUES (3,2,'default','hash-3','sk','disabled')`).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		_, created, _, err := ensureMemberDefaultAPIKey(tx, 10, 102, 1, time.Now().UTC())
+		_, created, _, err := ensureUserDefaultAPIKey(tx, 2, time.Now().UTC())
 		if err != nil {
 			return err
 		}
 		if created {
-			t.Fatal("existing non-default member key created a default key")
+			t.Fatal("existing user key created a second key")
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var disabled string
-	if err := db.Raw(`SELECT status FROM api_keys WHERE id=6`).Scan(&disabled).Error; err != nil || disabled != "disabled" {
-		t.Fatalf("legacy key status=%q err=%v", disabled, err)
+	var status string
+	if err := db.Raw(`SELECT status FROM api_keys WHERE id=3`).Scan(&status).Error; err != nil || status != "disabled" {
+		t.Fatalf("disabled key status=%q err=%v", status, err)
+	}
+	var columns int64
+	if err := db.Raw(`SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND column_name IN ('workspace_id','member_id','owner_user_id')`).Scan(&columns).Error; err != nil || columns != 0 {
+		t.Fatalf("obsolete identity columns=%d err=%v", columns, err)
+	}
+	if err := db.Exec(`INSERT INTO platform_settings (id,creator_user_id,label) VALUES (2,2,'invalid')`).Error; err == nil {
+		t.Fatal("allowed a second platform settings row")
 	}
 }

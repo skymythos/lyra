@@ -2,7 +2,6 @@ package biz
 
 import (
 	"context"
-	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
@@ -10,75 +9,62 @@ import (
 
 // UsageGuards is the biz view of the usage_guards row (§7.5).
 type UsageGuards struct {
-	WorkspaceID              int64
 	MonthlyBudgetUsdCents    *int64
 	PremiumModelGuardEnabled bool
 	PremiumModels            []string
 	BillingWindow            string
 }
 
-const WorkspaceCalendarMonth = "workspace_calendar_month"
+const PlatformCalendarMonth = "calendar_month"
 
 // GuardsRepo persists usage_guards (§7.5 / §7.6).
 type GuardsRepo interface {
-	Get(ctx context.Context, workspaceID int64) (*UsageGuards, error)
+	Get(ctx context.Context) (*UsageGuards, error)
 	Upsert(ctx context.Context, g *UsageGuards) (*UsageGuards, error)
+	CurrentMonthSpendUsdCents(context.Context) (int64, error)
 }
 
 // GuardsUsecase serves the usage-guards surface.
 type GuardsUsecase struct {
-	repo    GuardsRepo
-	billing *BillingUsecase
-	ws      *WorkspaceUsecase
-	log     *log.Helper
+	repo     GuardsRepo
+	identity *IdentityUsecase
+	log      *log.Helper
 }
 
 // NewGuardsUsecase constructs the usecase.
-func NewGuardsUsecase(repo GuardsRepo, billing *BillingUsecase, ws *WorkspaceUsecase, logger log.Logger) *GuardsUsecase {
-	return &GuardsUsecase{repo: repo, billing: billing, ws: ws, log: log.NewHelper(logger)}
+func NewGuardsUsecase(repo GuardsRepo, identity *IdentityUsecase, logger log.Logger) *GuardsUsecase {
+	return &GuardsUsecase{repo: repo, identity: identity, log: log.NewHelper(logger)}
 }
 
 // GuardsReadResult is the aggregated §7.5 payload: guard config + this month's
-// spend + estimated days to budget exhaustion.
+// spend.
 type GuardsReadResult struct {
-	Guards                       *UsageGuards
-	MonthSpendUsdCents           int64
-	EstimatedDaysToBudgetExhaust *int
+	Guards             *UsageGuards
+	MonthSpendUsdCents int64
 }
 
-// Get returns the guards + current Workspace-local calendar-month spend (§7.5).
-func (uc *GuardsUsecase) Get(ctx context.Context, userID, workspaceID int64) (*GuardsReadResult, error) {
-	if _, err := uc.ws.requireManager(ctx, userID, workspaceID); err != nil {
+// Get returns the guards + current platform calendar-month spend (§7.5).
+func (uc *GuardsUsecase) Get(ctx context.Context, userID int64) (*GuardsReadResult, error) {
+	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return nil, err
 	}
-	g, err := uc.repo.Get(ctx, workspaceID)
+	g, err := uc.repo.Get(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if g == nil {
-		g = &UsageGuards{WorkspaceID: workspaceID, BillingWindow: WorkspaceCalendarMonth}
+		g = &UsageGuards{BillingWindow: PlatformCalendarMonth}
 	}
-	return uc.readResult(ctx, workspaceID, g)
+	return uc.readResult(ctx, g)
 }
 
-func (uc *GuardsUsecase) readResult(ctx context.Context, workspaceID int64, g *UsageGuards) (*GuardsReadResult, error) {
+func (uc *GuardsUsecase) readResult(ctx context.Context, g *UsageGuards) (*GuardsReadResult, error) {
 	res := &GuardsReadResult{Guards: g}
-	spend, err := uc.billing.repo.CurrentMonthSpendUsdCents(ctx, workspaceID, time.Now())
+	spend, err := uc.repo.CurrentMonthSpendUsdCents(ctx)
 	if err != nil {
 		return nil, err
 	}
 	res.MonthSpendUsdCents = spend
-	// Estimate days-to-exhaustion: (budget - month_spend) / avg_daily.
-	if g.MonthlyBudgetUsdCents != nil && *g.MonthlyBudgetUsdCents > 0 {
-		remaining := *g.MonthlyBudgetUsdCents - res.MonthSpendUsdCents
-		if remaining <= 0 {
-			d := 0
-			res.EstimatedDaysToBudgetExhaust = &d
-		} else if avg, avgErr := uc.billing.repo.AvgDailySpendUsdCents(ctx, workspaceID, 7); avgErr == nil && avg > 0 {
-			d := int(remaining / avg)
-			res.EstimatedDaysToBudgetExhaust = &d
-		}
-	}
 	return res, nil
 }
 
@@ -93,21 +79,17 @@ type UpdateGuardsInput struct {
 }
 
 // Update upserts guard config (§7.6).
-func (uc *GuardsUsecase) Update(ctx context.Context, userID, workspaceID int64, in UpdateGuardsInput) (*GuardsReadResult, error) {
-	role, err := uc.ws.AssertMember(ctx, userID, workspaceID)
+func (uc *GuardsUsecase) Update(ctx context.Context, userID int64, in UpdateGuardsInput) (*GuardsReadResult, error) {
+	_, err := uc.identity.RequireAdmin(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	// Workspace owners, admins, and managers can manage budget monitoring.
-	if role != RoleOwner && role != RoleAdmin && role != RoleManager {
-		return nil, apierr.New(apierr.PermissionDenied, "requires owner, admin, or manager")
-	}
-	current, err := uc.repo.Get(ctx, workspaceID)
+	current, err := uc.repo.Get(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if current == nil {
-		current = &UsageGuards{WorkspaceID: workspaceID, BillingWindow: WorkspaceCalendarMonth}
+		current = &UsageGuards{BillingWindow: PlatformCalendarMonth}
 	}
 	if err := applyGuardsUpdate(current, in); err != nil {
 		return nil, err
@@ -116,7 +98,7 @@ func (uc *GuardsUsecase) Update(ctx context.Context, userID, workspaceID int64, 
 	if err != nil {
 		return nil, err
 	}
-	return uc.readResult(ctx, workspaceID, updated)
+	return uc.readResult(ctx, updated)
 }
 
 func applyGuardsUpdate(current *UsageGuards, in UpdateGuardsInput) error {
@@ -127,7 +109,7 @@ func applyGuardsUpdate(current *UsageGuards, in UpdateGuardsInput) error {
 		current.MonthlyBudgetUsdCents = in.MonthlyBudgetUsdCents
 	}
 	if in.BillingWindow != "" &&
-		in.BillingWindow != WorkspaceCalendarMonth &&
+		in.BillingWindow != PlatformCalendarMonth &&
 		in.BillingWindow != "utc_calendar_month" {
 		return apierr.New(apierr.ValidationFailed, "unsupported billing_window")
 	}
@@ -139,8 +121,8 @@ func applyGuardsUpdate(current *UsageGuards, in UpdateGuardsInput) error {
 	}
 	if in.BillingWindow != "" {
 		// Accept the legacy literal during rolling client upgrades, but always
-		// persist and return the Workspace-owned calendar contract.
-		current.BillingWindow = WorkspaceCalendarMonth
+		// persist and return the platform calendar contract.
+		current.BillingWindow = PlatformCalendarMonth
 	}
 	return nil
 }

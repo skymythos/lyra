@@ -16,10 +16,9 @@ pub const CONTRACT_VERSION: u32 = 4;
 pub enum Scope {
     #[default]
     ApiKey,
-    Workspace,
 }
 
-/// One independently configured API-key or Workspace limit.
+/// One independently configured API-key limit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Layer {
     pub scope: Scope,
@@ -253,7 +252,7 @@ pub struct ResourceUsageSnapshot {
 ///
 /// This is deliberately separate from [`ResourceUsageSnapshot`]: local grant
 /// capacity explains an immediate decision on one Gateway instance, while the
-/// coordinator snapshot remains the authority for Workspace/API-key totals.
+/// coordinator snapshot remains the authority for user/API-key totals.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LocalUsageSnapshot {
     pub current_value: i64,

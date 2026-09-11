@@ -10,49 +10,45 @@ import type {
   UsageSummary
 } from '../types'
 
-type UsageScope = 'workspace' | 'self' | 'member'
+type UsageScope = 'instance' | 'self' | 'user'
 
 export async function usageSummary(input: {
-  workspace_id: string
   scope?: UsageScope
-  member_id?: string
+  user_id?: string
   range: UsageRange
   from?: string
   to?: string
 }): Promise<UsageSummary> {
-  return apiGet('/api/v1/usage/summary', input, { withWorkspace: false })
+  return apiGet('/api/v1/usage/summary', input, {})
 }
 
 export async function usageTrend(input: {
-  workspace_id: string
   scope?: UsageScope
-  member_id?: string
+  user_id?: string
   range: UsageRange
   from?: string
   to?: string
   bucket: 'hour' | 'day' | 'week'
   metric: 'cost_usd' | 'requests' | 'input_tokens' | 'output_tokens'
 }): Promise<{ points: UsagePoint[]; unit: string }> {
-  return apiGet('/api/v1/usage/trend', input, { withWorkspace: false })
+  return apiGet('/api/v1/usage/trend', input, {})
 }
 
 export async function usageTokenTrend(input: {
-  workspace_id: string
   scope?: UsageScope
-  member_id?: string
+  user_id?: string
   range: TokenTrendRange
   from?: string
   to?: string
   model?: string
   api_key_id?: string
 }): Promise<TokenTrend> {
-  return apiGet('/api/v1/usage/token_trend', input, { withWorkspace: false, cache: 'no-store' })
+  return apiGet('/api/v1/usage/token_trend', input, { cache: 'no-store' })
 }
 
 export async function usageSplit(input: {
-  workspace_id: string
   scope?: UsageScope
-  member_id?: string
+  user_id?: string
   range: UsageRange
   from?: string
   to?: string
@@ -69,24 +65,22 @@ export async function usageSplit(input: {
   page_size?: number
   has_next?: boolean
 }> {
-  return apiGet('/api/v1/usage/split', input, { withWorkspace: false })
+  return apiGet('/api/v1/usage/split', input, {})
 }
 
 export async function usageModelMetrics(input: {
-  workspace_id: string
   range: UsageRange
 }): Promise<ModelMetricsResponse> {
-  return apiGet('/api/v1/usage/model_metrics', input, { withWorkspace: false })
+  return apiGet('/api/v1/usage/model_metrics', input, {})
 }
 
-export async function usageGuards(workspace_id: string): Promise<UsageGuards> {
-  return apiGet('/api/v1/usage/guards', { workspace_id }, { withWorkspace: false })
+export async function usageGuards(): Promise<UsageGuards> {
+  return apiGet('/api/v1/usage/guards', {})
 }
 
 export async function usageGuardsUpdate(input: {
-  workspace_id: string
   monthly_budget_usd?: number | null
   premium_model_guard_enabled?: boolean
 }): Promise<UsageGuards> {
-  return apiPost('/api/v1/usage/guards/update', input, { withWorkspace: false })
+  return apiPost('/api/v1/usage/guards/update', input, {})
 }

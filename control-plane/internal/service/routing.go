@@ -13,9 +13,9 @@ import (
 )
 
 // RoutingService exposes the routing-policy CRUD + api-key binding surface.
-// A workspace owns many policies; each api key binds to at most one policy.
+// A platform owns many policies; each api key binds to at most one policy.
 // The compiled policy (allowed_models + fallback) is pushed into the bound api
-// keys' rl:apikey:{id}:cfg HASH — there is no workspace-level snapshot.
+// keys' rl:apikey:{id}:cfg HASH — there is no platform-level snapshot.
 type RoutingService struct {
 	uc      *biz.RoutingUsecase
 	metrics *biz.RoutingMetricsUsecase
@@ -28,7 +28,6 @@ func NewRoutingService(uc *biz.RoutingUsecase, metrics *biz.RoutingMetricsUsecas
 
 type policyView struct {
 	ID             string              `json:"id"`
-	WorkspaceID    string              `json:"workspace_id"`
 	Name           string              `json:"name"`
 	Status         string              `json:"status"`
 	APIKeyScope    string              `json:"api_key_scope"`
@@ -56,7 +55,6 @@ func toPolicyView(p *biz.RoutingPolicy) policyView {
 	}
 	return policyView{
 		ID:             idcodec.Encode(idcodec.PrefixRoutingRule, p.ID),
-		WorkspaceID:    idcodec.Encode(idcodec.PrefixWorkspace, p.WorkspaceID),
 		Name:           p.Name,
 		Status:         p.Status,
 		APIKeyScope:    p.APIKeyScope,
@@ -83,10 +81,6 @@ func (s *RoutingService) List(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	wsID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
 	q := ctx.Query()
 	explicitPage := q.Get("page") != "" || q.Get("page_size") != ""
 	offset, limit := 0, 0
@@ -94,7 +88,7 @@ func (s *RoutingService) List(ctx transporthttp.Context) error {
 	if explicitPage {
 		offset, limit = page.Offset(), page.Limit()
 	}
-	policies, total, err := s.uc.List(ctx, userID, wsID, biz.RoutingPolicyFilter{
+	policies, total, err := s.uc.List(ctx, userID, biz.RoutingPolicyFilter{
 		Query: q.Get("q"), Status: q.Get("status"),
 	}, offset, limit)
 	if err != nil {
@@ -113,15 +107,11 @@ func (s *RoutingService) Get(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	wsID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
 	pid, derr := idcodec.Decode(idcodec.PrefixRoutingRule, ctx.Query().Get("policy_id"))
 	if derr != nil {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid policy_id"))
 	}
-	p, err := s.uc.Get(ctx, userID, wsID, pid)
+	p, err := s.uc.Get(ctx, userID, pid)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -137,17 +127,13 @@ func (s *RoutingService) Metrics(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	workspaceID, err := workspaceIDFromQuery(ctx)
-	if err != nil {
-		return fail(ctx, err)
-	}
 	policyID, err := idcodec.Decode(idcodec.PrefixRoutingRule, ctx.Query().Get("policy_id"))
 	if err != nil {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid policy_id"))
 	}
 	query := ctx.Query()
 	metrics, err := s.metrics.Get(
-		ctx, userID, workspaceID, policyID,
+		ctx, userID, policyID,
 		query.Get("range"), query.Get("from"), query.Get("to"),
 	)
 	if err != nil {
@@ -178,7 +164,6 @@ func (s *RoutingService) Metrics(ctx transporthttp.Context) error {
 const routingMetricsFreshness = "prometheus"
 
 type policyMutateRequest struct {
-	WorkspaceID    string          `json:"workspace_id"`
 	PolicyID       string          `json:"policy_id"`
 	Name           string          `json:"name"`
 	Status         string          `json:"status"`
@@ -205,16 +190,11 @@ func (s *RoutingService) Create(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
 	apiKeyIDs, derr := decodeAPIKeyIDs(req.APIKeyIDs)
 	if derr != nil {
 		return fail(ctx, derr)
 	}
 	p, err := s.uc.Create(ctx, userID, biz.PolicyInput{
-		WorkspaceID:           wsID,
 		Name:                  req.Name,
 		Status:                req.Status,
 		APIKeyScope:           req.APIKeyScope,
@@ -246,10 +226,6 @@ func (s *RoutingService) Update(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
 	pid, derr := idcodec.Decode(idcodec.PrefixRoutingRule, req.PolicyID)
 	if derr != nil {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid policy_id"))
@@ -259,7 +235,6 @@ func (s *RoutingService) Update(ctx transporthttp.Context) error {
 		return fail(ctx, derr)
 	}
 	p, err := s.uc.Update(ctx, userID, biz.PolicyInput{
-		WorkspaceID:           wsID,
 		PolicyID:              pid,
 		Name:                  req.Name,
 		Status:                req.Status,
@@ -325,9 +300,8 @@ func decodeFallbackChainsInput(raw json.RawMessage) ([]biz.FallbackChain, bool, 
 }
 
 type policyStatusRequest struct {
-	WorkspaceID string `json:"workspace_id"`
-	PolicyID    string `json:"policy_id"`
-	Status      string `json:"status"`
+	PolicyID string `json:"policy_id"`
+	Status   string `json:"status"`
 }
 
 // SetStatus handles POST /api/v1/routing/policy/set_status.
@@ -340,15 +314,11 @@ func (s *RoutingService) SetStatus(ctx transporthttp.Context) error {
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
 	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
 	pid, derr := idcodec.Decode(idcodec.PrefixRoutingRule, req.PolicyID)
 	if derr != nil {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid policy_id"))
 	}
-	p, err := s.uc.SetStatus(ctx, userID, wsID, pid, req.Status)
+	p, err := s.uc.SetStatus(ctx, userID, pid, req.Status)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -356,8 +326,7 @@ func (s *RoutingService) SetStatus(ctx transporthttp.Context) error {
 }
 
 type policyRefRequest struct {
-	WorkspaceID string `json:"workspace_id"`
-	PolicyID    string `json:"policy_id"`
+	PolicyID string `json:"policy_id"`
 }
 
 // Delete handles POST /api/v1/routing/policy/delete.
@@ -370,24 +339,19 @@ func (s *RoutingService) Delete(ctx transporthttp.Context) error {
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
 	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
 	pid, derr := idcodec.Decode(idcodec.PrefixRoutingRule, req.PolicyID)
 	if derr != nil {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid policy_id"))
 	}
-	if err := s.uc.Delete(ctx, userID, wsID, pid); err != nil {
+	if err := s.uc.Delete(ctx, userID, pid); err != nil {
 		return fail(ctx, err)
 	}
 	return success(ctx, map[string]any{"ok": true})
 }
 
 type bindRequest struct {
-	WorkspaceID string `json:"workspace_id"`
-	PolicyID    string `json:"policy_id"`
-	APIKeyID    string `json:"api_key_id"`
+	PolicyID string `json:"policy_id"`
+	APIKeyID string `json:"api_key_id"`
 }
 
 // Bind handles POST /api/v1/routing/policy/bind.
@@ -400,10 +364,6 @@ func (s *RoutingService) Bind(ctx transporthttp.Context) error {
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
 	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
 	pid, derr := idcodec.Decode(idcodec.PrefixRoutingRule, req.PolicyID)
 	if derr != nil {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid policy_id"))
@@ -412,16 +372,15 @@ func (s *RoutingService) Bind(ctx transporthttp.Context) error {
 	if derr != nil {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid api_key_id"))
 	}
-	if err := s.uc.Bind(ctx, userID, wsID, pid, keyID); err != nil {
+	if err := s.uc.Bind(ctx, userID, pid, keyID); err != nil {
 		return fail(ctx, err)
 	}
 	return success(ctx, map[string]any{"ok": true})
 }
 
 type unbindRequest struct {
-	WorkspaceID string `json:"workspace_id"`
-	PolicyID    string `json:"policy_id"`
-	APIKeyID    string `json:"api_key_id"`
+	PolicyID string `json:"policy_id"`
+	APIKeyID string `json:"api_key_id"`
 }
 
 // Unbind handles POST /api/v1/routing/policy/unbind.
@@ -434,10 +393,6 @@ func (s *RoutingService) Unbind(ctx transporthttp.Context) error {
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
 	}
-	wsID, derr := idcodec.Decode(idcodec.PrefixWorkspace, req.WorkspaceID)
-	if derr != nil {
-		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid workspace_id"))
-	}
 	keyID, derr := idcodec.Decode(idcodec.PrefixAPIKey, req.APIKeyID)
 	if derr != nil {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid api_key_id"))
@@ -446,7 +401,7 @@ func (s *RoutingService) Unbind(ctx transporthttp.Context) error {
 	if derr != nil {
 		return fail(ctx, derr)
 	}
-	if err := s.uc.Unbind(ctx, userID, wsID, pid, keyID); err != nil {
+	if err := s.uc.Unbind(ctx, userID, pid, keyID); err != nil {
 		return fail(ctx, err)
 	}
 	return success(ctx, map[string]any{"ok": true})

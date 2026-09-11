@@ -4,7 +4,7 @@ export type LogsTimeFilter = '1h' | '1d' | '7d' | 'custom'
 export type LogsFilterDraft = {
   query: string
   status: LogsStatusFilter
-  memberId: string
+  userId: string
   keyId: string
   model: string
   time: LogsTimeFilter
@@ -15,7 +15,7 @@ export type LogsFilterDraft = {
 export type AppliedLogsFilters = {
   query: string
   status: LogsStatusFilter
-  memberId?: string
+  userId?: string
   keyId?: string
   model?: string
   time: LogsTimeFilter
@@ -40,7 +40,7 @@ const initialLogsRangeTo = initialLogsRangeNow.toISOString()
 export const initialLogsFilterDraft: LogsFilterDraft = {
   query: '',
   status: 'all',
-  memberId: '',
+  userId: '',
   keyId: '',
   model: '',
   time: '7d',
@@ -63,7 +63,7 @@ export function resolveLogsFilters(
   const base = {
     query: draft.query.trim(),
     status: draft.status,
-    ...(draft.memberId.trim() ? { memberId: draft.memberId.trim() } : {}),
+    ...(draft.userId.trim() ? { userId: draft.userId.trim() } : {}),
     ...(draft.keyId.trim() ? { keyId: draft.keyId.trim() } : {}),
     ...(draft.model.trim() ? { model: draft.model.trim() } : {}),
     time: draft.time
@@ -115,7 +115,7 @@ export function logsFilterScope(filters: AppliedLogsFilters, revision: number): 
     filters.query,
     filters.status,
     filters.time,
-    filters.memberId ?? '',
+    filters.userId ?? '',
     filters.keyId ?? '',
     filters.model ?? '',
     filters.from ?? '',
@@ -125,7 +125,6 @@ export function logsFilterScope(filters: AppliedLogsFilters, revision: number): 
 }
 
 export function logsListQueryInput(
-  workspaceId: string,
   filters: AppliedLogsFilters,
   page: number,
   pageSize: number,
@@ -147,13 +146,12 @@ export function logsListQueryInput(
           }
         })()
   return {
-    workspace_id: workspaceId,
     q: filters.query || undefined,
     status: filters.status,
     time: 'custom' as const,
     from: range.from,
     to: range.to,
-    ...(filters.memberId ? { member_id: filters.memberId } : {}),
+    ...(filters.userId ? { user_id: filters.userId } : {}),
     ...(filters.keyId ? { key_id: filters.keyId } : {}),
     ...(filters.model ? { model: filters.model } : {}),
     page,

@@ -22,7 +22,18 @@ type cookieAuthRepo struct {
 	user *biz.User
 }
 
-func (r *cookieAuthRepo) CreateUserWithWorkspace(context.Context, biz.NewUserInput) (*biz.User, error) {
+func (r *cookieAuthRepo) CreateUser(context.Context, biz.NewUserInput) (*biz.User, error) {
+	return r.user, nil
+}
+func (r *cookieAuthRepo) BootstrapRequired(context.Context) (bool, error) {
+	return r.user == nil, nil
+}
+func (r *cookieAuthRepo) CreateBootstrapAdmin(_ context.Context, in biz.NewUserInput) (*biz.User, error) {
+	if r.user != nil {
+		return nil, biz.ErrBootstrapUnavailable
+	}
+	r.user = &biz.User{ID: 8, Email: in.Email, Name: in.Name, Status: "active", Role: biz.RoleAdmin, AccessStatus: biz.AccessActive, Locale: in.Locale, Timezone: in.Timezone}
+	r.user.SetPasswordHash(in.PasswordHash)
 	return r.user, nil
 }
 func (r *cookieAuthRepo) GetUserByEmail(context.Context, string) (*biz.User, error) {
@@ -98,17 +109,17 @@ func newCookieAuthService(t *testing.T) (*AuthService, *cookieSessionRepo) {
 	}
 	user := &biz.User{
 		ID: 7, Email: "user@example.com", Name: "User", Status: "active",
-		DefaultWorkspaceID: 9, Locale: "zh-CN", Timezone: "Asia/Shanghai",
+		Role: biz.RoleMember, AccessStatus: biz.AccessActive, Locale: "zh-CN", Timezone: "Asia/Shanghai",
 		HasPassword: true,
 	}
 	user.SetPasswordHash(passwordHash)
 	sessions := newCookieSessionRepo()
 	uc := biz.NewAuthUsecase(
-		&cookieAuthRepo{user: user}, sessions, nil, nil, nil, nil, nil, nil, nil,
+		&cookieAuthRepo{user: user}, sessions, nil,
 		&conf.Auth{JWTSecret: "cookie-test-secret", JWTExpireMinutes: 30, RefreshExpireDays: 7},
 		log.NewStdLogger(io.Discard),
 	)
-	return NewAuthService(uc, nil, nil, authLimiterStub{allowed: true}, nil, nil), sessions
+	return NewAuthService(uc, authLimiterStub{allowed: true}), sessions
 }
 
 func TestLoginCookieTransportUsesSessionCookieAndOmitsRefreshToken(t *testing.T) {
@@ -150,6 +161,49 @@ func TestLoginCookieTransportUsesSessionCookieAndOmitsRefreshToken(t *testing.T)
 	}
 	if envelope.Data["access_token"] == "" {
 		t.Fatalf("cookie transport omitted access_token: %s", res.Body.String())
+	}
+}
+
+func TestBootstrapHTTPContractIsNoStoreAndRequiresLogin(t *testing.T) {
+	repo := &cookieAuthRepo{}
+	uc := biz.NewAuthUsecase(
+		repo, newCookieSessionRepo(), nil,
+		&conf.Auth{JWTSecret: "bootstrap-test-secret", JWTExpireMinutes: 30, RefreshExpireDays: 7},
+		log.NewStdLogger(io.Discard),
+	)
+	svc := NewAuthService(uc, authLimiterStub{allowed: true})
+	srv := transporthttp.NewServer()
+	route := srv.Route("/api/v1")
+	route.GET("/auth/bootstrap/status", svc.BootstrapStatus)
+	route.POST("/auth/bootstrap", svc.Bootstrap)
+
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/bootstrap/status", nil)
+	statusRes := httptest.NewRecorder()
+	srv.ServeHTTP(statusRes, statusReq)
+	if statusRes.Code != http.StatusOK || statusRes.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("status response code=%d cache-control=%q body=%s", statusRes.Code, statusRes.Header().Get("Cache-Control"), statusRes.Body.String())
+	}
+	if body := statusRes.Body.String(); !strings.Contains(body, `"code":0`) || !strings.Contains(body, `"required":true`) {
+		t.Fatalf("status body = %s", body)
+	}
+
+	bootstrapReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap", strings.NewReader(`{"name":"Admin","email":"admin@example.com","password":"Password123","locale":"en-US","timezone":"UTC"}`))
+	bootstrapReq.Header.Set("Content-Type", "application/json")
+	bootstrapRes := httptest.NewRecorder()
+	srv.ServeHTTP(bootstrapRes, bootstrapReq)
+	if bootstrapRes.Code != http.StatusOK || bootstrapRes.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("bootstrap response code=%d set-cookie=%q body=%s", bootstrapRes.Code, bootstrapRes.Header().Get("Set-Cookie"), bootstrapRes.Body.String())
+	}
+	if body := bootstrapRes.Body.String(); !strings.Contains(body, `"ok":true`) || !strings.Contains(body, `"requires_login":true`) {
+		t.Fatalf("bootstrap body = %s", body)
+	}
+
+	repeatReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap", strings.NewReader(`{"name":"Second","email":"second@example.com","password":"Password123","locale":"en-US","timezone":"UTC"}`))
+	repeatReq.Header.Set("Content-Type", "application/json")
+	repeatRes := httptest.NewRecorder()
+	srv.ServeHTTP(repeatRes, repeatReq)
+	if repeatRes.Code != http.StatusOK || !strings.Contains(repeatRes.Body.String(), `"code":40901`) {
+		t.Fatalf("repeat response code=%d body=%s", repeatRes.Code, repeatRes.Body.String())
 	}
 }
 

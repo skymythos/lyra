@@ -22,10 +22,9 @@ use tokio::time::{Instant as TokioInstant, sleep};
 
 use super::{
     BoxError, GatewayBody, RequestMetadata,
-    admission::apply_quota_probe,
     delivery::{
-        DELIVERY_UNKNOWN, Finalizer, Observability, ObservedBody, PanicPermitGuard, RequestStarted,
-        reported_error_response,
+        DELIVERY_COMPLETED, DELIVERY_UNKNOWN, Finalizer, Observability, ObservedBody,
+        PanicPermitGuard, RequestStarted, reported_error_response,
     },
     protocol_error,
     proxy_headers::{
@@ -39,8 +38,9 @@ use crate::{
     provider::transport::{
         AttemptSignal, FallbackDecision, ProviderProtocol, ProviderTarget, ReplayableRequest,
         SharedTransport, SsePrereadError, classify_fallback, inspect_first_sse_data,
+        inspect_supply_rejection,
     },
-    quota::{Decision, Layer, Manager, Permit},
+    quota::{Manager, Permit},
     runtime::usage_reporter::UsageReporter,
     usage::{Family, ParseResult, ToolExecution, ToolFacts, parse_body},
     web_search::{SearchBackend, SearchRequest, SearchResponse},
@@ -48,6 +48,7 @@ use crate::{
 
 /// Cloneable runtime dependencies shared by all admitted executions.
 pub(super) struct ExecutionRuntime {
+    pub(super) supply: Option<super::supply::SupplyClient>,
     pub(super) provider: SharedTransport,
     pub(super) reporter: UsageReporter,
     pub(super) quota: Arc<Manager>,
@@ -69,10 +70,6 @@ pub(super) struct AdmittedRequest {
     pub(super) managed_search: bool,
     pub(super) started: RequestStarted,
     pub(super) permit: Permit,
-    pub(super) decision: Decision,
-    pub(super) layers: Vec<Layer>,
-    pub(super) quota_duration: Duration,
-    pub(super) probe_enabled: bool,
     pub(super) admission_metrics: Option<Arc<QuotaAdmissionGuard>>,
 }
 
@@ -96,10 +93,6 @@ struct AdmittedExecution {
     managed_search: bool,
     started: RequestStarted,
     permit_guard: PanicPermitGuard,
-    decision: Decision,
-    layers: Vec<Layer>,
-    quota_duration: Duration,
-    probe_enabled: bool,
     admission_metrics: Option<Arc<QuotaAdmissionGuard>>,
     prior_usage: Map<String, Value>,
     tool_facts: Option<ToolFacts>,
@@ -121,10 +114,6 @@ impl AdmittedExecution {
             managed_search: request.managed_search,
             started: request.started,
             permit_guard,
-            decision: request.decision,
-            layers: request.layers,
-            quota_duration: request.quota_duration,
-            probe_enabled: request.probe_enabled,
             admission_metrics: request.admission_metrics,
             prior_usage: Map::new(),
             tool_facts: None,
@@ -132,6 +121,9 @@ impl AdmittedExecution {
     }
 
     async fn run(mut self) -> Response<GatewayBody> {
+        if self.snapshot.config.supply_enabled {
+            return self.forward_supply().await;
+        }
         if self.managed_search
             && let Some(response) = self.prepare_managed_search().await
         {
@@ -474,6 +466,175 @@ impl AdmittedExecution {
         Ok(searches)
     }
 
+    async fn forward_supply(&mut self) -> Response<GatewayBody> {
+        const MAX_ATTEMPTS: usize = 3;
+        const ATTEMPT_BUDGET: Duration = Duration::from_secs(60);
+        let model = self.requested_model.clone();
+        let replay_allowed = super::supply::request_can_failover(self.replayable.body());
+        for index in 0..MAX_ATTEMPTS {
+            let remaining = ATTEMPT_BUDGET.saturating_sub(self.started.elapsed());
+            let claimed = if let Some(supply) = self.runtime.supply.as_ref() {
+                matches!(
+                    tokio::time::timeout(
+                        remaining,
+                        supply.claim(&self.snapshot, &self.metadata.request_id)
+                    )
+                    .await,
+                    Ok(Ok(()))
+                )
+            } else {
+                false
+            };
+            if !claimed {
+                // No provider send has occurred. This is a definite failed
+                // attempt even if the dispatch acknowledgement was lost.
+                self.finalizer(&model, self.stream, StatusCode::SERVICE_UNAVAILABLE)
+                    .finish(
+                        "transport_error",
+                        ParseResult::default(),
+                        None,
+                        DELIVERY_COMPLETED,
+                    );
+                return with_request_id(
+                    protocol_error(
+                        &self.path,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Supplier dispatch could not be confirmed; no inference was sent",
+                        "supply_dispatch_unavailable",
+                        &self.metadata.request_id,
+                    ),
+                    &self.metadata.request_id,
+                );
+            }
+            let attempt_started = Instant::now();
+            let attempt = match self.replayable.attempt(
+                self.provider_target(),
+                Some(&self.snapshot.config.supply_upstream_model),
+            ) {
+                Ok(attempt) => attempt,
+                Err(_) => {
+                    return self.finish_attempt_error(
+                        &model,
+                        "invalid upstream request",
+                        "invalid_upstream_request",
+                    );
+                }
+            };
+            let remaining = ATTEMPT_BUDGET.saturating_sub(self.started.elapsed());
+            let sent = tokio::time::timeout(remaining, self.runtime.provider.send(attempt)).await;
+            let status_code = match &sent {
+                Ok(Ok(response)) => response.status().as_u16(),
+                _ => 0,
+            };
+            self.runtime.observability.metrics.observe_supply_attempt(
+                &self.snapshot.config.user_id,
+                &self.snapshot.config.api_key_id,
+                &model,
+                &self.snapshot.config.supply_provider_id,
+                &self.snapshot.config.supply_offer_id,
+                status_code,
+                attempt_started.elapsed(),
+            );
+            let response = match sent {
+                Ok(Ok(response)) => response,
+                Ok(Err(_)) => {
+                    return self.finish_attempt_error(
+                        &model,
+                        "upstream request failed",
+                        "upstream_request_failed",
+                    );
+                }
+                Err(_) => {
+                    return self.finish_error(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "supplier request deadline exceeded",
+                        "supply_deadline_exceeded",
+                        "idle_timeout",
+                        ParseResult::default(),
+                    );
+                }
+            };
+            let status = response.status();
+            log_upstream_attempt(
+                &self.snapshot,
+                &self.metadata,
+                &self.path,
+                &model,
+                index + 1,
+                Some(status),
+                attempt_started.elapsed(),
+                &upstream_request_id(response.headers(), &self.metadata.request_id),
+                if status.is_success() {
+                    ""
+                } else {
+                    "upstream_http_error"
+                },
+            );
+            if replay_allowed && index + 1 < MAX_ATTEMPTS && matches!(status.as_u16(), 429 | 503) {
+                let (parts, body) = response.into_parts();
+                let remaining = ATTEMPT_BUDGET.saturating_sub(self.started.elapsed());
+                let inspected = tokio::time::timeout(
+                    remaining,
+                    inspect_supply_rejection(body, self.runtime.stream_idle_timeout),
+                )
+                .await;
+                let (safe, replay) = match inspected {
+                    Ok(Ok(result)) => result,
+                    _ => {
+                        return self.finish_error(
+                            StatusCode::BAD_GATEWAY,
+                            "supplier error response was incomplete",
+                            "supply_response_incomplete",
+                            "transport_error",
+                            ParseResult::default(),
+                        );
+                    }
+                };
+                if safe && let Some(supply) = self.runtime.supply.clone() {
+                    let remaining = ATTEMPT_BUDGET.saturating_sub(self.started.elapsed());
+                    let retried = tokio::time::timeout(
+                        remaining,
+                        supply.retry(
+                            &mut self.snapshot,
+                            &self.metadata.request_id,
+                            &model,
+                            &self.path,
+                            &mut self.replayable,
+                            status,
+                        ),
+                    )
+                    .await;
+                    if matches!(retried, Ok(Ok(()))) {
+                        drop(replay);
+                        // The old provider no longer owns an in-flight attempt.
+                        if let Some(guard) = self.admission_metrics.as_mut().and_then(Arc::get_mut)
+                        {
+                            self.runtime.observability.metrics.retarget_quota_admission(
+                                guard,
+                                &self.snapshot.config.user_id,
+                                &self.snapshot.config.api_key_id,
+                                &model,
+                                &self.snapshot.config.supply_provider_id,
+                            );
+                        }
+                        continue;
+                    }
+                }
+                let mut headers = parts.headers;
+                let upstream_id = upstream_request_id(&headers, &self.metadata.request_id);
+                self.prepare_response_headers(&mut headers, 0);
+                return self.deliver_plain(replay, headers, &model, status, upstream_id, false);
+            }
+            return match self.deliver_attempt(response, &model, 0, false).await {
+                AttemptOutcome::Respond(response) => response,
+                AttemptOutcome::Retry => {
+                    unreachable!("supplier delivery cannot retry a committed response")
+                }
+            };
+        }
+        unreachable!("the last supplier attempt is always delivered")
+    }
+
     async fn forward_with_fallbacks(&mut self) -> Response<GatewayBody> {
         let models = std::iter::once(self.requested_model.clone())
             .chain(
@@ -749,14 +910,6 @@ impl AdmittedExecution {
         let mut response = Response::new(body);
         *response.status_mut() = status;
         *response.headers_mut() = headers;
-        if self.probe_enabled {
-            apply_quota_probe(
-                response.headers_mut(),
-                &self.decision,
-                &self.layers,
-                self.quota_duration,
-            );
-        }
         response
     }
 
@@ -855,7 +1008,10 @@ fn log_upstream_attempt(
         tracing::info!(
             target: "gateway.proxy.gateway_logs",
             request_id = %metadata.request_id,
-            workspace_id = %snapshot.config.workspace_id,
+            supply_provider_id = %snapshot.config.supply_provider_id,
+            supply_offer_id = %snapshot.config.supply_offer_id,
+            upstream_model = %snapshot.config.supply_upstream_model,
+            user_id = %snapshot.config.user_id,
             provider,
             protocol = request_protocol(path),
             request_path = path,
@@ -873,7 +1029,10 @@ fn log_upstream_attempt(
         tracing::warn!(
             target: "gateway.proxy.gateway_logs",
             request_id = %metadata.request_id,
-            workspace_id = %snapshot.config.workspace_id,
+            supply_provider_id = %snapshot.config.supply_provider_id,
+            supply_offer_id = %snapshot.config.supply_offer_id,
+            upstream_model = %snapshot.config.supply_upstream_model,
+            user_id = %snapshot.config.user_id,
             provider,
             protocol = request_protocol(path),
             request_path = path,

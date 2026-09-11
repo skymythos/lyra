@@ -24,12 +24,10 @@ static E2E_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 struct IdentitySeed<'a> {
     credential: &'a str,
     apikey_id: i64,
-    workspace_id: i64,
+    user_id: i64,
     status: &'a str,
-    balance_positive: bool,
     authorized_models: &'a str,
     apikey_limits: (i64, i64, i64),
-    workspace_limits: (i64, i64, i64),
     spend_limits: (i64, i64, i64),
     spent_today_cents: i64,
 }
@@ -39,12 +37,10 @@ impl<'a> IdentitySeed<'a> {
         Self {
             credential,
             apikey_id,
-            workspace_id: 9,
+            user_id: 9,
             status: "active",
-            balance_positive: true,
             authorized_models: "mock-model",
             apikey_limits: (100, 2_000_000, 10),
-            workspace_limits: (100, 2_000_000, 10),
             spend_limits: (0, 0, 0),
             spent_today_cents: 0,
         }
@@ -144,7 +140,7 @@ async fn real_http_request_is_coordinated_directly_through_redis() {
                 .await
                 .expect("Redis connection");
             let exists: bool = connection
-                .exists("rl:quota:{ws:9}:apikey:42")
+                .exists("rl:quota:apikey:42")
                 .await
                 .expect("quota ledger existence");
             if exists {
@@ -390,7 +386,7 @@ async fn rpm_is_globally_exact_across_two_instances() {
 }
 
 #[tokio::test]
-async fn workspace_limit_is_enforced_across_two_instances() {
+async fn api_key_limit_constrains_only_its_api_key() {
     let _serial = E2E_LOCK.lock().await;
     let redis = GenericImage::new("redis", "7-alpine")
         .with_exposed_port(REDIS_PORT.tcp())
@@ -406,15 +402,8 @@ async fn workspace_limit_is_enforced_across_two_instances() {
     let redis_addr = format!("{host}:{redis_port}");
     let provider_port = free_port();
     let provider_shutdown = spawn_provider(provider_port).await;
-    let credential = "workspace-rpm-api-key";
-    seed_identity_limits(
-        &redis_addr,
-        credential,
-        provider_port,
-        (100, 2_000_000, 10),
-        (1, 2_000_000, 10),
-    )
-    .await;
+    let credential = "user-rpm-api-key";
+    seed_identity_limits(&redis_addr, credential, provider_port, (100, 2_000_000, 10)).await;
 
     let temp_one = tempfile::tempdir().expect("first Gateway tempdir");
     let temp_two = tempfile::tempdir().expect("second Gateway tempdir");
@@ -424,14 +413,14 @@ async fn workspace_limit_is_enforced_across_two_instances() {
         port_one,
         free_port(),
         &redis_addr,
-        "quota-v4-workspace/one",
+        "quota-v4-user/one",
         temp_one.path(),
     );
     let mut two = spawn_gateway(
         port_two,
         free_port(),
         &redis_addr,
-        "quota-v4-workspace/two",
+        "quota-v4-user/two",
         temp_two.path(),
     );
     wait_for_health(port_one, &mut one.0).await;
@@ -439,13 +428,8 @@ async fn workspace_limit_is_enforced_across_two_instances() {
 
     assert_eq!(post_chat(port_one, credential, 1).await, 200);
     wait_for_provider_requests(provider_port, 1).await;
-    let rejected = post_chat_response(port_two, credential, 1).await;
-    assert_eq!(response_status(&rejected), Some(429));
-    assert!(
-        String::from_utf8_lossy(&rejected).contains("workspace_rpm_exceeded"),
-        "Workspace quota rejection must retain its public dimension code"
-    );
-    assert_eq!(provider_requests(provider_port).await, 1);
+    assert_eq!(post_chat(port_two, credential, 1).await, 200);
+    wait_for_provider_requests(provider_port, 2).await;
     let _ = provider_shutdown.send(());
 }
 
@@ -512,7 +496,7 @@ async fn different_api_keys_keep_independent_rpm_ledgers_across_two_instances() 
 }
 
 #[tokio::test]
-async fn different_api_keys_share_workspace_rpm_across_two_instances() {
+async fn different_api_keys_hold_independent_rpm_across_two_instances() {
     let _serial = E2E_LOCK.lock().await;
     let redis = GenericImage::new("redis", "7-alpine")
         .with_exposed_port(REDIS_PORT.tcp())
@@ -529,9 +513,9 @@ async fn different_api_keys_share_workspace_rpm_across_two_instances() {
     let provider_port = free_port();
     let provider_shutdown = spawn_provider(provider_port).await;
     let mut first_seed = IdentitySeed::active("shared-rpm-key-one", 106);
-    first_seed.workspace_limits.0 = 1;
+    first_seed.apikey_limits.0 = 1;
     let mut second_seed = IdentitySeed::active("shared-rpm-key-two", 107);
-    second_seed.workspace_limits.0 = 1;
+    second_seed.apikey_limits.0 = 1;
     seed_identity_config(&redis_addr, provider_port, &first_seed).await;
     seed_identity_config(&redis_addr, provider_port, &second_seed).await;
 
@@ -560,31 +544,16 @@ async fn different_api_keys_share_workspace_rpm_across_two_instances() {
         post_chat_response(port_one, first_seed.credential, 1),
         post_chat_response(port_two, second_seed.credential, 1),
     );
-    let statuses = [response_status(&first), response_status(&second)];
     assert_eq!(
-        statuses
-            .iter()
-            .filter(|status| **status == Some(200))
-            .count(),
-        1,
-        "shared Workspace RPM must admit exactly one competing API key"
+        [response_status(&first), response_status(&second)],
+        [Some(200), Some(200)]
     );
-    let rejected = if response_status(&first) == Some(429) {
-        &first
-    } else {
-        &second
-    };
-    assert_eq!(response_status(rejected), Some(429));
-    assert_eq!(
-        response_json(rejected)["error"]["code"],
-        "workspace_rpm_exceeded"
-    );
-    assert_eq!(provider_requests(provider_port).await, 1);
+    wait_for_provider_requests(provider_port, 2).await;
     let _ = provider_shutdown.send(());
 }
 
 #[tokio::test]
-async fn different_api_keys_share_workspace_concurrency_across_two_instances() {
+async fn different_api_keys_hold_independent_concurrency_across_two_instances() {
     let _serial = E2E_LOCK.lock().await;
     let redis = GenericImage::new("redis", "7-alpine")
         .with_exposed_port(REDIS_PORT.tcp())
@@ -608,10 +577,10 @@ async fn different_api_keys_share_workspace_concurrency_across_two_instances() {
         },
     )
     .await;
-    let mut first_seed = IdentitySeed::active("shared-workspace-key-one", 111);
-    first_seed.workspace_limits.2 = 1;
-    let mut second_seed = IdentitySeed::active("shared-workspace-key-two", 112);
-    second_seed.workspace_limits.2 = 1;
+    let mut first_seed = IdentitySeed::active("shared-user-key-one", 111);
+    first_seed.apikey_limits.2 = 1;
+    let mut second_seed = IdentitySeed::active("shared-user-key-two", 112);
+    second_seed.apikey_limits.2 = 1;
     seed_identity_config(&redis_addr, provider_port, &first_seed).await;
     seed_identity_config(&redis_addr, provider_port, &second_seed).await;
 
@@ -623,14 +592,14 @@ async fn different_api_keys_share_workspace_concurrency_across_two_instances() {
         port_one,
         free_port(),
         &redis_addr,
-        "quota-v4-shared-workspace/one",
+        "quota-v4-shared-user/one",
         temp_one.path(),
     );
     let mut two = spawn_gateway(
         port_two,
         free_port(),
         &redis_addr,
-        "quota-v4-shared-workspace/two",
+        "quota-v4-shared-user/two",
         temp_two.path(),
     );
     wait_for_health(port_one, &mut one.0).await;
@@ -639,14 +608,9 @@ async fn different_api_keys_share_workspace_concurrency_across_two_instances() {
     let first_credential = first_seed.credential.to_owned();
     let inflight = tokio::spawn(async move { post_chat_stream(port_one, &first_credential).await });
     wait_for_provider_active(provider_port, 1).await;
-    let rejected = post_chat_response(port_two, second_seed.credential, 1).await;
-    assert_eq!(response_status(&rejected), Some(429));
-    assert_eq!(
-        response_json(&rejected)["error"]["code"],
-        "workspace_concurrency_exceeded"
-    );
+    assert_eq!(post_chat(port_two, second_seed.credential, 1).await, 200);
     assert_eq!(inflight.await.expect("inflight request task"), 200);
-    assert_eq!(provider_requests(provider_port).await, 1);
+    assert_eq!(provider_requests(provider_port).await, 2);
     let _ = provider_shutdown.send(());
 }
 
@@ -670,8 +634,6 @@ async fn financial_limits_return_precise_402_without_calling_provider() {
 
     let mut quota = IdentitySeed::active("finance-quota-key", 201);
     quota.status = "quota_exceeded";
-    let mut balance = IdentitySeed::active("finance-balance-key", 202);
-    balance.balance_positive = false;
     let mut day = IdentitySeed::active("finance-day-key", 203);
     day.spend_limits.0 = 100;
     day.spent_today_cents = 100;
@@ -686,11 +648,6 @@ async fn financial_limits_return_precise_402_without_calling_provider() {
             quota,
             "quota_exceeded",
             "API key quota is exhausted; review or increase the API key quota before retrying",
-        ),
-        (
-            balance,
-            "insufficient_balance",
-            "Workspace balance is insufficient; add funds or increase the credit limit before retrying",
         ),
         (
             day,
@@ -995,7 +952,6 @@ async fn seed_identity(
         credential,
         provider_port,
         (rpm, tpm, concurrency),
-        (rpm, tpm, concurrency),
     )
     .await;
 }
@@ -1005,11 +961,9 @@ async fn seed_identity_limits(
     credential: &str,
     provider_port: u16,
     apikey_limits: (i64, i64, i64),
-    workspace_limits: (i64, i64, i64),
 ) {
     let mut seed = IdentitySeed::active(credential, 42);
     seed.apikey_limits = apikey_limits;
-    seed.workspace_limits = workspace_limits;
     seed_identity_config(redis_addr, provider_port, &seed).await;
 }
 
@@ -1026,8 +980,7 @@ async fn seed_identity_config(redis_addr: &str, provider_port: u16, seed: &Ident
         .expect("seed API key lookup");
     let fields = [
         ("status", seed.status.to_owned()),
-        ("workspace_id", seed.workspace_id.to_string()),
-        ("balance_positive", seed.balance_positive.to_string()),
+        ("user_id", seed.user_id.to_string()),
         (
             "upstream_base_url",
             format!("http://127.0.0.1:{provider_port}"),
@@ -1039,12 +992,6 @@ async fn seed_identity_config(redis_addr: &str, provider_port: u16, seed: &Ident
         ("apikey_rpm_limit", seed.apikey_limits.0.to_string()),
         ("apikey_tpm_limit", seed.apikey_limits.1.to_string()),
         ("apikey_concurrency_limit", seed.apikey_limits.2.to_string()),
-        ("workspace_rpm_limit", seed.workspace_limits.0.to_string()),
-        ("workspace_tpm_limit", seed.workspace_limits.1.to_string()),
-        (
-            "workspace_concurrency_limit",
-            seed.workspace_limits.2.to_string(),
-        ),
         ("day_limit_cents", seed.spend_limits.0.to_string()),
         ("d7_limit_cents", seed.spend_limits.1.to_string()),
         ("d30_limit_cents", seed.spend_limits.2.to_string()),
@@ -1072,7 +1019,7 @@ async fn seed_rpm_pressure(redis_addr: &str, observed_requests: i64) {
     let now_ms = redis_time_ms(&mut connection).await;
     let second = now_ms / 1_000;
     let slot = second % 60;
-    for state in ["rl:quota:{ws:9}:apikey:42", "rl:quota:{ws:9}:workspace:9"] {
+    for state in ["rl:quota:apikey:42", "rl:quota:apikey:9"] {
         let observation = format!("observation:{slot}:");
         let fields = vec![
             ("generation".to_owned(), 7),
@@ -1096,7 +1043,7 @@ async fn seed_tpm_pressure(
     let now_ms = redis_time_ms(&mut connection).await;
     let second = now_ms / 1_000;
     let slot = second % 60;
-    for state in ["rl:quota:{ws:9}:apikey:42", "rl:quota:{ws:9}:workspace:9"] {
+    for state in ["rl:quota:apikey:42", "rl:quota:apikey:9"] {
         let observation = format!("observation:{slot}:");
         let fields = vec![
             ("generation".to_owned(), 7),
@@ -1140,7 +1087,6 @@ async fn update_rpm_projection(redis_addr: &str, rpm: i64) {
     let fields = vec![
         ("rate_limit_version".to_owned(), "8".to_owned()),
         ("apikey_rpm_limit".to_owned(), rpm.to_string()),
-        ("workspace_rpm_limit".to_owned(), rpm.to_string()),
         ("generation".to_owned(), "2".to_owned()),
     ];
     let _: () = connection
@@ -1161,7 +1107,7 @@ async fn wait_for_quota_observed_requests(redis_addr: &str, expected: i64) {
     let reconciled = timeout(Duration::from_secs(10), async {
         loop {
             let observed: Option<i64> = connection
-                .hget("rl:quota:{ws:9}:apikey:42", "observed_requests_total")
+                .hget("rl:quota:apikey:42", "observed_requests_total")
                 .await
                 .expect("read observed quota requests");
             if observed.is_some_and(|value| value >= expected) {
@@ -1173,7 +1119,7 @@ async fn wait_for_quota_observed_requests(redis_addr: &str, expected: i64) {
     .await;
     if reconciled.is_err() {
         let state: std::collections::HashMap<String, String> = connection
-            .hgetall("rl:quota:{ws:9}:apikey:42")
+            .hgetall("rl:quota:apikey:42")
             .await
             .expect("read quota state after reconciliation timeout");
         panic!("quota observation reconciliation timeout: {state:?}");

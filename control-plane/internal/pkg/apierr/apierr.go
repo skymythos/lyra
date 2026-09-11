@@ -16,49 +16,32 @@ type Code int
 
 // Error-code catalog (§0.3). The names mirror the spec's enum labels.
 const (
-	Unauthenticated     Code = 40001
-	InvalidToken        Code = 40002
-	InvalidCredentials  Code = 40003
-	EmailAlreadyExists  Code = 40004
-	WeakPassword        Code = 40005
-	ConfirmTokenInvalid Code = 40006
-	MFAChallengeInvalid Code = 40007
-	MFACodeInvalid      Code = 40008
+	Unauthenticated    Code = 40001
+	InvalidToken       Code = 40002
+	InvalidCredentials Code = 40003
+	WeakPassword       Code = 40005
 
-	PermissionDenied   Code = 40301
-	WorkspaceForbidden Code = 40302
+	PermissionDenied Code = 40301
 
-	ResourceNotFound     Code = 40401
-	KeyNotFound          Code = 40402
-	MemberNotFound       Code = 40403
-	InvoiceNotFound      Code = 40404
-	LogNotFound          Code = 40405
-	RuleNotFound         Code = 40406
-	ModelNotAvailable    Code = 40407
-	NotificationNotFound Code = 40408
+	ResourceNotFound  Code = 40401
+	KeyNotFound       Code = 40402
+	MemberNotFound    Code = 40403
+	InvoiceNotFound   Code = 40404
+	LogNotFound       Code = 40405
+	RuleNotFound      Code = 40406
+	ModelNotAvailable Code = 40407
 
 	Conflict               Code = 40901
-	EmailAlreadyInvited    Code = 40902
 	MemberAlreadyJoined    Code = 40903
 	KeyNameTaken           Code = 40904
 	RoutingWeightsInvalid  Code = 40905
 	RoutingModeLocked      Code = 40906
-	OAuthLinkRequired      Code = 40907
 	RoutingFallbackInvalid Code = 40908
-	OAuthIdentityLinked    Code = 40909
-	OAuthProviderLinked    Code = 40910
-	LastLoginMethod        Code = 40911
-	MFAAlreadyEnabled      Code = 40912
-	MFANotEnabled          Code = 40913
 
-	ValidationFailed        Code = 42201
-	LimitExceedsBudget      Code = 42202
-	ExportTypeUnsupported   Code = 42203
-	InviteTokenInvalid      Code = 42204
-	RedirectUnsafe          Code = 42205
-	VerificationCodeInvalid Code = 42206
-	EnterpriseInviteInvalid Code = 42207
-	PayloadTooLarge         Code = 41301
+	ValidationFailed      Code = 42201
+	LimitExceedsBudget    Code = 42202
+	ExportTypeUnsupported Code = 42203
+	PayloadTooLarge       Code = 41301
 
 	RateLimited        Code = 42901
 	ExportLimitReached Code = 42902
@@ -83,20 +66,10 @@ func (c Code) String() string {
 		return "INVALID_TOKEN"
 	case InvalidCredentials:
 		return "INVALID_CREDENTIALS"
-	case EmailAlreadyExists:
-		return "EMAIL_ALREADY_EXISTS"
 	case WeakPassword:
 		return "WEAK_PASSWORD"
-	case ConfirmTokenInvalid:
-		return "CONFIRM_TOKEN_INVALID"
-	case MFAChallengeInvalid:
-		return "MFA_CHALLENGE_INVALID"
-	case MFACodeInvalid:
-		return "MFA_CODE_INVALID"
 	case PermissionDenied:
 		return "PERMISSION_DENIED"
-	case WorkspaceForbidden:
-		return "WORKSPACE_FORBIDDEN"
 	case ResourceNotFound:
 		return "RESOURCE_NOT_FOUND"
 	case KeyNotFound:
@@ -111,12 +84,8 @@ func (c Code) String() string {
 		return "RULE_NOT_FOUND"
 	case ModelNotAvailable:
 		return "MODEL_NOT_AVAILABLE"
-	case NotificationNotFound:
-		return "NOTIFICATION_NOT_FOUND"
 	case Conflict:
 		return "CONFLICT"
-	case EmailAlreadyInvited:
-		return "EMAIL_ALREADY_INVITED"
 	case MemberAlreadyJoined:
 		return "MEMBER_ALREADY_JOINED"
 	case KeyNameTaken:
@@ -125,34 +94,14 @@ func (c Code) String() string {
 		return "ROUTING_WEIGHTS_INVALID"
 	case RoutingModeLocked:
 		return "ROUTING_MODE_LOCKED"
-	case OAuthLinkRequired:
-		return "OAUTH_LINK_REQUIRED"
 	case RoutingFallbackInvalid:
 		return "ROUTING_FALLBACK_INVALID"
-	case OAuthIdentityLinked:
-		return "OAUTH_IDENTITY_ALREADY_LINKED"
-	case OAuthProviderLinked:
-		return "OAUTH_PROVIDER_ALREADY_LINKED"
-	case LastLoginMethod:
-		return "LAST_LOGIN_METHOD"
-	case MFAAlreadyEnabled:
-		return "MFA_ALREADY_ENABLED"
-	case MFANotEnabled:
-		return "MFA_NOT_ENABLED"
 	case ValidationFailed:
 		return "VALIDATION_FAILED"
 	case LimitExceedsBudget:
 		return "LIMIT_EXCEEDS_BUDGET"
 	case ExportTypeUnsupported:
 		return "EXPORT_TYPE_UNSUPPORTED"
-	case InviteTokenInvalid:
-		return "INVITE_TOKEN_INVALID"
-	case RedirectUnsafe:
-		return "REDIRECT_UNSAFE"
-	case VerificationCodeInvalid:
-		return "VERIFICATION_CODE_INVALID"
-	case EnterpriseInviteInvalid:
-		return "ENTERPRISE_INVITE_INVALID"
 	case PayloadTooLarge:
 		return "PAYLOAD_TOO_LARGE"
 	case RateLimited:

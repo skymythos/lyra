@@ -14,18 +14,17 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/data/apikeycache"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
 // APIKeyCacheWriter is the biz-facing side of the v1 gateway contract's Redis
-// writer. Any apikey/workspace/subscription/guards mutation that could affect a
+// writer. Any apikey/platform/subscription/guards mutation that could affect a
 // gateway decision should call the relevant On* method after its PG commit;
 // the writer joins the row set into a CfgHash and hands it to
 // apikeycache.Client for HSET + HINCRBY generation + PUBLISH.
 //
 // Mutation hooks are best-effort unless the caller explicitly uses
-// RefreshWorkspace. Timezone changes use that strict path because returning
+// RefreshPlatform. Timezone changes use that strict path because returning
 // success before the spend projection switches would change spend accounting semantics.
 type APIKeyCacheWriter struct {
 	data    *Data
@@ -33,12 +32,12 @@ type APIKeyCacheWriter struct {
 	routing biz.RoutingPolicyRepo
 	catalog biz.CatalogRepo
 	models  biz.GatewayModelInventory
-	supply  biz.WorkspaceSupplyProjectionSource
+	supply  biz.SupplyProjectionSource
 	live    *live.Live
 	log     *log.Helper
 }
 
-func (w *APIKeyCacheWriter) SetWorkspaceSupplyProjectionSource(source biz.WorkspaceSupplyProjectionSource) {
+func (w *APIKeyCacheWriter) SetSupplyProjectionSource(source biz.SupplyProjectionSource) {
 	w.supply = source
 }
 
@@ -77,50 +76,50 @@ func (w *APIKeyCacheWriter) OnAPIKeySecretReactivated(ctx context.Context, apike
 	}
 }
 
-// OnWorkspaceChange rebuilds every non-deleted key in the workspace. Used when
-// runtime workspace settings or guards broadly affect key behavior. The API-key
+// OnPlatformChange rebuilds every non-deleted key in the platform. Used when
+// runtime platform settings or guards broadly affect key behavior. The API-key
 // default limit template is creation-only and must not call this path.
-func (w *APIKeyCacheWriter) OnWorkspaceChange(ctx context.Context, workspaceID int64) {
-	if err := w.RefreshWorkspace(ctx, workspaceID); err != nil {
-		w.log.Warnw("msg", "apikeycache: workspace refresh failed", "err", err, "workspace_id", workspaceID)
+func (w *APIKeyCacheWriter) OnPlatformChange(ctx context.Context) {
+	if err := w.RefreshPlatform(ctx); err != nil {
+		w.log.Warnw("msg", "apikeycache: platform refresh failed", "err", err)
 	}
 }
 
-// RefreshWorkspace rebuilds every non-deleted key and reports any failure to
+// RefreshPlatform rebuilds every non-deleted key and reports any failure to
 // callers that require propagation acknowledgement (routing policy writes).
-func (w *APIKeyCacheWriter) RefreshWorkspace(ctx context.Context, workspaceID int64) error {
+func (w *APIKeyCacheWriter) RefreshPlatform(ctx context.Context) error {
 	if w == nil || w.cache == nil {
 		return nil
 	}
 	var ids []int64
 	if err := w.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
-		Where("workspace_id = ? AND status <> ?", workspaceID, "deleted").
+		Where("status <> ?", "deleted").
 		Pluck("id", &ids).Error; err != nil {
-		return fmt.Errorf("list keys for workspace %d: %w", workspaceID, err)
+		return fmt.Errorf("list keys: %w", err)
 	}
 	var timezone string
-	if err := w.data.primaryDB().WithContext(ctx).Model(&Workspace{}).
-		Select("timezone").Where("id = ?", workspaceID).Scan(&timezone).Error; err != nil {
-		return fmt.Errorf("load workspace %d timezone: %w", workspaceID, err)
+	if err := w.data.primaryDB().WithContext(ctx).Model(&PlatformSettings{}).
+		Select("timezone").Where("id = ?", 1).Scan(&timezone).Error; err != nil {
+		return fmt.Errorf("load platform timezone: %w", err)
 	}
-	timezone = biz.WorkspaceTimezoneOrDefault(timezone)
-	projectionVersion, err := w.cache.NextSpendProjectionVersion(ctx, workspaceID)
+	timezone = biz.PlatformTimezoneOrDefault(timezone)
+	projectionVersion, err := w.cache.NextSpendProjectionVersion(ctx)
 	if err != nil {
 		return err
 	}
 	var refreshErrors []error
 	for _, id := range ids {
-		if err := w.reconcileSpendWindow(ctx, workspaceID, id, timezone, time.Now()); err != nil {
+		if err := w.reconcileSpendWindow(ctx, id, timezone, time.Now()); err != nil {
 			refreshErrors = append(refreshErrors, fmt.Errorf("reconcile api key %d spend: %w", id, err))
 		}
 	}
 	// Do not switch any cfg when one target namespace is incomplete. This
-	// keeps a workspace on one effective timezone across all of its API keys.
+	// keeps a platform on one effective timezone across all of its API keys.
 	if err := errors.Join(refreshErrors...); err != nil {
 		return err
 	}
 	projection := apikeycache.SpendProjection{Timezone: timezone, Version: projectionVersion}
-	if err := w.cache.ActivateSpendProjection(ctx, workspaceID, projection); err != nil {
+	if err := w.cache.ActivateSpendProjection(ctx, projection); err != nil {
 		return err
 	}
 	for _, id := range ids {
@@ -182,7 +181,7 @@ func (w *APIKeyCacheWriter) IncrSpend(ctx context.Context, apikeyID int64, delta
 	if w == nil || w.cache == nil {
 		return
 	}
-	_, timezones, err := w.currentSpendTimezones(ctx, apikeyID)
+	timezones, err := w.currentSpendTimezones(ctx, apikeyID)
 	if err != nil {
 		w.log.Warnw("msg", "apikeycache: load current spend timezone failed", "err", err, "apikey_id", apikeyID)
 		return
@@ -193,34 +192,23 @@ func (w *APIKeyCacheWriter) IncrSpend(ctx context.Context, apikeyID int64, delta
 }
 
 // currentSpendTimezone is deliberately resolved after the PostgreSQL usage
-// settlement commits. If a Workspace timezone switch races this read, either
+// settlement commits. If a Platform timezone switch races this read, either
 // the writer observes the new timezone or the switch's later full rebuild
 // includes the already-committed usage row. In both orders the active
 // namespace contains the charge.
-func (w *APIKeyCacheWriter) currentSpendTimezones(ctx context.Context, apikeyID int64) (int64, []string, error) {
-	var row struct {
-		WorkspaceID int64
-		Timezone    string
+func (w *APIKeyCacheWriter) currentSpendTimezones(ctx context.Context, apikeyID int64) ([]string, error) {
+	var row PlatformSettings
+	if err := w.data.primaryDB().WithContext(ctx).Select("timezone").Where("id = ?", 1).Take(&row).Error; err != nil {
+		return nil, err
 	}
-	result := w.data.primaryDB().WithContext(ctx).Table("workspaces").
-		Select("workspaces.id AS workspace_id, workspaces.timezone AS timezone").
-		Joins("JOIN api_keys ON api_keys.workspace_id = workspaces.id").
-		Where("api_keys.id = ?", apikeyID).
-		Take(&row)
-	if result.Error != nil {
-		return 0, nil, result.Error
-	}
-	desired, err := biz.NormalizeWorkspaceTimezone(biz.WorkspaceTimezoneOrDefault(row.Timezone))
-	if err != nil {
-		return 0, nil, err
-	}
+	desired := biz.PlatformTimezoneOrDefault(row.Timezone)
 	timezones := []string{desired}
-	if active, ok, err := w.cache.LoadSpendProjection(ctx, row.WorkspaceID); err != nil {
-		return 0, nil, err
+	if active, ok, err := w.cache.LoadSpendProjection(ctx); err != nil {
+		return nil, err
 	} else if ok && active.Timezone != desired {
 		timezones = append(timezones, active.Timezone)
 	}
-	return row.WorkspaceID, timezones, nil
+	return timezones, nil
 }
 
 func (w *APIKeyCacheWriter) SetSpendCentsAtLeast(ctx context.Context, apikeyID, cents int64, ts time.Time, timezone string) {
@@ -252,31 +240,20 @@ func (w *APIKeyCacheWriter) HydrateAll(ctx context.Context) (int, error) {
 	if w == nil || w.cache == nil {
 		return 0, nil
 	}
-	var workspaceIDs []int64
-	if err := w.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
-		Where("status <> ?", "deleted").Distinct().Pluck("workspace_id", &workspaceIDs).Error; err != nil {
+	var count int64
+	if err := w.data.primaryDB().WithContext(ctx).Model(&APIKey{}).Where("status <> ?", "deleted").Count(&count).Error; err != nil {
 		return 0, err
 	}
-	total := 0
-	var hydrateErrors []error
-	for _, workspaceID := range workspaceIDs {
-		var count int64
-		if err := w.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
-			Where("workspace_id = ? AND status <> ?", workspaceID, "deleted").Count(&count).Error; err != nil {
-			hydrateErrors = append(hydrateErrors, err)
-			continue
-		}
-		if err := w.RefreshWorkspace(ctx, workspaceID); err != nil {
-			w.log.Warnw("msg", "apikeycache: hydrate-all workspace failed", "err", err, "workspace_id", workspaceID)
-			hydrateErrors = append(hydrateErrors, fmt.Errorf("refresh workspace %d: %w", workspaceID, err))
-			continue
-		}
-		total += int(count)
+	if count == 0 {
+		return 0, nil
 	}
-	return total, errors.Join(hydrateErrors...)
+	if err := w.RefreshPlatform(ctx); err != nil {
+		return 0, err
+	}
+	return int(count), nil
 }
 
-func (w *APIKeyCacheWriter) reconcileSpendWindow(ctx context.Context, workspaceID, apikeyID int64, timezone string, now time.Time) error {
+func (w *APIKeyCacheWriter) reconcileSpendWindow(ctx context.Context, apikeyID int64, timezone string, now time.Time) error {
 	loc, err := time.LoadLocation(timezone)
 	if err != nil {
 		return fmt.Errorf("load spend timezone %q: %w", timezone, err)
@@ -292,15 +269,10 @@ func (w *APIKeyCacheWriter) reconcileSpendWindow(ctx context.Context, workspaceI
 	if err := w.data.primaryDB().WithContext(ctx).Raw(`
 			SELECT (ts AT TIME ZONE ?)::date::text AS day,
 			       LEAST(TRUNC(COALESCE(SUM(cost_usd), 0) * 100), 9223372036854775807)::bigint AS cents
-			FROM (
-				SELECT ts, cost_usd FROM personal_usage_records
-				WHERE workspace_id = ? AND api_key_id = ? AND ts >= ? AND (ok OR (usage_report_schema_version = 3 AND tool_billing_status = 'settled' AND tool_cost_usd > 0)) AND (settled OR tool_billing_status = 'settled')
-			UNION ALL
-			SELECT ts, cost_usd FROM enterprise_usage_records
-			WHERE workspace_id = ? AND api_key_id = ? AND ts >= ? AND (ok OR (usage_report_schema_version = 3 AND tool_billing_status = 'settled' AND tool_cost_usd > 0)) AND (settled OR tool_billing_status = 'settled')
-			) AS exact_usage
+			FROM usage_records AS exact_usage
+			WHERE api_key_id = ? AND ts >= ? AND (ok OR (usage_report_schema_version = 3 AND tool_billing_status = 'settled' AND tool_cost_usd > 0)) AND (settled OR tool_billing_status = 'settled')
 			GROUP BY 1`,
-		timezone, workspaceID, apikeyID, localStart.UTC(), workspaceID, apikeyID, localStart.UTC()).
+		timezone, apikeyID, localStart.UTC()).
 		Scan(&rows).Error; err != nil {
 		return err
 	}
@@ -328,15 +300,10 @@ func (w *APIKeyCacheWriter) reconcileSpendWindow(ctx context.Context, workspaceI
 	if err := w.data.primaryDB().WithContext(ctx).Raw(`
 			SELECT date_trunc('day', ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS day,
 			       LEAST(TRUNC(COALESCE(SUM(cost_usd), 0) * 100), 9223372036854775807)::bigint AS cents
-			FROM (
-				SELECT ts, cost_usd FROM personal_usage_records
-				WHERE workspace_id = ? AND api_key_id = ? AND ts >= ? AND (ok OR (usage_report_schema_version = 3 AND tool_billing_status = 'settled' AND tool_cost_usd > 0)) AND (settled OR tool_billing_status = 'settled')
-				UNION ALL
-				SELECT ts, cost_usd FROM enterprise_usage_records
-				WHERE workspace_id = ? AND api_key_id = ? AND ts >= ? AND (ok OR (usage_report_schema_version = 3 AND tool_billing_status = 'settled' AND tool_cost_usd > 0)) AND (settled OR tool_billing_status = 'settled')
-			) AS exact_usage
+			FROM usage_records AS exact_usage
+			WHERE api_key_id = ? AND ts >= ? AND (ok OR (usage_report_schema_version = 3 AND tool_billing_status = 'settled' AND tool_cost_usd > 0)) AND (settled OR tool_billing_status = 'settled')
 			GROUP BY 1`,
-		workspaceID, apikeyID, utcStart, workspaceID, apikeyID, utcStart).
+		apikeyID, utcStart).
 		Scan(&utcRows).Error; err != nil {
 		return err
 	}
@@ -352,7 +319,7 @@ func (w *APIKeyCacheWriter) reconcileSpendWindow(ctx context.Context, workspaceI
 	return w.cache.SetSpendWindowAtLeast(ctx, apikeyID, utcWindow)
 }
 
-// hydrate is the joint read: apikey → workspace → subscription → guards →
+// hydrate is the joint read: apikey → platform → guards →
 // provider_upstreams, then builds CfgHash + calls cache.WriteCfg. Deleted
 // apikeys are removed instead.
 func (w *APIKeyCacheWriter) hydrate(ctx context.Context, apikeyID int64) (int64, error) {
@@ -391,20 +358,29 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 	if ak.Status == "deleted" {
 		return 0, w.cache.Delete(ctx, apikeyID, []string{ak.SecretHash})
 	}
-
-	// 2. workspace (for premium_model_guard and spend accounting).
-	var ws Workspace
-	if err := w.data.primaryDB().WithContext(ctx).Where("id = ?", ak.WorkspaceID).First(&ws).Error; err != nil {
-		return 0, fmt.Errorf("workspace %d: %w", ak.WorkspaceID, err)
+	effectiveStatus := ak.Status
+	var user User
+	err := w.data.primaryDB().WithContext(ctx).Select("status", "access_status", "removed_at").Where("id = ?", ak.UserID).Take(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		effectiveStatus = biz.APIKeyDisabled
+	} else if err != nil {
+		return 0, fmt.Errorf("api key user: %w", err)
+	} else if user.Status != "active" || user.AccessStatus != biz.AccessActive || user.RemovedAt != nil {
+		effectiveStatus = biz.APIKeyDisabled
 	}
-	settings := decodeWorkspaceSettings(ws.Settings)
+	var ws PlatformSettings
+	if err := w.data.primaryDB().WithContext(ctx).Where("id = ?", 1).First(&ws).Error; err != nil {
+		return 0, fmt.Errorf("platform settings: %w", err)
+	}
+	settings := decodePlatformSettings(ws.Settings)
 	if w.models == nil {
-		return 0, fmt.Errorf("workspace %d model authorization inventory is not configured", ak.WorkspaceID)
+		return 0, fmt.Errorf("model authorization inventory is not configured")
 	}
-	authorizedModels, err := w.models.AuthorizedModels(ctx, ak.WorkspaceID)
+	authorizedModels, err := w.models.AuthorizedModels(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("resolve authorized models for workspace %d: %w", ak.WorkspaceID, err)
+		return 0, fmt.Errorf("resolve authorized models: %w", err)
 	}
+
 	authorizedSlugs := make([]string, 0, len(authorizedModels))
 	authorizedProtocols := make(map[string][]string, len(authorizedModels))
 	for _, model := range authorizedModels {
@@ -416,11 +392,11 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 			authorizedProtocols[model.Slug] = append([]string(nil), model.APIProtocols...)
 		}
 	}
-	workspaceSupplyEnabled, supplySlugs, supplyProtocols, err := w.workspaceSupplyProjection(ctx, ak.WorkspaceID)
+	supplyEnabled, supplySlugs, supplyProtocols, err := w.supplyProjection(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("resolve workspace supply projection for workspace %d: %w", ak.WorkspaceID, err)
+		return 0, fmt.Errorf("resolve supply projection: %w", err)
 	}
-	if workspaceSupplyEnabled {
+	if supplyEnabled {
 		authorizedSlugs = append([]string(nil), supplySlugs...)
 		authorizedProtocols = make(map[string][]string, len(supplyProtocols))
 		for slug, protocols := range supplyProtocols {
@@ -428,36 +404,14 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 		}
 	}
 
-	// Supply requests reserve fixed-period USD budgets transactionally; they
-	// do not require a customer wallet. Retain legacy projection compatibility
-	// only for compositions without the Workspace supply authority.
-	balancePositive := true
-	if !workspaceSupplyEnabled {
-		var wallet Wallet
-		if err := w.data.primaryDB().WithContext(ctx).
-			Select("workspace_id", "balance_usd", "credit_limit_usd").
-			Where("workspace_id = ?", ak.WorkspaceID).
-			First(&wallet).Error; err != nil {
-			return 0, fmt.Errorf("workspace %d wallet: %w", ak.WorkspaceID, err)
-		}
-		balancePositive, err = walletAdmissionAllowed(wallet.BalanceUSD, wallet.CreditLimitUSD)
-		if err != nil {
-			return 0, fmt.Errorf("workspace %d wallet admission: %w", ak.WorkspaceID, err)
-		}
-	}
-
-	// 4. subscription (optional — only exists for coding-plan billed workspaces).
-	//    Currently we don't map subscription tier → allowed_models; leaving hook
-	//    for a follow-up. If needed, read w.data.primaryDB() Where workspace_id.
-
-	// 5. Every Platform API key enters the same unified external LLM Gateway.
+	// 4. Every Platform API key enters the same unified external LLM Gateway.
 	//    Protocol-specific provider routing belongs to that upstream, not to
 	//    per-family Platform rows.
 	upBase, upKey := w.resolveUnifiedUpstream()
 
-	// 6. allowed_models + fallback: a bound, active routing policy takes
+	// 5. allowed_models + fallback: a bound, active routing policy takes
 	//    precedence and supplies allowed_models + fallback strategy. Otherwise
-	//    fall back to the workspace premium_model_guard allow-list (no fallback).
+	//    fall back to the platform premium_model_guard allow-list (no fallback).
 	var allowed []string
 	var fallbackMode string
 	var fallbackChains []apikeycache.FallbackChain
@@ -483,7 +437,7 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 	modelProtocols := authorizedProtocols
 	if len(allowed) == 0 {
 		// Empty retains the routing layer's historical unrestricted meaning, but
-		// the protocol inventory remains bounded by Workspace authorization.
+		// the protocol inventory remains bounded by Platform authorization.
 	} else if policy != nil && policy.Status == biz.RoutingStatusActive {
 		modelProtocols = filterModelProtocols(authorizedProtocols, routingPolicyModels(policy))
 	} else {
@@ -491,8 +445,8 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 	}
 	modelWebSearchAdapters := webSearchAdapters(authorizedModels, modelProtocols)
 
-	spendProjection := apikeycache.SpendProjection{Timezone: biz.WorkspaceTimezoneOrDefault(ws.Timezone)}
-	if active, ok, err := w.cache.LoadSpendProjection(ctx, ak.WorkspaceID); err != nil {
+	spendProjection := apikeycache.SpendProjection{Timezone: biz.PlatformTimezoneOrDefault(ws.Timezone)}
+	if active, ok, err := w.cache.LoadSpendProjection(ctx); err != nil {
 		return 0, fmt.Errorf("load active spend projection: %w", err)
 	} else if ok {
 		spendProjection = active
@@ -501,16 +455,13 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 		spendProjection = *expectedSpendProjection
 	}
 	cfg := apikeycache.CfgHash{
-		Status:                 ak.Status,
-		WorkspaceID:            ak.WorkspaceID,
-		MemberID:               ptrInt64Or(ak.MemberID, 0),
-		UserID:                 encodeObservabilityID(idcodec.PrefixUser, ptrInt64Or(ak.OwnerUserID, 0)),
+		Status:                 effectiveStatus,
+		UserID:                 encodeObservabilityID(idcodec.PrefixUser, ak.UserID),
 		APIKeyID:               encodeObservabilityID(idcodec.PrefixAPIKey, ak.ID),
-		BalancePositive:        balancePositive,
 		UpstreamBaseURL:        upBase,
 		UpstreamAPIKey:         upKey,
 		AuthorizedModels:       authorizedSlugs,
-		WorkspaceSupplyEnabled: workspaceSupplyEnabled,
+		SupplyEnabled:          supplyEnabled,
 		ModelWebSearchAdapters: modelWebSearchAdapters,
 		AllowedModels:          allowed,
 		FallbackMode:           fallbackMode,
@@ -543,11 +494,11 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 	return gen, nil
 }
 
-func (w *APIKeyCacheWriter) workspaceSupplyProjection(ctx context.Context, workspaceID int64) (bool, []string, map[string][]string, error) {
+func (w *APIKeyCacheWriter) supplyProjection(ctx context.Context) (bool, []string, map[string][]string, error) {
 	if w.supply == nil {
 		return false, []string{}, map[string][]string{}, nil
 	}
-	_, models, protocols, err := w.supply.WorkspaceSupplyProjection(ctx, workspaceID)
+	_, models, protocols, err := w.supply.SupplyProjection(ctx)
 	// Empty supply inventory must fail closed rather than bypass the budget
 	// reservation through a legacy upstream.
 	return true, models, protocols, err
@@ -601,18 +552,6 @@ func encodeObservabilityID(prefix string, id int64) string {
 		return ""
 	}
 	return idcodec.Encode(prefix, id)
-}
-
-func walletAdmissionAllowed(balanceRaw, creditLimitRaw string) (bool, error) {
-	balance, err := decimal.NewFromString(balanceRaw)
-	if err != nil {
-		return false, err
-	}
-	creditLimit, err := decimal.NewFromString(creditLimitRaw)
-	if err != nil {
-		return false, err
-	}
-	return balance.Add(creditLimit).GreaterThan(decimal.Zero), nil
 }
 
 func toCacheFallbackChains(chains []biz.FallbackChain) []apikeycache.FallbackChain {
@@ -745,13 +684,13 @@ func (w *APIKeyCacheWriter) resolveUnifiedUpstream() (baseURL, apiKey string) {
 	return strings.TrimRight(strings.TrimSpace(config.BaseURL), "/"), strings.TrimSpace(config.APIKey)
 }
 
-// wsSettings is the local view of Workspace.settings jsonb needed here.
+// wsSettings is the local view of Platform.settings jsonb needed here.
 type wsSettings struct {
 	PremiumModelGuardEnabled bool     `json:"premium_model_guard_enabled"`
 	PremiumModels            []string `json:"premium_models,omitempty"`
 }
 
-func decodeWorkspaceSettings(raw []byte) wsSettings {
+func decodePlatformSettings(raw []byte) wsSettings {
 	var out wsSettings
 	if len(raw) == 0 {
 		return out
@@ -769,4 +708,3 @@ func ptrInt64Or(p *int64, fallback int64) int64 {
 
 // biz-side type assertion — imported for interface compatibility readability
 var _ biz.APIKeyCacheWriter = (*APIKeyCacheWriter)(nil)
-var _ biz.WalletAdmissionRefresher = (*APIKeyCacheWriter)(nil)
