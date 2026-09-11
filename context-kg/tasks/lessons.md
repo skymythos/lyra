@@ -2,6 +2,8 @@
 
 ## English
 
+- When publication is requested on `main` and the task branch is no longer wanted, merge the complete change into `main`, verify the pushed remote commit, and remove the merged local and remote task branches.
+
 - Open-source consumption accounting does not imply prepaid wallets, OAuth, MFA, notifications, or scheduled business jobs. Keep only explicitly requested capabilities; derive daily and monthly statements directly from exact usage facts and settle reports within their request transaction.
 
 - Removing tenant identity requires migrating query enablement, cache keys, mutations and permission branches together. Never replace a tenant ID with an empty or fixed value in a compatibility view; verify real authenticated browser requests and rendered data after type checks.
@@ -15,6 +17,8 @@
 - Preserve the approved AGPL-3.0-only choice in package metadata, container notices and documents. Explain corresponding-source obligations without claiming that all independent customer software must be disclosed.
 
 ## 中文
+
+- 用户要求发布到 `main` 且不再保留任务分支时，应将完整改动合并到 `main`、核验远端提交，并删除已合并的本地与远端任务分支。
 
 - 开源消费记账不意味着需要充值钱包、OAuth、2FA、通知或定时业务任务。按用户明确范围保留能力；日/月账单直接来自精确消费事实，上报在请求事务内完成结算，不能为沿用企业实现保留已排除功能。
 
