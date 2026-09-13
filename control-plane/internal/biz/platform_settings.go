@@ -177,11 +177,17 @@ func (uc *PlatformUsecase) ResolveAssignableUser(ctx context.Context, actorUserI
 }
 
 type CreateMemberAccountInput struct {
-	ActorUserID int64
-	Name        string
-	Email       string
-	Password    string
-	Locale      string
+	ActorUserID         int64
+	Name                string
+	Email               string
+	Password            string
+	Locale              string
+	Role                string
+	AccessStatus        string
+	SpendLimitsProvided bool
+	DayLimitUsdCents    *int64
+	D7LimitUsdCents     *int64
+	D30LimitUsdCents    *int64
 }
 
 func (uc *PlatformUsecase) CreateMemberAccount(ctx context.Context, in CreateMemberAccountInput) (*Member, error) {
@@ -208,9 +214,27 @@ func (uc *PlatformUsecase) CreateMemberAccount(ctx context.Context, in CreateMem
 	if locale != "zh-CN" && locale != "en-US" {
 		locale = "en-US"
 	}
+	role := in.Role
+	if role == "" {
+		role = RoleMember
+	}
+	if role != RoleAdmin && role != RoleMember {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid role")
+	}
+	accessStatus := in.AccessStatus
+	if accessStatus == "" {
+		accessStatus = AccessActive
+	}
+	if accessStatus != AccessActive && accessStatus != AccessSuspended {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid access_status")
+	}
 	return uc.repo.CreateMemberAccount(ctx, NewUserInput{
 		Email: email, Name: name, PasswordHash: hash, Locale: locale,
-		Timezone: DefaultPlatformTimezone,
+		Timezone: DefaultPlatformTimezone, Role: role, AccessStatus: accessStatus,
+		SpendLimitsProvided: in.SpendLimitsProvided,
+		DayLimitUsdCents:    in.DayLimitUsdCents,
+		D7LimitUsdCents:     in.D7LimitUsdCents,
+		D30LimitUsdCents:    in.D30LimitUsdCents,
 	})
 }
 

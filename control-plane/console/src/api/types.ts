@@ -60,6 +60,7 @@ export interface Member {
   joined_at: string | null
   last_active_at: string | null
   removed_at?: string | null
+  is_platform_creator?: boolean
   spend_limits?: SpendLimits
 }
 

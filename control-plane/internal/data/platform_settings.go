@@ -196,29 +196,42 @@ func (r *platformRepo) GetMember(ctx context.Context, userID int64) (*biz.Member
 
 func (r *platformRepo) CreateMemberAccount(ctx context.Context, in biz.NewUserInput) (*biz.Member, error) {
 	now := time.Now()
+	role := in.Role
+	if role == "" {
+		role = biz.RoleMember
+	}
+	accessStatus := in.AccessStatus
+	if accessStatus == "" {
+		accessStatus = biz.AccessActive
+	}
 	row := &User{
 		ID: idcodec.New(), Email: in.Email, EmailNormalized: in.Email,
 		PasswordHash: in.PasswordHash, Name: in.Name, Status: "active",
-		Role: biz.RoleMember, AccessStatus: biz.AccessActive, JoinedAt: now,
+		Role: role, AccessStatus: accessStatus, JoinedAt: now,
 		LimitsAnchor: now, Locale: in.Locale, LocaleConfirmedAt: in.LocaleConfirmedAt,
 		Timezone: biz.PlatformTimezoneOrDefault(in.Timezone), IsProfileComplete: true,
 		CreatedAt: now, UpdatedAt: now,
 	}
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		defaults, err := loadDefaultSpendingLimits(tx)
-		if err != nil {
-			return err
+		if in.SpendLimitsProvided {
+			row.DayLimitUsdCents, row.D7LimitUsdCents, row.D30LimitUsdCents =
+				in.DayLimitUsdCents, in.D7LimitUsdCents, in.D30LimitUsdCents
+		} else {
+			defaults, err := loadDefaultSpendingLimits(tx)
+			if err != nil {
+				return err
+			}
+			row.DayLimitUsdCents, row.D7LimitUsdCents, row.D30LimitUsdCents =
+				defaults.DayLimitUsdCents, defaults.D7LimitUsdCents, defaults.D30LimitUsdCents
 		}
-		row.DayLimitUsdCents, row.D7LimitUsdCents, row.D30LimitUsdCents =
-			defaults.DayLimitUsdCents, defaults.D7LimitUsdCents, defaults.D30LimitUsdCents
 		if err := tx.Create(row).Error; err != nil {
 			if isUniqueViolation(err) {
 				return biz.ErrAccountEmailExists
 			}
 			return err
 		}
-		_, _, _, err = ensureUserDefaultAPIKey(tx, row.ID, now)
-		return err
+		_, _, _, keyErr := ensureUserDefaultAPIKey(tx, row.ID, now)
+		return keyErr
 	})
 	if err != nil {
 		return nil, err

@@ -15,6 +15,11 @@ export async function memberCreate(input: {
   email: string
   password: string
   locale: 'zh-CN' | 'en-US'
+  role?: 'admin' | 'member'
+  access_status?: 'active' | 'suspended'
+  day_limit_usd?: string | null
+  d7_limit_usd?: string | null
+  d30_limit_usd?: string | null
 }): Promise<{ member: Member }> {
   return apiPost('/api/v1/member/create', input)
 }

@@ -26,6 +26,23 @@ func centsPtrToUsd(value *int64) *float64 {
 	return &converted
 }
 
+// optionalSpendLimitCents converts an optional USD decimal string into cents.
+// A nil or empty value stays nil, meaning "no limit".
+func optionalSpendLimitCents(value *string, field string) (*int64, error) {
+	if value == nil || *value == "" {
+		return nil, nil
+	}
+	amount, err := money.ParseDecimal(*value)
+	if err != nil {
+		return nil, apierr.New(apierr.ValidationFailed, field+" must be a decimal USD string")
+	}
+	cents, err := exactUSDCents(&amount, field, false)
+	if err != nil {
+		return nil, apierr.New(apierr.ValidationFailed, err.Error())
+	}
+	return &cents, nil
+}
+
 type platformSettingsView struct {
 	Label               string                  `json:"label"`
 	Timezone            string                  `json:"timezone"`
@@ -122,10 +139,15 @@ func (s *PlatformService) ListMembers(ctx transporthttp.Context) error {
 }
 
 type createMemberAccountRequest struct {
-	Name     string `json:"name"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	Locale   string `json:"locale"`
+	Name         string  `json:"name"`
+	Email        string  `json:"email"`
+	Password     string  `json:"password"`
+	Locale       string  `json:"locale"`
+	Role         string  `json:"role"`
+	AccessStatus string  `json:"access_status"`
+	DayLimitUsd  *string `json:"day_limit_usd"`
+	D7LimitUsd   *string `json:"d7_limit_usd"`
+	D30LimitUsd  *string `json:"d30_limit_usd"`
 }
 
 func (s *PlatformService) CreateMemberAccount(ctx transporthttp.Context) error {
@@ -137,8 +159,34 @@ func (s *PlatformService) CreateMemberAccount(ctx transporthttp.Context) error {
 	if err := bindJSON(ctx, &req); err != nil {
 		return fail(ctx, err)
 	}
+	var raw map[string]json.RawMessage
+	if err := bindJSON(ctx, &raw); err != nil {
+		return fail(ctx, err)
+	}
+	limitsProvided := false
+	for _, field := range []string{"day_limit_usd", "d7_limit_usd", "d30_limit_usd"} {
+		if _, ok := raw[field]; ok {
+			limitsProvided = true
+			break
+		}
+	}
+	day, err := optionalSpendLimitCents(req.DayLimitUsd, "day_limit_usd")
+	if err != nil {
+		return fail(ctx, err)
+	}
+	d7, err := optionalSpendLimitCents(req.D7LimitUsd, "d7_limit_usd")
+	if err != nil {
+		return fail(ctx, err)
+	}
+	d30, err := optionalSpendLimitCents(req.D30LimitUsd, "d30_limit_usd")
+	if err != nil {
+		return fail(ctx, err)
+	}
 	member, err := s.platform.CreateMemberAccount(ctx, biz.CreateMemberAccountInput{
 		ActorUserID: userID, Name: req.Name, Email: req.Email, Password: req.Password, Locale: req.Locale,
+		Role: req.Role, AccessStatus: req.AccessStatus,
+		SpendLimitsProvided: limitsProvided,
+		DayLimitUsdCents:    day, D7LimitUsdCents: d7, D30LimitUsdCents: d30,
 	})
 	if errors.Is(err, biz.ErrAccountEmailExists) {
 		err = apierr.New(apierr.Conflict, "account email already exists")

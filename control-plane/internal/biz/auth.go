@@ -61,6 +61,15 @@ type NewUserInput struct {
 	Locale            string
 	LocaleConfirmedAt *time.Time
 	Timezone          string
+	Role              string
+	AccessStatus      string
+	// SpendLimitsProvided is true when the caller passed explicit spending
+	// limits; when false the platform defaults apply. A nil limit means
+	// "no limit" for that period.
+	SpendLimitsProvided bool
+	DayLimitUsdCents    *int64
+	D7LimitUsdCents     *int64
+	D30LimitUsdCents    *int64
 }
 
 // AuthRepo is the persistence port for auth/account.

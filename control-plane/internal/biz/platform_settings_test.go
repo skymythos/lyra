@@ -6,8 +6,9 @@ import (
 )
 
 type platformRepoStub struct {
-	members    map[int64]*Member
-	lastFields map[string]any
+	members       map[int64]*Member
+	lastFields    map[string]any
+	lastNewMember NewUserInput
 }
 
 func (r *platformRepoStub) GetSettings(context.Context) (*PlatformSettings, error) {
@@ -24,6 +25,7 @@ func (r *platformRepoStub) GetMember(_ context.Context, id int64) (*Member, erro
 	return r.members[id], nil
 }
 func (r *platformRepoStub) CreateMemberAccount(_ context.Context, in NewUserInput) (*Member, error) {
+	r.lastNewMember = in
 	return &Member{UserID: 2, Email: in.Email, Name: in.Name, Role: RoleMember, AccessStatus: AccessActive}, nil
 }
 func (r *platformRepoStub) UpdateMember(_ context.Context, id int64, fields map[string]any) (*Member, error) {
@@ -52,6 +54,76 @@ func TestPlatformUsecaseRequiresAdminForMemberList(t *testing.T) {
 	uc := NewPlatformUsecase(&platformRepoStub{}, identity)
 	if _, _, err := uc.ListMembers(context.Background(), 2, "", "all", 0, 20); err == nil {
 		t.Fatal("member was allowed to list all users")
+	}
+}
+
+func TestCreateMemberAccountAppliesRoleAndAccessStatus(t *testing.T) {
+	repo := &platformRepoStub{members: map[int64]*Member{1: {
+		UserID: 1, Role: RoleAdmin, AccountStatus: "active", AccessStatus: AccessActive,
+	}}}
+	identity := NewIdentityUsecase(identityRepoStub{1: {UserID: 1, Role: RoleAdmin}})
+	uc := NewPlatformUsecase(repo, identity)
+	ctx := context.Background()
+
+	if _, err := uc.CreateMemberAccount(ctx, CreateMemberAccountInput{
+		ActorUserID: 1, Name: "Ann", Email: "ann@example.com", Password: "password1",
+		Role: RoleAdmin, AccessStatus: AccessSuspended,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.lastNewMember.Role != RoleAdmin || repo.lastNewMember.AccessStatus != AccessSuspended {
+		t.Fatalf("role/access_status not propagated: %+v", repo.lastNewMember)
+	}
+
+	if _, err := uc.CreateMemberAccount(ctx, CreateMemberAccountInput{
+		ActorUserID: 1, Name: "Ann", Email: "ann2@example.com", Password: "password1", Role: "owner",
+	}); err == nil {
+		t.Fatal("invalid role accepted")
+	}
+	if _, err := uc.CreateMemberAccount(ctx, CreateMemberAccountInput{
+		ActorUserID: 1, Name: "Ann", Email: "ann3@example.com", Password: "password1", AccessStatus: "disabled",
+	}); err == nil {
+		t.Fatal("invalid access_status accepted")
+	}
+
+	if _, err := uc.CreateMemberAccount(ctx, CreateMemberAccountInput{
+		ActorUserID: 1, Name: "Ann", Email: "ann4@example.com", Password: "password1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.lastNewMember.Role != RoleMember || repo.lastNewMember.AccessStatus != AccessActive {
+		t.Fatalf("empty role/access_status must default to member/active: %+v", repo.lastNewMember)
+	}
+}
+
+func TestCreateMemberAccountPropagatesSpendLimits(t *testing.T) {
+	repo := &platformRepoStub{members: map[int64]*Member{1: {
+		UserID: 1, Role: RoleAdmin, AccountStatus: "active", AccessStatus: AccessActive,
+	}}}
+	identity := NewIdentityUsecase(identityRepoStub{1: {UserID: 1, Role: RoleAdmin}})
+	uc := NewPlatformUsecase(repo, identity)
+	ctx := context.Background()
+	day, d30 := int64(1000), int64(20000)
+
+	if _, err := uc.CreateMemberAccount(ctx, CreateMemberAccountInput{
+		ActorUserID: 1, Name: "Ann", Email: "ann5@example.com", Password: "password1",
+		SpendLimitsProvided: true, DayLimitUsdCents: &day, D30LimitUsdCents: &d30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := repo.lastNewMember
+	if !got.SpendLimitsProvided || got.DayLimitUsdCents == nil || *got.DayLimitUsdCents != 1000 ||
+		got.D7LimitUsdCents != nil || got.D30LimitUsdCents == nil || *got.D30LimitUsdCents != 20000 {
+		t.Fatalf("spend limits not propagated: %+v", got)
+	}
+
+	if _, err := uc.CreateMemberAccount(ctx, CreateMemberAccountInput{
+		ActorUserID: 1, Name: "Ann", Email: "ann6@example.com", Password: "password1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.lastNewMember.SpendLimitsProvided {
+		t.Fatal("no-limit input must leave SpendLimitsProvided false")
 	}
 }
 
