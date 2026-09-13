@@ -101,6 +101,8 @@ func NewPublicHTTPServer(c *conf.Server, runtime *live.Live, authConf *conf.Auth
 
 	// Password changes require the authenticated account.
 	api.POST("/account/password/change", authSvc.ChangePassword)
+	// Email changes re-verify the current password.
+	api.POST("/account/email/change", authSvc.ChangeEmail)
 	// Member account lifecycle.
 	api.POST("/member/create", idem.Wrap(platformSvc.CreateMemberAccount))
 	api.POST("/member/update", platformSvc.UpdateMember)

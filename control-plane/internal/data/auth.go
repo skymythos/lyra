@@ -205,8 +205,12 @@ func (r *authRepo) GetUserByID(ctx context.Context, id int64) (*biz.User, error)
 
 func (r *authRepo) UpdateUser(ctx context.Context, id int64, fields map[string]any) (*biz.User, error) {
 	fields["updated_at"] = time.Now()
-	if err := r.data.primaryDB().WithContext(ctx).Model(&User{}).Where("id = ?", id).Updates(fields).Error; err != nil {
-		return nil, err
+	result := r.data.primaryDB().WithContext(ctx).Model(&User{}).Where("id = ?", id).Updates(fields)
+	if isUniqueViolation(result.Error) {
+		return nil, biz.ErrAccountEmailExists
+	}
+	if result.Error != nil {
+		return nil, result.Error
 	}
 	return r.GetUserByID(ctx, id)
 }

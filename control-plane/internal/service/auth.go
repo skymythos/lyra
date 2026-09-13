@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"regexp"
@@ -434,6 +435,38 @@ func (s *AuthService) UpdateAccount(ctx transporthttp.Context) error {
 		BillingContact: req.BillingContact,
 	}
 	user, err := s.uc.UpdateProfile(ctx, userID, in)
+	if err != nil {
+		return fail(ctx, err)
+	}
+	return success(ctx, toUserView(user))
+}
+
+// --- account email change ---------------------------------------------------
+
+type changeEmailRequest struct {
+	Email   string `json:"email"`
+	Current string `json:"current"`
+}
+
+// ChangeEmail handles POST /api/v1/account/email/change. The current password
+// re-verification is an account security control, and the per-account rate
+// limit bounds online guessing of that password through this endpoint.
+func (s *AuthService) ChangeEmail(ctx transporthttp.Context) error {
+	userID, err := userIDFromCtx(ctx)
+	if err != nil {
+		return fail(ctx, err)
+	}
+	if err := s.enforceAuthIdentityLimit(ctx, "email_change", mw.UserIDFromContext(ctx), 5, 15*time.Minute); err != nil {
+		return fail(ctx, err)
+	}
+	var req changeEmailRequest
+	if err := bindJSON(ctx, &req); err != nil {
+		return fail(ctx, err)
+	}
+	user, err := s.uc.ChangeEmail(ctx, userID, req.Email, req.Current)
+	if errors.Is(err, biz.ErrAccountEmailExists) {
+		err = apierr.New(apierr.Conflict, "account email already exists")
+	}
 	if err != nil {
 		return fail(ctx, err)
 	}

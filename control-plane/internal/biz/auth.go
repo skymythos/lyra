@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"errors"
+	"net/mail"
 	"regexp"
 	"strconv"
 	"strings"
@@ -562,6 +563,37 @@ func (uc *AuthUsecase) UpdateProfile(ctx context.Context, userID int64, in Updat
 		return uc.GetProfile(ctx, userID)
 	}
 	return uc.repo.UpdateUser(ctx, userID, fields)
+}
+
+// ChangeEmail verifies the current password and moves the account to a new
+// email address. Existing sessions stay valid: access tokens identify the
+// account by user ID, and the next login uses the new address.
+func (uc *AuthUsecase) ChangeEmail(ctx context.Context, userID int64, email, current string) (*User, error) {
+	if strings.TrimSpace(current) == "" {
+		return nil, apierr.New(apierr.ValidationFailed, "current password is required")
+	}
+	normalized := NormalizeEmail(email)
+	parsed, parseErr := mail.ParseAddress(normalized)
+	if parseErr != nil || parsed.Address != normalized {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid email")
+	}
+	user, err := uc.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, apierr.New(apierr.ResourceNotFound, "user not found")
+	}
+	if !crypto.CheckPassword(current, user.passwordHash()) {
+		return nil, apierr.New(apierr.InvalidCredentials, "current password is incorrect")
+	}
+	if normalized == NormalizeEmail(user.Email) {
+		return nil, apierr.New(apierr.ValidationFailed, "new email must differ from current")
+	}
+	return uc.repo.UpdateUser(ctx, userID, map[string]any{
+		"email":            normalized,
+		"email_normalized": normalized,
+	})
 }
 
 // UpdateLocale persists an explicit user-selected interface and communication

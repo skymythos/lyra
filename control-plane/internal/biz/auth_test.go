@@ -56,6 +56,14 @@ func (r *authTestRepo) UpdateUser(_ context.Context, id int64, fields map[string
 	if u == nil {
 		return nil, apierr.New(apierr.ResourceNotFound, "not found")
 	}
+	if v, ok := fields["email"].(string); ok {
+		u.Email = v
+	}
+	if v, ok := fields["email_normalized"].(string); ok {
+		delete(r.users, u.Email)
+		u.Email = v
+		r.users[v] = u
+	}
 	if v, ok := fields["name"].(string); ok {
 		u.Name = v
 	}
@@ -278,6 +286,33 @@ func TestChangePasswordRequiresOldPassword(t *testing.T) {
 	}
 	if !crypto.CheckPassword("new-correct-pass-2", u.passwordHash()) {
 		t.Fatal("new password hash was not stored")
+	}
+}
+
+func TestChangeEmailRequiresCurrentPassword(t *testing.T) {
+	uc, repo, _ := newTestAuthUsecase()
+	u := addPasswordUser(t, repo, "member@example.com", "correct-pass-1")
+	if _, err := uc.ChangeEmail(context.Background(), u.ID, "new@example.com", ""); apierr.From(err).Code != apierr.ValidationFailed {
+		t.Fatalf("empty current password error = %v", err)
+	}
+	if _, err := uc.ChangeEmail(context.Background(), u.ID, "new@example.com", "wrong"); apierr.From(err).Code != apierr.InvalidCredentials {
+		t.Fatalf("wrong current password error = %v", err)
+	}
+	if _, err := uc.ChangeEmail(context.Background(), u.ID, "not-an-email", "correct-pass-1"); apierr.From(err).Code != apierr.ValidationFailed {
+		t.Fatalf("invalid email error = %v", err)
+	}
+	if _, err := uc.ChangeEmail(context.Background(), u.ID, "Member@Example.com", "correct-pass-1"); apierr.From(err).Code != apierr.ValidationFailed {
+		t.Fatalf("unchanged email error = %v", err)
+	}
+	got, err := uc.ChangeEmail(context.Background(), u.ID, "New@Example.com", "correct-pass-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Email != "new@example.com" {
+		t.Fatalf("changed email = %q", got.Email)
+	}
+	if _, err := uc.Login(context.Background(), LoginInput{Email: "new@example.com", Password: "correct-pass-1"}); err != nil {
+		t.Fatalf("login with new email = %v", err)
 	}
 }
 

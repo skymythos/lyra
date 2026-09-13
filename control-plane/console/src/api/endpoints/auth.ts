@@ -57,3 +57,11 @@ export async function accountPasswordChange(input: {
 }): Promise<{ ok: boolean; password_changed_at: string }> {
   return apiPost('/api/v1/account/password/change', input, {})
 }
+
+// Changing the login email re-verifies the current password server-side.
+export async function accountEmailChange(input: {
+  email: string
+  current: string
+}): Promise<AuthUser> {
+  return normalizeAuthUser(await apiPost<AuthUserPayload>('/api/v1/account/email/change', input, {}))
+}
