@@ -1,23 +1,27 @@
 import { useQuery } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
-import { Navigate, useSearchParams } from 'react-router-dom'
+import { createContext, useContext, type ReactNode } from 'react'
 
 import { bootstrapStatus } from '@/api/endpoints/bootstrap'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n/I18nProvider'
-import { normalizeSafeRedirect } from '@/lib/safeRedirect'
 
 export const bootstrapStatusKey = ['auth', 'bootstrap-status'] as const
 
-export function BootstrapBoundary({
-  children,
-  setup = false
-}: {
-  children: ReactNode
-  setup?: boolean
-}) {
+const BootstrapRequiredContext = createContext<boolean | null>(null)
+
+// Reports whether the platform still lacks its first administrator. The sign-in
+// page renders the initialization card while this is true. Must be consumed
+// below BootstrapBoundary, which owns the status query.
+export function useBootstrapRequired(): boolean {
+  const required = useContext(BootstrapRequiredContext)
+  if (required === null) {
+    throw new Error('useBootstrapRequired must be used within BootstrapBoundary')
+  }
+  return required
+}
+
+export function BootstrapBoundary({ children }: { children: ReactNode }) {
   const { copy } = useI18n()
-  const [params] = useSearchParams()
   const status = useQuery({
     queryKey: bootstrapStatusKey,
     queryFn: ({ signal }) => bootstrapStatus(signal),
@@ -47,11 +51,9 @@ export function BootstrapBoundary({
         </Button>
       </main>
     )
-  if (status.data.required !== setup) {
-    const redirect = encodeURIComponent(normalizeSafeRedirect(params.get('redirect')))
-    return (
-      <Navigate replace to={`${status.data.required ? '/setup' : '/login'}?redirect=${redirect}`} />
-    )
-  }
-  return children
+  return (
+    <BootstrapRequiredContext.Provider value={status.data.required}>
+      {children}
+    </BootstrapRequiredContext.Provider>
+  )
 }

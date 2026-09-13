@@ -2,7 +2,7 @@
 
 ## English
 
-The console serves one platform instance. An administrator initializes the first account through `/setup`; after initialization, administrators create members with a name, email, and initial password. There is no public registration, invitation acceptance, OAuth sign-in, multi-factor authentication, password-recovery email, account linking, or device-management flow. Users sign in with password credentials and can change their own password from Profile.
+The console serves one platform instance. When no administrator exists yet, the sign-in page shows a one-time administrator initialization card that cannot be skipped or dismissed; after initialization, administrators create members with a name, email, and initial password. There is no public registration, invitation acceptance, OAuth sign-in, multi-factor authentication, password-recovery email, account linking, or device-management flow. Users sign in with password credentials and can change their own password from Profile.
 
 Administrators manage members, fixed personal API keys, provider accounts, logical models, provider offers, routing, logs, audit entries, health, and usage. Members can use their own key, view their own logs, usage, and billing records, and update their own profile. Provider procurement credits are an administrator ledger for upstream operation; they are not customer wallets or payments.
 
@@ -12,7 +12,7 @@ The console has no top-up, payment, subscription, invoice, customer-balance, exp
 
 ## 中文
 
-控制台服务于唯一的平台实例。管理员通过 `/setup` 初始化首个账号；初始化后，管理员填写姓名、邮箱和初始密码创建成员。系统不提供公开注册、邀请接受、OAuth 登录、多因素认证、密码找回邮件、账号绑定或设备管理。用户使用密码登录，并可在个人资料页修改自己的密码。
+控制台服务于唯一的平台实例。系统尚无管理员时，登录页会呈现一次性的管理员初始化卡片，不可跳过、不可关闭；初始化后，管理员填写姓名、邮箱和初始密码创建成员。系统不提供公开注册、邀请接受、OAuth 登录、多因素认证、密码找回邮件、账号绑定或设备管理。用户使用密码登录，并可在个人资料页修改自己的密码。
 
 管理员管理成员、固定个人 API Key、供应商账户、逻辑模型、供应商报价、路由、日志、审计记录、健康状态和用量。成员可使用自己的 Key，查看自己的日志、用量和账单记录，并更新个人资料。供应商采购额度是管理员用于上游运行的账本，不是客户钱包或支付功能。
 
