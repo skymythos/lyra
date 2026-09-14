@@ -4,19 +4,25 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  AudioLines,
   Check,
   Copy,
-  Pencil,
+  FileText,
+  Image,
   Plus,
   RotateCcw,
-  Search
+  Search,
+  Type,
+  Video
 } from 'lucide-react'
 
 import { platformModels, type PlatformModel } from '@/api/endpoints/workspaceSupply'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/forms'
 import { MessageBar, MessageBarBody } from '@/components/ui/display'
-import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
+import { Tooltip } from '@/components/ui/tooltip'
+import { ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
 import { usePlatform } from '@/state/PlatformContext'
 import {
@@ -26,6 +32,12 @@ import {
   type CatalogSort,
   type PriceKey
 } from './platformModelCatalog'
+import {
+  MODEL_MODALITIES,
+  MODALITY_LABEL,
+  normalizeModalities,
+  type ModelModality
+} from './modelModalities'
 import ModelEditorDrawer from './ModelEditorDrawer'
 
 export default function PlatformModelsView() {
@@ -36,6 +48,7 @@ export default function PlatformModelsView() {
   const [search, setSearch] = useState('')
   const [providers, setProviders] = useState<string[]>([])
   const [protocols, setProtocols] = useState<string[]>([])
+  const [modalities, setModalities] = useState<string[]>([])
   const [minInput, setMinInput] = useState(0)
   const [sort, setSort] = useState<CatalogSort>('id')
   const [descending, setDescending] = useState(false)
@@ -54,6 +67,7 @@ export default function PlatformModelsView() {
     search,
     providers,
     protocols,
+    modalities,
     minInput,
     sort,
     descending
@@ -64,6 +78,7 @@ export default function PlatformModelsView() {
     setSearch('')
     setProviders([])
     setProtocols([])
+    setModalities([])
     setMinInput(0)
   }
   const changeSort = (next: CatalogSort) => {
@@ -88,25 +103,33 @@ export default function PlatformModelsView() {
 
   return (
     <>
-      <ConsolePageHeader
-        title={copy('模型目录', 'Model catalog')}
-        actions={
-          isAdmin ? (
-            <Button appearance="primary" icon={<Plus />} onClick={() => setEditing('new')}>
-              {copy('添加逻辑模型', 'Add logical model')}
-            </Button>
-          ) : undefined
-        }
-      />
       <ConsoleSection fillViewport>
-        <div className="mx-auto w-full max-w-[1440px] py-2 lg:py-5">
-          <p className="mb-8 text-sm leading-6 text-ui-muted-foreground">
-              {copy('每行一个稳定逻辑模型 ID；调用价格在此统一配置，供应商绑定在供应商页管理。', 'One stable logical model ID per row. Configure calling prices here and provider bindings on provider pages.')}
-          </p>
-          <div className="grid min-w-0 gap-8 lg:grid-cols-[176px_minmax(0,1fr)]">
+        <div className="mx-auto w-full max-w-[1600px] px-2 py-4 lg:px-6 lg:py-10">
+          <div className="mb-12 flex flex-wrap items-end justify-between gap-6">
+            <div>
+              <p className="mb-4 text-[11px] font-semibold uppercase tracking-[0.22em] text-ui-muted-foreground">
+                {copy('模型 · 全部可用', 'Models — Available now')}
+              </p>
+              <h1 className="text-4xl font-bold tracking-tight text-ui-foreground lg:text-[44px] lg:leading-[1.1]">
+                {copy('模型目录', 'Model catalog')}
+              </h1>
+              <p className="mt-5 max-w-xl text-[15px] leading-7 text-ui-muted-foreground">
+                {copy(
+                  '比较各模型的能力、协议、上下文窗口与每百万 Token 价格，再为你的业务选择合适的模型。',
+                  'Compare capabilities, protocols, context windows and price per million tokens before choosing a model for your workload.'
+                )}
+              </p>
+            </div>
+            {isAdmin ? (
+              <Button appearance="primary" icon={<Plus />} onClick={() => setEditing('new')}>
+                {copy('添加模型展示名', 'Add model display name')}
+              </Button>
+            ) : null}
+          </div>
+          <div className="grid min-w-0 gap-10 lg:grid-cols-[220px_minmax(0,1fr)]">
             <aside
               aria-label={copy('模型筛选', 'Model filters')}
-              className="grid content-start gap-6 border-b border-ui-border pb-6 sm:grid-cols-3 lg:grid-cols-1 lg:border-b-0 lg:border-r lg:pb-0 lg:pr-6">
+              className="grid content-start gap-10 border-b border-ui-border pb-8 sm:grid-cols-2 lg:grid-cols-1 lg:border-b-0 lg:border-r lg:pb-0 lg:pr-10">
               <FilterGroup title={copy('供应商', 'Providers')}>
                 {providerOptions.length ? (
                   providerOptions.map(([id, name]) => (
@@ -123,6 +146,22 @@ export default function PlatformModelsView() {
                   </span>
                 )}
               </FilterGroup>
+              <FilterGroup title={copy('模态', 'Modalities')}>
+                {MODEL_MODALITIES.map(modality => (
+                  <FilterChip
+                    key={modality}
+                    selected={modalities.includes(modality)}
+                    onClick={() => setModalities(toggle(modalities, modality))}>
+                    <span className="inline-flex items-center gap-1.5">
+                      <ModalityIcon modality={modality} />
+                      {copy(...MODALITY_LABEL[modality])}
+                    </span>
+                  </FilterChip>
+                ))}
+              </FilterGroup>
+              <FilterGroup title={copy('上下文窗口', 'Context Window')}>
+                {[0, 16000, 64000, 128000, 256000, 1000000].map(value => <FilterChip key={value} selected={minInput === value} onClick={() => setMinInput(value)}>{value === 0 ? copy('不限', 'Any') : value === 1000000 ? '1M+' : `${value / 1000}K+`}</FilterChip>)}
+              </FilterGroup>
               <FilterGroup title={copy('API 协议', 'API protocols')}>
                 {protocolOptions.map(protocol => (
                   <FilterChip
@@ -133,9 +172,6 @@ export default function PlatformModelsView() {
                   </FilterChip>
                 ))}
               </FilterGroup>
-              <FilterGroup title={copy('输入容量', 'Input capacity')}>
-                {[0, 16000, 64000, 128000, 256000, 1000000].map(value => <FilterChip key={value} selected={minInput === value} onClick={() => setMinInput(value)}>{value === 0 ? copy('不限', 'Any') : value === 1000000 ? '1M+' : `${value / 1000}K+`}</FilterChip>)}
-              </FilterGroup>
               <div>
                 <Button appearance="subtle" size="small" icon={<RotateCcw />} onClick={reset}>
                   {copy('重置筛选', 'Reset filters')}
@@ -143,19 +179,22 @@ export default function PlatformModelsView() {
               </div>
             </aside>
             <div className="min-w-0">
-              <div className="mb-6 flex flex-wrap items-center gap-4">
+              <div className="mb-8 flex flex-wrap items-center gap-6">
                 <Input
                   aria-label={copy('搜索模型', 'Search models')}
                   placeholder={copy(
-                    '搜索逻辑模型 ID、名称、供应商或协议…',
-                    'Search logical model ID, name, provider or protocol…'
+                    '搜索模型展示名、ID、供应商或协议…',
+                    'Search model display name, ID, provider or protocol…'
                   )}
                   contentBefore={<Search size={16} />}
                   value={search}
                   onChange={(_, data) => setSearch(data.value)}
-                  className="min-w-[180px] flex-1"
+                  className="min-w-[200px] flex-1"
+                  size="large"
                 />
-                <span className="shrink-0 text-xs text-ui-muted-foreground" role="status">
+                <span
+                  className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.18em] text-ui-muted-foreground"
+                  role="status">
                   {copy(
                     `${visible.length} 个模型 · USD / 百万 Token`,
                     `${visible.length} models · USD / million tokens`
@@ -173,40 +212,42 @@ export default function PlatformModelsView() {
                 </MessageBar>
               ) : null}
               {copyError ? (
-                <p role="alert" className="mb-3 text-sm text-ui-destructive">
-                  {copy(
+                <ErrorDialog
+                  error={copy(
                     '复制失败，请手动选择模型 ID。',
                     'Copy failed. Select the model ID manually.'
                   )}
-                </p>
+                  onClose={() => setCopyError(false)}
+                />
               ) : null}
               <div className="relative overflow-x-auto" aria-label={copy('模型价格表', 'Model price table')}>
-                <table className="w-full min-w-[760px] border-collapse text-sm">
-                  <thead className="border-y border-ui-border bg-ui-muted/40 text-xs text-ui-muted-foreground">
+                <table className="w-full min-w-[760px] table-fixed border-collapse text-sm">
+                  <thead className="border-y border-ui-border text-[11px] font-semibold uppercase tracking-[0.14em] text-ui-muted-foreground">
                     <tr>
                       <th
-                        className="px-3 py-3 text-left font-medium"
+                        className="w-[24%] px-4 py-4 text-left font-semibold"
                         aria-sort={
                           sort === 'id' ? (descending ? 'descending' : 'ascending') : 'none'
                         }>
                         <button
-                          className="inline-flex items-center gap-2 whitespace-nowrap"
+                          className="inline-flex items-center gap-2 whitespace-nowrap uppercase tracking-[0.14em]"
                           onClick={() => changeSort('id')}>
-                          {copy('逻辑模型 ID', 'Logical model ID')}
+                          {copy('模型 ID', 'Model ID')}
                           {sortIcon('id')}
                         </button>
                       </th>
-                      <th className="whitespace-nowrap px-3 py-3 text-right font-medium">{copy('输入容量', 'Input capacity')}</th>
-                      <th className="whitespace-nowrap px-3 py-3 text-left font-medium">{copy('供应商绑定', 'Provider bindings')}</th>
+                      <th className="w-[8%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('特性', 'Features')}</th>
+                      <th className="w-[12%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('输入容量', 'Input capacity')}</th>
+                      <th className="w-[18%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('供应商绑定', 'Provider bindings')}</th>
                       {prices.map(price => (
                         <th
                           key={price.key}
-                          className="px-3 py-3 text-right font-medium"
+                          className="w-[10%] px-4 py-4 text-left font-semibold"
                           aria-sort={
                             sort === price.key ? (descending ? 'descending' : 'ascending') : 'none'
                           }>
                           <button
-                            className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap uppercase tracking-[0.14em]"
                             onClick={() => changeSort(price.key)}>
                             {price.label}
                             {sortIcon(price.key)}
@@ -214,9 +255,7 @@ export default function PlatformModelsView() {
                         </th>
                       ))}
                       {isAdmin ? (
-                        <th className="px-3 py-3">
-                          <span className="sr-only">{copy('操作', 'Actions')}</span>
-                        </th>
+                        <th className="w-[8%] px-4 py-4 text-left font-semibold">{copy('操作', 'Actions')}</th>
                       ) : null}
                     </tr>
                   </thead>
@@ -224,7 +263,7 @@ export default function PlatformModelsView() {
                     {query.isLoading
                       ? Array.from({ length: 4 }, (_, index) => (
                           <tr key={index}>
-                            <td colSpan={isAdmin ? 7 : 6} className="p-4">
+                            <td colSpan={isAdmin ? 8 : 7} className="p-4">
                               <div className="h-9 animate-pulse rounded bg-ui-muted" />
                               <span className="sr-only">{copy('正在加载…', 'Loading…')}</span>
                             </td>
@@ -234,9 +273,9 @@ export default function PlatformModelsView() {
                           <tr
                             key={model.id}
                             className="border-b border-ui-border/70 transition-colors hover:bg-ui-muted/25">
-                            <td className="px-3 py-4 align-middle">
+                            <td className="px-4 py-5 align-middle">
                               <div className="flex items-center gap-2">
-                                <span className="whitespace-nowrap font-mono text-[13px] font-semibold">
+                                <span className="whitespace-nowrap font-mono text-sm font-semibold">
                                   {model.id}
                                 </span>
                                 <button
@@ -256,22 +295,35 @@ export default function PlatformModelsView() {
                               </div>
                               <div className="mt-1 text-xs text-ui-muted-foreground">{model.display_name}</div>
                             </td>
-                            <td className="whitespace-nowrap px-3 py-4 text-right align-middle font-mono text-xs text-ui-muted-foreground">{model.max_input_tokens ? model.max_input_tokens.toLocaleString() : '—'}</td>
-                            <td className="px-3 py-4 align-middle text-xs text-ui-muted-foreground">{model.providers.length ? model.providers.map(provider => <div key={provider.id} className="mb-1 last:mb-0"><span className="font-medium text-ui-foreground">{provider.name}</span>{!provider.enabled ? <span className="ml-2">{copy('停用', 'Disabled')}</span> : null}</div>) : copy('尚未绑定供应商', 'No provider binding')}</td>
+                            <td className="whitespace-nowrap px-4 py-5 align-middle">
+                              <div className="flex items-center gap-2 text-ui-muted-foreground">
+                                {normalizeModalities(model.modalities).map(modality => (
+                                  <Tooltip
+                                    key={modality}
+                                    content={copy(...MODALITY_LABEL[modality])}>
+                                    <span className="inline-flex">
+                                      <ModalityIcon modality={modality} />
+                                    </span>
+                                  </Tooltip>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-5 text-left align-middle font-mono text-xs text-ui-muted-foreground">{model.max_input_tokens ? model.max_input_tokens.toLocaleString() : '—'}</td>
+                            <td className="px-4 py-5 align-middle text-xs text-ui-muted-foreground">{model.providers.length ? model.providers.map(provider => <div key={provider.id} className="mb-1 last:mb-0"><span className="font-medium text-ui-foreground">{provider.name}</span>{!provider.enabled ? <span className="ml-2 text-ui-destructive">{copy('停用', 'Disabled')}</span> : null}</div>) : copy('尚未绑定供应商', 'No provider binding')}</td>
                             {prices.map(price => (
                               <td
                                 key={price.key}
-                                className="whitespace-nowrap px-3 py-4 text-right align-middle font-mono text-[13px] tabular-nums">
+                                className="whitespace-nowrap px-4 py-5 text-left align-middle font-mono text-sm font-medium tabular-nums">
                                 {priceLabel(model[price.key])}
                               </td>
                             ))}
                             {isAdmin ? (
-                              <td className="px-2 py-4 align-middle">
-                                <div className="flex items-center justify-end">
+                              <td className="px-4 py-5 align-middle">
+                                <div className="flex items-center">
                                   <Button
-                                    appearance="subtle"
+                                    variant="link"
                                     size="small"
-                                    icon={<Pencil size={14} />}
+                                    className="h-auto px-0 hover:no-underline hover:opacity-80"
                                     aria-label={copy(`编辑 ${model.id}`, `Edit ${model.id}`)}
                                     onClick={() => setEditing(model)}>
                                     {copy('编辑', 'Edit')}
@@ -284,12 +336,12 @@ export default function PlatformModelsView() {
                     {!query.isLoading && !query.isError && !visible.length ? (
                       <tr>
                         <td
-                          colSpan={isAdmin ? 7 : 6}
+                          colSpan={isAdmin ? 8 : 7}
                           className="px-4 py-14 text-center text-ui-muted-foreground">
                           <p>
                             {models.length
                               ? copy('没有符合筛选条件的模型。', 'No models match these filters.')
-                              : copy('尚未添加逻辑模型。', 'No logical models have been added.')}
+                              : copy('尚未添加模型展示名。', 'No model display names have been added.')}
                           </p>
                           {models.length ? (
                             <Button
@@ -325,13 +377,26 @@ export default function PlatformModelsView() {
   )
 }
 
+const MODALITY_ICONS: Record<ModelModality, typeof Type> = {
+  text: Type,
+  image: Image,
+  file: FileText,
+  audio: AudioLines,
+  video: Video
+}
+
+function ModalityIcon({ modality }: { modality: string }) {
+  const Icon = MODALITY_ICONS[modality as ModelModality] ?? Type
+  return <Icon size={14} aria-hidden />
+}
+
 function FilterGroup({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section>
-      <h2 className="mb-3 text-[11px] font-semibold tracking-wider text-ui-muted-foreground">
+      <h2 className="mb-4 text-[11px] font-semibold uppercase tracking-[0.18em] text-ui-muted-foreground">
         {title}
       </h2>
-      <div className="flex flex-wrap gap-2">{children}</div>
+      <div className="flex flex-wrap gap-2.5">{children}</div>
     </section>
   )
 }
@@ -349,7 +414,7 @@ function FilterChip({
     <button
       aria-pressed={selected}
       onClick={onClick}
-      className={`max-w-full truncate rounded border px-2 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-ring ${selected ? 'border-ui-primary/50 bg-ui-primary/10 text-ui-primary' : 'border-ui-border text-ui-muted-foreground hover:border-ui-muted-foreground hover:text-ui-foreground'}`}>
+      className={`max-w-full truncate rounded-md border px-3 py-1.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-ring ${selected ? 'border-ui-primary/50 bg-ui-primary/10 text-ui-primary' : 'border-ui-border text-ui-muted-foreground hover:border-ui-muted-foreground hover:text-ui-foreground'}`}>
       {children}
     </button>
   )

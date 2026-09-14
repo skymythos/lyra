@@ -5,7 +5,6 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  MoreHorizontal,
   Pencil,
   Plus,
   Power,
@@ -76,6 +75,7 @@ import {
 } from '@/components/table/dataTableStyles'
 import { TablePager } from '@/features/console/components/TablePager'
 import { Toast } from '@/features/console/components/Toast'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { toLegacyKey } from '@/features/console/state/apiKeyAdapter'
 import type {
@@ -203,6 +203,7 @@ function CreateKeyDialog({
     touchedLimits: assignedNewKeyLimits
   }))
   const [error, setError] = useState<string | null>(null)
+  const [opError, setOpError] = useState<string | null>(null)
   const [created, setCreated] = useState<{ fullSecret?: string; name: string } | null>(null)
 
   if (!open) return null
@@ -216,6 +217,7 @@ function CreateKeyDialog({
     })
     setCreated(null)
     setError(null)
+    setOpError(null)
     onClose()
   }
 
@@ -248,16 +250,17 @@ function CreateKeyDialog({
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
-      setError(copy(`创建失败：${msg}`, `Create failed: ${msg}`))
+      setOpError(copy(`创建失败：${msg}`, `Create failed: ${msg}`))
     }
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(_, data) => {
-        if (!data.open) close()
-      }}>
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={(_, data) => {
+          if (!data.open) close()
+        }}>
       <DialogSurface style={{ maxWidth: 560 }}>
         {created ? (
           <DialogBody>
@@ -408,7 +411,9 @@ function CreateKeyDialog({
           </form>
         )}
       </DialogSurface>
-    </Dialog>
+      </Dialog>
+      <ErrorDialog error={opError} onClose={() => setOpError(null)} />
+    </>
   )
 }
 
@@ -448,46 +453,44 @@ function DeleteKeyDialog({
   }
 
   return (
-    <Dialog
-      open
-      onOpenChange={(_, data) => {
-        if (!data.open) close()
-      }}>
-      <DialogSurface style={{ maxWidth: 460 }}>
-        <DialogBody>
-          <DialogTitle>{copy('删除 API Key', 'Delete API key')}</DialogTitle>
-          <DialogContent>
-            <Text as="p" size={300} style={{ margin: 0 }}>
-              {copy(
-                `确定删除「${selectedKey.name}」吗？删除后立即失效，名称将在 30 天后才可复用。`,
-                `Delete “${selectedKey.name}”? It stops working immediately, and its name can be reused after 30 days.`
-              )}
-            </Text>
-            {error ? (
-              <Text
-                as="p"
-                size={200}
-                style={{ margin: '12px 0 0', color: tokens.colorPaletteRedForeground1 }}>
-                {copy(`删除失败：${error}`, `Delete failed: ${error}`)}
+    <>
+      <Dialog
+        open
+        onOpenChange={(_, data) => {
+          if (!data.open) close()
+        }}>
+        <DialogSurface style={{ maxWidth: 460 }}>
+          <DialogBody>
+            <DialogTitle>{copy('删除 API Key', 'Delete API key')}</DialogTitle>
+            <DialogContent>
+              <Text as="p" size={300} style={{ margin: 0 }}>
+                {copy(
+                  `确定删除「${selectedKey.name}」吗？删除后立即失效，名称将在 30 天后才可复用。`,
+                  `Delete “${selectedKey.name}”? It stops working immediately, and its name can be reused after 30 days.`
+                )}
               </Text>
-            ) : null}
-          </DialogContent>
-          <DialogActions>
-            <Button appearance="secondary" disabled={submitting} onClick={close}>
-              {copy('取消', 'Cancel')}
-            </Button>
-            <Button
-              appearance="primary"
-              aria-label={copy(`删除 ${selectedKey.name}`, `Delete ${selectedKey.name}`)}
-              disabled={submitting}
-              icon={<Trash2 className="h-4 w-4" />}
-              onClick={confirmDelete}>
-              {submitting ? copy('删除中…', 'Deleting…') : copy('删除', 'Delete')}
-            </Button>
-          </DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" disabled={submitting} onClick={close}>
+                {copy('取消', 'Cancel')}
+              </Button>
+              <Button
+                appearance="primary"
+                aria-label={copy(`删除 ${selectedKey.name}`, `Delete ${selectedKey.name}`)}
+                disabled={submitting}
+                icon={<Trash2 className="h-4 w-4" />}
+                onClick={confirmDelete}>
+                {submitting ? copy('删除中…', 'Deleting…') : copy('删除', 'Delete')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <ErrorDialog
+        error={error ? copy(`删除失败：${error}`, `Delete failed: ${error}`) : null}
+        onClose={() => setError(null)}
+      />
+    </>
   )
 }
 
@@ -503,6 +506,7 @@ export function EditLimitsDialog({
   const { copy } = useI18n()
   const [form, setForm] = useState<LimitsForm>(() => initialLimitsForm(keyRecord))
   const [error, setError] = useState<string | null>(null)
+  const [opError, setOpError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
   if (!keyRecord) return null
@@ -527,7 +531,7 @@ export function EditLimitsDialog({
     try {
       await onSave(parsed)
     } catch (saveError) {
-      setError(
+      setOpError(
         saveError instanceof Error
           ? saveError.message
           : copy('保存失败，请重试', 'Failed to save — try again')
@@ -537,11 +541,12 @@ export function EditLimitsDialog({
   }
 
   return (
-    <Dialog
-      open={keyRecord != null}
-      onOpenChange={(_, data) => {
-        if (!data.open) onClose()
-      }}>
+    <>
+      <Dialog
+        open={keyRecord != null}
+        onOpenChange={(_, data) => {
+          if (!data.open) onClose()
+        }}>
       <DialogSurface style={{ maxWidth: 560 }}>
         <form onSubmit={handleSubmit}>
           <DialogBody>
@@ -617,7 +622,9 @@ export function EditLimitsDialog({
           </DialogBody>
         </form>
       </DialogSurface>
-    </Dialog>
+      </Dialog>
+      <ErrorDialog error={opError} onClose={() => setOpError(null)} />
+    </>
   )
 }
 
@@ -630,7 +637,7 @@ function SpendLimitCell({ spend, limit }: { spend: number; limit?: number }) {
       style={{
         ...mono,
         display: 'block',
-        textAlign: 'right',
+        textAlign: 'left',
         whiteSpace: 'nowrap',
         color: over ? tokens.colorPaletteRedForeground1 : tokens.colorNeutralForeground1
       }}>
@@ -653,7 +660,7 @@ function SpendPeriodHeader({ zh, en }: { zh: string; en: string }) {
         display: 'flex',
         width: '100%',
         flexDirection: 'column',
-        alignItems: 'flex-end',
+        alignItems: 'flex-start',
         lineHeight: 1.15
       }}>
       <span>{copy(zh, en)}</span>
@@ -956,7 +963,7 @@ export function KeyDetailDrawer({
                   </div>
                   <Badge
                     appearance="tint"
-                    color={key.status === 'active' ? 'success' : 'informative'}>
+                    color={key.status === 'active' ? 'success' : 'danger'}>
                     {key.status === 'active' ? copy('启用', 'Active') : copy('停用', 'Disabled')}
                   </Badge>
                 </div>
@@ -1010,12 +1017,7 @@ export function KeyDetailDrawer({
                   </Button>
                 </div>
                 {copyError ? (
-                  <Text
-                    role="alert"
-                    size={200}
-                    style={{ color: tokens.colorPaletteRedForeground1, lineHeight: 1.5 }}>
-                    {copyError}
-                  </Text>
+                  <ErrorDialog error={copyError} onClose={() => setCopyError(null)} />
                 ) : null}
               </Card>
             ) : (
@@ -1037,7 +1039,7 @@ export function KeyDetailDrawer({
                   </div>
                   <Badge
                     appearance="tint"
-                    color={key.status === 'active' ? 'success' : 'informative'}>
+                    color={key.status === 'active' ? 'success' : 'danger'}>
                     {key.status === 'active' ? copy('启用', 'Active') : copy('停用', 'Disabled')}
                   </Badge>
                 </div>
@@ -1309,6 +1311,7 @@ export default function ApiKeysView() {
     message: '',
     visible: false
   })
+  const [opError, setOpError] = useState('')
   const query = draftFilters.query
   const statusFilter = draftFilters.status
   const appliedQuery = appliedFilters.query
@@ -1361,12 +1364,14 @@ export default function ApiKeysView() {
   async function handleCopyKeyIdentity(key: ApiKeyRecord) {
     const payload = JSON.stringify({ name: key.name, id: key.id }, null, 2)
     const result = await copyTextToClipboard(payload)
-    setToast({
-      message: result.ok
-        ? copy(`${key.name} 的名称和 ID 已复制`, `${key.name} name and ID copied`)
-        : copy('复制失败，请重试', 'Copy failed — try again'),
-      visible: true
-    })
+    if (result.ok) {
+      setToast({
+        message: copy(`${key.name} 的名称和 ID 已复制`, `${key.name} name and ID copied`),
+        visible: true
+      })
+    } else {
+      setOpError(copy('复制失败，请重试', 'Copy failed — try again'))
+    }
   }
 
   async function handleCopyKey(key: ApiKeyRecord) {
@@ -1388,22 +1393,19 @@ export default function ApiKeysView() {
       }
       copyResetTimeoutRef.current = window.setTimeout(() => setCopiedKeyId(null), 1800)
     } catch (error) {
-      setToast({
-        message:
-          error instanceof ApiError && error.code === ErrorCode.PERMISSION_DENIED
+      setOpError(
+        error instanceof ApiError && error.code === ErrorCode.PERMISSION_DENIED
+          ? copy(
+              '只有所属成员可以复制完整密钥。',
+              'Only the assigned member can copy the full key.'
+            )
+          : error instanceof ApiError && error.code === ErrorCode.API_KEY_REQUIRED
             ? copy(
-                '只有所属成员可以复制完整密钥。',
-                'Only the assigned member can copy the full key.'
+                '这把密钥无法恢复原文，请先轮换。',
+                'This key cannot be recovered. Rotate it first.'
               )
-            : error instanceof ApiError && error.code === ErrorCode.API_KEY_REQUIRED
-              ? copy(
-                  '这把密钥无法恢复原文，请先轮换。',
-                  'This key cannot be recovered. Rotate it first.'
-                )
-              : copy('复制失败，请重试。', 'Copy failed — try again.'),
-        visible: true,
-        tone: 'danger'
-      })
+            : copy('复制失败，请重试。', 'Copy failed — try again.')
+      )
     } finally {
       setCopyingKeyId(null)
     }
@@ -1497,40 +1499,25 @@ export default function ApiKeysView() {
             <DataTableViewport style={viewportFillingDataTableStyle}>
               <Table
                 size="small"
-                className={dataTableClassName('api-key-table')}
+                className={dataTableClassName('api-key-table table-fixed')}
                 style={{ width: '100%', minWidth: 1510 }}>
-                <colgroup>
-                  <col />
-                  <col style={{ width: 170 }} />
-                  <col />
-                  <col />
-                  <col style={{ width: 136 }} />
-                  <col style={{ width: 136 }} />
-                  <col style={{ width: 144 }} />
-                  <col style={{ width: 96 }} />
-                  <col style={{ width: 208 }} />
-                </colgroup>
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell>{copy('名称', 'Name')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('API Key（脱敏）', 'API key (masked)')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('归属', 'Owner')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('活动', 'Activity')}</TableHeaderCell>
-                    <TableHeaderCell>
+                    <TableHeaderCell className="w-[16%]">{copy('名称', 'Name')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[11%]">{copy('API Key（脱敏）', 'API key (masked)')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[13%]">{copy('归属', 'Owner')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[13%]">{copy('活动', 'Activity')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[9%]">
                       <SpendPeriodHeader zh="1天" en="1 Day" />
                     </TableHeaderCell>
-                    <TableHeaderCell>
+                    <TableHeaderCell className="w-[9%]">
                       <SpendPeriodHeader zh="7天" en="7 Days" />
                     </TableHeaderCell>
-                    <TableHeaderCell>
+                    <TableHeaderCell className="w-[10%]">
                       <SpendPeriodHeader zh="30天" en="30 Days" />
                     </TableHeaderCell>
-                    <TableHeaderCell>{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell>
-                      <div style={{ display: 'flex', width: '100%', justifyContent: 'flex-end' }}>
-                        {copy('操作', 'Actions')}
-                      </div>
-                    </TableHeaderCell>
+                    <TableHeaderCell className="w-[7%]">{copy('状态', 'Status')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[12%]">{copy('操作', 'Actions')}</TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1697,7 +1684,7 @@ export default function ApiKeysView() {
                           <TableCell>
                             <Badge
                               appearance="tint"
-                              color={key.status === 'active' ? 'success' : 'informative'}>
+                              color={key.status === 'active' ? 'success' : 'danger'}>
                               {key.status === 'active'
                                 ? copy('启用', 'Active')
                                 : copy('停用', 'Disabled')}
@@ -1708,27 +1695,20 @@ export default function ApiKeysView() {
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
-                                justifyContent: 'flex-end',
                                 gap: 8,
                                 flexWrap: 'nowrap',
                                 whiteSpace: 'nowrap'
                               }}>
                               {canRevealSecret ? (
                                 <Button
-                                  appearance="outline"
+                                  variant="link"
                                   aria-label={copy(
                                     `复制 ${key.name} 的完整密钥`,
                                     `Copy the full key for ${key.name}`
                                   )}
                                   disabled={key.status !== 'active' || copyingKeyId != null}
                                   size="small"
-                                  icon={
-                                    copiedKeyId === key.id ? (
-                                      <Check className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <Copy className="h-3.5 w-3.5" />
-                                    )
-                                  }
+                                  className="h-auto px-0 hover:no-underline hover:opacity-80"
                                   onClick={() => void handleCopyKey(key)}>
                                   {copyingKeyId === key.id
                                     ? copy('正在复制…', 'Copying…')
@@ -1740,13 +1720,13 @@ export default function ApiKeysView() {
                               <Menu positioning={{ align: 'end', position: 'below' }}>
                                 <MenuTrigger disableButtonEnhancement>
                                   <Button
-                                    appearance="outline"
+                                    variant="link"
                                     aria-label={copy(
                                       `${key.name} 的更多操作`,
                                       `More actions for ${key.name}`
                                     )}
                                     size="small"
-                                    icon={<MoreHorizontal className="h-3.5 w-3.5" />}>
+                                    className="h-auto px-0 hover:no-underline hover:opacity-80">
                                     {copy('更多', 'More')}
                                   </Button>
                                 </MenuTrigger>
@@ -1770,7 +1750,25 @@ export default function ApiKeysView() {
                                         onClick={async () => {
                                           const next =
                                             key.status === 'active' ? 'disabled' : 'active'
-                                          await setApiKeyStatus(key.id, next)
+                                          try {
+                                            await setApiKeyStatus(key.id, next)
+                                          } catch (error) {
+                                            setOpError(
+                                              error instanceof ApiError &&
+                                                error.code === ErrorCode.CONFLICT
+                                                ? copy(
+                                                    '无法启用该密钥：所属成员可能已停用，请先在成员管理中恢复后再试。',
+                                                    'Could not enable this key: its member may be suspended. Restore the member in Members first.'
+                                                  )
+                                                : error instanceof Error
+                                                  ? error.message
+                                                  : copy(
+                                                      '操作失败，请重试。',
+                                                      'Action failed — try again.'
+                                                    )
+                                            )
+                                            return
+                                          }
                                           if (
                                             appliedStatusFilter !== 'all' &&
                                             pagedKeys.length === 1 &&
@@ -1929,6 +1927,7 @@ export default function ApiKeysView() {
         tone={toast.tone}
         onDismiss={() => setToast({ ...toast, visible: false })}
       />
+      <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
     </>
   )
 }

@@ -59,10 +59,11 @@ type TokenTrendMetricsPort interface {
 }
 
 type TokenTrendAPIKey struct {
-	ID     int64
-	UserID int64
-	Name   string
-	Status string
+	ID        int64
+	ScopeType string
+	ScopeID   int64
+	Name      string
+	Status    string
 }
 
 // TokenTrendAPIKeyRepo intentionally exposes only non-secret API Key metadata.
@@ -71,6 +72,7 @@ type TokenTrendAPIKey struct {
 type TokenTrendAPIKeyRepo interface {
 	GetTokenTrendAPIKey(context.Context, int64) (*TokenTrendAPIKey, error)
 	ListTokenTrendAPIKeyIDs(context.Context, int64) ([]int64, error)
+	IsProjectMember(ctx context.Context, projectID, userID int64) (bool, error)
 }
 
 type TokenTrendTokens struct {
@@ -155,8 +157,20 @@ func (uc *TokenTrendUsecase) Get(
 		if selectedKey == nil {
 			return nil, apierr.New(apierr.KeyNotFound, "key not found")
 		}
-		if scopedUserID != nil && selectedKey.UserID != *scopedUserID {
-			return nil, apierr.New(apierr.PermissionDenied, "not allowed to view this key")
+		if scopedUserID != nil {
+			visible := false
+			switch selectedKey.ScopeType {
+			case APIKeyScopeUser:
+				visible = selectedKey.ScopeID == *scopedUserID
+			case APIKeyScopeProject:
+				visible, err = uc.keys.IsProjectMember(ctx, selectedKey.ScopeID, *scopedUserID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !visible {
+				return nil, apierr.New(apierr.PermissionDenied, "not allowed to view this key")
+			}
 		}
 		window.APIKeyIDs = []int64{selectedKey.ID}
 	} else if scopedUserID != nil {

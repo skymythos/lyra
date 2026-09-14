@@ -10,11 +10,20 @@ import {
   type TrendChartSeries
 } from '@/components/common/InteractiveTrendChart'
 import { Button } from '@/components/ui/button'
-import { MessageBar, MessageBarBody, Text } from '@/components/ui/display'
+import {
+  MessageBar,
+  MessageBarBody,
+  Table,
+  TableBody,
+  TableCell,
+  TableHeader,
+  TableHeaderCell,
+  TableRow,
+  Text
+} from '@/components/ui/display'
 import { Checkbox, Field } from '@/components/ui/forms'
 import { Dropdown, Option } from '@/components/ui/select'
 import { tokens } from '@/components/ui/tokens'
-import { ConsoleInlineFilterBar } from '@/features/console/components/ConsoleInlineFilterBar'
 import { DateTimeRangePicker } from '@/features/console/components/DateTimeRangePicker'
 import {
   resolveDateTimeRangeForRequest,
@@ -332,11 +341,10 @@ export default function LlmHealthView() {
 
   return (
     <>
-      <ConsolePageHeader
-        inlineActions
-        title={copy('接口健康', 'API Health')}
-        actions={
-          <ConsoleInlineFilterBar ariaLabel={copy('接口健康筛选', 'API health filters')}>
+      <ConsolePageHeader title={copy('接口健康', 'API Health')} />
+      <ConsoleSection>
+        <ConsolePanel>
+          <div className="grid items-end gap-3 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_minmax(0,1fr)_auto]">
             <Field label="API Key">
               <Dropdown
                 selectedOptions={[apiKeyId || 'all']}
@@ -395,14 +403,15 @@ export default function LlmHealthView() {
                 ))}
               </Dropdown>
             </Field>
-            <DateTimeRangePicker maxDurationDays={7} value={timeRange} onChange={setTimeRange} />
+            <Field label={copy('时间范围', 'Time range')}>
+              <DateTimeRangePicker maxDurationDays={7} value={timeRange} onChange={setTimeRange} />
+            </Field>
             <Button appearance="secondary" onClick={clearFilters}>
               {copy('清除筛选', 'Clear filters')}
             </Button>
-          </ConsoleInlineFilterBar>
-        }
-      />
-      <ConsoleSection>
+          </div>
+        </ConsolePanel>
+        <div className="mt-4">
         {query.isLoading && !data ? (
           <Text>{copy('正在加载接口健康数据…', 'Loading API health data…')}</Text>
         ) : query.isError ? (
@@ -528,20 +537,37 @@ export default function LlmHealthView() {
                 {copy('供应商健康', 'Provider health')}
               </Text>
               {data.providers.length ? (
-                data.providers.map(row => (
-                  <div
-                    key={row.provider_id}
-                    className="mt-3 flex flex-wrap justify-between gap-3 text-sm">
-                    <span>
-                      {providers.data?.items.find(provider => provider.id === row.provider_id)
-                        ?.name ?? row.provider_id}
-                    </span>
-                    <span>
-                      {formatNumber(row.requests)} {copy('请求', 'requests')}
-                    </span>
-                    <span>{formatPercent(row.success_rate_percent)}</span>
-                  </div>
-                ))
+                <Table className="mt-3 table-fixed">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHeaderCell className="w-[52%]">
+                        {copy('供应商', 'Provider')}
+                      </TableHeaderCell>
+                      <TableHeaderCell className="w-[24%]">
+                        {copy('请求数', 'Requests')}
+                      </TableHeaderCell>
+                      <TableHeaderCell className="w-[24%]">
+                        {copy('成功率', 'Success rate')}
+                      </TableHeaderCell>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.providers.map(row => (
+                      <TableRow key={row.provider_id}>
+                        <TableCell>
+                          <Text weight="semibold">
+                            {providers.data?.items.find(provider => provider.id === row.provider_id)
+                              ?.name ?? row.provider_id}
+                          </Text>
+                        </TableCell>
+                        <TableCell className="font-mono">{formatNumber(row.requests)}</TableCell>
+                        <TableCell className="font-mono">
+                          {formatPercent(row.success_rate_percent)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
               ) : (
                 <Text
                   size={200}
@@ -559,6 +585,7 @@ export default function LlmHealthView() {
             </ConsolePanel>
           </div>
         ) : null}
+        </div>
       </ConsoleSection>
     </>
   )

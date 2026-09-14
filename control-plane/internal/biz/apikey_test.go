@@ -20,7 +20,7 @@ func (r *keyIdentityRepo) ResolveUserIdentity(_ context.Context, id int64) (*Use
 type testAPIKeyRepo struct {
 	APIKeyRepo
 	keys        map[int64]*APIKey
-	scope       *int64
+	vis         *APIKeyVisibility
 	secretReads int
 	secret      *APIKeySecretMaterial
 	setErr      error
@@ -35,17 +35,17 @@ func (r *testAPIKeyRepo) Get(_ context.Context, id int64) (*APIKey, error) {
 }
 func (r *testAPIKeyRepo) LookupUserDefault(ctx context.Context, id int64) (*APIKey, error) {
 	for _, k := range r.keys {
-		if k.UserID == id {
+		if k.ScopeType == APIKeyScopeUser && k.ScopeID == id {
 			return r.Get(ctx, k.ID)
 		}
 	}
 	return nil, nil
 }
-func (r *testAPIKeyRepo) List(ctx context.Context, id *int64, _, _ string, _, _ int) ([]*APIKey, int64, error) {
-	r.scope = id
+func (r *testAPIKeyRepo) List(ctx context.Context, vis *APIKeyVisibility, _, _ string, _, _ int) ([]*APIKey, int64, error) {
+	r.vis = vis
 	out := []*APIKey{}
 	for _, k := range r.keys {
-		if id == nil || k.UserID == *id {
+		if vis == nil || (k.ScopeType == APIKeyScopeUser && k.ScopeID == vis.UserID) {
 			v, _ := r.Get(ctx, k.ID)
 			out = append(out, v)
 		}
@@ -68,22 +68,25 @@ func (r *testAPIKeyRepo) UpdateLimits(ctx context.Context, id int64, l APIKeyLim
 	return r.Get(ctx, id)
 }
 func newTestAPIKeyUsecase() (*APIKeyUsecase, *testAPIKeyRepo, *keyIdentityRepo) {
-	r := &testAPIKeyRepo{keys: map[int64]*APIKey{10: {ID: 10, UserID: 1, Status: APIKeyActive}, 20: {ID: 20, UserID: 2, Status: APIKeyActive}}}
+	r := &testAPIKeyRepo{keys: map[int64]*APIKey{
+		10: {ID: 10, ScopeType: APIKeyScopeUser, ScopeID: 1, UserID: 1, Status: APIKeyActive},
+		20: {ID: 20, ScopeType: APIKeyScopeUser, ScopeID: 2, UserID: 2, Status: APIKeyActive},
+	}}
 	i := &keyIdentityRepo{roles: map[int64]string{1: RoleMember, 2: RoleMember, 3: RoleAdmin}}
-	return NewAPIKeyUsecase(r, NewIdentityUsecase(i), nil), r, i
+	return NewAPIKeyUsecase(r, NewIdentityUsecase(i), nil, nil), r, i
 }
 func TestAPIKeyAccessUsesUserOwnership(t *testing.T) {
 	ctx := context.Background()
 	uc, r, _ := newTestAPIKeyUsecase()
 	rows, n, err := uc.List(ctx, 1, false, "", "", 0, 20)
-	if err != nil || n != 1 || len(rows) != 1 || rows[0].UserID != 1 || r.scope == nil || *r.scope != 1 {
+	if err != nil || n != 1 || len(rows) != 1 || rows[0].UserID != 1 || r.vis == nil || r.vis.UserID != 1 {
 		t.Fatalf("member listing: %v %d %v", rows, n, err)
 	}
 	if _, err := uc.Detail(ctx, 1, 20); apierr.From(err).Code != apierr.PermissionDenied {
 		t.Fatalf("cross user detail: %v", err)
 	}
 	rows, n, err = uc.List(ctx, 3, false, "", "", 0, 20)
-	if err != nil || n != 2 || r.scope != nil {
+	if err != nil || n != 2 || r.vis != nil {
 		t.Fatalf("admin listing: %v %d %v", rows, n, err)
 	}
 	for _, k := range rows {
@@ -98,35 +101,42 @@ func TestAPIKeyAccessUsesUserOwnership(t *testing.T) {
 func TestAPIKeyRevealRechecksSecretOwnershipAndStatus(t *testing.T) {
 	ctx := context.Background()
 	uc, r, _ := newTestAPIKeyUsecase()
-	encrypted, err := EncryptAPIKeySecret("sk-owned-key", 1)
+	encrypted, err := EncryptAPIKeySecret("sk-owned-key", APIKeyScopeUser, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.secret = &APIKeySecretMaterial{UserID: 1, SecretEncrypted: encrypted}
+	r.secret = &APIKeySecretMaterial{ScopeType: APIKeyScopeUser, ScopeID: 1, SecretEncrypted: encrypted}
 	secret, err := uc.Reveal(ctx, 1, 10)
 	if err != nil || secret != "sk-owned-key" {
 		t.Fatalf("reveal: %q %v", secret, err)
 	}
-	r.secret.UserID = 2
+	r.secret.ScopeID = 2
 	if _, err := uc.Reveal(ctx, 1, 10); err == nil {
 		t.Fatal("changed owner revealed secret")
 	}
+	r.secret.ScopeID = 1
 	r.keys[10].Status = APIKeyDisabled
 	r.secretReads = 0
 	if _, err := uc.Reveal(ctx, 1, 10); err == nil || r.secretReads != 0 {
 		t.Fatal("disabled key reached secret material")
 	}
 }
-func TestAPIKeyManagementRequiresAdminAndRejectsInactiveEnable(t *testing.T) {
+func TestAPIKeyStatusRules(t *testing.T) {
 	ctx := context.Background()
 	uc, r, _ := newTestAPIKeyUsecase()
-	if _, err := uc.SetStatus(ctx, 1, 10, APIKeyDisabled); apierr.From(err).Code != apierr.PermissionDenied {
-		t.Fatalf("member status: %v", err)
+	// Members may toggle their own personal key.
+	if _, err := uc.SetStatus(ctx, 1, 10, APIKeyDisabled); err != nil {
+		t.Fatalf("own key status: %v", err)
 	}
+	// Members may not toggle anyone else's key.
+	if _, err := uc.SetStatus(ctx, 1, 20, APIKeyDisabled); apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("foreign key status: %v", err)
+	}
+	// Limits stay administrator-only.
 	if _, err := uc.UpdateLimits(ctx, 1, 10, APIKeyLimits{}); apierr.From(err).Code != apierr.PermissionDenied {
 		t.Fatalf("member limits: %v", err)
 	}
-	r.setErr = ErrUserInactiveDuringKeyEnable
+	r.setErr = ErrOwnerInactiveDuringKeyEnable
 	if _, err := uc.SetStatus(ctx, 3, 10, APIKeyActive); apierr.From(err).Code != apierr.Conflict {
 		t.Fatalf("concurrent enable: %v", err)
 	}
@@ -140,5 +150,18 @@ func TestAPIKeyLimitValidation(t *testing.T) {
 	}
 	if err := validateKeyLimitPyramid(APIKeyLimits{DayLimitUsdCents: ptr(0), D7LimitUsdCents: ptr(1), D30LimitUsdCents: ptr(2)}); err != nil {
 		t.Fatal(err)
+	}
+}
+func TestProjectKeySecretUsesSeparateDerivation(t *testing.T) {
+	ciphertext, err := EncryptAPIKeySecret("sk-project-key", APIKeyScopeProject, 77)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecryptAPIKeySecret(ciphertext, APIKeyScopeUser, 77); err == nil {
+		t.Fatal("user derivation decrypted project secret")
+	}
+	plain, err := DecryptAPIKeySecret(ciphertext, APIKeyScopeProject, 77)
+	if err != nil || plain != "sk-project-key" {
+		t.Fatalf("project derivation: %q %v", plain, err)
 	}
 }

@@ -92,6 +92,13 @@ func responseAuditDetails(path string, requestBody, responseBody []byte) (string
 		targetID = firstAuditString(request, "key_id", "api_key_id")
 	case "routing_policy":
 		targetID = firstAuditString(request, "policy_id")
+	case "project":
+		targetID = firstAuditString(request, "project_id")
+		if targetID == "" {
+			if nested, ok := envelope.Data["project"].(map[string]any); ok {
+				targetID = firstAuditString(nested, "id")
+			}
+		}
 	case "platform_settings":
 		targetID = "platform"
 	}
@@ -114,13 +121,21 @@ func responseAuditDetails(path string, requestBody, responseBody []byte) (string
 		targetID = firstAuditString(envelope.Data, "id")
 	}
 	targetName := ""
-	if targetType == "member" || targetType == "api_key" || targetType == "routing_policy" || targetType == "platform_settings" || targetType == "user" {
+	if targetType == "member" || targetType == "api_key" || targetType == "routing_policy" || targetType == "platform_settings" || targetType == "user" || targetType == "project" {
 		targetName = firstAuditString(envelope.Data, "name", "label", "email")
 		if targetName == "" && targetType == "member" {
 			targetName = firstAuditString(request, "email")
 		}
 		if targetName == "" && targetType == "routing_policy" {
 			if nested, ok := envelope.Data["policy"].(map[string]any); ok {
+				targetName = firstAuditString(nested, "name")
+			}
+			if targetName == "" {
+				targetName = firstAuditString(request, "name")
+			}
+		}
+		if targetName == "" && targetType == "project" {
+			if nested, ok := envelope.Data["project"].(map[string]any); ok {
 				targetName = firstAuditString(nested, "name")
 			}
 			if targetName == "" {
@@ -137,7 +152,7 @@ func responseAuditDetails(path string, requestBody, responseBody []byte) (string
 		}
 	}
 	attributes := map[string]any{}
-	for _, key := range []string{"role", "access_status", "model_slug", "api_protocol", "type", "api_key_id", "api_key_ids", "api_key_scope", "priority", "policy_id", "fallback_mode", "allowed_models", "fallback_chains", "fallback_models"} {
+	for _, key := range []string{"role", "access_status", "model_slug", "api_protocol", "type", "api_key_id", "api_key_ids", "api_key_scope", "priority", "policy_id", "fallback_mode", "allowed_models", "fallback_chains", "fallback_models", "project_id", "user_id"} {
 		if value, ok := request[key]; ok {
 			attributes[key] = value
 		}
@@ -202,6 +217,8 @@ func auditTargetType(path string) string {
 		return "platform_settings"
 	case strings.HasPrefix(path, "/api/v1/member/"):
 		return "member"
+	case strings.HasPrefix(path, "/api/v1/project/"):
+		return "project"
 	case strings.HasPrefix(path, "/api/v1/apikey/"):
 		return "api_key"
 	case path == "/api/v1/routing/policy/unbind":
@@ -237,6 +254,11 @@ func auditAction(path string) string {
 	if path == "" || strings.HasPrefix(path, "audit/list") || strings.HasPrefix(path, "audit/policy/get") {
 		return ""
 	}
+	// The settings endpoint reuses the same path for reads and writes; give the
+	// mutation an explicit verb so the action name stays unambiguous.
+	if path == "platform/settings" {
+		return "platform.settings.update"
+	}
 	return strings.ReplaceAll(path, "/", ".")
 }
 
@@ -262,6 +284,12 @@ func isAuditMutation(method, path string) bool {
 		"/api/v1/routing/policy/delete",
 		"/api/v1/routing/policy/bind",
 		"/api/v1/routing/policy/unbind",
+		"/api/v1/project/create",
+		"/api/v1/project/update",
+		"/api/v1/project/set_status",
+		"/api/v1/project/member/bind",
+		"/api/v1/project/member/unbind",
+		"/api/v1/project/apikey/create",
 		"/api/v1/audit/policy/update":
 		return true
 	default:

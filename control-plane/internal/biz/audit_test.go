@@ -130,10 +130,10 @@ func TestAuditRecordRejectsNonConsoleAction(t *testing.T) {
 
 func TestAuditRecordAcceptsExtendedConsoleActions(t *testing.T) {
 	uc, repo := newAuditTestUsecase(RoleAdmin)
-	for _, action := range []string{"account.update", "platform.settings.update", "routing.policy.update"} {
+	for _, action := range []string{"account.update", "account.locale.update", "platform.settings.update", "routing.policy.update"} {
 		uc.Record(context.Background(), 7, RecordAuditInput{Action: action, Outcome: AuditOutcomeSucceeded})
 	}
-	if len(repo.appended) != 3 {
-		t.Fatalf("extended Console actions appended %d events, want 3", len(repo.appended))
+	if len(repo.appended) != 4 {
+		t.Fatalf("extended Console actions appended %d events, want 4", len(repo.appended))
 	}
 }

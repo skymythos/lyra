@@ -21,7 +21,7 @@ func (f observabilityScopeFake) ListProviderModels(context.Context) ([]Observabi
 }
 func TestObservabilityAppliesKeyModelProviderScope(t *testing.T) {
 	metrics := &observabilityMetricsFake{}
-	keys := tokenKeysFake{map[int64]*TokenTrendAPIKey{12: {ID: 12, UserID: 7}}}
+	keys := tokenKeysFake{keys: map[int64]*TokenTrendAPIKey{12: {ID: 12, ScopeType: APIKeyScopeUser, ScopeID: 7}}}
 	uc := NewObservabilityUsecase(metrics, observabilityScopeFake{{ProviderID: 21, ModelIDs: []string{"supplier/model"}}}, keys, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), nil)
 	uc.now = func() time.Time { return time.Date(2026, 9, 11, 10, 0, 0, 0, time.UTC) }
 	key, provider := int64(12), int64(21)

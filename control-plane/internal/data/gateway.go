@@ -440,6 +440,15 @@ func markUsageSettled(tx *gorm.DB, table string, in *biz.GatewayReportInput) err
 	return nil
 }
 
+// usageRecordUser keeps project-key usage unattributed: a zero user becomes
+// SQL NULL instead of a sentinel 0 row.
+func usageRecordUser(userID int64) *int64 {
+	if userID <= 0 {
+		return nil
+	}
+	return &userID
+}
+
 func usageRecordFromReport(in *biz.GatewayReportInput) (*UsageRecord, error) {
 	costUSD, err := canonicalUsageAmount(exactUsageCost(in))
 	if err != nil {
@@ -449,7 +458,7 @@ func usageRecordFromReport(in *biz.GatewayReportInput) (*UsageRecord, error) {
 		RequestID:            in.RequestID,
 		IsStream:             in.IsStream,
 		APIKeyID:             in.APIKeyID,
-		UserID:               in.UserID,
+		UserID:               usageRecordUser(in.UserID),
 		Model:                in.Model,
 		Family:               in.Family,
 		Vendor:               in.Vendor,

@@ -1,0 +1,45 @@
+package service
+
+import (
+	"testing"
+
+	"github.com/apigo-labs/gateway-control-plane/internal/conf"
+)
+
+func TestProviderTemplateViewProjectsCatalogFields(t *testing.T) {
+	view := providerTemplateView(conf.SupplyProviderTemplate{
+		Key:         "deepseek",
+		Name:        "DeepSeek",
+		Icon:        "deepseek",
+		Description: map[string]string{"zh-CN": "深度求索", "en-US": "DeepSeek official API"},
+		BaseURLs:    map[string]string{"openai": "https://api.deepseek.com"},
+		KeyHint:     "sk-...",
+		DocsURL:     "https://api-docs.deepseek.com",
+	})
+	if view["key"] != "deepseek" || view["name"] != "DeepSeek" {
+		t.Fatalf("template projection = %#v", view)
+	}
+	baseURLs, ok := view["base_urls"].(map[string]string)
+	if !ok || baseURLs["openai"] != "https://api.deepseek.com" {
+		t.Fatalf("template projection base_urls = %#v", view["base_urls"])
+	}
+	description, ok := view["description"].(map[string]string)
+	if !ok || description["zh-CN"] == "" || description["en-US"] == "" {
+		t.Fatalf("template projection description = %#v", view["description"])
+	}
+	for _, field := range []string{"key", "name", "icon", "description", "base_urls", "key_hint", "docs_url"} {
+		if _, ok := view[field]; !ok {
+			t.Fatalf("template projection missing %s: %#v", field, view)
+		}
+	}
+	if len(view) != 7 {
+		t.Fatalf("template projection exposed unexpected fields: %#v", view)
+	}
+}
+
+func TestNewSupplyServiceDefaultsEmptyTemplates(t *testing.T) {
+	svc := NewSupplyService(nil, nil)
+	if svc.templates == nil || len(svc.templates.Templates) != 0 {
+		t.Fatalf("nil templates must default to an empty catalog: %#v", svc.templates)
+	}
+}

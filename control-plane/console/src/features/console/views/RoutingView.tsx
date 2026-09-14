@@ -45,6 +45,7 @@ import { Field, Input } from '@/components/ui/forms'
 import { tokens } from '@/components/ui/tokens'
 
 import { Toast } from '@/features/console/components/Toast'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { TablePager } from '@/features/console/components/TablePager'
 import { RoutingPolicyDetails } from '@/features/console/components/RoutingPolicyDetails'
 import { RoutingSectionHeading } from '@/features/console/components/RoutingSectionHeading'
@@ -186,6 +187,7 @@ export default function RoutingView() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [ruleToDelete, setRuleToDelete] = useState<LegacyRoutingRule | null>(null)
   const [toastMsg, setToastMsg] = useState('')
+  const [opError, setOpError] = useState('')
   const [saving, setSaving] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
@@ -384,7 +386,7 @@ export default function RoutingView() {
 
       const policy = targetPolicyQuery.data?.policy
       if (targetPolicyQuery.isError || !policy) {
-        setToastMsg(
+        setOpError(
           copy(
             `未找到路由策略 ${targetPolicyId}，它可能已被删除。`,
             `Routing policy ${targetPolicyId} was not found or may have been deleted.`
@@ -558,7 +560,7 @@ export default function RoutingView() {
     try {
       savedRule = await saveRoutingRule(rule)
     } catch (error: unknown) {
-      setToastMsg(errorMessage(error, copy('策略保存失败', 'Policy save failed')))
+      setOpError(errorMessage(error, copy('策略保存失败', 'Policy save failed')))
       setSaving(false)
       return
     }
@@ -583,7 +585,7 @@ export default function RoutingView() {
           : copy('策略已暂停', 'Policy paused')
       )
     } catch (error: unknown) {
-      setToastMsg(errorMessage(error, copy('状态修改失败', 'Status change failed')))
+      setOpError(errorMessage(error, copy('状态修改失败', 'Status change failed')))
     }
   }
 
@@ -597,7 +599,7 @@ export default function RoutingView() {
       setDeleteDialogOpen(false)
       setRuleToDelete(null)
     } catch (error: unknown) {
-      setToastMsg(errorMessage(error, copy('删除失败', 'Delete failed')))
+      setOpError(errorMessage(error, copy('删除失败', 'Delete failed')))
     }
   }
 
@@ -663,19 +665,25 @@ export default function RoutingView() {
             </div>
           ) : (
             <DataTableViewport style={viewportFillingDataTableStyle}>
-              <Table className={dataTableClassName()} style={{ minWidth: 1080 }}>
+              <Table
+                className={dataTableClassName('table-fixed')}
+                style={{ minWidth: 1080 }}>
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell>{copy('名称', 'Name')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell style={{ width: 260 }}>
+                    <TableHeaderCell className="w-[13%]">{copy('名称', 'Name')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[8%]">{copy('状态', 'Status')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[21%]">
                       {copy('模型范围', 'Model Scope')}
                     </TableHeaderCell>
-                    <TableHeaderCell>{copy('回退模式', 'Fallback Mode')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('优先级', 'Priority')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('API Key 范围', 'API Key Scope')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('更新时间', 'Updated')}</TableHeaderCell>
-                    <TableHeaderCell style={{ width: 300 }}>
+                    <TableHeaderCell className="w-[9%]">
+                      {copy('回退模式', 'Fallback Mode')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className="w-[8%]">{copy('优先级', 'Priority')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[14%]">
+                      {copy('API Key 范围', 'API Key Scope')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className="w-[13%]">{copy('更新时间', 'Updated')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[14%]">
                       {copy('操作', 'Actions')}
                     </TableHeaderCell>
                   </TableRow>
@@ -694,14 +702,14 @@ export default function RoutingView() {
                       </TableCell>
                       <TableCell>
                         <Badge
-                          appearance="filled"
-                          color={rule.status === 'active' ? 'success' : 'subtle'}>
+                          appearance="tint"
+                          color={rule.status === 'active' ? 'success' : 'danger'}>
                           {rule.status === 'active'
                             ? copy('启用', 'Active')
                             : copy('暂停', 'Paused')}
                         </Badge>
                       </TableCell>
-                      <TableCell style={{ maxWidth: 260, width: 260 }}>
+                      <TableCell className="overflow-hidden">
                         <RoutingModelScopeSummary models={rule.allowedModels} />
                       </TableCell>
                       <TableCell>
@@ -729,13 +737,14 @@ export default function RoutingView() {
                           {new Date(rule.updatedAt).toLocaleString(getIntlLocale(locale))}
                         </Text>
                       </TableCell>
-                      <TableCell style={{ width: 300 }}>
+                      <TableCell>
                         {permissions.canManageWorkspace ? (
-                          <div style={{ display: 'flex', gap: 4, width: 'max-content' }}>
+                          <div className="flex items-center gap-3">
                             <Button
                               aria-label={copy(`编辑策略 ${rule.name}`, `Edit policy ${rule.name}`)}
-                              icon={<Pencil />}
+                              variant="link"
                               size="small"
+                              className="h-auto px-0 hover:no-underline hover:opacity-80"
                               onClick={() => openEditDrawer(rule)}>
                               {copy('编辑', 'Edit')}
                             </Button>
@@ -745,8 +754,9 @@ export default function RoutingView() {
                                   ? copy(`暂停策略 ${rule.name}`, `Pause policy ${rule.name}`)
                                   : copy(`启用策略 ${rule.name}`, `Activate policy ${rule.name}`)
                               }
-                              icon={<RefreshCcw />}
+                              variant="link"
                               size="small"
+                              className="h-auto px-0 hover:no-underline hover:opacity-80"
                               onClick={() => handleToggleStatus(rule)}>
                               {rule.status === 'active'
                                 ? copy('暂停', 'Pause')
@@ -757,8 +767,9 @@ export default function RoutingView() {
                                 `删除策略 ${rule.name}`,
                                 `Delete policy ${rule.name}`
                               )}
-                              icon={<Trash2 />}
+                              variant="link"
                               size="small"
+                              className="h-auto px-0 hover:no-underline hover:opacity-80"
                               onClick={() => {
                                 setRuleToDelete(rule)
                                 setDeleteDialogOpen(true)
@@ -1463,6 +1474,7 @@ export default function RoutingView() {
       </Dialog>
 
       {toastMsg ? <Toast message={toastMsg} onDismiss={() => setToastMsg('')} visible /> : null}
+      <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
     </>
   )
 }

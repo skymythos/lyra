@@ -328,6 +328,7 @@ export interface CheckboxProps extends Omit<
 export function Checkbox({
   checked,
   onChange,
+  onCheckedChange,
   label,
   className,
   id,
@@ -336,7 +337,9 @@ export function Checkbox({
 }: CheckboxProps) {
   const generated = React.useId()
   const field = React.useContext(FieldContext)
-  const inputId = id ?? field?.id ?? generated
+  // Each checkbox owns a unique id so its inline label toggles only itself;
+  // inheriting the field id would make every checkbox in a group share one id.
+  const inputId = id ?? generated
 
   return (
     <span
@@ -355,9 +358,10 @@ export function Checkbox({
         aria-describedby={field?.description}
         aria-invalid={field?.invalid || undefined}
         required={field?.required}
-        onCheckedChange={next =>
+        onCheckedChange={next => {
+          onCheckedChange?.(next)
           onChange?.(new Event('change'), { checked: next === 'indeterminate' ? 'mixed' : next })
-        }>
+        }}>
         <CheckboxPrimitive.Indicator
           data-slot="checkbox-indicator"
           className="grid place-content-center text-current transition-none">
@@ -385,7 +389,9 @@ export function Switch({
 }) {
   const generated = React.useId()
   const field = React.useContext(FieldContext)
-  const inputId = id ?? field?.id ?? generated
+  // Each switch owns a unique id so its inline label toggles only itself;
+  // inheriting the field id would make every switch in a group share one id.
+  const inputId = id ?? generated
 
   return (
     <span

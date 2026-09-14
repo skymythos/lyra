@@ -273,9 +273,90 @@ func (r *supplyRepo) ListModels(ctx context.Context) ([]biz.SupplyModel, error) 
 	}
 	out := make([]biz.SupplyModel, 0, len(models))
 	for i := range models {
-		out = append(out, biz.SupplyModel{EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
+		out = append(out, biz.SupplyModel{EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Modalities: decodeSupplyModalities(models[i].Modalities), Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
 	}
 	return out, nil
+}
+
+func (r *supplyRepo) GetModel(ctx context.Context, id int64) (*biz.SupplyModel, error) {
+	var row SupplyModel
+	if err := r.data.primaryDB().WithContext(ctx).Where("id=?", id).Take(&row).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, apierr.New(apierr.ResourceNotFound, "model not found")
+		}
+		return nil, err
+	}
+	return &biz.SupplyModel{EmployeeInputPrice: &row.EmployeeInputPrice, EmployeeOutputPrice: &row.EmployeeOutputPrice, EmployeeCachedInputPrice: &row.EmployeeCachedInputPrice, ID: row.ID, Slug: row.Slug, DisplayName: row.DisplayName, Modalities: decodeSupplyModalities(row.Modalities), CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
+}
+
+func (r *supplyRepo) CountProviderOffers(ctx context.Context, providerID int64) (int64, error) {
+	var n int64
+	err := r.data.primaryDB().WithContext(ctx).Model(&SupplyModelOffer{}).Where("provider_id=?", providerID).Count(&n).Error
+	return n, err
+}
+
+func (r *supplyRepo) CountProviderLedger(ctx context.Context, providerID int64) (int64, error) {
+	var n int64
+	err := r.data.primaryDB().WithContext(ctx).Model(&SupplyLedger{}).Where("provider_id=?", providerID).Count(&n).Error
+	return n, err
+}
+
+func (r *supplyRepo) CountModelOffers(ctx context.Context, modelID int64) (int64, error) {
+	var n int64
+	err := r.data.primaryDB().WithContext(ctx).Model(&SupplyModelOffer{}).Where("model_id=?", modelID).Count(&n).Error
+	return n, err
+}
+
+func (r *supplyRepo) CountOfferReservations(ctx context.Context, offerID int64) (int64, error) {
+	var n int64
+	err := r.data.primaryDB().WithContext(ctx).Model(&SupplyReservation{}).Where("offer_id=?", offerID).Count(&n).Error
+	return n, err
+}
+
+func (r *supplyRepo) DeleteProvider(ctx context.Context, providerID int64) error {
+	res := r.data.primaryDB().WithContext(ctx).Where("id=?", providerID).Delete(&SupplyProvider{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+func (r *supplyRepo) DeleteModel(ctx context.Context, modelID int64) error {
+	return r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("model_id=?", modelID).Delete(&SupplyAffinity{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id=?", modelID).Delete(&SupplyModel{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
+}
+
+func (r *supplyRepo) DeleteOffer(ctx context.Context, offerID int64) error {
+	return r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("offer_id=?", offerID).Delete(&SupplyAffinity{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("offer_id=?", offerID).Delete(&SupplyOfferCooldown{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id=?", offerID).Delete(&SupplyModelOffer{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
 }
 
 func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.SupplyModel, error) {
@@ -286,7 +367,10 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		}
 		return *value
 	}
-	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), CreatedAt: now, UpdatedAt: now}
+	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, Modalities: supplyJSON(in.Modalities), EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), CreatedAt: now, UpdatedAt: now}
+	if len(row.Modalities) == 0 || string(row.Modalities) == "[]" {
+		row.Modalities = supplyJSON([]string{"text"})
+	}
 	if row.ID == 0 {
 		row.ID = idcodec.New()
 		if err := r.data.primaryDB().WithContext(ctx).Create(&row).Error; err != nil {
@@ -300,7 +384,7 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		if existing.Slug != row.Slug {
 			return nil, apierr.New(apierr.ValidationFailed, "model id is immutable")
 		}
-		res := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Where("id = ?", row.ID).Updates(map[string]any{"slug": row.Slug, "display_name": row.DisplayName, "employee_input_price": row.EmployeeInputPrice, "employee_output_price": row.EmployeeOutputPrice, "employee_cached_input_price": row.EmployeeCachedInputPrice, "updated_at": now})
+		res := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Where("id = ?", row.ID).Updates(map[string]any{"slug": row.Slug, "display_name": row.DisplayName, "modalities": row.Modalities, "employee_input_price": row.EmployeeInputPrice, "employee_output_price": row.EmployeeOutputPrice, "employee_cached_input_price": row.EmployeeCachedInputPrice, "updated_at": now})
 		if res.Error != nil {
 			return nil, res.Error
 		}
@@ -367,6 +451,31 @@ func (r *supplyRepo) UpsertOffer(ctx context.Context, in biz.SupplyOffer) (*biz.
 		return nil, err
 	}
 	out := toSupplyOffer(&row, "", "")
+	return &out, nil
+}
+
+// SetOfferEnabled flips a quote's enabled flag without touching pricing or
+// routing fields, so a status toggle can never corrupt procurement data.
+func (r *supplyRepo) SetOfferEnabled(ctx context.Context, id int64, enabled bool) (*biz.SupplyOffer, error) {
+	var row SupplyModelOffer
+	var provider SupplyProvider
+	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&SupplyModelOffer{}).Where("id=?", id).Updates(map[string]any{"enabled": enabled, "version": gorm.Expr("version + 1"), "updated_at": time.Now().UTC()})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if err := tx.Where("id=?", id).Take(&row).Error; err != nil {
+			return err
+		}
+		return tx.Select("name", "protocol").Where("id=?", row.ProviderID).Take(&provider).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := toSupplyOffer(&row, provider.Name, provider.Protocol)
 	return &out, nil
 }
 

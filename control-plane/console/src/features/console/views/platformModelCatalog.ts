@@ -1,4 +1,5 @@
 import type { PlatformModel } from '@/api/endpoints/workspaceSupply'
+import { normalizeModalities } from './modelModalities'
 
 export const protocolNames: Record<string, string> = {
   openai_chat_completions: 'chat.completions',
@@ -39,6 +40,7 @@ export function filterCatalog(
     search: string
     providers: string[]
     protocols: string[]
+    modalities: string[]
     minInput: number
     sort: CatalogSort
     descending: boolean
@@ -59,6 +61,8 @@ export function filterCatalog(
           )) &&
         (!filters.providers.length || model.providers.some(provider => filters.providers.includes(provider.id))) &&
         (!filters.protocols.length || model.protocols.some(protocol => filters.protocols.includes(protocol))) &&
+        (!filters.modalities.length ||
+          normalizeModalities(model.modalities).some(modality => filters.modalities.includes(modality))) &&
         (!filters.minInput || model.max_input_tokens >= filters.minInput)
     )
     .sort((a, b) => {

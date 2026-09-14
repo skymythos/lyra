@@ -25,20 +25,20 @@ func TestTokenTrendAPIKeyRepoReadsDeletedMetadataAndMemberIDsWithoutUsageTables(
 	}
 	repo := NewTokenTrendAPIKeyRepo(&Data{primary: db})
 
-	mock.ExpectQuery(`SELECT id, user_id, name, status FROM "api_keys" WHERE id = \$1 LIMIT \$2`).
+	mock.ExpectQuery(`SELECT id, scope_type, scope_id, name, status FROM "api_keys" WHERE id = \$1 LIMIT \$2`).
 		WithArgs(int64(12), 1).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "status"}).
-			AddRow(int64(12), int64(777), "old key", biz.APIKeyDeleted))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "scope_type", "scope_id", "name", "status"}).
+			AddRow(int64(12), biz.APIKeyScopeUser, int64(777), "old key", biz.APIKeyDeleted))
 	key, err := repo.GetTokenTrendAPIKey(context.Background(), 12)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if key == nil || key.Status != biz.APIKeyDeleted || key.Name != "old key" {
+	if key == nil || key.Status != biz.APIKeyDeleted || key.Name != "old key" || key.ScopeID != 777 {
 		t.Fatalf("key = %#v", key)
 	}
 
-	mock.ExpectQuery(`SELECT "id" FROM "api_keys" WHERE user_id = \$1 ORDER BY id ASC`).
-		WithArgs(int64(777)).
+	mock.ExpectQuery(`SELECT "id" FROM "api_keys" WHERE \(scope_type = \$1 AND scope_id = \$2\) OR \(scope_type = \$3 AND scope_id IN \(SELECT project_id FROM "project_members" WHERE user_id = \$4\)\) ORDER BY id ASC`).
+		WithArgs(biz.APIKeyScopeUser, int64(777), biz.APIKeyScopeProject, int64(777)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(11)).AddRow(int64(12)))
 	ids, err := repo.ListTokenTrendAPIKeyIDs(context.Background(), 777)
 	if err != nil {

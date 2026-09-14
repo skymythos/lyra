@@ -342,7 +342,11 @@ export function Tag({
           type="button"
           className="ui-tag-dismiss"
           aria-label={typeof children === 'string' ? `Remove ${children}` : 'Remove filter'}
-          onClick={() => dismiss?.(new Event('dismiss'), { value })}>
+          onClick={event => {
+            // Keep the dismiss click from triggering a clickable tag body.
+            event.stopPropagation()
+            dismiss?.(event.nativeEvent, { value })
+          }}>
           <X size={12} />
         </button>
       ) : null}

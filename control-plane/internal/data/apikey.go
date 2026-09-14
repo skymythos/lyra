@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -24,14 +25,23 @@ func NewAPIKeyRepo(data *Data, cache biz.APIKeyCacheWriter, crypt *configcrypt.M
 	return &apiKeyRepo{data: data, cache: cache, crypt: crypt, log: log.NewHelper(logger)}
 }
 
-const apiKeySafeColumns = `api_keys.id, api_keys.user_id, api_keys.name, api_keys.use,
+const apiKeySafeColumns = `api_keys.id, api_keys.scope_type, api_keys.scope_id, api_keys.name, api_keys.use,
  api_keys.secret_prefix, api_keys.status, api_keys.auto_created,
  api_keys.day_limit_usd_cents, api_keys.d7_limit_usd_cents,
  api_keys.d30_limit_usd_cents, api_keys.limits_anchor, api_keys.last_used_at, api_keys.created_at`
 
+// apiKeyOwnerJoins resolves the polymorphic owner: users for 'user' keys and
+// projects for 'project' keys. Exactly one side matches per row.
+const apiKeyOwnerJoins = `LEFT JOIN users AS owner_user ON api_keys.scope_type = 'user' AND owner_user.id = api_keys.scope_id
+ LEFT JOIN projects AS owner_project ON api_keys.scope_type = 'project' AND owner_project.id = api_keys.scope_id`
+
+const apiKeyOwnerNameExpr = `COALESCE(NULLIF(owner_user.name, ''), owner_user.email, owner_project.name, '')`
+
 func toBizAPIKey(m *APIKey) *biz.APIKey {
 	k := &biz.APIKey{
 		ID:               m.ID,
+		ScopeType:        m.ScopeType,
+		ScopeID:          m.ScopeID,
 		OwnerName:        m.OwnerName,
 		Name:             m.Name,
 		SecretPrefix:     m.SecretPrefix,
@@ -45,18 +55,34 @@ func toBizAPIKey(m *APIKey) *biz.APIKey {
 		LastUsedAt:       m.LastUsedAt,
 		CreatedAt:        m.CreatedAt,
 	}
-	k.UserID = m.UserID
+	if m.ScopeType == biz.APIKeyScopeUser {
+		k.UserID = m.ScopeID
+	}
 	if m.Use != nil {
 		k.Use = *m.Use
 	}
 	return k
 }
-func (r *apiKeyRepo) List(ctx context.Context, userID *int64, query, status string, offset, limit int) ([]*biz.APIKey, int64, error) {
+
+func apiKeyVisibilityClause(vis *biz.APIKeyVisibility) (string, []any, bool) {
+	if vis == nil {
+		return "", nil, false
+	}
+	projectIDs := vis.NonEmptyProjectIDs()
+	if len(projectIDs) == 0 {
+		return "api_keys.scope_type = ? AND api_keys.scope_id = ?",
+			[]any{biz.APIKeyScopeUser, vis.UserID}, true
+	}
+	return "(api_keys.scope_type = ? AND api_keys.scope_id = ?) OR (api_keys.scope_type = ? AND api_keys.scope_id IN (?))",
+		[]any{biz.APIKeyScopeUser, vis.UserID, biz.APIKeyScopeProject, projectIDs}, true
+}
+
+func (r *apiKeyRepo) List(ctx context.Context, vis *biz.APIKeyVisibility, query, status string, offset, limit int) ([]*biz.APIKey, int64, error) {
 	db := r.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
-		Joins("JOIN users AS owner_user ON owner_user.id = api_keys.user_id").
+		Joins(apiKeyOwnerJoins).
 		Where("api_keys.status <> ?", "deleted")
-	if userID != nil {
-		db = db.Where("api_keys.user_id = ?", *userID)
+	if clauseSQL, args, ok := apiKeyVisibilityClause(vis); ok {
+		db = db.Where(clauseSQL, args...)
 	}
 	if status != "" && status != "all" {
 		db = db.Where("api_keys.status = ?", status)
@@ -64,8 +90,8 @@ func (r *apiKeyRepo) List(ctx context.Context, userID *int64, query, status stri
 	if q := strings.TrimSpace(query); q != "" {
 		like := "%" + strings.ToLower(q) + "%"
 		db = db.Where(
-			"LOWER(api_keys.name) LIKE ? OR LOWER(COALESCE(api_keys.use,'')) LIKE ? OR LOWER(api_keys.secret_prefix) LIKE ? OR LOWER(COALESCE(owner_user.name,'')) LIKE ? OR LOWER(COALESCE(owner_user.email,'')) LIKE ?",
-			like, like, like, like, like,
+			"LOWER(api_keys.name) LIKE ? OR LOWER(COALESCE(api_keys.use,'')) LIKE ? OR LOWER(api_keys.secret_prefix) LIKE ? OR LOWER(COALESCE(owner_user.name,'')) LIKE ? OR LOWER(COALESCE(owner_user.email,'')) LIKE ? OR LOWER(COALESCE(owner_project.name,'')) LIKE ?",
+			like, like, like, like, like, like,
 		)
 	}
 	var total int64
@@ -74,7 +100,7 @@ func (r *apiKeyRepo) List(ctx context.Context, userID *int64, query, status stri
 	}
 	var rows []APIKey
 	if err := db.
-		Select(apiKeySafeColumns + ", COALESCE(NULLIF(owner_user.name, ''), owner_user.email, '') AS owner_name").
+		Select(apiKeySafeColumns + ", " + apiKeyOwnerNameExpr + " AS owner_name").
 		Order("api_keys.created_at DESC").Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
@@ -89,8 +115,8 @@ func (r *apiKeyRepo) Get(ctx context.Context, keyID int64) (*biz.APIKey, error) 
 	var m APIKey
 	err := r.data.primaryDB().WithContext(ctx).
 		Model(&APIKey{}).
-		Joins("JOIN users AS owner_user ON owner_user.id = api_keys.user_id").
-		Select(apiKeySafeColumns+", COALESCE(NULLIF(owner_user.name, ''), owner_user.email, '') AS owner_name").
+		Joins(apiKeyOwnerJoins).
+		Select(apiKeySafeColumns+", "+apiKeyOwnerNameExpr+" AS owner_name").
 		Where("api_keys.id = ? AND api_keys.status <> ?", keyID, "deleted").
 		First(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -104,11 +130,12 @@ func (r *apiKeyRepo) Get(ctx context.Context, keyID int64) (*biz.APIKey, error) 
 
 func (r *apiKeyRepo) GetSecretMaterial(ctx context.Context, keyID int64) (*biz.APIKeySecretMaterial, error) {
 	var row struct {
-		UserID          int64
+		ScopeType       string
+		ScopeID         int64
 		SecretEncrypted string
 	}
 	err := r.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
-		Select("user_id, secret_encrypted").
+		Select("scope_type, scope_id, secret_encrypted").
 		Where("id = ? AND status = ?", keyID, biz.APIKeyActive).
 		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -118,7 +145,7 @@ func (r *apiKeyRepo) GetSecretMaterial(ctx context.Context, keyID int64) (*biz.A
 		return nil, err
 	}
 	return &biz.APIKeySecretMaterial{
-		UserID: row.UserID, SecretEncrypted: row.SecretEncrypted,
+		ScopeType: row.ScopeType, ScopeID: row.ScopeID, SecretEncrypted: row.SecretEncrypted,
 	}, nil
 }
 
@@ -150,7 +177,7 @@ func (r *apiKeyRepo) LookupUserDefault(ctx context.Context, userID int64) (*biz.
 	var m APIKey
 	err := r.data.primaryDB().WithContext(ctx).
 		Select(apiKeySafeColumns).
-		Where("user_id = ? AND status <> ?", userID, biz.APIKeyDeleted).
+		Where("scope_type = ? AND scope_id = ? AND status <> ?", biz.APIKeyScopeUser, userID, biz.APIKeyDeleted).
 		First(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
@@ -199,23 +226,44 @@ func (r *apiKeyRepo) UpdateLimits(ctx context.Context, keyID int64, limits biz.A
 	return r.Get(ctx, keyID)
 }
 
+// SetStatus flips an API key between active and disabled. Enabling requires
+// the owning subject (user or project) to be active; ownership state is
+// locked in the same transaction to avoid racing a concurrent suspension.
 func (r *apiKeyRepo) SetStatus(ctx context.Context, keyID int64, status string) (*biz.APIKey, error) {
 	changed := false
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var owner struct{ UserID int64 }
-		if err := tx.Model(&APIKey{}).Select("user_id").Where("id = ? AND status <> ?", keyID, biz.APIKeyDeleted).Take(&owner).Error; err != nil {
+		var owner struct {
+			ScopeType string
+			ScopeID   int64
+		}
+		if err := tx.Model(&APIKey{}).Select("scope_type", "scope_id").
+			Where("id = ? AND status <> ?", keyID, biz.APIKeyDeleted).Take(&owner).Error; err != nil {
 			return err
 		}
-		var user User
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", owner.UserID).Take(&user).Error; err != nil {
-			return err
+		switch owner.ScopeType {
+		case biz.APIKeyScopeUser:
+			var user User
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", owner.ScopeID).Take(&user).Error; err != nil {
+				return err
+			}
+			if status == biz.APIKeyActive && (user.Status != "active" || user.AccessStatus != biz.AccessActive || user.RemovedAt != nil) {
+				return biz.ErrOwnerInactiveDuringKeyEnable
+			}
+		case biz.APIKeyScopeProject:
+			var project Project
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", owner.ScopeID).Take(&project).Error; err != nil {
+				return err
+			}
+			if status == biz.APIKeyActive && project.Status != biz.ProjectActive {
+				return biz.ErrOwnerInactiveDuringKeyEnable
+			}
+		default:
+			return fmt.Errorf("unknown api key scope type %q", owner.ScopeType)
 		}
 		var key APIKey
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ? AND status <> ?", keyID, user.ID, biz.APIKeyDeleted).Take(&key).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND status <> ?", keyID, biz.APIKeyDeleted).Take(&key).Error; err != nil {
 			return err
-		}
-		if status == biz.APIKeyActive && (user.Status != "active" || user.AccessStatus != "active" || user.RemovedAt != nil) {
-			return biz.ErrUserInactiveDuringKeyEnable
 		}
 		if key.Status == status {
 			return nil

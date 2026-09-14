@@ -26,6 +26,7 @@ const (
 
 var consoleAuditActions = []string{
 	"account.update",
+	"account.locale.update",
 	"platform.settings.update",
 	"member.create",
 	"member.update",
@@ -41,6 +42,12 @@ var consoleAuditActions = []string{
 	"routing.policy.delete",
 	"routing.policy.bind",
 	"routing.policy.unbind",
+	"project.create",
+	"project.update",
+	"project.set_status",
+	"project.member.bind",
+	"project.member.unbind",
+	"project.apikey.create",
 	"audit.policy.enable",
 	"audit.policy.disable",
 	"audit.policy.update",

@@ -171,6 +171,15 @@ func TestResponseAuditDetailsUsesAPIKeyTargetForRoutingUnbind(t *testing.T) {
 	}
 }
 
+func TestResponseAuditDetailsUsesProjectTargetForProjectCreate(t *testing.T) {
+	request := []byte(`{"name":"Apollo","description":"demo"}`)
+	response := []byte(`{"code":0,"data":{"project":{"id":"p_123","name":"Apollo"},"key":{"id":"key_123","name":"default"},"full_secret":"sk-secret"}}`)
+	targetType, targetID, targetName, _ := responseAuditDetails("/api/v1/project/create", request, response)
+	if targetType != "project" || targetID != "p_123" || targetName != "Apollo" {
+		t.Fatalf("target = (%q, %q, %q)", targetType, targetID, targetName)
+	}
+}
+
 func TestRemoteIPTrustsLoopbackProxyOnly(t *testing.T) {
 	trusted := parseTrustedProxyCIDRs("127.0.0.1/32,::1/128")
 	proxied := httptest.NewRequest(http.MethodPost, "/api/v1/member/create", nil)

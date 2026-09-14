@@ -45,6 +45,7 @@ type Member struct {
 	UserID            int64
 	Name              string
 	Email             string
+	AvatarURL         string
 	Role              string
 	AccountStatus     string
 	AccessStatus      string

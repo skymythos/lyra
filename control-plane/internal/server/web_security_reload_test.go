@@ -52,6 +52,7 @@ func TestPublicServerUsesReloadedWebSecurityForLoginPreflight(t *testing.T) {
 		nil, // platformSvc
 		nil, // platformScope
 		nil, // apiKeySvc
+		nil, // projectSvc
 		nil, // catalogSvc
 		nil, // billingSvc
 		nil, // usageSvc

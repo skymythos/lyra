@@ -30,7 +30,7 @@ func WithSpendBudgetRoutes(svc *service.SpendBudgetService) HTTPServersOption {
 // NewPublicHTTPServer builds the public API server (/api/v1, /api/v1/chat, /v1
 // relay). Domain routes are registered by the per-domain Register*Routes
 // functions as each domain is implemented.
-func NewPublicHTTPServer(c *conf.Server, runtime *live.Live, authConf *conf.Auth, authSvc *service.AuthService, platformSvc *service.PlatformService, platformScope *biz.IdentityUsecase, apiKeySvc *service.APIKeyService, catalogSvc *service.CatalogService, billingSvc *service.BillingService, usageSvc *service.UsageService, llmHealthSvc *service.LLMHealthService, logsSvc *service.LogsService, chatSvc *service.ChatService, routingSvc *service.RoutingService, auditSvc *service.AuditService, auditUC *biz.AuditUsecase, idem *service.IdempotencyGate, logger log.Logger) *http.Server {
+func NewPublicHTTPServer(c *conf.Server, runtime *live.Live, authConf *conf.Auth, authSvc *service.AuthService, platformSvc *service.PlatformService, platformScope *biz.IdentityUsecase, apiKeySvc *service.APIKeyService, projectSvc *service.ProjectService, catalogSvc *service.CatalogService, billingSvc *service.BillingService, usageSvc *service.UsageService, llmHealthSvc *service.LLMHealthService, logsSvc *service.LogsService, chatSvc *service.ChatService, routingSvc *service.RoutingService, auditSvc *service.AuditService, auditUC *biz.AuditUsecase, idem *service.IdempotencyGate, logger log.Logger) *http.Server {
 	httpConf := resolvePublicHTTP(c)
 	opts := baseServerOptions(logger, http.Filter(mw.RequestMetadataFilterWithTrustedProxies(httpConf.TrustedProxyCIDRs), mw.HTTPSecurityFilterWithPathLimits(mw.DefaultMaxRequestBodyBytes, map[string]int64{
 		"/api/v1/chat/message/send": mw.ChatMaxRequestBodyBytes,
@@ -83,6 +83,16 @@ func NewPublicHTTPServer(c *conf.Server, runtime *live.Live, authConf *conf.Auth
 	api.POST("/apikey/reveal", apiKeySvc.Reveal)
 	api.POST("/apikey/update_limits", apiKeySvc.UpdateLimits)
 	api.POST("/apikey/set_status", apiKeySvc.SetStatus)
+
+	// Project management (admin) and the member-visible project list. Project
+	// keys share the apikey/* surface above with scope_type='project'.
+	api.GET("/project/list", projectSvc.List)
+	api.POST("/project/create", idem.Wrap(projectSvc.Create))
+	api.POST("/project/update", projectSvc.Update)
+	api.POST("/project/set_status", projectSvc.SetStatus)
+	api.POST("/project/member/bind", projectSvc.BindMember)
+	api.POST("/project/member/unbind", projectSvc.UnbindMember)
+	api.POST("/project/apikey/create", projectSvc.ProvisionKey)
 
 	api.GET("/billing/records", billingSvc.Records)
 

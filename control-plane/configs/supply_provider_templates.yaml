@@ -1,0 +1,44 @@
+# Built-in provider templates served by GET /api/v1/supply/provider-templates.
+# Adding an entry here is all it takes to ship a new provider preset: the
+# console renders one card per template and pre-fills the create drawer.
+# The template key is written to supply_providers.vendor on creation.
+templates:
+  - key: openai
+    name: OpenAI
+    icon: openai
+    description:
+      zh-CN: 接入 OpenAI API 或兼容其接口的服务
+      en-US: Connect to the OpenAI API or compatible services
+    base_urls:
+      openai: https://api.openai.com
+    key_hint: sk-...
+    docs_url: https://platform.openai.com/docs
+  - key: anthropic
+    name: Anthropic
+    icon: anthropic
+    description:
+      zh-CN: 接入 Anthropic Claude 系列模型（同时兼容 OpenAI 协议）
+      en-US: Connect to Anthropic Claude models (also OpenAI-compatible)
+    base_urls:
+      openai: https://api.anthropic.com
+      anthropic: https://api.anthropic.com
+    docs_url: https://docs.anthropic.com
+  - key: gemini
+    name: Gemini
+    icon: gemini
+    description:
+      zh-CN: 通过 Google Gemini API 接入模型服务
+      en-US: Connect via the Google Gemini API
+    base_urls:
+      gemini: https://generativelanguage.googleapis.com
+    docs_url: https://ai.google.dev/docs
+  - key: deepseek
+    name: DeepSeek
+    icon: deepseek
+    description:
+      zh-CN: 接入 DeepSeek 模型服务（兼容 OpenAI 与 Anthropic 协议）
+      en-US: Connect to DeepSeek (OpenAI- and Anthropic-compatible)
+    base_urls:
+      openai: https://api.deepseek.com
+      anthropic: https://api.deepseek.com/anthropic
+    docs_url: https://api-docs.deepseek.com

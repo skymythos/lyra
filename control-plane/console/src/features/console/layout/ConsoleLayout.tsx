@@ -20,11 +20,13 @@ import {
   Activity,
   Boxes,
   Factory,
+  FolderKanban,
   Gauge,
   History,
   KeyRound,
   LayoutDashboard,
   Network,
+  PackageOpen,
   Receipt,
   ScrollText,
   User
@@ -113,8 +115,13 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
     },
     providers: {
       to: '/workspace/providers',
-      label: copy('供应商', 'Providers'),
+      label: copy('供应商管理', 'Providers'),
       icon: <Factory className="h-4 w-4" />
+    },
+    'supply-models': {
+      to: '/workspace/supply-models',
+      label: copy('模型管理', 'Supply models'),
+      icon: <PackageOpen className="h-4 w-4" />
     },
     models: {
       to: '/workspace/models',
@@ -156,6 +163,11 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
       label: copy('成员管理', 'Members'),
       icon: <Building2 className="h-4 w-4" />
     },
+    projects: {
+      to: '/workspace/projects',
+      label: copy('项目管理', 'Projects'),
+      icon: <FolderKanban className="h-4 w-4" />
+    },
     billing: {
       to: '/workspace/billing',
       label: copy('消费账单', 'Usage billing'),
@@ -172,7 +184,9 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
     {
       id: 'monitoring',
       title: copy('监控', 'Monitoring'),
-      items: isAdmin ? [items.health, items.logs, items.billing] : [items.logs, items.billing]
+      items: isAdmin
+        ? [items.health, items.logs, items.audit, items.billing]
+        : [items.logs, items.audit, items.billing]
     },
     { id: 'personal', title: copy('个人', 'Personal'), items: [items.profile] }
   ]
@@ -180,7 +194,13 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
     groups.splice(1, 0, {
       id: 'platform',
       title: copy('平台管理', 'Platform management'),
-      items: [items.company, items.providers, items['provider-ledger']]
+      items: [
+        items.company,
+        items.projects,
+        items.providers,
+        items['supply-models'],
+        items['provider-ledger']
+      ]
     })
   }
   return groups

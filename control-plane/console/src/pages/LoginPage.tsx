@@ -5,6 +5,7 @@ import { useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { initializeAdministrator } from '@/api/endpoints/bootstrap'
 import { Button } from '@/components/ui/button'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { Checkbox, Field, Input } from '@/components/ui/forms'
 import { SphereBackground } from '@/components/auth/SphereBackground'
 import { AppThemeSurface } from '@/components/providers/AppThemeSurface'
@@ -42,16 +43,19 @@ function LoginCard({ initialized }: { initialized: boolean }) {
   const [remember, setRemember] = useState(true)
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [opError, setOpError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!email.trim() || !password) { setError(copy('请输入邮箱和密码。', 'Enter your email and password.')); return }
     setSubmitting(true); setError(null)
     try { await login({ email: email.trim(), password, remember }); navigate(redirect, { replace: true }) }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setSubmitting(false) }
+    catch (cause) { setOpError(cause instanceof Error ? cause.message : String(cause)); setSubmitting(false) }
   }
   return (
-    <section className="auth-card" aria-label={copy('密码登录', 'Password sign in')}>
+    <>
+      <ErrorDialog error={opError} onClose={() => setOpError(null)} />
+      <section className="auth-card" aria-label={copy('密码登录', 'Password sign in')}>
       <p className="auth-eyebrow">Mars Console</p>
       <h1>{copy('登录', 'Sign in')}</h1>
       <p>{copy('使用管理员创建的账户登录。', 'Use the account created by an administrator.')}</p>
@@ -65,7 +69,8 @@ function LoginCard({ initialized }: { initialized: boolean }) {
         {error ? <p role="alert" className="auth-error">{error}</p> : null}
         <Button type="submit" appearance="primary" disabled={submitting}>{submitting ? copy('正在登录…', 'Signing in…') : copy('登录', 'Sign in')}</Button>
       </form>
-    </section>
+      </section>
+    </>
   )
 }
 
@@ -79,6 +84,7 @@ function SetupCard({ onInitialized }: { onInitialized: () => void }) {
   const [visible, setVisible] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [opError, setOpError] = useState<string | null>(null)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -108,7 +114,7 @@ function SetupCard({ onInitialized }: { onInitialized: () => void }) {
       setConfirm('')
       onInitialized()
     } catch (caught) {
-      setError(
+      setOpError(
         caught instanceof Error
           ? caught.message
           : copy('初始化失败，请重试。', 'Initialization failed. Please retry.')
@@ -120,7 +126,9 @@ function SetupCard({ onInitialized }: { onInitialized: () => void }) {
   }
 
   return (
-    <section className="auth-card" aria-label={copy('初始化账号密码', 'Initialize account password')}>
+    <>
+      <ErrorDialog error={opError} onClose={() => setOpError(null)} />
+      <section className="auth-card" aria-label={copy('初始化账号密码', 'Initialize account password')}>
       <p className="auth-eyebrow">Mars Console</p>
       <h1>{copy('初始化账号密码', 'Initialize account password')}</h1>
       <p>{copy('欢迎使用 Mars。创建首个管理员账户后，即可登录并配置平台。', 'Welcome to Mars. Create the first administrator account, then sign in to configure the platform.')}</p>
@@ -147,6 +155,7 @@ function SetupCard({ onInitialized }: { onInitialized: () => void }) {
         <Button type="submit" appearance="primary" disabled={submitting}>{submitting ? copy('正在初始化…', 'Initializing…') : copy('创建管理员账户', 'Create administrator account')}</Button>
       </form>
       <p>{copy('初始化仅需完成一次，完成后即可登录。', 'Initialization is required only once. You can sign in as soon as it completes.')}</p>
-    </section>
+      </section>
+    </>
   )
 }

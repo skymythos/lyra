@@ -359,14 +359,29 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 		return 0, w.cache.Delete(ctx, apikeyID, []string{ak.SecretHash})
 	}
 	effectiveStatus := ak.Status
-	var user User
-	err := w.data.primaryDB().WithContext(ctx).Select("status", "access_status", "removed_at").Where("id = ?", ak.UserID).Take(&user).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		effectiveStatus = biz.APIKeyDisabled
-	} else if err != nil {
-		return 0, fmt.Errorf("api key user: %w", err)
-	} else if user.Status != "active" || user.AccessStatus != biz.AccessActive || user.RemovedAt != nil {
-		effectiveStatus = biz.APIKeyDisabled
+	switch ak.ScopeType {
+	case biz.APIKeyScopeProject:
+		// Project keys fail closed exactly like user keys: a missing,
+		// disabled or suspended owning subject projects the key as disabled.
+		var project Project
+		err := w.data.primaryDB().WithContext(ctx).Select("status").Where("id = ?", ak.ScopeID).Take(&project).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			effectiveStatus = biz.APIKeyDisabled
+		} else if err != nil {
+			return 0, fmt.Errorf("api key project: %w", err)
+		} else if project.Status != biz.ProjectActive {
+			effectiveStatus = biz.APIKeyDisabled
+		}
+	default:
+		var user User
+		err := w.data.primaryDB().WithContext(ctx).Select("status", "access_status", "removed_at").Where("id = ?", ak.ScopeID).Take(&user).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			effectiveStatus = biz.APIKeyDisabled
+		} else if err != nil {
+			return 0, fmt.Errorf("api key user: %w", err)
+		} else if user.Status != "active" || user.AccessStatus != biz.AccessActive || user.RemovedAt != nil {
+			effectiveStatus = biz.APIKeyDisabled
+		}
 	}
 	var ws PlatformSettings
 	if err := w.data.primaryDB().WithContext(ctx).Where("id = ?", 1).First(&ws).Error; err != nil {
@@ -454,9 +469,18 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 	if expectedSpendProjection != nil {
 		spendProjection = *expectedSpendProjection
 	}
+	// The snapshot user_id field carries the encoded owning subject: u_* for
+	// user keys and p_* for project keys. The gateway requires the field to be
+	// non-empty and forwards it as the x-apigo-userid upstream header, so the
+	// acting subject travels with the request either way.
+	ownerPrefix := idcodec.PrefixUser
+	if ak.ScopeType == biz.APIKeyScopeProject {
+		ownerPrefix = idcodec.PrefixProject
+	}
 	cfg := apikeycache.CfgHash{
 		Status:                 effectiveStatus,
-		UserID:                 encodeObservabilityID(idcodec.PrefixUser, ak.UserID),
+		ScopeType:              ak.ScopeType,
+		UserID:                 encodeObservabilityID(ownerPrefix, ak.ScopeID),
 		APIKeyID:               encodeObservabilityID(idcodec.PrefixAPIKey, ak.ID),
 		UpstreamBaseURL:        upBase,
 		UpstreamAPIKey:         upKey,

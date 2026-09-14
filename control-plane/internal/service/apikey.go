@@ -23,9 +23,11 @@ func NewAPIKeyService(uc *biz.APIKeyUsecase) *APIKeyService {
 
 type apiKeyView struct {
 	ID            string   `json:"id"`
+	ScopeType     string   `json:"scope_type"`
 	Name          string   `json:"name"`
 	OwnerName     string   `json:"owner_name,omitempty"`
 	UserID        string   `json:"user_id,omitempty"`
+	ProjectID     string   `json:"project_id,omitempty"`
 	Use           string   `json:"use,omitempty"`
 	DaySpendUsd   float64  `json:"day_spend_usd"`
 	D7SpendUsd    float64  `json:"d7_spend_usd"`
@@ -44,6 +46,7 @@ type apiKeyView struct {
 func toAPIKeyView(k *biz.APIKey) apiKeyView {
 	v := apiKeyView{
 		ID:            idcodec.Encode(idcodec.PrefixAPIKey, k.ID),
+		ScopeType:     k.ScopeType,
 		Name:          k.Name,
 		OwnerName:     k.OwnerName,
 		Use:           k.Use,
@@ -58,6 +61,9 @@ func toAPIKeyView(k *biz.APIKey) apiKeyView {
 		CreatedAt:     k.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		AutoCreated:   k.AutoCreated,
 		CanReveal:     k.CanReveal,
+	}
+	if k.ScopeType == biz.APIKeyScopeProject {
+		v.ProjectID = idcodec.Encode(idcodec.PrefixProject, k.ScopeID)
 	}
 	if k.UserID != 0 {
 		v.UserID = idcodec.Encode(idcodec.PrefixUser, k.UserID)

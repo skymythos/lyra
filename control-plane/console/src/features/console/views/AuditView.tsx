@@ -17,10 +17,13 @@ import {
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
+  DialogActions,
   DialogBody,
   DialogContent,
   DialogSurface
 } from '@/components/ui/dialog'
+import { Dropdown, Option } from '@/components/ui/select'
+import { Field } from '@/components/ui/forms'
 import { Menu, MenuItem, MenuList, MenuPopover, MenuTrigger } from '@/components/ui/menu'
 import { tokens } from '@/components/ui/tokens'
 
@@ -46,11 +49,13 @@ import {
 import { TablePager } from '@/features/console/components/TablePager'
 import { DataTableViewport } from '@/components/table/DataTable'
 import { dataTableClassName } from '@/components/table/dataTableStyles'
+import { DataFreshnessInfo } from '@/components/common/DataFreshnessInfo'
 import {
   ConsolePageSkeleton,
   ConsoleTableSkeleton
 } from '@/features/console/components/ConsoleLoadingSkeleton'
 import { Toast } from '@/features/console/components/Toast'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import {
   readEnumQueryParam,
@@ -64,7 +69,9 @@ import { useConsoleState } from '@/features/console/state/platformConsoleState'
 const ACTION_OPTIONS = [
   'all',
   'account.update',
-  'platform.update',
+  'account.locale.update',
+  'platform.settings.update',
+  'member.create',
   'member.update',
   'member.remove',
   'apikey.create',
@@ -78,6 +85,12 @@ const ACTION_OPTIONS = [
   'routing.policy.delete',
   'routing.policy.bind',
   'routing.policy.unbind',
+  'project.create',
+  'project.update',
+  'project.set_status',
+  'project.member.bind',
+  'project.member.unbind',
+  'project.apikey.create',
 ] as const
 
 interface AuditFilterState {
@@ -137,10 +150,9 @@ const useStyles = () =>
 function actionLabel(action: string, copy: (zh: string, en: string) => string): string {
   const labels: Record<string, [string, string]> = {
     'account.update': ['更新个人信息', 'Updated profile'],
-    'platform.update': [
-      '更新 Workspace / API Key 默认限流模板',
-      'Updated workspace / API-key default limit template'
-    ],
+    'account.locale.update': ['更新语言偏好', 'Updated language preference'],
+    'platform.settings.update': ['更新平台设置', 'Updated platform settings'],
+    'member.create': ['创建成员', 'Created member'],
     'member.update': ['更新成员', 'Updated member'],
     'member.remove': ['移除成员', 'Removed member'],
     'apikey.create': ['创建 API Key', 'Created API key'],
@@ -154,6 +166,12 @@ function actionLabel(action: string, copy: (zh: string, en: string) => string): 
     'routing.policy.delete': ['删除路由策略', 'Deleted routing policy'],
     'routing.policy.bind': ['绑定路由策略', 'Bound routing policy'],
     'routing.policy.unbind': ['解绑路由策略', 'Unbound routing policy'],
+    'project.create': ['创建项目', 'Created project'],
+    'project.update': ['更新项目', 'Updated project'],
+    'project.set_status': ['更新项目状态', 'Updated project status'],
+    'project.member.bind': ['项目添加成员', 'Added member to project'],
+    'project.member.unbind': ['项目移除成员', 'Removed member from project'],
+    'project.apikey.create': ['创建项目 API Key', 'Created project API key'],
   }
   const label = labels[action]
   return label ? copy(label[0], label[1]) : action
@@ -204,6 +222,7 @@ export default function AuditView() {
     message: string
     tone: 'success' | 'info' | 'danger'
   }>({ visible: false, message: '', tone: 'success' })
+  const [opError, setOpError] = useState('')
 
   const platformScope = sessionKey
   const scopeSelection: AnalyticsScopeSelection =
@@ -281,11 +300,7 @@ export default function AuditView() {
         tone: 'success'
       })
     } catch (error) {
-      setToast({
-        visible: true,
-        message: error instanceof Error ? error.message : copy('导出失败', 'Export failed'),
-        tone: 'danger'
-      })
+      setOpError(error instanceof Error ? error.message : copy('导出失败', 'Export failed'))
     } finally {
       setExporting(null)
     }
@@ -511,6 +526,7 @@ export default function AuditView() {
         <ConsolePageHeader
           inlineActions
           title={copy('操作记录', 'Audit Log')}
+          titleAdornment={<DataFreshnessInfo kind="auditSnapshot" />}
           actions={
             <div className="console-query-header-actions">
               <AnalyticsScopePicker
@@ -550,26 +566,26 @@ export default function AuditView() {
             <>
               <DataTableViewport className={styles.tableViewport}>
                 <Table
-                  className={dataTableClassName(styles.table)}
+                  className={dataTableClassName(`table-fixed ${styles.table}`)}
                   aria-label={copy('操作记录', 'Audit Log')}>
                   <TableHeader>
                     <TableRow>
-                      <TableHeaderCell className={styles.headerCell}>
+                      <TableHeaderCell className={`w-[17%] ${styles.headerCell}`}>
                         {copy('时间', 'Time')}
                       </TableHeaderCell>
-                      <TableHeaderCell className={styles.headerCell}>
+                      <TableHeaderCell className={`w-[22%] ${styles.headerCell}`}>
                         {copy('操作人', 'Actor')}
                       </TableHeaderCell>
-                      <TableHeaderCell className={styles.headerCell}>
+                      <TableHeaderCell className={`w-[18%] ${styles.headerCell}`}>
                         {copy('动作', 'Action')}
                       </TableHeaderCell>
-                      <TableHeaderCell className={styles.headerCell}>
+                      <TableHeaderCell className={`w-[23%] ${styles.headerCell}`}>
                         {copy('对象', 'Target')}
                       </TableHeaderCell>
-                      <TableHeaderCell className={styles.headerCell}>
+                      <TableHeaderCell className={`w-[9%] ${styles.headerCell}`}>
                         {copy('结果', 'Outcome')}
                       </TableHeaderCell>
-                      <TableHeaderCell className={styles.headerCell}>
+                      <TableHeaderCell className={`w-[11%] ${styles.headerCell}`}>
                         {copy('来源 IP', 'Source IP')}
                       </TableHeaderCell>
                     </TableRow>
@@ -671,7 +687,7 @@ export default function AuditView() {
                   </div>
                   <div>
                     <Text as="h3" weight="semibold">
-                      {copy('安全摘要', 'Safe attributes')}
+                      {copy('请求参数（已脱敏）', 'Request parameters (sanitized)')}
                     </Text>
                     <pre className={styles.json}>
                       {JSON.stringify(selected.entry.attributes ?? {}, null, 2)}
@@ -695,6 +711,7 @@ export default function AuditView() {
         tone={toast.tone}
         onDismiss={() => setToast(current => ({ ...current, visible: false }))}
       />
+      <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
     </ConsoleSection>
   )
 }

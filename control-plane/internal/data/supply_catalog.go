@@ -30,6 +30,17 @@ func supplyBaseURLsJSON(values map[string]string) []byte {
 	raw, _ := json.Marshal(values)
 	return raw
 }
+func decodeSupplyModalities(raw []byte) []string {
+	values := []string{}
+	if len(raw) != 0 {
+		_ = json.Unmarshal(raw, &values)
+	}
+	if len(values) == 0 {
+		return []string{"text"}
+	}
+	return values
+}
+
 func decodeSupplyBaseURLs(raw []byte) map[string]string {
 	values := map[string]string{}
 	if len(raw) != 0 {
@@ -157,17 +168,6 @@ func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, offers 
 		return nil, err
 	}
 	return r.ListModels(ctx)
-}
-
-func (r *supplyRepo) UpdateEmployeePrices(ctx context.Context, modelID int64, input, output, cached money.Decimal) error {
-	result := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Where("id=?", modelID).Updates(map[string]any{"employee_input_price": input, "employee_output_price": output, "employee_cached_input_price": cached, "updated_at": time.Now().UTC()})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return apierr.New(apierr.ResourceNotFound, "model binding not found")
-	}
-	return nil
 }
 
 func (r *supplyRepo) KeyModels(ctx context.Context, keyID, userID int64) ([]biz.SupplyKeyModel, error) {

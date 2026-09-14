@@ -23,7 +23,6 @@ import { tokens } from '@/components/ui/tokens'
 import * as apis from '@/api/endpoints/console'
 import { FamilyModelPicker } from '@/components/models/FamilyModelPicker'
 import { LlmRequestDetailDrawer } from '@/features/console/components/LlmRequestDetailDrawer'
-import { AnalyticsScopePicker } from '@/features/console/components/AnalyticsScopePicker'
 import {
   analyticsScopeQuery,
   type AnalyticsScopeSelection
@@ -36,6 +35,7 @@ import { DataFreshnessInfo } from '@/components/common/DataFreshnessInfo'
 import { DataTableViewport } from '@/components/table/DataTable'
 import { dataTableClassName } from '@/components/table/dataTableStyles'
 import { Toast } from '@/features/console/components/Toast'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { toLegacyLog, useConsoleState } from '@/features/console/state/platformConsoleState'
 import {
@@ -73,10 +73,6 @@ const useLogsTableStyles = () =>
     headerCell: 'apigo-features-console-views-logsview-3-headerCell',
     row: 'apigo-features-console-views-logsview-4-row',
     cell: 'apigo-features-console-views-logsview-5-cell',
-    numeric: 'apigo-features-console-views-logsview-6-numeric',
-    numericHeader: 'apigo-features-console-views-logsview-7-numericHeader',
-    status: 'apigo-features-console-views-logsview-8-status',
-    statusHeader: 'apigo-features-console-views-logsview-9-statusHeader',
     requestActions: 'apigo-features-console-views-logsview-10-requestActions',
     requestLink: 'apigo-features-console-views-logsview-11-requestLink',
     modelCellContent: 'apigo-features-console-views-logsview-12-modelCellContent',
@@ -101,7 +97,6 @@ function logsDraftFromSearchParams(params: URLSearchParams): LogsFilterDraft {
     query: readQueryParam(params, 'q'),
     status: readEnumQueryParam(params, 'status', ['all', 'ok', 'fail'], 'all'),
     userId: readQueryParam(params, 'user_id'),
-    keyId: readQueryParam(params, 'key_id'),
     model: readQueryParam(params, 'model'),
     time: timeRange.preset === '30d' ? 'custom' : timeRange.preset,
     from: timeRange.from,
@@ -122,8 +117,7 @@ export default function LogsView() {
   } = useUrlFilterState(logsDraftFromSearchParams)
   const appliedFilters = useMemo(() => {
     const resolved = resolveLogsFilters(urlFilters)
-    const filters = resolved.ok ? resolved.filters : initialAppliedLogsFilters
-    return { ...filters, userId: undefined }
+    return resolved.ok ? resolved.filters : initialAppliedLogsFilters
   }, [urlFilters])
   const [queryRevision, setQueryRevision] = useState(0)
   const [filterError, setFilterError] = useState<LogsFilterValidationError | null>(null)
@@ -133,16 +127,13 @@ export default function LogsView() {
     message: '',
     visible: false
   })
+  const [opError, setOpError] = useState('')
   const [copied, setCopied] = useState<string | null>(null)
   const [pageSize, setPageSize] = useState(20)
-  const [scopeState, setScopeState] = useState<{
-    platformScope: string | null
-    selection: AnalyticsScopeSelection
-  }>({ platformScope: '', selection: { scope: 'instance', userId: '' } })
-  const scopeSelection: AnalyticsScopeSelection =
-    scopeState.platformScope === sessionKey
-      ? scopeState.selection
-      : { scope: permissions.canViewTeamUsage ? 'instance' : 'self', userId: '' }
+  const scopeSelection: AnalyticsScopeSelection = {
+    scope: permissions.canViewTeamUsage ? 'instance' : 'self',
+    userId: ''
+  }
   const scopeQuery = analyticsScopeQuery(scopeSelection)
 
   const pageScope = `${sessionKey}:${logsFilterScope(appliedFilters, queryRevision)}`
@@ -158,7 +149,6 @@ export default function LogsView() {
       appliedFilters.query,
       appliedFilters.status,
       appliedFilters.userId,
-      appliedFilters.keyId,
       appliedFilters.model,
       appliedFilters.time,
       appliedFilters.from,
@@ -169,8 +159,8 @@ export default function LogsView() {
     ],
     queryFn: () =>
       apis.logsList({
-        ...logsListQueryInput(appliedFilters, page, pageSize),
-        ...scopeQuery
+        ...scopeQuery,
+        ...logsListQueryInput(appliedFilters, page, pageSize)
       }),
     enabled: ready
   })
@@ -208,12 +198,14 @@ export default function LogsView() {
 
   async function handleCopySnippet(text: string) {
     const result = await copyTextToClipboard(text)
-    setToast({
-      message: result.ok
-        ? copy('请求示例已复制', 'Snippet copied')
-        : copy('复制失败', 'Copy failed'),
-      visible: true
-    })
+    if (result.ok) {
+      setToast({
+        message: copy('请求示例已复制', 'Snippet copied'),
+        visible: true
+      })
+    } else {
+      setOpError(copy('复制失败', 'Copy failed'))
+    }
   }
 
   const statusOptions: LogsStatusFilter[] = ['all', 'ok', 'fail']
@@ -241,7 +233,6 @@ export default function LogsView() {
             q: result.filters.query,
             status: result.filters.status,
             user_id: result.filters.userId,
-            key_id: result.filters.keyId,
             model: result.filters.model,
             range: result.filters.time,
             from: result.filters.from,
@@ -287,17 +278,6 @@ export default function LogsView() {
           }
         ]
       : []),
-    ...(appliedFilters.keyId
-      ? [
-          {
-            id: 'keyId',
-            label: 'API Key',
-            value:
-              platform.apiKeys.find(key => key.id === appliedFilters.keyId)?.name ??
-              appliedFilters.keyId
-          }
-        ]
-      : []),
     ...(appliedFilters.model
       ? [
           {
@@ -314,7 +294,6 @@ export default function LogsView() {
       query: appliedFilters.query,
       status: appliedFilters.status,
       userId: appliedFilters.userId ?? '',
-      keyId: appliedFilters.keyId ?? '',
       model: appliedFilters.model ?? '',
       time: appliedFilters.time,
       from: appliedFilters.from ?? draftFilters.from,
@@ -326,7 +305,6 @@ export default function LogsView() {
     const next = appliedLogsDraft()
     if (id === 'status') next.status = 'all'
     if (id === 'userId') next.userId = ''
-    if (id === 'keyId') next.keyId = ''
     if (id === 'model') next.model = ''
     applyFilters(next)
   }
@@ -337,7 +315,6 @@ export default function LogsView() {
       query: '',
       status: 'all',
       userId: '',
-      keyId: '',
       model: ''
     })
   }
@@ -347,7 +324,6 @@ export default function LogsView() {
       ...current,
       status: appliedFilters.status,
       userId: appliedFilters.userId ?? '',
-      keyId: appliedFilters.keyId ?? '',
       model: appliedFilters.model ?? ''
     }))
   }
@@ -366,8 +342,8 @@ export default function LogsView() {
       resetLabel={copy('重置', 'Reset')}
       searchLabel={copy('查询', 'Search')}
       searchPlaceholder={copy(
-        '搜索请求 ID、成员、API Key 或模型',
-        'Search request ID, member, API key or model'
+        '搜索请求 ID、成员或模型',
+        'Search request ID, member or model'
       )}
       searchValue={draftFilters.query}
       tags={filterTags}
@@ -382,7 +358,6 @@ export default function LogsView() {
           ...current,
           status: 'all',
           userId: '',
-          keyId: '',
           model: ''
         }))
       }
@@ -398,6 +373,32 @@ export default function LogsView() {
       }}
       filterContent={
         <>
+          {permissions.canViewTeamUsage ? (
+            <Field label={copy('成员', 'Member')}>
+              <Dropdown
+                selectedOptions={[draftFilters.userId || 'all']}
+                value={
+                  platform.members?.find(member => member.id === draftFilters.userId)?.name ??
+                  copy('全部成员', 'All members')
+                }
+                onOptionSelect={(_, data) =>
+                  setDraftFilters(current => ({
+                    ...current,
+                    userId: data.optionValue === 'all' ? '' : String(data.optionValue ?? '')
+                  }))
+                }>
+                <Option value="all">{copy('全部成员', 'All members')}</Option>
+                {(platform.members ?? []).map(member => (
+                  <Option
+                    key={member.id}
+                    text={member.name || member.email}
+                    value={member.id}>
+                    {member.name || member.email}
+                  </Option>
+                ))}
+              </Dropdown>
+            </Field>
+          ) : null}
           <Field label={copy('状态', 'Status')}>
             <Dropdown
               selectedOptions={[draftFilters.status]}
@@ -421,27 +422,6 @@ export default function LogsView() {
                     : option === 'ok'
                       ? copy('成功', 'Success')
                       : copy('失败', 'Failed')}
-                </Option>
-              ))}
-            </Dropdown>
-          </Field>
-          <Field label="API Key">
-            <Dropdown
-              selectedOptions={[draftFilters.keyId || 'all']}
-              value={
-                platform.apiKeys.find(key => key.id === draftFilters.keyId)?.name ??
-                copy('全部 API Key', 'All API keys')
-              }
-              onOptionSelect={(_, data) =>
-                setDraftFilters(current => ({
-                  ...current,
-                  keyId: data.optionValue === 'all' ? '' : String(data.optionValue ?? '')
-                }))
-              }>
-              <Option value="all">{copy('全部 API Key', 'All API keys')}</Option>
-              {platform.apiKeys.map(key => (
-                <Option key={key.id} text={`${key.name} ${key.requestPrefix}`} value={key.id}>
-                  {key.name} · {key.requestPrefix}
                 </Option>
               ))}
             </Dropdown>
@@ -478,20 +458,7 @@ export default function LogsView() {
         title={copy('调用日志', 'Call Logs')}
         titleAdornment={<DataFreshnessInfo kind="usageSnapshot" />}
         actions={
-          <div className="console-query-header-actions">
-            <AnalyticsScopePicker
-              canViewWorkspace={permissions.canViewTeamUsage}
-              members={platform.members ?? []}
-              selection={scopeSelection}
-              onChange={selection => {
-                setScopeState({ platformScope: sessionKey, selection })
-                setPage(1)
-                setSelectedId(null)
-                setDrawerId(null)
-              }}
-            />
-            {filterBar}
-          </div>
+          <div className="console-query-header-actions">{filterBar}</div>
         }
       />
       <ConsoleSection fillViewport>
@@ -542,46 +509,46 @@ export default function LogsView() {
               ) : null}
             </div>
             <DataTableViewport className={styles.scrollViewport}>
-              <Table size="small" className={dataTableClassName(styles.table)}>
+              <Table
+                size="small"
+                className={dataTableClassName(mergeClasses(styles.table, 'table-fixed'))}>
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell className={styles.headerCell}>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[9%]')}>
                       {copy('时间', 'Time')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[10%]')}>
                       {copy('请求 ID', 'Request ID')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[12%]')}>
                       {copy('模型', 'Model')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[8%]')}>
                       {copy('来源 IP', 'Source IP')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[6%]')}>
                       {copy('请求类型', 'Request type')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[12%]')}>
                       {copy('请求路径', 'Request path')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
-                      <span className={styles.numericHeader}>{copy('总花费', 'Cost')}</span>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[6%]')}>
+                      {copy('总花费', 'Cost')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[8%]')}>
                       {copy('成员', 'Member')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[8%]')}>
                       {copy('API Key', 'API Key')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
-                      <span className={styles.numericHeader}>{copy('耗时', 'Duration')}</span>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[7%]')}>
+                      {copy('耗时', 'Duration')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
-                      <span className={styles.numericHeader}>
-                        {copy('Token 总量', 'Total tokens')}
-                      </span>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[7%]')}>
+                      {copy('Token 总量', 'Total tokens')}
                     </TableHeaderCell>
-                    <TableHeaderCell className={styles.headerCell}>
-                      <span className={styles.statusHeader}>{copy('状态', 'Status')}</span>
+                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[7%]')}>
+                      {copy('状态', 'Status')}
                     </TableHeaderCell>
                   </TableRow>
                 </TableHeader>
@@ -708,24 +675,18 @@ export default function LogsView() {
                             title={log.requestPath ?? undefined}>
                             {log.requestPath ?? '—'}
                           </TableCell>
-                          <TableCell
-                            className={mergeClasses(styles.cell, styles.numeric)}
-                            style={mono}>
+                          <TableCell className={styles.cell} style={mono}>
                             {formatDetailedUsd(log.costUsd, log.costUsdExact)}
                           </TableCell>
                           <TableCell className={styles.cell}>{log.memberName}</TableCell>
                           <TableCell className={styles.cell}>{log.apiKeyName}</TableCell>
-                          <TableCell
-                            className={mergeClasses(styles.cell, styles.numeric)}
-                            style={mono}>
+                          <TableCell className={styles.cell} style={mono}>
                             {log.durationMs} ms
                           </TableCell>
-                          <TableCell
-                            className={mergeClasses(styles.cell, styles.numeric)}
-                            style={mono}>
+                          <TableCell className={styles.cell} style={mono}>
                             {formatNumber(totalTokenCount(log.tokens))}
                           </TableCell>
-                          <TableCell className={mergeClasses(styles.cell, styles.status)}>
+                          <TableCell className={styles.cell}>
                             <Badge appearance="tint" color={log.ok ? 'success' : 'danger'}>
                               {log.ok ? copy('成功', 'Success') : copy('失败', 'Failed')}
                             </Badge>
@@ -785,6 +746,7 @@ export default function LogsView() {
         visible={toast.visible}
         onDismiss={() => setToast({ ...toast, visible: false })}
       />
+      <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
     </>
   )
 }

@@ -72,7 +72,7 @@ func toBizMember(row *User) *biz.Member {
 		return nil
 	}
 	return &biz.Member{
-		UserID: row.ID, Name: row.Name, Email: row.Email, Role: row.Role,
+		UserID: row.ID, Name: row.Name, Email: row.Email, AvatarURL: avatarURLString(row.AvatarURL), Role: row.Role,
 		AccountStatus: row.Status, AccessStatus: row.AccessStatus,
 		DayLimitUsdCents: row.DayLimitUsdCents, D7LimitUsdCents: row.D7LimitUsdCents,
 		D30LimitUsdCents: row.D30LimitUsdCents, LimitsAnchor: row.LimitsAnchor,
@@ -269,10 +269,10 @@ func (r *platformRepo) SetMemberAccessStatus(ctx context.Context, userID int64, 
 			return err
 		}
 		if status == biz.AccessSuspended {
-			if err := tx.Model(&APIKey{}).Where("user_id = ? AND status = ?", userID, biz.APIKeyActive).Pluck("id", &keyIDs).Error; err != nil {
+			if err := tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status = ?", biz.APIKeyScopeUser, userID, biz.APIKeyActive).Pluck("id", &keyIDs).Error; err != nil {
 				return err
 			}
-			if err := tx.Model(&APIKey{}).Where("user_id = ? AND status = ?", userID, biz.APIKeyActive).
+			if err := tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status = ?", biz.APIKeyScopeUser, userID, biz.APIKeyActive).
 				Updates(map[string]any{"status": biz.APIKeyDisabled, "updated_at": now}).Error; err != nil {
 				return err
 			}
@@ -295,11 +295,16 @@ func (r *platformRepo) RemoveMemberAccess(ctx context.Context, userID int64) (in
 	now := time.Now()
 	var keyIDs []int64
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&APIKey{}).Where("user_id = ? AND status = ?", userID, biz.APIKeyActive).Pluck("id", &keyIDs).Error; err != nil {
+		if err := tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status = ?", biz.APIKeyScopeUser, userID, biz.APIKeyActive).Pluck("id", &keyIDs).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&APIKey{}).Where("user_id = ? AND status = ?", userID, biz.APIKeyActive).
+		if err := tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status = ?", biz.APIKeyScopeUser, userID, biz.APIKeyActive).
 			Updates(map[string]any{"status": biz.APIKeyDisabled, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		// A removed member leaves every project membership; project keys are
+		// unaffected because ownership never ran through the member.
+		if err := tx.Where("user_id = ?", userID).Delete(&ProjectMember{}).Error; err != nil {
 			return err
 		}
 		return tx.Model(&User{}).Where("id = ?", userID).Updates(map[string]any{
@@ -315,4 +320,12 @@ func (r *platformRepo) RemoveMemberAccess(ctx context.Context, userID int64) (in
 		}
 	}
 	return int64(len(keyIDs)), nil
+}
+
+// avatarURLString coalesces the optional avatar column for API projection.
+func avatarURLString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }

@@ -70,10 +70,10 @@ func TestLogsRepoListQueryMatchesCallMetadataAndPolicyName(t *testing.T) {
 	like := "%production%"
 	filterPattern := `(?s)LOWER\(COALESCE\(ur\.client_ip::text, ''\)\) LIKE .*LOWER\(COALESCE\(ur\.request_path, ''\)\) LIKE .*LOWER\(COALESCE\(ur\.route_trace->>'policy_name', ''\)\) LIKE`
 	mock.ExpectQuery(`SELECT count\(\*\) FROM usage_records AS ur.*`+filterPattern).
-		WithArgs(from, to, like, like, like, like, like, like, like).
+		WithArgs(from, to, like, like, like, like, like, like).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery(`SELECT .* FROM usage_records AS ur.*`+filterPattern).
-		WithArgs(from, to, like, like, like, like, like, like, like, 20).
+		WithArgs(from, to, like, like, like, like, like, like, 20).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"request_id", "ts", "client_ip", "is_stream", "request_path", "route_trace", "user_name", "user_id", "api_key_name", "api_key_id",
 			"model", "response_model", "first_token_ms", "duration_ms", "original_cost_usd_cents", "cost_usd_cents",

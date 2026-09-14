@@ -26,8 +26,12 @@ export default function handleRequest(
           const body = new PassThrough()
           headers.set('Content-Type', 'text/html; charset=utf-8')
           headers.set('Cache-Control', 'no-store')
-          for (const [name, value] of Object.entries(securityHeaders(nonce)))
-            headers.set(name, value)
+          // The dev server emits inline hydration scripts without hashes, so
+          // the strict CSP only applies to production builds served with
+          // computed script hashes.
+          if (process.env.NODE_ENV === 'production')
+            for (const [name, value] of Object.entries(securityHeaders(nonce)))
+              headers.set(name, value)
           if (
             failed ||
             status >= 400 ||

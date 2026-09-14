@@ -32,6 +32,7 @@ func NewHTTPServers(
 	platformSvc *service.PlatformService,
 	platformScope *biz.IdentityUsecase,
 	apiKeySvc *service.APIKeyService,
+	projectSvc *service.ProjectService,
 	catalogSvc *service.CatalogService,
 	billingSvc *service.BillingService,
 	usageSvc *service.UsageService,
@@ -50,7 +51,7 @@ func NewHTTPServers(
 	logger log.Logger,
 	options ...HTTPServersOption) *HTTPServers {
 	servers := &HTTPServers{
-		Public:   NewPublicHTTPServer(confServer, runtime, auth, authSvc, platformSvc, platformScope, apiKeySvc, catalogSvc, billingSvc, usageSvc, llmHealthSvc, logsSvc, chatSvc, routingSvc, auditSvc, auditUC, idem, logger),
+		Public:   NewPublicHTTPServer(confServer, runtime, auth, authSvc, platformSvc, platformScope, apiKeySvc, projectSvc, catalogSvc, billingSvc, usageSvc, llmHealthSvc, logsSvc, chatSvc, routingSvc, auditSvc, auditUC, idem, logger),
 		Internal: NewInternalHTTPServer(confServer, auth, dataConf, metrics, gatewaySvc, platformSvc, apiKeySvc, billingSvc, providerUpstreamSvc, apikeyHydrateSvc, modelToolBindingSvc, systemConfigSvc, chatSvc, logger),
 	}
 	jwtSecret := ""

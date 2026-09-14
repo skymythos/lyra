@@ -32,3 +32,68 @@ func TestSupplyCatalogRejectsInvalidAndDoesNotInventProtocols(t *testing.T) {
 		t.Fatalf("internal field must not grant a protocol: %+v %v", models, err)
 	}
 }
+
+func TestDeriveOfferProtocolsFollowsProviderBaseURLs(t *testing.T) {
+	tests := []struct {
+		name     string
+		baseURLs map[string]string
+		upstream string
+		want     []string
+	}{
+		{"openai family", map[string]string{"openai": "https://x"}, "gpt-5", []string{"openai_chat_completions", "openai_responses", "openai_embeddings"}},
+		{"anthropic family", map[string]string{"anthropic": "https://x"}, "claude-opus", []string{"anthropic_messages"}},
+		{"gemini family", map[string]string{"gemini": "https://x"}, "gemini-2.5-pro", []string{"gemini_generate_content"}},
+		{"all families", map[string]string{"openai": "https://x", "anthropic": "https://y", "gemini": "https://z"}, "gpt-5", []string{"openai_chat_completions", "openai_responses", "openai_embeddings", "anthropic_messages", "gemini_generate_content"}},
+		{"no base urls", map[string]string{}, "gpt-5", []string{}},
+		{"blank urls count as unconfigured", map[string]string{"openai": "  "}, "gpt-5", []string{}},
+		{"embedding narrows to embeddings protocol", map[string]string{"openai": "https://x"}, "text-embedding-3-large", []string{"openai_embeddings"}},
+		{"embedding match is case-insensitive", map[string]string{"openai": "https://x"}, "BGE-Embedding-V2", []string{"openai_embeddings"}},
+		{"embedding without openai keeps the full set", map[string]string{"anthropic": "https://x"}, "text-embedding-3", []string{"anthropic_messages"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := DeriveOfferProtocols(tc.baseURLs, tc.upstream)
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("DeriveOfferProtocols(%v, %q) = %v, want %v", tc.baseURLs, tc.upstream, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSupplyCatalogNarrowsEmbeddingModels(t *testing.T) {
+	raw := []byte(`{"object":"list","data":[{"id":"text-embedding-3-small","capabilities":{"chat_completions":true,"embeddings":true}},{"id":"gpt-4o","capabilities":{"chat_completions":true,"embeddings":true}}]}`)
+	models, err := ParseSupplyCatalog(raw, []string{"openai_chat_completions", "openai_embeddings"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 {
+		t.Fatalf("models=%+v", models)
+	}
+	if len(models[0].Protocols) != 1 || models[0].Protocols[0] != "openai_embeddings" {
+		t.Fatalf("embedding protocols=%v", models[0].Protocols)
+	}
+	if strings.Join(models[1].Protocols, ",") != "openai_chat_completions,openai_embeddings" {
+		t.Fatalf("chat protocols=%v", models[1].Protocols)
+	}
+}
+
+func TestSupplyOpenAICatalogBaseAppendsV1OnlyWithoutVersionSegment(t *testing.T) {
+	tests := []struct {
+		base string
+		want string
+	}{
+		{"https://api.openai.com", "https://api.openai.com/v1"},
+		{"https://api.openai.com/", "https://api.openai.com/v1"},
+		{"https://api.openai.com/v1", "https://api.openai.com/v1"},
+		{"https://kimi.example.com/coding/v1", "https://kimi.example.com/coding/v1"},
+		{"https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn/api/paas/v4"},
+		{"https://open.bigmodel.cn/api/paas/v4/", "https://open.bigmodel.cn/api/paas/v4"},
+		{"https://generativelanguage.googleapis.com/v1beta", "https://generativelanguage.googleapis.com/v1beta"},
+		{"https://api.deepseek.com", "https://api.deepseek.com/v1"},
+	}
+	for _, tc := range tests {
+		if got := supplyOpenAICatalogBase(tc.base); got != tc.want {
+			t.Fatalf("supplyOpenAICatalogBase(%q) = %q, want %q", tc.base, got, tc.want)
+		}
+	}
+}

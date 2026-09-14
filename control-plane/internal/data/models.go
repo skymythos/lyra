@@ -196,47 +196,51 @@ type UsageRecord struct {
 	RequestPath              *string `gorm:"type:varchar(256)"`
 	RouteTrace               []byte  `gorm:"type:jsonb"`
 	APIKeyID                 int64
-	UserID                   int64
-	Model                    string
-	ResponseModel            *string
-	Family                   string
-	Vendor                   string
-	FirstTokenMs             int
-	DurationMs               int
-	InputTokens              int
-	OutputTokens             int
-	CachedTokens             int
-	ReasoningTokens          int
-	CacheWrite5mTokens       int `gorm:"column:cache_write_5m_tokens"`
-	CacheWrite1hTokens       int `gorm:"column:cache_write_1h_tokens"`
-	OriginalCostUsdCents     *int64
-	CostUsdCents             int64
-	OriginalCostUSD          *string `gorm:"column:original_cost_usd;type:numeric(38,18)"`
-	CostUSD                  string  `gorm:"column:cost_usd;type:numeric(38,18)"`
-	BillingBreakdown         []byte  `gorm:"type:jsonb"`
-	BillingFailureReason     *string `gorm:"column:billing_failure_reason"`
-	BillingStatus            string  `gorm:"column:billing_status"`
-	IsFallback               bool
-	Settled                  bool
-	OK                       bool `gorm:"column:ok"`
-	ErrorCode                *string
-	Ts                       time.Time
-	ProviderUsage            []byte `gorm:"type:jsonb"`
-	ToolFacts                []byte `gorm:"type:jsonb"`
-	ToolPricingSnapshot      []byte `gorm:"column:tool_pricing_snapshot;type:jsonb"`
-	ToolSuccessfulCalls      int64
-	ToolOriginalCostUSD      *string `gorm:"column:tool_original_cost_usd;type:numeric(38,18)"`
-	ToolCostUSD              string  `gorm:"column:tool_cost_usd;type:numeric(38,18)"`
-	ToolCostUsdCents         int64
-	ToolBillingBreakdown     []byte `gorm:"type:jsonb"`
-	ToolBillingStatus        string
-	ToolBillingSettledAt     *time.Time
+	// UserID is NULL for project-owned keys: usage is attributed to the API
+	// key only, never to a member.
+	UserID               *int64
+	Model                string
+	ResponseModel        *string
+	Family               string
+	Vendor               string
+	FirstTokenMs         int
+	DurationMs           int
+	InputTokens          int
+	OutputTokens         int
+	CachedTokens         int
+	ReasoningTokens      int
+	CacheWrite5mTokens   int `gorm:"column:cache_write_5m_tokens"`
+	CacheWrite1hTokens   int `gorm:"column:cache_write_1h_tokens"`
+	OriginalCostUsdCents *int64
+	CostUsdCents         int64
+	OriginalCostUSD      *string `gorm:"column:original_cost_usd;type:numeric(38,18)"`
+	CostUSD              string  `gorm:"column:cost_usd;type:numeric(38,18)"`
+	BillingBreakdown     []byte  `gorm:"type:jsonb"`
+	BillingFailureReason *string `gorm:"column:billing_failure_reason"`
+	BillingStatus        string  `gorm:"column:billing_status"`
+	IsFallback           bool
+	Settled              bool
+	OK                   bool `gorm:"column:ok"`
+	ErrorCode            *string
+	Ts                   time.Time
+	ProviderUsage        []byte `gorm:"type:jsonb"`
+	ToolFacts            []byte `gorm:"type:jsonb"`
+	ToolPricingSnapshot  []byte `gorm:"column:tool_pricing_snapshot;type:jsonb"`
+	ToolSuccessfulCalls  int64
+	ToolOriginalCostUSD  *string `gorm:"column:tool_original_cost_usd;type:numeric(38,18)"`
+	ToolCostUSD          string  `gorm:"column:tool_cost_usd;type:numeric(38,18)"`
+	ToolCostUsdCents     int64
+	ToolBillingBreakdown []byte `gorm:"type:jsonb"`
+	ToolBillingStatus    string
+	ToolBillingSettledAt *time.Time
 }
 
-// APIKey maps api_keys (§2.3).
+// APIKey maps api_keys (§2.3). The owning subject is polymorphic:
+// scope_type 'user' points at users.id, 'project' at projects.id.
 type APIKey struct {
-	ID               int64 `gorm:"primaryKey"`
-	UserID           int64
+	ID               int64  `gorm:"primaryKey"`
+	ScopeType        string `gorm:"column:scope_type"`
+	ScopeID          int64  `gorm:"column:scope_id"`
 	OwnerName        string `gorm:"->;column:owner_name"`
 	Name             string
 	Use              *string
@@ -258,6 +262,28 @@ type APIKey struct {
 }
 
 func (APIKey) TableName() string { return "api_keys" }
+
+// Project maps projects (§2.4).
+type Project struct {
+	ID          int64 `gorm:"primaryKey"`
+	Name        string
+	Description *string
+	Status      string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+func (Project) TableName() string { return "projects" }
+
+// ProjectMember maps project_members (§2.4): many-to-many membership.
+type ProjectMember struct {
+	ID        int64 `gorm:"primaryKey"`
+	ProjectID int64
+	UserID    int64
+	CreatedAt time.Time
+}
+
+func (ProjectMember) TableName() string { return "project_members" }
 
 // APIKeySecretHistory maps api_key_secret_history (§2.3): rotate grace window.
 type APIKeySecretHistory struct {
@@ -314,6 +340,7 @@ type SupplyModel struct {
 	ID                       int64 `gorm:"primaryKey"`
 	Slug                     string
 	DisplayName              string
+	Modalities               []byte        `gorm:"type:jsonb"`
 	EmployeeInputPrice       money.Decimal `gorm:"type:numeric(38,18)"`
 	EmployeeOutputPrice      money.Decimal `gorm:"type:numeric(38,18)"`
 	EmployeeCachedInputPrice money.Decimal `gorm:"type:numeric(38,18)"`

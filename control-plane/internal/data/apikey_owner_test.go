@@ -31,17 +31,17 @@ func TestAPIKeyListIncludesMemberOwnerName(t *testing.T) {
 		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
 
-	mock.ExpectQuery(`SELECT count\(\*\) FROM "api_keys" JOIN users AS owner_user ON owner_user\.id = api_keys\.user_id`).
-		WithArgs("deleted", "%alice%", "%alice%", "%alice%", "%alice%", "%alice%").
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "api_keys" LEFT JOIN users AS owner_user ON api_keys\.scope_type = 'user' AND owner_user\.id = api_keys\.scope_id LEFT JOIN projects AS owner_project ON api_keys\.scope_type = 'project' AND owner_project\.id = api_keys\.scope_id`).
+		WithArgs("deleted", "%alice%", "%alice%", "%alice%", "%alice%", "%alice%", "%alice%").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery(`SELECT api_keys\.id, .* AS owner_name FROM "api_keys" JOIN users AS owner_user`).
-		WithArgs("deleted", "%alice%", "%alice%", "%alice%", "%alice%", "%alice%", 20).
+	mock.ExpectQuery(`SELECT api_keys\.id, .* AS owner_name FROM "api_keys" LEFT JOIN users AS owner_user`).
+		WithArgs("deleted", "%alice%", "%alice%", "%alice%", "%alice%", "%alice%", "%alice%", 20).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "user_id", "name",
-			"billing_type", "secret_prefix", "status", "auto_created", "created_at", "owner_name",
+			"id", "scope_type", "scope_id", "name",
+			"secret_prefix", "status", "auto_created", "created_at", "owner_name",
 		}).AddRow(
-			int64(10), int64(30), "default",
-			"credit_balance", "sk-apg-test", "active", true, time.Now(), "Alice Chen",
+			int64(10), "user", int64(30), "default",
+			"sk-apg-test", "active", true, time.Now(), "Alice Chen",
 		))
 
 	keys, total, err := repo.List(context.Background(), nil, "alice", "all", 0, 20)

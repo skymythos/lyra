@@ -323,22 +323,40 @@ function SplitTable({
   lang: 'zh' | 'en'
 }) {
   const showCacheMetrics = group === 'model'
+  // Fixed percentage widths per column, each variant summing to 100%; the
+  // cache hit rate column only exists for the model grouping.
+  const columnWidths = showCacheMetrics
+    ? ['w-[22%]', 'w-[10%]', 'w-[13%]', 'w-[13%]', 'w-[14%]', 'w-[12%]', 'w-[16%]']
+    : ['w-[26%]', 'w-[12%]', 'w-[15%]', 'w-[15%]', 'w-[14%]', 'w-[18%]']
+  // Cost and share always trail the optional cache column.
+  const costWidth = showCacheMetrics ? columnWidths[5] : columnWidths[4]
+  const shareWidth = showCacheMetrics ? columnWidths[6] : columnWidths[5]
   return (
     <Table
       size="small"
-      className={dataTableClassName()}
+      className={dataTableClassName('table-fixed')}
       style={{ width: '100%', minWidth: showCacheMetrics ? 1020 : 900 }}>
       <TableHeader>
         <TableRow>
-          <TableHeaderCell>{GROUP_LABEL[group][lang]}</TableHeaderCell>
-          <TableHeaderCell>{copy('请求', 'Requests')}</TableHeaderCell>
-          <TableHeaderCell>{copy('输入 Token', 'Input tokens')}</TableHeaderCell>
-          <TableHeaderCell>{copy('输出 Token', 'Output tokens')}</TableHeaderCell>
+          <TableHeaderCell className={columnWidths[0]}>
+            {GROUP_LABEL[group][lang]}
+          </TableHeaderCell>
+          <TableHeaderCell className={columnWidths[1]}>
+            {copy('请求', 'Requests')}
+          </TableHeaderCell>
+          <TableHeaderCell className={columnWidths[2]}>
+            {copy('输入 Token', 'Input tokens')}
+          </TableHeaderCell>
+          <TableHeaderCell className={columnWidths[3]}>
+            {copy('输出 Token', 'Output tokens')}
+          </TableHeaderCell>
           {showCacheMetrics ? (
-            <TableHeaderCell>{copy('缓存命中率', 'Cache hit rate')}</TableHeaderCell>
+            <TableHeaderCell className={columnWidths[4]}>
+              {copy('缓存命中率', 'Cache hit rate')}
+            </TableHeaderCell>
           ) : null}
-          <TableHeaderCell>{copy('费用', 'Cost')}</TableHeaderCell>
-          <TableHeaderCell>{copy('占比', 'Share')}</TableHeaderCell>
+          <TableHeaderCell className={costWidth}>{copy('费用', 'Cost')}</TableHeaderCell>
+          <TableHeaderCell className={shareWidth}>{copy('占比', 'Share')}</TableHeaderCell>
         </TableRow>
       </TableHeader>
       <TableBody>

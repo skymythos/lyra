@@ -13,8 +13,10 @@ const PlatformKeysView = lazy(() => import('@/features/console/views/PlatformKey
 const SupplyView = lazy(() => import('@/features/console/views/SupplyView'))
 const PlatformModelsView = lazy(() => import('@/features/console/views/PlatformModelsView'))
 const MembersView = lazy(() => import('@/features/console/views/MembersView'))
+const ProjectsView = lazy(() => import('@/features/console/views/ProjectsView'))
 const LlmHealthView = lazy(() => import('@/features/console/views/LlmHealthView'))
 const LogsView = lazy(() => import('@/features/console/views/LogsView'))
+const AuditView = lazy(() => import('@/features/console/views/AuditView'))
 const ProfileView = lazy(() => import('@/features/console/views/ProfileView'))
 const BillingView = lazy(() => import('@/features/console/views/BillingView'))
 
@@ -44,12 +46,15 @@ export default function ConsolePage() {
     <Route path="overview" element={view(<OverviewView />, true)} />
     <Route path="providers" element={view(<SupplyView mode="providers" />, true)} />
     <Route path="providers/:providerId/models" element={view(<SupplyView mode="models" />, true)} />
+    <Route path="supply-models" element={view(<SupplyView mode="models" />, true)} />
     <Route path="models" element={view(<PlatformModelsView />)} />
     <Route path="provider-ledger" element={view(<SupplyView mode="ledger" />, true)} />
     <Route path="members" element={view(<MembersView />, true)} />
+    <Route path="projects" element={view(<ProjectsView />, true)} />
     <Route path="company" element={<Navigate replace to="/workspace/members" />} />
     <Route path="health" element={view(<LlmHealthView />, true)} />
     <Route path="logs" element={view(<LogsView />)} />
+    <Route path="audit" element={view(<AuditView />)} />
     <Route path="billing" element={view(<BillingView />)} />
     <Route path="profile" element={view(<ProfileView />)} />
     <Route path="security" element={<Navigate replace to="/workspace/profile" />} />

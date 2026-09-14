@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 )
 
 var supplySlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+var supplyVendorPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 var logicalModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,299}$`)
 var SupplyProtocols = []string{"openai_chat_completions", "openai_responses", "openai_embeddings", "anthropic_messages", "gemini_generate_content"}
 
@@ -23,6 +25,9 @@ func validateSupplyProvider(in *SupplyProvider) error {
 	in.Slug = strings.TrimSpace(in.Slug)
 	if !supplySlugPattern.MatchString(in.Slug) {
 		return apierr.New(apierr.ValidationFailed, "provider slug must be a stable lowercase identifier")
+	}
+	if !supplyVendorPattern.MatchString(in.Vendor) {
+		return apierr.New(apierr.ValidationFailed, "provider vendor must be lowercase letters, digits and dashes, up to 64 chars")
 	}
 	if len(in.Protocols) == 0 {
 		return apierr.New(apierr.ValidationFailed, "at least one provider protocol is required")
@@ -90,18 +95,33 @@ func (uc *SupplyUsecase) ProviderCatalog(ctx context.Context, userID, providerID
 	if openAIBaseURL == "" {
 		return nil, apierr.New(apierr.ValidationFailed, "provider does not configure an OpenAI base URL for the model catalog")
 	}
-	if err = ValidateProviderUpstreamBaseURL(openAIBaseURL, uc.allowedHosts); err != nil {
+	return uc.fetchOpenAIModelCatalog(ctx, openAIBaseURL, provider.APIKey)
+}
+
+// ProviderCatalogPreview fetches the upstream model catalog from credentials that
+// are not persisted yet, so the console can list models before creating a provider.
+func (uc *SupplyUsecase) ProviderCatalogPreview(ctx context.Context, userID int64, baseURL, apiKey string) ([]SupplyCatalogModel, error) {
+	if err := uc.authorizeManagement(ctx, userID); err != nil {
 		return nil, err
 	}
-	base := strings.TrimRight(openAIBaseURL, "/")
-	if !strings.HasSuffix(base, "/v1") {
-		base += "/v1"
+	if strings.TrimSpace(baseURL) == "" {
+		return nil, apierr.New(apierr.ValidationFailed, "an OpenAI base URL is required to fetch the model catalog")
 	}
+	return uc.fetchOpenAIModelCatalog(ctx, baseURL, apiKey)
+}
+
+func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, apiKey string) ([]SupplyCatalogModel, error) {
+	if err := ValidateProviderUpstreamBaseURL(baseURL, uc.allowedHosts); err != nil {
+		return nil, err
+	}
+	base := supplyOpenAICatalogBase(baseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+provider.APIKey)
+	if key := strings.TrimSpace(apiKey); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DialContext = outboundurl.PublicDialContext
@@ -113,13 +133,68 @@ func (uc *SupplyUsecase) ProviderCatalog(ctx context.Context, userID, providerID
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, apierr.New(apierr.ValidationFailed, fmt.Sprintf("provider catalog returned HTTP %d", response.StatusCode))
+		message := fmt.Sprintf("provider catalog returned HTTP %d", response.StatusCode)
+		if snippet := upstreamErrorSnippet(response.Body); snippet != "" {
+			message += ": " + snippet
+		}
+		return nil, apierr.New(apierr.ValidationFailed, message)
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, 4*1024*1024+1))
 	if err != nil || len(raw) > 4*1024*1024 {
 		return nil, apierr.New(apierr.ValidationFailed, "provider catalog response exceeds limit")
 	}
 	return ParseSupplyCatalog(raw, []string{"openai_chat_completions", "openai_responses", "openai_embeddings"})
+}
+
+var supplyVersionSegmentPattern = regexp.MustCompile(`^v\d`)
+
+// supplyOpenAICatalogBase appends /v1 to the upstream base URL only when its
+// path does not already end with a version segment. Base URLs like
+// https://open.bigmodel.cn/api/paas/v4 or .../coding/v1 stay untouched;
+// a bare host such as https://api.openai.com becomes .../v1.
+func supplyOpenAICatalogBase(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	path := base
+	if parsed, err := url.Parse(base); err == nil {
+		path = parsed.Path
+	}
+	last := path
+	if idx := strings.LastIndex(path, "/"); idx >= 0 {
+		last = path[idx+1:]
+	}
+	if !supplyVersionSegmentPattern.MatchString(last) {
+		base += "/v1"
+	}
+	return base
+}
+
+// upstreamErrorSnippet extracts a short human-readable reason from an upstream
+// error body so operators can tell an invalid key apart from a missing model.
+func upstreamErrorSnippet(body io.Reader) string {
+	raw, err := io.ReadAll(io.LimitReader(body, 8*1024))
+	if err != nil {
+		return ""
+	}
+	var envelope struct {
+		Message string `json:"message"`
+		Error   struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	snippet := ""
+	if json.Unmarshal(raw, &envelope) == nil {
+		snippet = envelope.Error.Message
+		if snippet == "" {
+			snippet = envelope.Message
+		}
+	}
+	if snippet == "" {
+		snippet = strings.TrimSpace(string(raw))
+	}
+	if len(snippet) > 200 {
+		snippet = snippet[:200]
+	}
+	return snippet
 }
 
 // ParseSupplyCatalog reads the public /v1/models contract. Unknown prices remain
@@ -162,6 +237,7 @@ func ParseSupplyCatalog(raw []byte, providerProtocols []string) ([]SupplyCatalog
 				}
 			}
 		}
+		item.Protocols = narrowEmbeddingProtocols(item.Protocols, item.Name)
 		item.RawPricing, _ = json.Marshal(map[string]any{"pricing_headline": m.PricingHeadline, "price_items": m.PriceItems, "time_range_prices": m.TimeRangePrices})
 		if len(m.TimeRangePrices) == 0 || string(m.TimeRangePrices) == "null" || string(m.TimeRangePrices) == "[]" {
 			price := func(key string) *string {
@@ -196,6 +272,19 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 	if len(offers) == 0 || len(offers) > 200 {
 		return nil, apierr.New(apierr.ValidationFailed, "select between 1 and 200 models")
 	}
+	repo, ok := uc.repo.(SupplyCatalogRepo)
+	if !ok {
+		return nil, fmt.Errorf("supply import repository unavailable")
+	}
+	// Protocols come from the provider's configured base URLs, never from the
+	// import payload, so imported offers match a manually saved offer exactly.
+	provider, err := repo.ProviderCredentials(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		return nil, apierr.New(apierr.ResourceNotFound, "provider not found")
+	}
 	seen := map[int64]bool{}
 	for i := range offers {
 		o := &offers[i]
@@ -205,37 +294,19 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate model binding")
 		}
 		seen[o.ModelID] = true
+		o.Protocols = DeriveOfferProtocols(provider.BaseURLs, o.UpstreamModel)
+		if len(o.Protocols) == 0 {
+			return nil, apierr.New(apierr.ValidationFailed, "provider does not configure any upstream base URL")
+		}
 		if err := validateSupplyOffer(o); err != nil {
 			return nil, err
 		}
-	}
-	repo, ok := uc.repo.(SupplyCatalogRepo)
-	if !ok {
-		return nil, fmt.Errorf("supply import repository unavailable")
 	}
 	models, err := repo.ImportModels(ctx, providerID, offers)
 	if err == nil && uc.refresher != nil {
 		err = uc.refresher.RefreshPlatform(ctx)
 	}
 	return models, err
-}
-
-// UpdateEmployeePrices changes only the logical model tariff. Procurement quotes and
-// already admitted reservations are immutable through this operation.
-func (uc *SupplyUsecase) UpdateEmployeePrices(ctx context.Context, userID, modelID int64, input, output, cached money.Decimal) error {
-	if err := uc.authorizeManagement(ctx, userID); err != nil {
-		return err
-	}
-	if input.Sign() < 0 || output.Sign() < 0 || cached.Sign() < 0 {
-		return apierr.New(apierr.ValidationFailed, "employee prices must be non-negative")
-	}
-	repo, ok := uc.repo.(interface {
-		UpdateEmployeePrices(context.Context, int64, money.Decimal, money.Decimal, money.Decimal) error
-	})
-	if !ok {
-		return fmt.Errorf("employee price repository unavailable")
-	}
-	return repo.UpdateEmployeePrices(ctx, modelID, input, output, cached)
 }
 
 type SupplyKeyModel struct {

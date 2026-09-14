@@ -4,7 +4,8 @@ import { useMutation } from '@tanstack/react-query'
 
 import { platformSettingsUpdate } from '@/api/endpoints/platform'
 import { Button } from '@/components/ui/button'
-import { MessageBar, MessageBarBody, Text } from '@/components/ui/display'
+import { Text } from '@/components/ui/display'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePanel } from './ConsolePanel'
 import { WorkspaceTimeZoneSelect } from './WorkspaceTimeZoneSelect'
 import { useI18n } from '@/i18n/I18nProvider'
@@ -19,7 +20,7 @@ export function WorkspaceTimeZoneSetting() {
   const save = useMutation({ mutationFn: () => platformSettingsUpdate({ timezone: draft }), onSuccess: () => refetchSettings() })
   return <ConsolePanel style={{ maxWidth: 760 }}>
     <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Globe2 className="h-4 w-4" /><Text size={300} weight="semibold">{copy('实例默认时区', 'Instance default time zone')}</Text></span>
-    {save.isError ? <MessageBar intent="error"><MessageBarBody>{copy('时区保存失败，请稍后重试。', 'Time zone could not be saved. Try again later.')}</MessageBarBody></MessageBar> : null}
+    {save.isError ? <ErrorDialog error={copy('时区保存失败，请稍后重试。', 'Time zone could not be saved. Try again later.')} onClose={() => save.reset()} /> : null}
     <WorkspaceTimeZoneSelect value={draft} onChange={setDraft} />
     <div style={{ display: 'flex', justifyContent: 'flex-end' }}><Button appearance="primary" icon={<Save className="h-4 w-4" />} disabled={save.isPending || draft === normalizeIanaTimeZone(settings?.timezone)} onClick={() => save.mutate()}>{save.isPending ? copy('保存中…', 'Saving…') : copy('保存时区', 'Save time zone')}</Button></div>
   </ConsolePanel>

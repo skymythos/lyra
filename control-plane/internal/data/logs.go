@@ -33,7 +33,7 @@ type logRow struct {
 	RequestPath          *string
 	RouteTrace           []byte
 	UserName             string
-	UserID               int64
+	UserID               *int64
 	APIKeyName           string
 	APIKeyID             int64
 	Model                string
@@ -66,6 +66,14 @@ type logRow struct {
 	ToolBillingBreakdown []byte
 	ToolBillingStatus    string
 	ToolBillingSettledAt *time.Time
+}
+
+// derefInt64OrZero coalesces a nullable scan value for display projections.
+func derefInt64OrZero(value *int64) int64 {
+	if value == nil {
+		return 0
+	}
+	return *value
 }
 
 const logProjection = `
@@ -142,7 +150,7 @@ func toLogItem(m *logRow) (*biz.LogItem, error) {
 		IsStream:             m.IsStream,
 		RequestPath:          m.RequestPath,
 		UserName:             m.UserName,
-		UserID:               m.UserID,
+		UserID:               derefInt64OrZero(m.UserID),
 		APIKeyName:           m.APIKeyName,
 		APIKeyID:             m.APIKeyID,
 		Model:                m.Model,
@@ -208,12 +216,11 @@ func (r *logsRepo) List(ctx context.Context, userScope biz.UserScope, f biz.LogF
 		db = db.Where(`
 			ur.request_id::text LIKE ?
 			OR LOWER(COALESCE(u.name, '')) LIKE ?
-			OR LOWER(COALESCE(ak.name, '')) LIKE ?
 			OR LOWER(ur.model) LIKE ?
 			OR LOWER(COALESCE(ur.client_ip::text, '')) LIKE ?
 			OR LOWER(COALESCE(ur.request_path, '')) LIKE ?
 			OR LOWER(COALESCE(ur.route_trace->>'policy_name', '')) LIKE ?`,
-			like, like, like, like, like, like, like)
+			like, like, like, like, like, like)
 	}
 	var total int64
 	if err := db.Count(&total).Error; err != nil {

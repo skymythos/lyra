@@ -36,6 +36,12 @@ DO $$ BEGIN
   CREATE TYPE apikey_status         AS ENUM ('active','disabled','deleted');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
+  CREATE TYPE apikey_scope_type     AS ENUM ('user','project');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+  CREATE TYPE project_status        AS ENUM ('active','disabled');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
   CREATE TYPE routing_status        AS ENUM ('active','paused');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
@@ -156,7 +162,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_action_time ON audit_events (action, occurr
 -- =============================================================================
 CREATE TABLE IF NOT EXISTS api_keys (
   id                     bigint PRIMARY KEY,
-  user_id                bigint NOT NULL REFERENCES users(id),
+  scope_type             apikey_scope_type NOT NULL,
+  scope_id               bigint NOT NULL,
   name                   varchar(128) NOT NULL,
   use                    varchar(256),
   secret_hash            varchar(64) NOT NULL,
@@ -176,11 +183,13 @@ CREATE TABLE IF NOT EXISTS api_keys (
   updated_at             timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT uk_apikey_secret_hash UNIQUE (secret_hash)
 );
--- Each member has one non-deleted key, independent of its name or status.
-CREATE UNIQUE INDEX IF NOT EXISTS uk_apikey_user_active
-  ON api_keys (user_id) WHERE user_id IS NOT NULL AND status <> 'deleted';
+-- One non-deleted key per owning subject: one per user and one per project,
+-- independent of the key name or status. scope_id has no foreign key because
+-- its target table depends on scope_type; owners are soft-removed only.
+CREATE UNIQUE INDEX IF NOT EXISTS uk_apikey_scope_active
+  ON api_keys (scope_type, scope_id) WHERE status <> 'deleted';
 CREATE INDEX IF NOT EXISTS idx_apikey_global_status ON api_keys (status);
-CREATE INDEX IF NOT EXISTS idx_apikey_member ON api_keys (user_id);
+CREATE INDEX IF NOT EXISTS idx_apikey_scope ON api_keys (scope_type, scope_id);
 
 CREATE TABLE IF NOT EXISTS api_key_secret_history (
   id            bigint PRIMARY KEY,
@@ -191,6 +200,26 @@ CREATE TABLE IF NOT EXISTS api_key_secret_history (
   CONSTRAINT uk_aksh_secret_hash UNIQUE (secret_hash)
 );
 CREATE INDEX IF NOT EXISTS idx_aksh_valid_until ON api_key_secret_history (valid_until);
+-- =============================================================================
+-- §2.4 Projects
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS projects (
+  id          bigint PRIMARY KEY,
+  name        varchar(128) NOT NULL,
+  description text,
+  status      project_status NOT NULL DEFAULT 'active',
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_projects_status ON projects (status);
+CREATE TABLE IF NOT EXISTS project_members (
+  id         bigint PRIMARY KEY,
+  project_id bigint NOT NULL REFERENCES projects(id),
+  user_id    bigint NOT NULL REFERENCES users(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uk_project_member UNIQUE (project_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_members_user ON project_members (user_id);
 -- =============================================================================
 -- Monetary balances and usage accounting
 -- =============================================================================
@@ -463,6 +492,11 @@ CREATE TABLE IF NOT EXISTS supply_models (
     id bigint PRIMARY KEY,
     slug varchar(300) NOT NULL,
     display_name varchar(200) NOT NULL,
+    modalities jsonb NOT NULL DEFAULT '["text"]'::jsonb CHECK (
+        jsonb_typeof(modalities) = 'array'
+        AND jsonb_array_length(modalities) > 0
+        AND modalities <@ '["text", "image", "file", "audio", "video"]'::jsonb
+    ),
     employee_input_price numeric(38,18) NOT NULL CHECK (employee_input_price >= 0),
     employee_output_price numeric(38,18) NOT NULL CHECK (employee_output_price >= 0),
     employee_cached_input_price numeric(38,18) NOT NULL CHECK (employee_cached_input_price >= 0),

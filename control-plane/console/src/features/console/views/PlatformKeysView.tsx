@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pencil, Power } from 'lucide-react'
+import { Settings } from 'lucide-react'
 
 import { apikeyList, apikeySetStatus, apikeyUpdateLimits } from '@/api/endpoints/apikey'
 import { platformSettingsUpdate } from '@/api/endpoints/platform'
@@ -20,8 +20,17 @@ import {
   TableRow,
   Text
 } from '@/components/ui/display'
+import {
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle
+} from '@/components/ui/dialog'
 import { tokens } from '@/components/ui/tokens'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { TablePager } from '@/features/console/components/TablePager'
 import { EditLimitsDialog, KeyDetailDrawer } from '@/features/console/views/ApiKeysView'
 import { toLegacyKey } from '@/features/console/state/apiKeyAdapter'
@@ -39,92 +48,149 @@ function limitValue(value: number | null): string {
   return value == null ? '∞' : formatUsd(value)
 }
 
-function DefaultLimitTemplate() {
+function DefaultLimitsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const { copy } = useI18n()
   const { settings, refetchSettings } = usePlatform()
   const apiKeyDefaultLimits = settings?.api_key_default_limits ?? {}
-  const refetch = () => {
-    void refetchSettings()
-  }
   const [day, setDay] = useState(() => apiKeyDefaultLimits.day_limit_usd?.toString() ?? '')
   const [week, setWeek] = useState(() => apiKeyDefaultLimits.d7_limit_usd?.toString() ?? '')
   const [month, setMonth] = useState(() => apiKeyDefaultLimits.d30_limit_usd?.toString() ?? '')
-  const loadedDefaults = useRef<string | null>(null)
-  const defaultSnapshot = [
-    apiKeyDefaultLimits.day_limit_usd ?? '',
-    apiKeyDefaultLimits.d7_limit_usd ?? '',
-    apiKeyDefaultLimits.d30_limit_usd ?? ''
-  ].join('|')
-  useEffect(() => {
-    if (loadedDefaults.current === defaultSnapshot) return
-    loadedDefaults.current = defaultSnapshot
-    setDay(apiKeyDefaultLimits.day_limit_usd?.toString() ?? '')
-    setWeek(apiKeyDefaultLimits.d7_limit_usd?.toString() ?? '')
-    setMonth(apiKeyDefaultLimits.d30_limit_usd?.toString() ?? '')
-  }, [apiKeyDefaultLimits, defaultSnapshot])
+  const [validationError, setValidationError] = useState('')
   const save = useMutation({
     mutationFn: async () => {
-      const values = [day, week, month]
-      if (
-        values.some(value => value.trim() && (!Number.isFinite(Number(value)) || Number(value) < 0))
-      ) {
-        throw new Error(copy('金额必须是非负数。', 'Amounts must be non-negative.'))
-      }
       const limits: KeyLimits = {
         day_limit_usd: day.trim() ? Number(day) : null,
         d7_limit_usd: week.trim() ? Number(week) : null,
         d30_limit_usd: month.trim() ? Number(month) : null
       }
       await platformSettingsUpdate({ api_key_default_limits: limits })
-      await refetch()
+      await refetchSettings()
+    },
+    onSuccess: () => {
+      onSaved()
+      onClose()
     }
   })
 
+  function submit() {
+    const values = [day, week, month]
+    if (
+      values.some(value => value.trim() && (!Number.isFinite(Number(value)) || Number(value) < 0))
+    ) {
+      setValidationError(copy('金额必须是非负数。', 'Amounts must be non-negative.'))
+      return
+    }
+    setValidationError('')
+    save.mutate()
+  }
+
   return (
-    <ConsolePanel>
-      <Text size={300} weight="semibold">
-        {copy('新成员默认金额额度', 'Default spending limits for new members')}
-      </Text>
-      <Text
-        size={200}
-        style={{ color: tokens.colorNeutralForeground3, display: 'block', marginTop: 4 }}>
-        {copy(
-          '仅在新成员的固定 API Key 创建时复制；留空表示无限，已存在的成员不受影响。',
-          'Copied only when a new member receives a fixed API key. Blank is unlimited and existing members are unchanged.'
-        )}
-      </Text>
-      <form
-        className="mt-4 grid gap-3 sm:grid-cols-4"
-        onSubmit={(event: FormEvent<HTMLFormElement>) => {
-          event.preventDefault()
-          save.mutate()
+    <>
+      <Dialog
+        open
+        onOpenChange={(_, data) => {
+          if (!data.open) onClose()
         }}>
-        <Field label={copy('日额度 USD', 'Daily USD')}>
-          <Input inputMode="decimal" value={day} onChange={(_, data) => setDay(data.value)} />
-        </Field>
-        <Field label={copy('7 日额度 USD', '7-day USD')}>
-          <Input inputMode="decimal" value={week} onChange={(_, data) => setWeek(data.value)} />
-        </Field>
-        <Field label={copy('30 日额度 USD', '30-day USD')}>
-          <Input inputMode="decimal" value={month} onChange={(_, data) => setMonth(data.value)} />
-        </Field>
-        <div className="flex items-end">
-          <Button appearance="primary" type="submit" disabled={save.isPending}>
-            {save.isPending ? copy('保存中…', 'Saving…') : copy('保存默认额度', 'Save defaults')}
-          </Button>
-        </div>
-      </form>
-      {save.isError ? (
-        <Text
-          role="alert"
-          size={200}
-          style={{ color: tokens.colorPaletteRedForeground1, display: 'block', marginTop: 12 }}>
-          {save.error instanceof Error
-            ? save.error.message
-            : copy('默认额度保存失败。', 'Could not save default limits.')}
-        </Text>
-      ) : null}
-    </ConsolePanel>
+      <DialogSurface style={{ maxWidth: 560 }}>
+        <form
+          onSubmit={(event: FormEvent<HTMLFormElement>) => {
+            event.preventDefault()
+            submit()
+          }}>
+          <DialogBody>
+            <DialogTitle>
+              {copy('新成员默认金额额度', 'Default spending limits for new members')}
+            </DialogTitle>
+            <DialogContent>
+              <Text
+                as="p"
+                size={200}
+                style={{
+                  display: 'block',
+                  margin: '0 0 16px',
+                  color: tokens.colorNeutralForeground3
+                }}>
+                {copy(
+                  '仅在新成员的固定 API Key 创建时复制，已存在的成员不受影响。',
+                  'Copied only when a new member receives a fixed API key. Existing members are unchanged.'
+                )}
+              </Text>
+              <div
+                style={{
+                  display: 'grid',
+                  gap: 12,
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))'
+                }}>
+                <Field label={copy('日额度 USD', 'Daily USD')}>
+                  <Input
+                    inputMode="decimal"
+                    placeholder={copy('不限', 'Unlimited')}
+                    value={day}
+                    onChange={(_, data) => setDay(data.value)}
+                  />
+                </Field>
+                <Field label={copy('7 日额度 USD', '7-day USD')}>
+                  <Input
+                    inputMode="decimal"
+                    placeholder={copy('不限', 'Unlimited')}
+                    value={week}
+                    onChange={(_, data) => setWeek(data.value)}
+                  />
+                </Field>
+                <Field label={copy('30 日额度 USD', '30-day USD')}>
+                  <Input
+                    inputMode="decimal"
+                    placeholder={copy('不限', 'Unlimited')}
+                    value={month}
+                    onChange={(_, data) => setMonth(data.value)}
+                  />
+                </Field>
+              </div>
+              <Text
+                size={200}
+                style={{ color: tokens.colorNeutralForeground3, display: 'block', marginTop: 8 }}>
+                {copy('留空表示不限额度。', 'Leave blank for no limit.')}
+              </Text>
+              {validationError ? (
+                <Text
+                  role="alert"
+                  size={200}
+                  style={{
+                    color: tokens.colorPaletteRedForeground1,
+                    display: 'block',
+                    marginTop: 12
+                  }}>
+                  {validationError}
+                </Text>
+              ) : null}
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                type="button"
+                disabled={save.isPending}
+                onClick={onClose}>
+                {copy('取消', 'Cancel')}
+              </Button>
+              <Button appearance="primary" type="submit" disabled={save.isPending}>
+                {save.isPending ? copy('保存中…', 'Saving…') : copy('保存', 'Save')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </form>
+      </DialogSurface>
+      </Dialog>
+      <ErrorDialog
+        error={
+          save.isError
+            ? save.error instanceof Error
+              ? save.error.message
+              : copy('默认额度保存失败。', 'Could not save default limits.')
+            : null
+        }
+        onClose={() => save.reset()}
+      />
+    </>
   )
 }
 
@@ -137,6 +203,8 @@ export default function PlatformKeysView() {
   const [pageSize, setPageSize] = useState(20)
   const [detailKeyId, setDetailKeyId] = useState<string | null>(null)
   const [editing, setEditing] = useState<ApiKey | null>(null)
+  const [defaultsOpen, setDefaultsOpen] = useState(false)
+  const [defaultsSaved, setDefaultsSaved] = useState(false)
   const query = useQuery({
     queryKey: ['platform/apikeys', userId, page, pageSize],
     queryFn: () => apikeyList({ page, page_size: pageSize }),
@@ -161,10 +229,29 @@ export default function PlatformKeysView() {
   const keys = query.data?.items ?? []
   return (
     <>
-      <ConsolePageHeader title={copy('全部 API 密钥', 'All API keys')} />
+      <ConsolePageHeader
+        title={copy('全部 API 密钥', 'All API keys')}
+        actions={
+          <Button
+            appearance="subtle"
+            icon={<Settings className="h-4 w-4" />}
+            onClick={() => {
+              setDefaultsSaved(false)
+              setDefaultsOpen(true)
+            }}>
+            {copy('默认额度', 'Default limits')}
+          </Button>
+        }
+      />
       <ConsoleSection fillViewport>
         <div className="flex min-h-0 flex-col gap-4">
-          <DefaultLimitTemplate />
+          {defaultsSaved ? (
+            <MessageBar intent="success">
+              <MessageBarBody>
+                {copy('默认额度已保存。', 'Default limits saved.')}
+              </MessageBarBody>
+            </MessageBar>
+          ) : null}
           {query.isError ? (
             <MessageBar intent="error">
               <MessageBarBody>
@@ -176,38 +263,42 @@ export default function PlatformKeysView() {
             </MessageBar>
           ) : null}
           {status.isError ? (
-            <MessageBar intent="error">
-              <MessageBarBody>
-                {copy(
-                  'API Key 状态更新失败，请刷新后重试。',
-                  'Could not update API key status. Refresh and try again.'
-                )}
-              </MessageBarBody>
-            </MessageBar>
+            <ErrorDialog
+              error={copy(
+                'API Key 状态更新失败，请刷新后重试。',
+                'Could not update API key status. Refresh and try again.'
+              )}
+              onClose={() => status.reset()}
+            />
           ) : null}
           <ConsolePanel style={{ minHeight: 0, overflow: 'hidden', padding: 0 }}>
             <DataTableViewport aria-label={copy('全部 API Key', 'All API keys')}>
-              <Table style={{ minWidth: 980 }}>
+              <Table className="table-fixed" style={{ minWidth: 980 }}>
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell>{copy('成员', 'Member')}</TableHeaderCell>
-                    <TableHeaderCell>API Key</TableHeaderCell>
-                    <TableHeaderCell>{copy('日 / 7 日 / 30 日', 'Day / 7d / 30d')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('最近使用', 'Last used')}</TableHeaderCell>
-                    <TableHeaderCell />
+                    <TableHeaderCell className="w-[14%]">{copy('成员', 'Member')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[10%]">{copy('类型', 'Type')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[22%]">API Key</TableHeaderCell>
+                    <TableHeaderCell className="w-[16%]">
+                      {copy('日 / 7 日 / 30 日', 'Day / 7d / 30d')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className="w-[10%]">{copy('状态', 'Status')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[12%]">
+                      {copy('最近使用', 'Last used')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className="w-[16%]">{copy('操作', 'Actions')}</TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {query.isLoading ? (
                     <TableRow>
-                      <TableCell colSpan={6}>
+                      <TableCell colSpan={7}>
                         <Text>{copy('正在加载…', 'Loading…')}</Text>
                       </TableCell>
                     </TableRow>
                   ) : keys.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={6}>
+                      <TableCell colSpan={7}>
                         <Text>{copy('暂无固定 API Key。', 'No fixed API keys yet.')}</Text>
                       </TableCell>
                     </TableRow>
@@ -218,6 +309,15 @@ export default function PlatformKeysView() {
                         <TableRow key={key.id}>
                           <TableCell>
                             <Text weight="semibold">{key.owner_name ?? '—'}</Text>
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              appearance="tint"
+                              color={key.scope_type === 'project' ? 'brand' : 'informative'}>
+                              {key.scope_type === 'project'
+                                ? copy('项目', 'Project')
+                                : copy('个人', 'Personal')}
+                            </Badge>
                           </TableCell>
                           <TableCell>
                             <Button
@@ -244,7 +344,7 @@ export default function PlatformKeysView() {
                           <TableCell>
                             <Badge
                               appearance="tint"
-                              color={key.status === 'active' ? 'success' : 'subtle'}>
+                              color={key.status === 'active' ? 'success' : 'danger'}>
                               {key.status === 'active'
                                 ? copy('启用', 'Active')
                                 : copy('停用', 'Disabled')}
@@ -252,24 +352,25 @@ export default function PlatformKeysView() {
                           </TableCell>
                           <TableCell style={mono}>{key.last_used_at ?? '—'}</TableCell>
                           <TableCell>
-                            <div className="flex justify-end gap-2 whitespace-nowrap">
+                            <div className="flex items-center gap-3 whitespace-nowrap">
                               <Button
-                                appearance="subtle"
+                                variant="link"
                                 size="small"
+                                className="h-auto px-0 hover:no-underline hover:opacity-80"
                                 onClick={() => setDetailKeyId(key.id)}>
                                 {copy('详情', 'Details')}
                               </Button>
                               <Button
-                                appearance="subtle"
+                                variant="link"
                                 size="small"
-                                icon={<Pencil className="h-4 w-4" />}
+                                className="h-auto px-0 hover:no-underline hover:opacity-80"
                                 onClick={() => setEditing(key)}>
-                                {copy('金额', 'Limits')}
+                                {copy('配额', 'Quotas')}
                               </Button>
                               <Button
-                                appearance="subtle"
+                                variant="link"
                                 size="small"
-                                icon={<Power className="h-4 w-4" />}
+                                className="h-auto px-0 hover:no-underline hover:opacity-80"
                                 disabled={status.isPending}
                                 onClick={() => status.mutate({ id: key.id, next })}>
                                 {next === 'active'
@@ -298,6 +399,12 @@ export default function PlatformKeysView() {
           </ConsolePanel>
         </div>
       </ConsoleSection>
+      {defaultsOpen ? (
+        <DefaultLimitsDialog
+          onClose={() => setDefaultsOpen(false)}
+          onSaved={() => setDefaultsSaved(true)}
+        />
+      ) : null}
       <EditLimitsDialog
         key={editing?.id ?? 'closed'}
         keyRecord={editing ? toLegacyKey(editing) : null}

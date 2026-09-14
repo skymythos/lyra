@@ -61,6 +61,11 @@ def runtime_env(values: dict[str, str]) -> dict[str, str]:
         "PLATFORM_HYDRATE_URL": f"http://127.0.0.1:{inner_port}/inner/api/v1/apikey/hydrate",
         "USAGE_OUTBOX_DIR": str(ROOT / ".local/usage-outbox"),
         "USAGE_BACKFILL_DIR": str(ROOT / ".local/usage-backfill"),
+        # Prometheus backend for the console health pages; empty keeps monitoring disabled.
+        "PLATFORM_DATA_PROMETHEUS_BASE_URL": os.environ.get(
+            "PLATFORM_DATA_PROMETHEUS_BASE_URL",
+            values.get("PLATFORM_DATA_PROMETHEUS_BASE_URL", ""),
+        ),
         "VITE_DEV_PLATFORM_PROXY_TARGET": f"http://127.0.0.1:{cp_port}",
     })
     return env

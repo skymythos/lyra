@@ -112,8 +112,13 @@ func KeySpendDateInTimezone(id int64, day, timezone string) (string, error) {
 // generation is written by the WriteCfg call, not by the caller.
 type CfgHash struct {
 	Status string // active | disabled | rotating
-	// UserID and APIKeyID are idcodec-encoded public identifiers. The Gateway
-	// may log them; internal numeric primary keys must not be substituted.
+	// ScopeType is the owning subject kind: 'user' or 'project'. The gateway
+	// ignores unknown cfg fields, so this is a self-describing additive field.
+	ScopeType string
+	// UserID and APIKeyID are idcodec-encoded public identifiers. UserID holds
+	// the encoded owning subject: u_* for user keys, p_* for project keys. The
+	// Gateway may log them; internal numeric primary keys must not be
+	// substituted.
 	UserID          string
 	APIKeyID        string
 	UpstreamBaseURL string
@@ -766,6 +771,7 @@ func cfgToHashFields(c CfgHash) map[string]any {
 	}
 	return map[string]any{
 		"status":                    c.Status,
+		"scope_type":                c.ScopeType,
 		"user_id":                   c.UserID,
 		"api_key_id":                c.APIKeyID,
 		"upstream_base_url":         c.UpstreamBaseURL,

@@ -9,3 +9,4 @@
 /.gitconfig
 /.local/
 **/__pycache__/
+.idea

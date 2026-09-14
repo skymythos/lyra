@@ -1890,7 +1890,6 @@ td {
 .data-table {
   width: 100%;
   min-width: 720px;
-  table-layout: auto;
   color: var(--colorNeutralForeground1, #242424);
   font-size: 14px;
   line-height: 20px;

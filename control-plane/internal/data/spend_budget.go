@@ -33,7 +33,8 @@ func (spendBudgetBucket) TableName() string { return "spend_budget_buckets" }
 
 type spendBudgetReservation struct {
 	ID, RequestID, Status string
-	APIKeyID, UserID      int64
+	APIKeyID              int64
+	UserID                *int64
 	ReservedAmount        string
 	ActualAmount          *string
 	CreatedAt, SettledAt  *time.Time
@@ -153,11 +154,12 @@ func (r *spendBudgetRepo) GetUserSpendBudget(ctx context.Context, userID int64, 
 
 func (r *spendBudgetRepo) GetAPIKeySpendBudget(ctx context.Context, apiKeyID int64, now time.Time) (*biz.APIKeySpendBudget, error) {
 	var row struct {
-		UserID                                              int64
+		ScopeType                                           string
+		ScopeID                                             int64
 		DayLimitUsdCents, D7LimitUsdCents, D30LimitUsdCents *int64
 		LimitsAnchor                                        *time.Time
 	}
-	err := r.data.primaryDB().WithContext(ctx).Table("api_keys").Select("user_id, day_limit_usd_cents, d7_limit_usd_cents, d30_limit_usd_cents, limits_anchor").Where("id=? AND status<>?", apiKeyID, biz.APIKeyDeleted).Take(&row).Error
+	err := r.data.primaryDB().WithContext(ctx).Table("api_keys").Select("scope_type, scope_id, day_limit_usd_cents, d7_limit_usd_cents, d30_limit_usd_cents, limits_anchor").Where("id=? AND status<>?", apiKeyID, biz.APIKeyDeleted).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, apierr.New(apierr.KeyNotFound, "API key not found")
 	}
@@ -167,7 +169,10 @@ func (r *spendBudgetRepo) GetAPIKeySpendBudget(ctx context.Context, apiKeyID int
 	if row.LimitsAnchor == nil {
 		return nil, fmt.Errorf("api key spend budget anchor is missing")
 	}
-	result := &biz.APIKeySpendBudget{APIKeyID: apiKeyID, UserID: row.UserID, LimitsAnchor: row.LimitsAnchor.UTC()}
+	result := &biz.APIKeySpendBudget{APIKeyID: apiKeyID, LimitsAnchor: row.LimitsAnchor.UTC()}
+	if row.ScopeType == biz.APIKeyScopeUser {
+		result.UserID = row.ScopeID
+	}
 	limits := []struct {
 		days  int
 		value *int64
@@ -233,29 +238,32 @@ func ReserveSpendBudgetTx(tx *gorm.DB, in SpendBudgetReserveInput) error {
 		in.Now = time.Now().UTC()
 	}
 	var key struct {
-		UserID       int64
+		ScopeType    string
+		ScopeID      int64
 		Day, D7, D30 *int64
 		Anchor       *time.Time
 	}
-	if err := tx.Table("api_keys").Clauses(clause.Locking{Strength: "SHARE"}).Select("user_id, day_limit_usd_cents AS day, d7_limit_usd_cents AS d7, d30_limit_usd_cents AS d30, limits_anchor AS anchor").Where("id=? AND status=?", in.APIKeyID, biz.APIKeyActive).Take(&key).Error; err != nil {
+	if err := tx.Table("api_keys").Clauses(clause.Locking{Strength: "SHARE"}).Select("scope_type, scope_id, day_limit_usd_cents AS day, d7_limit_usd_cents AS d7, d30_limit_usd_cents AS d30, limits_anchor AS anchor").Where("id=? AND status=?", in.APIKeyID, biz.APIKeyActive).Take(&key).Error; err != nil {
 		return err
 	}
 	if key.Anchor == nil {
 		return fmt.Errorf("api key spend budget anchor is missing")
 	}
 	scopes := []budgetScope{{kind: "apikey", id: in.APIKeyID, anchor: key.Anchor.UTC(), limits: [3]*int64{key.Day, key.D7, key.D30}}}
-	if key.UserID > 0 {
+	// Project-owned keys have no user subject: only the apikey buckets apply,
+	// so project usage never draws on any member's personal budget.
+	if key.ScopeType == biz.APIKeyScopeUser && key.ScopeID > 0 {
 		var user struct {
 			Day, D7, D30 *int64
 			Anchor       *time.Time
 		}
-		if err := tx.Table("users").Clauses(clause.Locking{Strength: "SHARE"}).Select("day_limit_usd_cents AS day, d7_limit_usd_cents AS d7, d30_limit_usd_cents AS d30, limits_anchor AS anchor").Where("id=? AND access_status=? AND removed_at IS NULL", key.UserID, biz.AccessActive).Take(&user).Error; err != nil {
+		if err := tx.Table("users").Clauses(clause.Locking{Strength: "SHARE"}).Select("day_limit_usd_cents AS day, d7_limit_usd_cents AS d7, d30_limit_usd_cents AS d30, limits_anchor AS anchor").Where("id=? AND access_status=? AND removed_at IS NULL", key.ScopeID, biz.AccessActive).Take(&user).Error; err != nil {
 			return err
 		}
 		if user.Anchor == nil {
 			return fmt.Errorf("user spend budget anchor is missing")
 		}
-		scopes = append(scopes, budgetScope{kind: "user", id: key.UserID, anchor: user.Anchor.UTC(), limits: [3]*int64{user.Day, user.D7, user.D30}})
+		scopes = append(scopes, budgetScope{kind: "user", id: key.ScopeID, anchor: user.Anchor.UTC(), limits: [3]*int64{user.Day, user.D7, user.D30}})
 	}
 	sort.Slice(scopes, func(i, j int) bool {
 		if scopes[i].kind == scopes[j].kind {
@@ -301,7 +309,13 @@ func ReserveSpendBudgetTx(tx *gorm.DB, in SpendBudgetReserveInput) error {
 			allocations = append(allocations, spendBudgetAllocation{ReservationID: in.ReservationID, ScopeType: scope.kind, ScopeID: scope.id, PeriodDays: days, PeriodStart: start, PeriodEnd: end, ReservedAmount: in.Amount.String(), SettledAmount: "0"})
 		}
 	}
-	reservation := spendBudgetReservation{ID: in.ReservationID, RequestID: in.RequestID, APIKeyID: in.APIKeyID, UserID: key.UserID, ReservedAmount: in.Amount.String(), Status: "reserved"}
+	// The reservation keeps a nullable user reference: project keys have no
+	// user subject, so their reservation rows stay unattributed.
+	var reservationUser *int64
+	if key.ScopeType == biz.APIKeyScopeUser && key.ScopeID > 0 {
+		reservationUser = &key.ScopeID
+	}
+	reservation := spendBudgetReservation{ID: in.ReservationID, RequestID: in.RequestID, APIKeyID: in.APIKeyID, UserID: reservationUser, ReservedAmount: in.Amount.String(), Status: "reserved"}
 	created := now
 	reservation.CreatedAt = &created
 	if err := tx.Create(&reservation).Error; err != nil {

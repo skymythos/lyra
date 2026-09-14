@@ -1,3 +1,78 @@
+## 供应商目录预览与创建闭环真实化 · 2026-09-13
+
+- [x] 新增 `POST /supply/providers/catalog-preview`：供应商未保存时凭 base_url + api_key 拉取上游 `/v1/models` 目录，复用 SSRF 校验与安全抓取链。
+- [x] 前端关闭 mock（`USE_SUPPLY_MOCK=false`），新建抽屉「自动获取上游模型」接入真实端点；错误按层级展示：获取失败走居中弹窗（透出上游原始报错），抽屉操作走红条，不污染列表页。
+- [x] 获取按钮启用门控：API 地址与 API Key 双填才可点击，tooltip 分缺失项提示，代码层有兜底守卫。
+- [x] 裸目录默认值兜底：上游不返回协议/价格/上下文窗口时（如 Kimi），报价草稿默认 `openai_chat_completions`、价格 0、token 窗口 128000/16384，创建不再被校验拦截；导入向导行为对齐。
+- [x] 待导入模型从 chip 重设计为可编辑卡片：协议/价格摘要、「价格未设置」amber 警示、「设置报价」显式入口；编辑抽屉已保存报价同款组件。
+
+规格：拉取模型只负责拿模型清单，价格可后补（模型管理页）。上游报错原文透传（`provider catalog returned HTTP 401: …`）。`PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS` 为启动必配项。
+
+### Review
+
+后端 `ProviderCatalogPreview` 复用 `fetchOpenAIModelCatalog`（允许列表 + `PublicDialContext` + 4MB 响应上限 + 上游错误摘录 ≤200 字符）。无头 Chrome E2E（真实登录、CDP 拦截模拟 Kimi 裸目录）验证：按钮门控四态、401 弹窗居中、裸目录两模型默认全选直接创建成功、供应商/逻辑模型/报价真实落库后已清理。Go vet/test/gofmt、前端 lint/test/build 全绿。真实模式下连通性测试、复制供应商、余额刷新、当前密钥显示因无后端端点保持隐藏。
+
+## 供应商模板配置化 · 2026-09-13（已完成）
+
+- [x] 新增 `configs/supply_provider_templates.yaml`（首批 OpenAI/Anthropic/Gemini/DeepSeek），启动加载并校验（结构性错误 fail fast，白名单不匹配仅 warn）。
+- [x] 新增 `GET /api/v1/supply/provider-templates` 下发模板（仅需登录）；vendor 落库链路经评审确认本已存在，补 biz 层空 vendor 归一化 `'custom'` + 格式校验。
+- [x] 前端新建入口改为模板卡片选择层（4 模板 + 固定「自定义」），选中预填名称（重名自动加后缀）/base_urls/vendor，含 key_hint 与 docs 链接；列表名称旁显示品牌标识。
+- [x] 顺手修两个 bug：① 编辑供应商会把 vendor 刷成空串；② `/v1` 拼接 bug——base 尾段已是版本段（/v4、/v1beta 等）时不再强制追加 `/v1`，智谱类带路径地址可用（配置化扩展目标达成）。
+- [x] 验证：Go vet/test/gofmt、前端 lint/test(58)/build 全绿；无头 Chrome E2E（模板卡片→预填→401 弹窗→custom/deepseek vendor 落库与列表标识）通过；测试数据已清理，KIMI 数据完好。
+
+规格：方案定稿于 `.local/ai-gateway-供应商模板方案设计.md`；评审修正：删去 YAML 的 fetch_models/protocols 字段（无消费点，获取按钮沿用 openai 族地址门控）、不加 Cache-Control 覆盖。新增模板 = 改 YAML 重启，零代码。注意模板默认 host 需在 `PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS` 内（缺失时启动 warn）。
+
+## 模型配置与展示信息设计 · 2026-09-13（待确认）
+
+- [ ] 与用户确认模型两级字段设计后实施（见下方规格）。
+
+规格：逻辑模型（`supply_models`）= slug + 显示名 + 员工价三项；报价（`supply_model_offers`）= 上游模型名 + 协议多选（openai_chat_completions/openai_responses/openai_embeddings/anthropic_messages/gemini_generate_content，已支持）+ 采购价三项 + 权重 + max_input/max_output_tokens + 启停。协议配置已存在于报价编辑弹窗。与系统链路的对应：路由（权重/启停/亲和性可重置）、准入（token 窗口/协议/供应商余额）、结算（采购价与员工价分别按请求冻结）、观测（接口健康按实际供应商归因）。不引入限流/编排类配置（AGENTS.md 边界）。
+
+## 待办清单 · 2026-09-13
+
+- [ ] 并发协调：另一会话在同一工作树开发（新增 /supply/model-offers/status 路由），其重启服务两次未带 PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS。2026-09-14 已由主会话带完整 env 重启（PID 见后台任务）。后续重启服务必须统一带该 env。
+- [ ] supply 表字段审计结论（2026-09-13，已向用户汇报）：配置面已齐（供应商 5 项 / 模型 6 项 / 报价 8 项全可配）；值得补充的仅两处只读展示——① supply_affinities 绑定状态（API 密钥详情或模型行展开）② supply_offer_cooldowns 冷却状态列（报价表格）。supply_reservations 属审计流水不进配置页；supply_providers.protocol/base_url 两个 legacy 列择机随代码清理删除。均待用户拍板后实施。
+- [ ] provider-ledger 独立页面收敛：供应商管理已含余额列、充值与流水抽屉，独立账本页（代码已标记 legacy）建议从导航移除，待用户确认。
+- [ ] mock-only 功能后端化（按优先级与用户确认）：连通性测试、复制供应商、余额点击刷新、当前密钥显示/复制。
+- [ ] 供应商模板默认 host 与 `PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS` 合并为单一配置来源。
+
+## 模型模态（Modalities）与目录页重设计 · 2026-09-13
+
+- [x] `supply_models` 增加 `modalities` 字段（text/image/file/audio/video，默认 text，至少一项），schema/biz/service 链路贯通。
+- [x] 模型新建/编辑弹窗支持模态多选配置。
+- [x] /workspace/models 目录页参考 apigo 设计重做：FEATURES 模态图标列、MODALITIES 筛选、CONTEXT WINDOW 档位筛选、协议筛选、供应商家族侧边栏。
+- [x] 验证：模态配置保存与回显、筛选联动、中英文、真实浏览器截图。
+
+规格：模态是逻辑模型级属性（不随供应商报价变化）；输入容量沿用报价级 max_input_tokens（目录取启用报价最小值），不新增逻辑模型级上下文字段。参考图为 api.apigo.ai 模型目录（家族/模态/上下文/协议四组筛选 + FEATURES 列）。
+
+### Review
+
+schema CHECK 约束（非空数组、值域子集）+ biz `normalizeSupplyModalities`（空默认 text、拒绝未知/重复）+ data 层空值兜底三重防护；目录与模型管理两个视图均投影 modalities。前端 `normalizeModalities` 对旧后端缺省字段按 ["text"] 兼容。顺带修复全应用潜伏 bug：`Checkbox` 组件 `{...props}` 后写死内部 `onCheckedChange` 导致外部 handler 被遮蔽（协议多选、目录选择弹窗、登录页保持登录全中招），已改为双 API 转发并补回归测试。真实环境 E2E：k3-256k 配置 text+image 落库回显、目录页 FEATURES 双图标、Image 筛选命中单行、恢复现场。Go vet/test/gofmt、前端 lint/test(57)/build 全绿。
+
+## 供应商闭环全面审计与缺口修复 · 2026-09-14
+
+- [x] 全面审计：供应商管理/模型管理/供应商账本/workspace 模型目录四页逐交互元素盘点（功能矩阵），无头 Chrome 全链路 E2E（每步 DB 落库核对），后端端点覆盖双向核对。结论：核心闭环真实可用，mock-only 入口真实模式已全隐藏，无半吊子暴露。
+- [x] G1 修复（数据丢失 bug）：/workspace/models 编辑模型会清空 modalities——后端 UpsertModel 缺省时保留原值（新增 SupplyRepo.GetModel），前端 ModelEditorDrawer 补 modalities 复选框（ModalityCheckboxes 抽为共享组件）。
+- [x] G2/G3 删除闭环：新增供应商/模型/报价三类删除（data 事务内清理 affinities/cooldowns；biz 前置引用检查，阻断返回中文原因；3 条 POST delete 路由走审计过滤器）；前端行菜单/行内删除入口 + 确认对话框（阻断时显示原因且确认键禁用）；原「Remove offer」软停用改为真删除。
+- [x] G4-G8 体验修复：「员工价」文案统一为「调用价格/Calling prices」；模型弹窗按钮区分创建/保存；账本页加供应商筛选+分页（20/页）；导入向导错误态不再叠加空态文案；死 class `bg-ui-brand/10` 改 `bg-ui-primary/10`。
+- [x] G9 死代码清理：删 `/platform/models/pricing` 端点、handler、biz/data UpdateEmployeePrices、前端 platformModelPricingUpdate。
+- [x] 验证：Go vet/test/gofmt、前端 lint/test(59)/typecheck/build 全绿（新增 G1 三场景 + 三删除阻断/放行 biz 测试）；E2E 截图 /tmp/fix-*.png（modality 保留、删除阻断中文原因、账本分页筛选、文案）；核心闭环回归通过；测试数据清零，KIMI 数据完好；18888 带完整 ALLOWED_HOSTS 重启。
+
+规格：删除规则——有报价不可删供应商/模型、有流水（supply_reservations）不可删供应商、有预留/结算记录不可删报价；均返回可操作的中文原因。审计发现并发会话干扰（见待办清单首条）。
+
+## 报价协议自动派生 · 2026-09-14
+
+- [x] 用户拍板：offer 协议不再手选，由供应商已配 base_urls 协议族自动派生（biz.DeriveOfferProtocols，biz/supply.go:283）；UpsertOffer 忽略入参 protocols 派生覆盖；ImportModels 同逻辑。
+- [x] embedding 启发式：上游模型名含 "embedding"（大小写不敏感）→ 收窄为 [openai_embeddings]（catalog-preview/catalog/import 全链路一致）。
+- [x] 前端删全部协议勾选（报价弹窗/导入向导/协议-URL 门控），报价表格协议列改只读 Badge，文案「协议由已配置的 API 地址自动派生」。
+- [x] 验证：Go/前端测试全绿（新增派生 9 例 + embedding 收窄 + upsert 覆盖测试）；E2E（无勾选 UI、SQL 验证派生全量/收窄、编辑后仍正确、ErrorDialog 正常）；测试数据清理，KIMI 4 报价 protocols 未动。
+
+## 报错弹窗化与「操作冲突」排查 · 2026-09-14
+- [x] 项目 55「操作冲突」根因：非乐观锁——项目本身停用，后端规则（biz/apikey.go:347）拒绝为停用项目启用 Key 返回 40901，前端通用映射为「操作冲突」。修复：项目停用时 Key「启用」按钮置灰 + 引导文案；兜底给出具体中文原因。
+- [x] 全局报错统一为 ErrorDialog（console/src/components/ui/ErrorDialog.tsx，居中带「知道了」）：改造 17 个文件（登录/项目/成员/API 密钥/供应商/模型/账本/路由/审计/日志/个人资料等）；字段级校验提示与整页加载失败空态保留行内（非操作报错）。
+- [x] 用户要求「前端操作全部不加锁」：全库排查结论——控制台 CRUD 本为 last-write-wins（所有写 SQL 按 id 更新、version 服务端自增不校验、DTO 不含 version），无锁可删；补两条回归测试（routing/supply 连续写后写覆盖）。保留：结算链路版本、幂等键、40901 业务规则（重名/停用启用 Key 等）、UNIQUE 约束。
+- [x] E2E：项目连续保存两次无冲突、启停失败走弹窗、结算接口正常；测试数据还原，KIMI 未动。
+
 ## 历史提交身份统一 · 2026-09-11
 
 - [x] 核对本地与远端全部分支、提交身份和当前未提交改动。

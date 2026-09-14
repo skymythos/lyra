@@ -259,6 +259,7 @@ type memberView struct {
 	UserID            string  `json:"user_id"`
 	Name              string  `json:"name"`
 	Email             string  `json:"email"`
+	AvatarURL         string  `json:"avatar_url,omitempty"`
 	Role              string  `json:"role"`
 	AccountStatus     string  `json:"account_status"`
 	AccessStatus      string  `json:"access_status"`
@@ -273,7 +274,7 @@ func toMemberView(member *biz.Member) memberView {
 	amount, _ := money.ParseDecimal(member.MonthSpendUSD)
 	view := memberView{
 		UserID: idcodec.Encode(idcodec.PrefixUser, member.UserID), Name: member.Name, Email: member.Email,
-		Role: member.Role, AccountStatus: member.AccountStatus, AccessStatus: member.AccessStatus,
+		AvatarURL: member.AvatarURL, Role: member.Role, AccountStatus: member.AccountStatus, AccessStatus: member.AccessStatus,
 		MonthSpendUsd:     amount.Float64(),
 		JoinedAt:          member.JoinedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		IsPlatformCreator: member.IsPlatformCreator,

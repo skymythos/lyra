@@ -1,11 +1,13 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
@@ -13,25 +15,36 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type SupplyService struct{ uc *biz.SupplyUsecase }
+type SupplyService struct {
+	uc        *biz.SupplyUsecase
+	templates *conf.SupplyProviderTemplates
+}
 
-func NewSupplyService(uc *biz.SupplyUsecase) *SupplyService {
-	return &SupplyService{uc: uc}
+func NewSupplyService(uc *biz.SupplyUsecase, templates *conf.SupplyProviderTemplates) *SupplyService {
+	if templates == nil {
+		templates = &conf.SupplyProviderTemplates{}
+	}
+	return &SupplyService{uc: uc, templates: templates}
 }
 
 func RegisterSupplyRoutes(public, inner *gin.RouterGroup, svc *SupplyService) {
 	public.GET("/supply/providers", svc.listProviders)
+	public.GET("/supply/provider-templates", svc.providerTemplates)
 	public.POST("/supply/providers/upsert", svc.upsertProvider)
+	public.POST("/supply/providers/delete", svc.deleteProvider)
 	public.POST("/supply/providers/credit", svc.creditProvider)
 	public.GET("/supply/providers/ledger", svc.listLedger)
 	public.GET("/supply/models", svc.listModels)
 	public.GET("/platform/models", svc.globalModels)
 	public.GET("/apikey/models", svc.keyModels)
-	public.POST("/platform/models/pricing", svc.employeePrices)
 	public.POST("/supply/providers/catalog", svc.providerCatalog)
+	public.POST("/supply/providers/catalog-preview", svc.catalogPreview)
 	public.POST("/supply/providers/import", svc.importModels)
 	public.POST("/supply/models/upsert", svc.upsertModel)
+	public.POST("/supply/models/delete", svc.deleteModel)
 	public.POST("/supply/model-offers/upsert", svc.upsertOffer)
+	public.POST("/supply/model-offers/status", svc.setOfferStatus)
+	public.POST("/supply/model-offers/delete", svc.deleteOffer)
 	public.POST("/supply/model-affinities/reset", svc.resetAffinity)
 	inner.POST("/supply/reserve", svc.reserve)
 	inner.POST("/supply/claim", svc.claim)
@@ -92,7 +105,7 @@ func supplyModelView(v *biz.SupplyModel) gin.H {
 	for _, o := range v.Offers {
 		offers = append(offers, offerView(o))
 	}
-	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
+	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "modalities": v.Modalities, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
 }
 
 func (s *SupplyService) listProviders(c *gin.Context) {
@@ -111,6 +124,22 @@ func (s *SupplyService) listProviders(c *gin.Context) {
 		views = append(views, providerView(&items[i]))
 	}
 	supplySuccess(c, gin.H{"items": views})
+}
+
+func providerTemplateView(t conf.SupplyProviderTemplate) gin.H {
+	return gin.H{"key": t.Key, "name": t.Name, "icon": t.Icon, "description": t.Description, "base_urls": t.BaseURLs, "key_hint": t.KeyHint, "docs_url": t.DocsURL}
+}
+
+func (s *SupplyService) providerTemplates(c *gin.Context) {
+	if _, e := supplyUserID(c); e != nil {
+		supplyFail(c, e)
+		return
+	}
+	views := make([]gin.H, 0, len(s.templates.Templates))
+	for _, t := range s.templates.Templates {
+		views = append(views, providerTemplateView(t))
+	}
+	supplySuccess(c, gin.H{"templates": views})
 }
 
 type providerRequest struct {
@@ -146,6 +175,40 @@ func (s *SupplyService) upsertProvider(c *gin.Context) {
 		return
 	}
 	supplySuccess(c, providerView(v))
+}
+
+func (s *SupplyService) deleteSupplyEntity(c *gin.Context, action func(context.Context, int64, int64) error) {
+	u, e := supplyUserID(c)
+	var q struct {
+		ID string `json:"id"`
+	}
+	if e == nil {
+		e = c.ShouldBindJSON(&q)
+	}
+	id, ie := supplyID(q.ID)
+	if e == nil {
+		e = ie
+	}
+	if e == nil {
+		e = action(c.Request.Context(), u, id)
+	}
+	if e != nil {
+		supplyFail(c, e)
+		return
+	}
+	supplySuccess(c, gin.H{"deleted": true})
+}
+
+func (s *SupplyService) deleteProvider(c *gin.Context) {
+	s.deleteSupplyEntity(c, s.uc.DeleteProvider)
+}
+
+func (s *SupplyService) deleteModel(c *gin.Context) {
+	s.deleteSupplyEntity(c, s.uc.DeleteModel)
+}
+
+func (s *SupplyService) deleteOffer(c *gin.Context) {
+	s.deleteSupplyEntity(c, s.uc.DeleteOffer)
 }
 
 func (s *SupplyService) creditProvider(c *gin.Context) {
@@ -221,12 +284,13 @@ func (s *SupplyService) listModels(c *gin.Context) {
 func (s *SupplyService) upsertModel(c *gin.Context) {
 	u, e := supplyUserID(c)
 	var q struct {
-		ID                       string `json:"id"`
-		Slug                     string `json:"slug"`
-		DisplayName              string `json:"display_name"`
-		EmployeeInputPrice       string `json:"employee_input_price"`
-		EmployeeOutputPrice      string `json:"employee_output_price"`
-		EmployeeCachedInputPrice string `json:"employee_cached_input_price"`
+		ID                       string   `json:"id"`
+		Slug                     string   `json:"slug"`
+		DisplayName              string   `json:"display_name"`
+		Modalities               []string `json:"modalities"`
+		EmployeeInputPrice       string   `json:"employee_input_price"`
+		EmployeeOutputPrice      string   `json:"employee_output_price"`
+		EmployeeCachedInputPrice string   `json:"employee_cached_input_price"`
 	}
 	if e == nil {
 		e = c.ShouldBindJSON(&q)
@@ -247,7 +311,7 @@ func (s *SupplyService) upsertModel(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp})
+	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, Modalities: q.Modalities, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp})
 	if e != nil {
 		supplyFail(c, e)
 		return
@@ -278,7 +342,31 @@ func (s *SupplyService) upsertOffer(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	v, e := s.uc.UpsertOffer(c.Request.Context(), u, biz.SupplyOffer{Protocols: q.Protocols, ID: id, ModelID: m, ProviderID: p, UpstreamModel: q.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: q.Weight, MaxInputTokens: q.MaxInputTokens, MaxOutputTokens: q.MaxOutputTokens, Enabled: q.Enabled})
+	v, e := s.uc.UpsertOffer(c.Request.Context(), u, biz.SupplyOffer{ID: id, ModelID: m, ProviderID: p, UpstreamModel: q.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: q.Weight, MaxInputTokens: q.MaxInputTokens, MaxOutputTokens: q.MaxOutputTokens, Enabled: q.Enabled})
+	if e != nil {
+		supplyFail(c, e)
+		return
+	}
+	supplySuccess(c, offerView(*v))
+}
+func (s *SupplyService) setOfferStatus(c *gin.Context) {
+	u, e := supplyUserID(c)
+	var q struct {
+		ID      string `json:"id"`
+		Enabled bool   `json:"enabled"`
+	}
+	if e == nil {
+		e = c.ShouldBindJSON(&q)
+	}
+	id, ie := supplyID(q.ID)
+	if e == nil {
+		e = ie
+	}
+	if e != nil {
+		supplyFail(c, e)
+		return
+	}
+	v, e := s.uc.SetOfferEnabled(c.Request.Context(), u, id, q.Enabled)
 	if e != nil {
 		supplyFail(c, e)
 		return

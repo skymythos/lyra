@@ -14,7 +14,7 @@ func (failingAPIKeySpendReader) Spend(context.Context, []int64) (map[int64]APIKe
 
 func TestAPIKeyListAndDetailReturnSpendReaderFailures(t *testing.T) {
 	uc, repo, _ := newTestAPIKeyUsecase()
-	repo.keys[10] = &APIKey{ID: 10, UserID: 1}
+	repo.keys[10] = &APIKey{ID: 10, ScopeType: APIKeyScopeUser, ScopeID: 1, UserID: 1}
 	uc.spend = failingAPIKeySpendReader{}
 
 	if _, _, err := uc.List(context.Background(), 1, false, "", "", 0, 20); err == nil {

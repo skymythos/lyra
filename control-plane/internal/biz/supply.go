@@ -33,6 +33,7 @@ type SupplyModel struct {
 	EmployeeInputPrice, EmployeeOutputPrice, EmployeeCachedInputPrice *money.Decimal
 	ID                                                                int64
 	Slug, DisplayName                                                 string
+	Modalities                                                        []string
 	Offers                                                            []SupplyOffer
 	CreatedAt, UpdatedAt                                              time.Time
 }
@@ -110,8 +111,17 @@ type SupplyRepo interface {
 	CreditProvider(context.Context, int64, money.Decimal, string) (*SupplyLedgerEntry, error)
 	ListLedger(context.Context, int64) ([]SupplyLedgerEntry, error)
 	ListModels(context.Context) ([]SupplyModel, error)
+	GetModel(context.Context, int64) (*SupplyModel, error)
 	UpsertModel(context.Context, SupplyModel) (*SupplyModel, error)
 	UpsertOffer(context.Context, SupplyOffer) (*SupplyOffer, error)
+	SetOfferEnabled(context.Context, int64, bool) (*SupplyOffer, error)
+	CountProviderOffers(context.Context, int64) (int64, error)
+	CountProviderLedger(context.Context, int64) (int64, error)
+	CountModelOffers(context.Context, int64) (int64, error)
+	CountOfferReservations(context.Context, int64) (int64, error)
+	DeleteProvider(context.Context, int64) error
+	DeleteModel(context.Context, int64) error
+	DeleteOffer(context.Context, int64) error
 	Reserve(context.Context, SupplyReserveInput) (*SupplyReservation, error)
 	Settle(context.Context, SupplySettleInput) error
 }
@@ -209,6 +219,12 @@ func (uc *SupplyUsecase) UpsertProvider(ctx context.Context, userID int64, in Su
 	if in.Name == "" {
 		return nil, apierr.New(apierr.ValidationFailed, "name is required")
 	}
+	// Clients that predate the vendor field send it blank; normalize instead of
+	// letting the data layer overwrite a stored vendor with an empty string.
+	in.Vendor = strings.TrimSpace(in.Vendor)
+	if in.Vendor == "" {
+		in.Vendor = "custom"
+	}
 	baseURLs := make(map[string]string, len(in.BaseURLs))
 	for family, raw := range in.BaseURLs {
 		raw = strings.TrimSpace(raw)
@@ -264,6 +280,27 @@ func SupplyProtocolsForBaseURLs(baseURLs map[string]string) []string {
 	return protocols
 }
 
+// DeriveOfferProtocols computes an offer's protocol set from the provider's
+// configured base URLs; operators no longer pick protocols per offer.
+func DeriveOfferProtocols(baseURLs map[string]string, upstreamModel string) []string {
+	return narrowEmbeddingProtocols(SupplyProtocolsForBaseURLs(baseURLs), upstreamModel)
+}
+
+// narrowEmbeddingProtocols restricts embedding-named models to the embeddings
+// protocol because embedding endpoints speak no chat protocol. Providers
+// without an OpenAI base URL keep the full derived set.
+func narrowEmbeddingProtocols(protocols []string, modelName string) []string {
+	if !strings.Contains(strings.ToLower(modelName), "embedding") {
+		return protocols
+	}
+	for _, protocol := range protocols {
+		if protocol == "openai_embeddings" {
+			return []string{protocol}
+		}
+	}
+	return protocols
+}
+
 func firstSupplyProtocolFamily(baseURLs map[string]string) string {
 	for _, family := range []string{"openai", "anthropic", "gemini"} {
 		if strings.TrimSpace(baseURLs[family]) != "" {
@@ -310,11 +347,49 @@ func (uc *SupplyUsecase) UpsertModel(ctx context.Context, userID int64, in Suppl
 			return nil, apierr.New(apierr.ValidationFailed, "explicit non-negative employee prices are required")
 		}
 	}
+	// An omitted modality list on update keeps the stored value; an explicit
+	// empty list still means text-only.
+	if in.Modalities == nil && in.ID != 0 {
+		existing, err := uc.repo.GetModel(ctx, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		in.Modalities = existing.Modalities
+	}
+	var err error
+	if in.Modalities, err = normalizeSupplyModalities(in.Modalities); err != nil {
+		return nil, err
+	}
 	item, err := uc.repo.UpsertModel(ctx, in)
 	if err == nil && uc.refresher != nil {
 		err = uc.refresher.RefreshPlatform(ctx)
 	}
 	return item, err
+}
+
+var SupplyModalities = []string{"text", "image", "file", "audio", "video"}
+
+// normalizeSupplyModalities validates the modality set; empty means text-only.
+func normalizeSupplyModalities(values []string) ([]string, error) {
+	if len(values) == 0 {
+		return []string{"text"}, nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		valid := false
+		for _, supported := range SupplyModalities {
+			if value == supported {
+				valid = true
+			}
+		}
+		if !valid || seen[value] {
+			return nil, apierr.New(apierr.ValidationFailed, "unsupported or duplicate modality")
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out, nil
 }
 
 func (uc *SupplyUsecase) UpsertOffer(ctx context.Context, userID int64, in SupplyOffer) (*SupplyOffer, error) {
@@ -324,6 +399,13 @@ func (uc *SupplyUsecase) UpsertOffer(ctx context.Context, userID int64, in Suppl
 	if strings.TrimSpace(in.UpstreamModel) == "" || in.InputPrice.Sign() < 0 || in.OutputPrice.Sign() < 0 || in.CachedInputPrice.Sign() < 0 || in.MaxInputTokens <= 0 || in.MaxOutputTokens <= 0 {
 		return nil, apierr.New(apierr.ValidationFailed, "valid model offer fields are required")
 	}
+	// Protocols are derived from the provider's configured base URLs; any
+	// client-supplied list is ignored.
+	protocols, err := uc.offerProtocols(ctx, in.ProviderID, in.UpstreamModel)
+	if err != nil {
+		return nil, err
+	}
+	in.Protocols = protocols
 	if err := validateSupplyOffer(&in); err != nil {
 		return nil, err
 	}
@@ -332,6 +414,116 @@ func (uc *SupplyUsecase) UpsertOffer(ctx context.Context, userID int64, in Suppl
 		err = uc.refresher.RefreshPlatform(ctx)
 	}
 	return item, err
+}
+
+// offerProtocols resolves the provider's configured base URLs and derives the
+// offer's protocol set from them. The derivation needs the catalog-capable
+// repository because the base repo surface carries no provider lookup.
+func (uc *SupplyUsecase) offerProtocols(ctx context.Context, providerID int64, upstreamModel string) ([]string, error) {
+	repo, ok := uc.repo.(SupplyCatalogRepo)
+	if !ok {
+		return nil, fmt.Errorf("supply provider repository unavailable")
+	}
+	provider, err := repo.ProviderCredentials(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		return nil, apierr.New(apierr.ResourceNotFound, "provider not found")
+	}
+	protocols := DeriveOfferProtocols(provider.BaseURLs, upstreamModel)
+	if len(protocols) == 0 {
+		return nil, apierr.New(apierr.ValidationFailed, "provider does not configure any upstream base URL")
+	}
+	return protocols, nil
+}
+
+// SetOfferEnabled toggles a procurement quote through a dedicated path so a
+// status flip never rewrites pricing or routing fields.
+func (uc *SupplyUsecase) SetOfferEnabled(ctx context.Context, userID, offerID int64, enabled bool) (*SupplyOffer, error) {
+	if err := uc.authorizeManagement(ctx, userID); err != nil {
+		return nil, err
+	}
+	if offerID <= 0 {
+		return nil, apierr.New(apierr.ValidationFailed, "offer id is required")
+	}
+	item, err := uc.repo.SetOfferEnabled(ctx, offerID, enabled)
+	if err == nil && uc.refresher != nil {
+		err = uc.refresher.RefreshPlatform(ctx)
+	}
+	return item, err
+}
+
+// DeleteProvider removes a supply provider. Providers with procurement quotes
+// or ledger history are kept because both are financial audit trails.
+func (uc *SupplyUsecase) DeleteProvider(ctx context.Context, userID, providerID int64) error {
+	if err := uc.authorizeManagement(ctx, userID); err != nil {
+		return err
+	}
+	offers, err := uc.repo.CountProviderOffers(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	if offers > 0 {
+		return apierr.New(apierr.ValidationFailed, "该供应商下仍存在报价，请先删除全部报价")
+	}
+	ledger, err := uc.repo.CountProviderLedger(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	if ledger > 0 {
+		return apierr.New(apierr.ValidationFailed, "该供应商存在资金流水记录，不可删除")
+	}
+	if err := uc.repo.DeleteProvider(ctx, providerID); err != nil {
+		return err
+	}
+	if uc.refresher != nil {
+		return uc.refresher.RefreshPlatform(ctx)
+	}
+	return nil
+}
+
+// DeleteModel removes a logical model once no procurement quotes reference it.
+func (uc *SupplyUsecase) DeleteModel(ctx context.Context, userID, modelID int64) error {
+	if err := uc.authorizeManagement(ctx, userID); err != nil {
+		return err
+	}
+	offers, err := uc.repo.CountModelOffers(ctx, modelID)
+	if err != nil {
+		return err
+	}
+	if offers > 0 {
+		return apierr.New(apierr.ValidationFailed, "该模型下仍存在报价，请先删除全部报价")
+	}
+	if err := uc.repo.DeleteModel(ctx, modelID); err != nil {
+		return err
+	}
+	if uc.refresher != nil {
+		return uc.refresher.RefreshPlatform(ctx)
+	}
+	return nil
+}
+
+// DeleteOffer removes a procurement quote. Quotes referenced by reservation or
+// settlement history are kept; disable them instead.
+func (uc *SupplyUsecase) DeleteOffer(ctx context.Context, userID, offerID int64) error {
+	if err := uc.authorizeManagement(ctx, userID); err != nil {
+		return err
+	}
+	reservations, err := uc.repo.CountOfferReservations(ctx, offerID)
+	if err != nil {
+		return err
+	}
+	if reservations > 0 {
+		return apierr.New(apierr.ValidationFailed, "该报价存在预留或结算记录，不可删除，可改为停用")
+	}
+	if err := uc.repo.DeleteOffer(ctx, offerID); err != nil {
+		return err
+	}
+	if uc.refresher != nil {
+		return uc.refresher.RefreshPlatform(ctx)
+	}
+	return nil
 }
 
 func (uc *SupplyUsecase) ResetAffinity(ctx context.Context, userID, apiKeyID, modelID int64) (bool, error) {

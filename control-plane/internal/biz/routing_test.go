@@ -155,3 +155,29 @@ func TestRoutingBindingRejectsUnknownKey(t *testing.T) {
 		t.Fatalf("error=%v", err)
 	}
 }
+
+// TestRoutingUpdateIsLastWriteWins proves console writes carry no client
+// version: two consecutive updates against the same policy both succeed and
+// the final state equals the second write.
+func TestRoutingUpdateIsLastWriteWins(t *testing.T) {
+	uc, repo, _ := routingUC(RoleAdmin)
+	created, err := uc.Create(context.Background(), 1, PolicyInput{Name: "Primary", APIKeyIDs: []int64{7}, AllowedModels: []string{"gpt-5"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := uc.Update(context.Background(), 1, PolicyInput{PolicyID: created.ID, Name: "First rename", AllowedModels: []string{"gpt-5"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := uc.Update(context.Background(), 1, PolicyInput{PolicyID: created.ID, Name: "Second rename", Priority: 9, AllowedModels: []string{"gpt-5"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := repo.policies[created.ID]
+	if final.Name != "Second rename" || final.Priority != 9 {
+		t.Fatalf("final=%+v", final)
+	}
+	if first.Version != 2 || second.Version != 3 || final.Version != 3 {
+		t.Fatalf("versions: first=%d second=%d final=%d", first.Version, second.Version, final.Version)
+	}
+}

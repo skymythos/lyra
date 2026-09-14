@@ -5,7 +5,6 @@ export type LogsFilterDraft = {
   query: string
   status: LogsStatusFilter
   userId: string
-  keyId: string
   model: string
   time: LogsTimeFilter
   from: string
@@ -16,7 +15,6 @@ export type AppliedLogsFilters = {
   query: string
   status: LogsStatusFilter
   userId?: string
-  keyId?: string
   model?: string
   time: LogsTimeFilter
   from?: string
@@ -41,7 +39,6 @@ export const initialLogsFilterDraft: LogsFilterDraft = {
   query: '',
   status: 'all',
   userId: '',
-  keyId: '',
   model: '',
   time: '7d',
   from: initialLogsRangeFrom,
@@ -64,7 +61,6 @@ export function resolveLogsFilters(
     query: draft.query.trim(),
     status: draft.status,
     ...(draft.userId.trim() ? { userId: draft.userId.trim() } : {}),
-    ...(draft.keyId.trim() ? { keyId: draft.keyId.trim() } : {}),
     ...(draft.model.trim() ? { model: draft.model.trim() } : {}),
     time: draft.time
   }
@@ -116,7 +112,6 @@ export function logsFilterScope(filters: AppliedLogsFilters, revision: number): 
     filters.status,
     filters.time,
     filters.userId ?? '',
-    filters.keyId ?? '',
     filters.model ?? '',
     filters.from ?? '',
     filters.to ?? '',
@@ -152,7 +147,6 @@ export function logsListQueryInput(
     from: range.from,
     to: range.to,
     ...(filters.userId ? { user_id: filters.userId } : {}),
-    ...(filters.keyId ? { key_id: filters.keyId } : {}),
     ...(filters.model ? { model: filters.model } : {}),
     page,
     page_size: pageSize

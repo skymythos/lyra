@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Check, Copy, Eye, EyeOff, X } from 'lucide-react'
 
@@ -11,6 +11,7 @@ import {
 import { ApiError, errorMessage } from '@/api/errors'
 import type { Member } from '@/api/types'
 import { Button } from '@/components/ui/button'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { Field, Input } from '@/components/ui/forms'
 import { MessageBar, MessageBarBody, Text } from '@/components/ui/display'
 import { tokens } from '@/components/ui/tokens'
@@ -64,6 +65,7 @@ export default function MemberAccountDrawer({
   const [created, setCreated] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
+  const [opError, setOpError] = useState('')
   const [notice, setNotice] = useState('')
 
   // Edit mode reads the member's current limits; saving stays disabled until
@@ -159,7 +161,7 @@ export default function MemberAccountDrawer({
       }
       onSaved()
     } catch (caught) {
-      setError(
+      setOpError(
         caught instanceof ApiError
           ? errorMessage(caught.code, toUserLocale(locale))
           : caught instanceof Error
@@ -188,7 +190,7 @@ export default function MemberAccountDrawer({
     ].join('\n')
     const result = await copyTextToClipboard(text)
     setCopied(result.ok)
-    setError(
+    setOpError(
       result.ok
         ? ''
         : copy(
@@ -260,6 +262,7 @@ export default function MemberAccountDrawer({
                 <MessageBarBody>{notice}</MessageBarBody>
               </MessageBar>
             ) : null}
+            <SectionTitle>{copy('基本信息', 'Basic information')}</SectionTitle>
             <Field label={copy('姓名', 'Name')} required={!created}>
               <Input
                 autoComplete="off"
@@ -278,63 +281,6 @@ export default function MemberAccountDrawer({
                 disabled={saving}
                 onChange={(_, data) => setEmail(data.value)}
               />
-            </Field>
-            <Field
-              label={copy('角色', 'Role')}
-              required={!created}
-              hint={
-                created
-                  ? undefined
-                  : copy(
-                      '管理员可管理成员、供应商与平台设置。',
-                      'Administrators manage members, providers and platform settings.'
-                    )
-              }>
-              <div
-                role="radiogroup"
-                aria-label={copy('角色', 'Role')}
-                className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
-                <SegmentedOption
-                  value="member"
-                  current={role}
-                  label={copy('普通成员', 'Member')}
-                  disabled={saving || created}
-                  onSelect={setRole}
-                />
-                <SegmentedOption
-                  value="admin"
-                  current={role}
-                  label={copy('管理员', 'Administrator')}
-                  disabled={saving || created}
-                  onSelect={setRole}
-                />
-              </div>
-            </Field>
-            <Field
-              label={copy('状态', 'Status')}
-              required={!created}
-              hint={
-                created ? undefined : copy('停用后该账户将无法登录。', 'Suspended accounts cannot sign in.')
-              }>
-              <div
-                role="radiogroup"
-                aria-label={copy('状态', 'Status')}
-                className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
-                <SegmentedOption
-                  value="active"
-                  current={accessStatus}
-                  label={copy('开启', 'Enabled')}
-                  disabled={saving || created}
-                  onSelect={setAccessStatus}
-                />
-                <SegmentedOption
-                  value="suspended"
-                  current={accessStatus}
-                  label={copy('停用', 'Disabled')}
-                  disabled={saving || created}
-                  onSelect={setAccessStatus}
-                />
-              </div>
             </Field>
             {isCreate ? (
               <>
@@ -410,15 +356,66 @@ export default function MemberAccountDrawer({
                 </p>
               </>
             ) : null}
-            <div className="border-t border-ui-border pt-5">
-              <Text size={300} weight="semibold">
-                {copy('金额额度', 'Spending limits')}
-              </Text>
-              <Text
-                size={200}
-                style={{ color: tokens.colorNeutralForeground3, display: 'block', marginTop: 4 }}>
-                {copy('留空表示不限额度。', 'Leave a field empty for no limit.')}
-              </Text>
+            <SectionTitle>{copy('角色与状态', 'Role & status')}</SectionTitle>
+            <Field
+              label={copy('角色', 'Role')}
+              required={!created}
+              hint={
+                created
+                  ? undefined
+                  : copy(
+                      '管理员可管理成员、供应商与平台设置。',
+                      'Administrators manage members, providers and platform settings.'
+                    )
+              }>
+              <div
+                role="radiogroup"
+                aria-label={copy('角色', 'Role')}
+                className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
+                <SegmentedOption
+                  value="member"
+                  current={role}
+                  label={copy('普通成员', 'Member')}
+                  disabled={saving || created}
+                  onSelect={setRole}
+                />
+                <SegmentedOption
+                  value="admin"
+                  current={role}
+                  label={copy('管理员', 'Administrator')}
+                  disabled={saving || created}
+                  onSelect={setRole}
+                />
+              </div>
+            </Field>
+            <Field
+              label={copy('状态', 'Status')}
+              required={!created}
+              hint={
+                created ? undefined : copy('停用后该账户将无法登录。', 'Suspended accounts cannot sign in.')
+              }>
+              <div
+                role="radiogroup"
+                aria-label={copy('状态', 'Status')}
+                className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
+                <SegmentedOption
+                  value="active"
+                  current={accessStatus}
+                  label={copy('开启', 'Enabled')}
+                  disabled={saving || created}
+                  onSelect={setAccessStatus}
+                />
+                <SegmentedOption
+                  value="suspended"
+                  current={accessStatus}
+                  label={copy('停用', 'Disabled')}
+                  disabled={saving || created}
+                  onSelect={setAccessStatus}
+                />
+              </div>
+            </Field>
+            <div>
+              <SectionTitle>{copy('金额额度', 'Spending limits')}</SectionTitle>
               {!limitsReady ? (
                 <Text
                   role={limitsQuery.isError ? 'alert' : undefined}
@@ -439,7 +436,7 @@ export default function MemberAccountDrawer({
                       )}
                 </Text>
               ) : null}
-              <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <div className="mt-4 grid gap-3 sm:grid-cols-3">
                 <Field label={copy('日额度 USD', 'Daily USD')}>
                   <Input
                     inputMode="decimal"
@@ -480,6 +477,9 @@ export default function MemberAccountDrawer({
                   />
                 </Field>
               </div>
+              <p className="mt-2 text-xs leading-5 text-ui-muted-foreground">
+                {copy('留空表示不限额度。', 'Leave a field empty for no limit.')}
+              </p>
             </div>
           </DrawerBody>
           <DrawerFooter className="border-t border-ui-border">
@@ -507,7 +507,19 @@ export default function MemberAccountDrawer({
           </DrawerFooter>
         </form>
       </OverlayDrawer>
+      <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
     </>
+  )
+}
+
+function SectionTitle({ children }: { children: ReactNode }) {
+  return (
+    <div className="pt-2">
+      <div aria-hidden className="h-px w-full bg-ui-border" />
+      <Text size={300} weight="semibold" style={{ display: 'block', marginTop: 12 }}>
+        {children}
+      </Text>
+    </div>
   )
 }
 

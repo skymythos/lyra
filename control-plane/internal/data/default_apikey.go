@@ -20,7 +20,7 @@ func ensureUserDefaultAPIKey(tx *gorm.DB, userID int64, now time.Time) (*APIKey,
 		return nil, false, "", err
 	}
 	var existing APIKey
-	err := tx.Where("user_id = ? AND status <> ?", userID, biz.APIKeyDeleted).Take(&existing).Error
+	err := tx.Where("scope_type = ? AND scope_id = ? AND status <> ?", biz.APIKeyScopeUser, userID, biz.APIKeyDeleted).Take(&existing).Error
 	if err == nil {
 		return &existing, false, "", nil
 	}
@@ -32,7 +32,7 @@ func ensureUserDefaultAPIKey(tx *gorm.DB, userID int64, now time.Time) (*APIKey,
 		return nil, false, "", err
 	}
 	secret := "sk-apg-" + raw
-	encrypted, err := biz.EncryptAPIKeySecret(secret, userID)
+	encrypted, err := biz.EncryptAPIKeySecret(secret, biz.APIKeyScopeUser, userID)
 	if err != nil {
 		return nil, false, "", err
 	}
@@ -42,7 +42,7 @@ func ensureUserDefaultAPIKey(tx *gorm.DB, userID int64, now time.Time) (*APIKey,
 	}
 	use := "user default"
 	key := &APIKey{
-		ID: idcodec.New(), UserID: userID, Name: "default", Use: &use,
+		ID: idcodec.New(), ScopeType: biz.APIKeyScopeUser, ScopeID: userID, Name: "default", Use: &use,
 		SecretHash:   crypto.HashAPIKey(secret),
 		SecretPrefix: maskSecret(secret), SecretEncrypted: encrypted,
 		Status: biz.APIKeyActive, AutoCreated: true, DayLimitUsdCents: defaults.DayLimitUsdCents,

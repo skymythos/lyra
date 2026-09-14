@@ -10,18 +10,17 @@ import (
 )
 
 type supplyOfferRequest struct {
-	ID               string   `json:"id"`
-	ModelID          string   `json:"model_id"`
-	ProviderID       string   `json:"provider_id"`
-	UpstreamModel    string   `json:"upstream_model"`
-	Protocols        []string `json:"protocols"`
-	InputPrice       string   `json:"input_price"`
-	OutputPrice      string   `json:"output_price"`
-	CachedInputPrice string   `json:"cached_input_price"`
-	Weight           int      `json:"weight"`
-	MaxInputTokens   int64    `json:"max_input_tokens"`
-	MaxOutputTokens  int64    `json:"max_output_tokens"`
-	Enabled          bool     `json:"enabled"`
+	ID               string `json:"id"`
+	ModelID          string `json:"model_id"`
+	ProviderID       string `json:"provider_id"`
+	UpstreamModel    string `json:"upstream_model"`
+	InputPrice       string `json:"input_price"`
+	OutputPrice      string `json:"output_price"`
+	CachedInputPrice string `json:"cached_input_price"`
+	Weight           int    `json:"weight"`
+	MaxInputTokens   int64  `json:"max_input_tokens"`
+	MaxOutputTokens  int64  `json:"max_output_tokens"`
+	Enabled          bool   `json:"enabled"`
 }
 
 func parseEmployeePrices(input, output, cached string) (*money.Decimal, *money.Decimal, *money.Decimal, error) {
@@ -65,6 +64,30 @@ func (s *SupplyService) providerCatalog(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	supplySuccess(c, gin.H{"models": models})
 }
+
+// catalogPreview fetches the upstream model catalog from credentials that are
+// not persisted yet, so the console can list models before creating a provider.
+func (s *SupplyService) catalogPreview(c *gin.Context) {
+	u, e := supplyUserID(c)
+	var q struct {
+		BaseURL string `json:"base_url"`
+		APIKey  string `json:"api_key"`
+	}
+	if e == nil {
+		e = c.ShouldBindJSON(&q)
+	}
+	if e != nil {
+		supplyFail(c, e)
+		return
+	}
+	models, e := s.uc.ProviderCatalogPreview(c.Request.Context(), u, q.BaseURL, q.APIKey)
+	if e != nil {
+		supplyFail(c, e)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	supplySuccess(c, gin.H{"models": models})
+}
 func (s *SupplyService) importModels(c *gin.Context) {
 	u, e := supplyUserID(c)
 	var q struct {
@@ -100,7 +123,7 @@ func (s *SupplyService) importModels(c *gin.Context) {
 			supplyFail(c, apierr.New(apierr.ValidationFailed, "logical model_id is required"))
 			return
 		}
-		offers = append(offers, biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, Protocols: m.Protocols, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, Enabled: m.Enabled})
+		offers = append(offers, biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, Enabled: m.Enabled})
 	}
 	models, e := s.uc.ImportModels(c.Request.Context(), u, p, offers)
 	if e != nil {
@@ -154,6 +177,7 @@ func catalogModelView(model biz.SupplyModel, enabled map[int64]bool) gin.H {
 		"id":                          model.Slug,
 		"model_id":                    strconv.FormatInt(model.ID, 10),
 		"display_name":                model.DisplayName,
+		"modalities":                  model.Modalities,
 		"protocols":                   protocols,
 		"providers":                   providers,
 		"provider_count":              len(providers),
@@ -180,35 +204,6 @@ func appendUniqueStrings(values []string, additions ...string) []string {
 		}
 	}
 	return values
-}
-
-func (s *SupplyService) employeePrices(c *gin.Context) {
-	u, e := supplyUserID(c)
-	var q struct {
-		ModelID                  string `json:"model_id"`
-		EmployeeInputPrice       string `json:"employee_input_price"`
-		EmployeeOutputPrice      string `json:"employee_output_price"`
-		EmployeeCachedInputPrice string `json:"employee_cached_input_price"`
-	}
-	if e == nil {
-		e = c.ShouldBindJSON(&q)
-	}
-	id, ie := supplyID(q.ModelID)
-	ip, op, cp, pe := parseEmployeePrices(q.EmployeeInputPrice, q.EmployeeOutputPrice, q.EmployeeCachedInputPrice)
-	for _, err := range []error{ie, pe} {
-		if e == nil {
-			e = err
-		}
-	}
-	if e != nil {
-		supplyFail(c, e)
-		return
-	}
-	if e = s.uc.UpdateEmployeePrices(c.Request.Context(), u, id, *ip, *op, *cp); e != nil {
-		supplyFail(c, e)
-		return
-	}
-	supplySuccess(c, gin.H{"updated": true})
 }
 
 func supplyPriceString(value *money.Decimal) any {

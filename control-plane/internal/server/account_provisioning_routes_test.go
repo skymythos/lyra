@@ -14,7 +14,7 @@ func TestPublicServerUsesAdministratorAccountProvisioningRoutes(t *testing.T) {
 	bootstrap := &conf.Bootstrap{Server: &conf.Server{PublicHTTP: &conf.HTTP{}}}
 	srv := NewPublicHTTPServer(
 		bootstrap.Server, live.New(live.SnapshotFromBootstrap(bootstrap)), &conf.Auth{},
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 		service.NewIdempotencyGate(nil), log.DefaultLogger)
 	routes := map[string]bool{}
 	if err := srv.WalkRoute(func(info transporthttp.RouteInfo) error {

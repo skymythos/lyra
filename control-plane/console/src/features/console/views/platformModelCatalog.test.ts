@@ -14,13 +14,29 @@ const models = [
   model('beta/shared', 'beta', 'anthropic_messages', 64000, '9007199254740992.000000002'),
   model('beta/small', 'beta', 'openai_responses', 8000, '0.000000001')
 ]
-const empty = { search: '', providers: [], protocols: [], minInput: 0, sort: 'id' as const, descending: false }
+const empty = { search: '', providers: [], protocols: [], modalities: [], minInput: 0, sort: 'id' as const, descending: false }
 
 test('catalog intersects provider, protocol, capacity and canonical model search', () => {
   assert.deepEqual(filterCatalog(models, { ...empty, search: 'SHARED', providers: ['beta'], protocols: ['anthropic_messages'], minInput: 64000 }).map(m => m.id), ['beta/shared'])
   assert.equal(filterCatalog(models, { ...empty, providers: ['beta'], protocols: ['openai_responses'], minInput: 16000 }).length, 0)
   assert.equal(filterCatalog(models, { ...empty, search: 'responses' }).length, 2)
   assert.equal(filterCatalog(models, { ...empty, providers: ['alpha', 'beta'] }).length, 3)
+})
+
+test('modality filter matches any selected modality and treats missing as text-only', () => {
+  const multimodal = [
+    { ...models[0], modalities: ['text', 'image'] },
+    { ...models[1], modalities: ['audio'] },
+    models[2]
+  ]
+  assert.deepEqual(filterCatalog(multimodal, { ...empty, modalities: ['image'] }).map(m => m.id), ['alpha/shared'])
+  assert.deepEqual(
+    filterCatalog(multimodal, { ...empty, modalities: ['text', 'audio'] }).map(m => m.id),
+    ['alpha/shared', 'beta/shared', 'beta/small']
+  )
+  assert.equal(filterCatalog(multimodal, { ...empty, modalities: ['video'] }).length, 0)
+  // Unknown stored values never match; an all-unknown list falls back to text.
+  assert.equal(filterCatalog([{ ...models[0], modalities: ['hologram'] }], { ...empty, modalities: ['text'] }).length, 1)
 })
 
 test('price sorting and formatting preserve amounts beyond floating-point precision', () => {

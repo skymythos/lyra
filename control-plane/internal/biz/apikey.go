@@ -10,7 +10,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/pkg/crypto"
 )
 
-var ErrUserInactiveDuringKeyEnable = errors.New("user became inactive during API key enable")
+var ErrOwnerInactiveDuringKeyEnable = errors.New("key owner became inactive during API key enable")
 
 const (
 	APIKeyActive   = "active"
@@ -18,8 +18,24 @@ const (
 	APIKeyDeleted  = "deleted"
 )
 
+// API key ownership scopes. 'user' keys belong to a single member, 'project'
+// keys to a project; both share the one-non-deleted-key-per-subject rule.
+const (
+	APIKeyScopeUser    = "user"
+	APIKeyScopeProject = "project"
+)
+
+// Project lifecycle states. A disabled project projects its key as disabled.
+const (
+	ProjectActive   = "active"
+	ProjectDisabled = "disabled"
+)
+
 type APIKey struct {
-	ID           int64
+	ID        int64
+	ScopeType string
+	ScopeID   int64
+	// UserID is a read-only convenience: ScopeID when ScopeType is 'user'.
 	UserID       int64
 	OwnerName    string
 	Name         string
@@ -48,6 +64,27 @@ type APIKey struct {
 	CanReveal bool
 }
 
+// APIKeyVisibility bounds a key listing. A nil value means platform-wide
+// (administrator) access; otherwise the actor sees their own personal keys
+// plus the keys of the listed projects.
+type APIKeyVisibility struct {
+	UserID     int64
+	ProjectIDs []int64
+}
+
+func (v *APIKeyVisibility) NonEmptyProjectIDs() []int64 {
+	if v == nil {
+		return nil
+	}
+	ids := make([]int64, 0, len(v.ProjectIDs))
+	for _, id := range v.ProjectIDs {
+		if id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 type APIKeyLimits struct {
 	DayLimitUsdCents *int64
 	D7LimitUsdCents  *int64
@@ -70,8 +107,16 @@ type APIKeyContextLookup interface {
 	LookupByID(ctx context.Context, keyID int64) (*APIKey, error)
 }
 
+// ProjectMembershipReader answers project membership questions for key
+// visibility and reveal authorization.
+type ProjectMembershipReader interface {
+	IsProjectMember(ctx context.Context, projectID, userID int64) (bool, error)
+	ProjectIDsByUser(ctx context.Context, userID int64) ([]int64, error)
+}
+
 type APIKeySecretMaterial struct {
-	UserID          int64
+	ScopeType       string
+	ScopeID         int64
 	SecretEncrypted string
 }
 
@@ -80,7 +125,7 @@ type APIKeySpendReader interface {
 }
 
 type APIKeyRepo interface {
-	List(ctx context.Context, userID *int64, query, status string, offset, limit int) ([]*APIKey, int64, error)
+	List(ctx context.Context, vis *APIKeyVisibility, query, status string, offset, limit int) ([]*APIKey, int64, error)
 	Get(ctx context.Context, keyID int64) (*APIKey, error)
 	GetSecretMaterial(ctx context.Context, keyID int64) (*APIKeySecretMaterial, error)
 	LookupByID(ctx context.Context, keyID int64) (*APIKey, error)
@@ -94,26 +139,65 @@ type APIKeyUsecase struct {
 	repo     APIKeyRepo
 	identity *IdentityUsecase
 	spend    APIKeySpendReader
+	projects ProjectMembershipReader
 }
 
-func NewAPIKeyUsecase(repo APIKeyRepo, identity *IdentityUsecase, spend APIKeySpendReader) *APIKeyUsecase {
-	return &APIKeyUsecase{repo: repo, identity: identity, spend: spend}
+func NewAPIKeyUsecase(repo APIKeyRepo, identity *IdentityUsecase, spend APIKeySpendReader, projects ProjectMembershipReader) *APIKeyUsecase {
+	return &APIKeyUsecase{repo: repo, identity: identity, spend: spend, projects: projects}
 }
+
+// canView reports whether the actor may see this key at all: administrators
+// see everything, members see their own personal keys and the keys of the
+// projects they belong to.
+func (uc *APIKeyUsecase) canView(ctx context.Context, actorUserID int64, identity *UserIdentity, key *APIKey) (bool, error) {
+	if identity.Role == RoleAdmin {
+		return true, nil
+	}
+	if key.ScopeType == APIKeyScopeUser {
+		return key.ScopeID == actorUserID, nil
+	}
+	if key.ScopeType == APIKeyScopeProject {
+		if uc.projects == nil {
+			return false, nil
+		}
+		return uc.projects.IsProjectMember(ctx, key.ScopeID, actorUserID)
+	}
+	return false, nil
+}
+
 func (uc *APIKeyUsecase) List(ctx context.Context, actorUserID int64, ownedOnly bool, query, status string, offset, limit int) ([]*APIKey, int64, error) {
 	identity, err := uc.identity.Resolve(ctx, actorUserID)
 	if err != nil {
 		return nil, 0, err
 	}
-	var userID *int64
+	var vis *APIKeyVisibility
 	if ownedOnly || identity.Role != RoleAdmin {
-		userID = &actorUserID
+		vis = &APIKeyVisibility{UserID: actorUserID}
+		if !ownedOnly && uc.projects != nil {
+			projectIDs, err := uc.projects.ProjectIDsByUser(ctx, actorUserID)
+			if err != nil {
+				return nil, 0, err
+			}
+			vis.ProjectIDs = projectIDs
+		}
 	}
-	keys, total, err := uc.repo.List(ctx, userID, query, status, offset, limit)
+	keys, total, err := uc.repo.List(ctx, vis, query, status, offset, limit)
 	if err != nil {
 		return nil, 0, err
 	}
 	for _, key := range keys {
-		key.CanReveal = key.UserID == actorUserID
+		key.CanReveal = key.ScopeType == APIKeyScopeUser && key.ScopeID == actorUserID
+		if key.ScopeType == APIKeyScopeProject {
+			// Administrators provisioned the project key and may reveal it
+			// at any time; members reveal through their own membership.
+			key.CanReveal = identity.Role == RoleAdmin
+			if !key.CanReveal && uc.projects != nil {
+				member, err := uc.projects.IsProjectMember(ctx, key.ScopeID, actorUserID)
+				if err == nil && member {
+					key.CanReveal = true
+				}
+			}
+		}
 	}
 	if err := uc.populateSpend(ctx, keys); err != nil {
 		return nil, 0, err
@@ -149,10 +233,24 @@ func (uc *APIKeyUsecase) Detail(ctx context.Context, actorUserID, keyID int64) (
 	if key == nil {
 		return nil, apierr.New(apierr.KeyNotFound, "key not found")
 	}
-	if identity.Role != RoleAdmin && key.UserID != actorUserID {
+	allowed, err := uc.canView(ctx, actorUserID, identity, key)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, apierr.New(apierr.PermissionDenied, "not allowed to view this key")
 	}
-	key.CanReveal = key.UserID == actorUserID
+	key.CanReveal = key.ScopeType == APIKeyScopeUser && key.ScopeID == actorUserID
+	if key.ScopeType == APIKeyScopeProject {
+		key.CanReveal = identity.Role == RoleAdmin
+		if !key.CanReveal && uc.projects != nil {
+			member, err := uc.projects.IsProjectMember(ctx, key.ScopeID, actorUserID)
+			if err != nil {
+				return nil, err
+			}
+			key.CanReveal = member
+		}
+	}
 	if err := uc.populateSpend(ctx, []*APIKey{key}); err != nil {
 		return nil, err
 	}
@@ -163,8 +261,8 @@ func (uc *APIKeyUsecase) Reveal(ctx context.Context, userID, keyID int64) (strin
 	if err != nil {
 		return "", err
 	}
-	if key.UserID != userID {
-		return "", apierr.New(apierr.PermissionDenied, "only the assigned user may reveal this API key")
+	if !key.CanReveal {
+		return "", apierr.New(apierr.PermissionDenied, "only the key owner or a project member may reveal this API key")
 	}
 	if key.Status != APIKeyActive {
 		return "", apierr.New(apierr.APIKeyRequired, "API key is disabled")
@@ -173,10 +271,11 @@ func (uc *APIKeyUsecase) Reveal(ctx context.Context, userID, keyID int64) (strin
 	if err != nil {
 		return "", err
 	}
-	if material == nil || material.UserID != userID || material.SecretEncrypted == "" {
+	if material == nil || material.SecretEncrypted == "" ||
+		material.ScopeType != key.ScopeType || material.ScopeID != key.ScopeID {
 		return "", apierr.New(apierr.APIKeyRequired, "API key secret is unavailable")
 	}
-	secret, err := DecryptAPIKeySecret(material.SecretEncrypted, userID)
+	secret, err := DecryptAPIKeySecret(material.SecretEncrypted, material.ScopeType, material.ScopeID)
 	if err != nil {
 		return "", apierr.New(apierr.InternalError, "decrypt secret").WithCause(err)
 	}
@@ -209,8 +308,23 @@ func (uc *APIKeyUsecase) UpdateLimits(ctx context.Context, userID, keyID int64, 
 	return uc.repo.UpdateLimits(ctx, keyID, limits)
 }
 func (uc *APIKeyUsecase) SetStatus(ctx context.Context, userID, keyID int64, status string) (*APIKey, error) {
-	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
+	identity, err := uc.identity.Resolve(ctx, userID)
+	if err != nil {
 		return nil, err
+	}
+	if identity.Role != RoleAdmin {
+		// Members may only toggle their own personal key; project keys stay
+		// administrator-only.
+		key, err := uc.repo.Get(ctx, keyID)
+		if err != nil {
+			return nil, err
+		}
+		if key == nil {
+			return nil, apierr.New(apierr.KeyNotFound, "key not found")
+		}
+		if key.ScopeType != APIKeyScopeUser || key.ScopeID != userID {
+			return nil, apierr.New(apierr.PermissionDenied, "only the assigned user may change this API key")
+		}
 	}
 	return uc.setStatus(ctx, userID, keyID, status)
 }
@@ -229,8 +343,8 @@ func (uc *APIKeyUsecase) setStatus(ctx context.Context, actorUserID, keyID int64
 		return nil, apierr.New(apierr.KeyNotFound, "key not found")
 	}
 	key, err = uc.repo.SetStatus(ctx, keyID, status)
-	if errors.Is(err, ErrUserInactiveDuringKeyEnable) {
-		return nil, apierr.New(apierr.Conflict, "inactive user cannot enable an API key")
+	if errors.Is(err, ErrOwnerInactiveDuringKeyEnable) {
+		return nil, apierr.New(apierr.Conflict, "inactive owner cannot enable an API key")
 	}
 	return key, err
 }
@@ -285,14 +399,20 @@ func maskSecretBiz(full string) string {
 	return full[:11] + "…" + full[len(full)-4:]
 }
 
-func deriveAPIKeyEncKeyHex(userID int64) string {
-	return crypto.HashSHA256("apikey:" + strconv.FormatInt(userID, 10))
+// deriveAPIKeyEncKeyHex derives the AES key for a key's stored secret. User
+// keys are encrypted per owner; project keys use their own derivation so no
+// user identity can decrypt a project secret.
+func deriveAPIKeyEncKeyHex(scopeType string, scopeID int64) string {
+	if scopeType == APIKeyScopeProject {
+		return crypto.HashSHA256("apikey:project:" + strconv.FormatInt(scopeID, 10))
+	}
+	return crypto.HashSHA256("apikey:" + strconv.FormatInt(scopeID, 10))
 }
 
-func EncryptAPIKeySecret(fullSecret string, userID int64) (string, error) {
-	return crypto.Encrypt(fullSecret, deriveAPIKeyEncKeyHex(userID))
+func EncryptAPIKeySecret(fullSecret, scopeType string, scopeID int64) (string, error) {
+	return crypto.Encrypt(fullSecret, deriveAPIKeyEncKeyHex(scopeType, scopeID))
 }
 
-func DecryptAPIKeySecret(ciphertext string, userID int64) (string, error) {
-	return crypto.Decrypt(ciphertext, deriveAPIKeyEncKeyHex(userID))
+func DecryptAPIKeySecret(ciphertext, scopeType string, scopeID int64) (string, error) {
+	return crypto.Decrypt(ciphertext, deriveAPIKeyEncKeyHex(scopeType, scopeID))
 }

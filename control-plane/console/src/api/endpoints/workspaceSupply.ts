@@ -15,6 +15,9 @@ export interface WorkspaceSupplyProvider {
   base_url: string
   api_key_configured: boolean
   enabled: boolean
+  // Optional operator-facing reason the provider is out of routing (mock/demo
+  // only; the real API does not populate this yet).
+  status_reason?: 'manual' | 'zero_balance' | 'key_missing' | null
   available_balance: string
   created_at: string
   updated_at: string
@@ -45,6 +48,8 @@ export interface WorkspaceSupplyModel {
   employee_input_price: string
   employee_output_price: string
   employee_cached_input_price: string
+  /** Supported input modalities. Older backends omit this field; treat missing as ['text']. */
+  modalities?: string[]
   offers: WorkspaceSupplyOffer[]
   created_at: string
   updated_at: string
@@ -90,11 +95,32 @@ export function workspaceSupplyUpsertProvider(input: {
   id?: string
   name: string
   slug: string
+  vendor?: string
   base_urls: ProviderBaseURLs
   api_key?: string
   enabled: boolean
 }) {
   return apiPost<WorkspaceSupplyProvider>('/api/v1/supply/providers/upsert', input, {})
+}
+
+/** Built-in provider preset served by GET /api/v1/supply/provider-templates. */
+export interface SupplyProviderTemplate {
+  key: string
+  name: string
+  icon: string
+  /** Localized description keyed by 'zh-CN' / 'en-US'. */
+  description: Record<string, string>
+  base_urls: ProviderBaseURLs
+  key_hint?: string
+  docs_url?: string
+}
+
+export function workspaceSupplyProviderTemplates(signal?: AbortSignal) {
+  return apiGet<{ templates: SupplyProviderTemplate[] }>(
+    '/api/v1/supply/provider-templates',
+    {},
+    { cache: 'no-store', signal }
+  )
 }
 
 export function workspaceSupplyCreditProvider(input: {
@@ -107,6 +133,10 @@ export function workspaceSupplyCreditProvider(input: {
   })
 }
 
+export function workspaceSupplyDeleteProvider(id: string) {
+  return apiPost<{ deleted: boolean }>('/api/v1/supply/providers/delete', { id }, {})
+}
+
 export function workspaceSupplyUpsertModel(input: {
   id?: string
   slug: string
@@ -114,8 +144,13 @@ export function workspaceSupplyUpsertModel(input: {
   employee_input_price: string
   employee_output_price: string
   employee_cached_input_price: string
+  modalities?: string[]
 }) {
   return apiPost<WorkspaceSupplyModel>('/api/v1/supply/models/upsert', input, {})
+}
+
+export function workspaceSupplyDeleteModel(id: string) {
+  return apiPost<{ deleted: boolean }>('/api/v1/supply/models/delete', { id }, {})
 }
 
 export function workspaceSupplyUpsertOffer(input: {
@@ -123,7 +158,6 @@ export function workspaceSupplyUpsertOffer(input: {
   model_id: string
   provider_id: string
   upstream_model: string
-  protocols?: string[]
   input_price: string
   output_price: string
   cached_input_price: string
@@ -135,6 +169,15 @@ export function workspaceSupplyUpsertOffer(input: {
   return apiPost<WorkspaceSupplyOffer>('/api/v1/supply/model-offers/upsert', input, {})
 }
 
+export function workspaceSupplyDeleteOffer(id: string) {
+  return apiPost<{ deleted: boolean }>('/api/v1/supply/model-offers/delete', { id }, {})
+}
+
+/** Dedicated enable/disable path: flips a quote's status without resending pricing or routing fields. */
+export function workspaceSupplySetOfferEnabled(input: { id: string; enabled: boolean }) {
+  return apiPost<WorkspaceSupplyOffer>('/api/v1/supply/model-offers/status', input, {})
+}
+
 /** Safe member-visible catalog projection. It intentionally excludes offers and procurement data. */
 export interface PlatformModel {
   /** Stable logical invocation ID. */
@@ -143,6 +186,8 @@ export interface PlatformModel {
   model_id: string
   display_name: string
   protocols: string[]
+  /** Supported input modalities. Older backends omit this field; treat missing as ['text']. */
+  modalities?: string[]
   providers: Array<{ id: string; name: string; enabled: boolean }>
   provider_count: number
   max_input_tokens: number
@@ -162,15 +207,6 @@ export function platformModels(signal?: AbortSignal) {
       signal
     }
   )
-}
-
-export function platformModelPricingUpdate(input: {
-  model_id: string
-  employee_input_price: string
-  employee_output_price: string
-  employee_cached_input_price: string
-}) {
-  return apiPost<{ updated: boolean }>('/api/v1/platform/models/pricing', input, {})
 }
 
 export interface ProviderCatalogModel {
@@ -194,10 +230,22 @@ export function workspaceSupplyProviderCatalog(provider_id: string) {
   )
 }
 
+// Catalog preview for the create-provider drawer: the provider does not exist
+// yet, so the backend probes the given OpenAI base URL directly (api_key is
+// optional; when blank the probe goes out without Authorization).
+export function workspaceSupplyCatalogPreview(baseUrl: string, apiKey: string) {
+  return apiPost<{ models: ProviderCatalogModel[] }>(
+    '/api/v1/supply/providers/catalog-preview',
+    { base_url: baseUrl, api_key: apiKey },
+    {
+      cache: 'no-store'
+    }
+  )
+}
+
 export interface ProviderCatalogImportModel {
   model_id: string
   upstream_model: string
-  protocols: string[]
   input_price: string
   output_price: string
   cached_input_price: string

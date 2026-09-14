@@ -127,6 +127,24 @@ func run(args []string) (configured bool, runErr error) {
 		}
 	}
 
+	// The provider template catalog ships next to config.yaml; it is static
+	// file config, not a runtime (DB-overlaid) setting.
+	configFile, err := resolveConfigFilePath(flagconf)
+	if err != nil {
+		return true, fmt.Errorf("resolve config file path: %w", err)
+	}
+	allowedHosts := ""
+	if bc.Data != nil {
+		allowedHosts = bc.Data.ProviderUpstreamAllowedHosts
+	}
+	supplyTemplates, templateWarnings, err := conf.LoadSupplyProviderTemplates(filepath.Join(filepath.Dir(configFile), "supply_provider_templates.yaml"), allowedHosts)
+	if err != nil {
+		return true, fmt.Errorf("load supply provider templates: %w", err)
+	}
+	for _, w := range templateWarnings {
+		helper.Warnw("msg", "supply_provider_template_warning", "detail", w)
+	}
+
 	// Runtime configuration (LLM Gateway / Model
 	// Catalog) lives in the `system_configs` PG table. Load it now — before
 	// wiring the app — so adapters see the DB overlay merged onto env defaults
@@ -140,7 +158,7 @@ func run(args []string) (configured bool, runErr error) {
 		return true, err
 	}
 
-	app, cleanup, err := buildApp(&bc, bc.Server, bc.Data, bc.Auth, liveConfig, cryptMgr, logger, zapLogger)
+	app, cleanup, err := buildApp(&bc, bc.Server, bc.Data, bc.Auth, liveConfig, cryptMgr, logger, zapLogger, supplyTemplates)
 	if err != nil {
 		return true, err
 	}

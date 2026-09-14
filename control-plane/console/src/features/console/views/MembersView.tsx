@@ -20,6 +20,7 @@ import {
   Text
 } from '@/components/ui/display'
 import { tokens } from '@/components/ui/tokens'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
 import { TablePager } from '@/features/console/components/TablePager'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
@@ -136,22 +137,22 @@ export default function MembersView() {
               </MessageBarBody>
             </MessageBar>
           ) : null}
-          {actionError ? (
-            <MessageBar intent="error">
-              <MessageBarBody>{actionError}</MessageBarBody>
-            </MessageBar>
-          ) : null}
+          <ErrorDialog error={actionError || null} onClose={() => setActionError('')} />
           <ConsolePanel style={{ minHeight: 0, overflow: 'hidden', padding: 0 }}>
             <DataTableViewport aria-label={copy('成员列表', 'Member list')}>
-              <Table style={{ minWidth: 940 }}>
+              <Table className="table-fixed" style={{ minWidth: 940 }}>
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell>{copy('成员', 'Member')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('角色', 'Role')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('本月金额', 'Monthly spend')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('金额额度', 'Spending limits')}</TableHeaderCell>
-                    <TableHeaderCell>{copy('操作', 'Actions')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[24%]">{copy('成员', 'Member')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[10%]">{copy('角色', 'Role')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[12%]">{copy('状态', 'Status')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[14%]">
+                      {copy('本月金额', 'Monthly spend')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className="w-[22%]">
+                      {copy('金额额度', 'Spending limits')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className="w-[18%]">{copy('操作', 'Actions')}</TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -204,12 +205,6 @@ export default function MembersView() {
                               variant="link"
                               size="small"
                               className="h-auto px-0 hover:no-underline hover:opacity-80"
-                              style={{
-                                color:
-                                  member.access_status === 'active'
-                                    ? tokens.colorPaletteRedForeground1
-                                    : tokens.colorPaletteGreenForeground1
-                              }}
                               disabled={
                                 isProtectedMember(member) ||
                                 (statusToggle.isPending &&

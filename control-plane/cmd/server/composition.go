@@ -24,7 +24,7 @@ import (
 
 // buildApp explicitly composes repositories, use cases, services, HTTP servers,
 // without a dependency injection framework.
-func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf.Data, auth *conf.Auth, liveLive *live.Live, manager *configcrypt.Manager, logger log.Logger, zapLogger *zap.Logger) (*App, func(), error) {
+func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf.Data, auth *conf.Auth, liveLive *live.Live, manager *configcrypt.Manager, logger log.Logger, zapLogger *zap.Logger, supplyTemplates *conf.SupplyProviderTemplates) (*App, func(), error) {
 	platformMetrics := observability.NewPlatformMetrics()
 	dataData, cleanup, err := data.NewData(confData, logger, zapLogger)
 	if err != nil {
@@ -51,8 +51,11 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 	authService := service.NewAuthService(authUsecase, rateLimiter)
 	apiKeyRepo := data.NewAPIKeyRepo(dataData, apiKeyCacheWriter, manager, logger)
 	apiKeySpendReader := data.NewAPIKeySpendReader(dataData)
-	apiKeyUsecase := biz.NewAPIKeyUsecase(apiKeyRepo, identityUsecase, apiKeySpendReader)
+	projectRepo := data.NewProjectRepo(dataData, apiKeyCacheWriter, logger)
+	projectUsecase := biz.NewProjectUsecase(projectRepo, identityUsecase)
+	apiKeyUsecase := biz.NewAPIKeyUsecase(apiKeyRepo, identityUsecase, apiKeySpendReader, projectRepo)
 	apiKeyService := service.NewAPIKeyService(apiKeyUsecase)
+	projectService := service.NewProjectService(projectUsecase)
 	platformService := service.NewPlatformService(identityUsecase, platformUsecase)
 	prometheusLLMHealthMetrics := data.NewPrometheusLLMHealthMetrics(confData)
 	catalogPerformanceRepo := data.NewCatalogPerformanceRepo(prometheusLLMHealthMetrics)
@@ -112,7 +115,7 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 	}
 	apiKeyCacheWriter.SetSupplyProjectionSource(supplyProjectionSource)
 	supplyUsecase := biz.NewSupplyUsecase(supplyRepo, identityUsecase, apiKeyCacheWriter, confData)
-	supplyService := service.NewSupplyService(supplyUsecase)
+	supplyService := service.NewSupplyService(supplyUsecase, supplyTemplates)
 	spendBudgetRepo := data.NewSpendBudgetRepo(dataData)
 	spendBudgetUsecase := biz.NewSpendBudgetUsecase(spendBudgetRepo, identityUsecase)
 	spendBudgetService := service.NewSpendBudgetService(spendBudgetUsecase)
@@ -121,7 +124,7 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 		cleanup()
 		return nil, nil, err
 	}
-	httpServers := server.NewHTTPServers(confServer, liveLive, auth, confData, platformMetrics, authService, platformService, identityUsecase, apiKeyService, catalogService, billingService, usageService, llmHealthService, logsService, chatService, modelToolBindingService, routingService, auditService, auditUsecase, idempotencyGate, gatewayService, providerUpstreamService, apiKeyHydrateService, systemConfigService, logger,
+	httpServers := server.NewHTTPServers(confServer, liveLive, auth, confData, platformMetrics, authService, platformService, identityUsecase, apiKeyService, projectService, catalogService, billingService, usageService, llmHealthService, logsService, chatService, modelToolBindingService, routingService, auditService, auditUsecase, idempotencyGate, gatewayService, providerUpstreamService, apiKeyHydrateService, systemConfigService, logger,
 		server.WithRouteRegistrar(func(public, gateway *gin.RouterGroup) {
 			service.RegisterSupplyRoutes(public, gateway, supplyService)
 		}),

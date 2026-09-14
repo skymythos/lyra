@@ -52,6 +52,7 @@ export interface Member {
   id: string
   name: string
   email: string
+  avatar_url?: string | null
   role: MemberRole
   status: MemberStatus
   access_status: MemberStatus
@@ -66,10 +67,42 @@ export interface Member {
 
 // ─── API Keys ──────────────────────────────────────────────────────────
 export type ApiKeyStatus = 'active' | 'disabled'
+export type ApiKeyScopeType = 'user' | 'project'
+
+// ─── Projects ──────────────────────────────────────────────────────────
+export type ProjectStatus = 'active' | 'disabled'
+
+export interface ProjectMember {
+  user_id: string
+  name: string
+  email: string
+  avatar_url?: string | null
+  joined_at: string
+}
+
+export interface Project {
+  id: string
+  name: string
+  description: string
+  status: ProjectStatus
+  created_at: string
+  updated_at: string
+  members: ProjectMember[]
+  has_key: boolean
+  key?: ProjectKeyRef
+}
+
+export interface ProjectKeyRef {
+  id: string
+  request_prefix: string
+  status: ApiKeyStatus
+}
 
 export interface ApiKey {
   id: string
+  scope_type: ApiKeyScopeType
   user_id: string
+  project_id?: string
   name: string
   owner_name?: string
   use?: string

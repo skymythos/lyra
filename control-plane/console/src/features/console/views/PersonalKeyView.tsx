@@ -1,13 +1,15 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Copy, Eye, EyeOff } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Copy, Eye, EyeOff, Power, PowerOff } from 'lucide-react'
 
 import { ApiError, ErrorCode } from '@/api/errors'
 import {
+  apikeyList,
   apikeyModels,
   apikeyPersonal,
   apikeyRecentLogs,
   apikeyReveal,
+  apikeySetStatus,
   apikeySpendLimits
 } from '@/api/endpoints/apikey'
 import { memberSpendLimits } from '@/api/endpoints/workspace'
@@ -16,6 +18,7 @@ import { Badge, MessageBar, MessageBarBody, Text } from '@/components/ui/display
 import { tokens } from '@/components/ui/tokens'
 import type { SpendLimitPeriod } from '@/api/types'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { Toast } from '@/features/console/components/Toast'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
@@ -69,6 +72,7 @@ export default function PersonalKeyView() {
     visible: boolean
     tone?: 'success' | 'danger'
   }>({ message: '', visible: false })
+  const [opError, setOpError] = useState('')
   const [secret, setSecret] = useState<string | null>(null)
   const [revealing, setRevealing] = useState(false)
   const query = useQuery({ queryKey: ['apikey/personal'], queryFn: apikeyPersonal })
@@ -94,6 +98,27 @@ export default function PersonalKeyView() {
     enabled: Boolean(key)
   })
   const policy = fixedKeyPolicy(key?.can_reveal, false)
+  const projectKeys = useQuery({
+    queryKey: ['apikey/list', 'projects'],
+    queryFn: () => apikeyList({ page: 1, page_size: 50 })
+  })
+  const projects = (projectKeys.data?.items ?? []).filter(item => item.scope_type === 'project')
+  const queryClient = useQueryClient()
+  const statusMutation = useMutation({
+    mutationFn: (status: 'active' | 'disabled') =>
+      key ? apikeySetStatus({ key_id: key.id, status }) : Promise.reject(new Error('no key')),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['apikey/personal'] })
+      setToast({
+        message: copy('密钥状态已更新。', 'Key status was updated.'),
+        visible: true,
+        tone: 'success'
+      })
+    },
+    onError: () => {
+      setOpError(copy('更新状态失败，请重试。', 'Could not update the status. Try again.'))
+    }
+  })
 
   async function revealOrCopy(copyOnly = false) {
     if (!copyOnly && secret) {
@@ -121,9 +146,29 @@ export default function PersonalKeyView() {
         error instanceof ApiError && error.code === ErrorCode.PERMISSION_DENIED
           ? copy('只能查看或复制自己的密钥。', 'You can view or copy only your own key.')
           : copy('读取或复制失败，请重试。', 'Could not read or copy the key. Try again.')
-      setToast({ message, visible: true, tone: 'danger' })
+      setOpError(message)
     } finally {
       setRevealing(false)
+    }
+  }
+
+  async function copyProjectKey(keyID: string) {
+    try {
+      const result = await apikeyReveal({ key_id: keyID })
+      if (!result.full_secret) throw new Error('secret unavailable')
+      const copied = await copyTextToClipboard(result.full_secret)
+      if (!copied.ok) throw new Error('clipboard unavailable')
+      setToast({
+        message: copy('项目密钥已复制。', 'The project key was copied.'),
+        visible: true,
+        tone: 'success'
+      })
+    } catch (error) {
+      const message =
+        error instanceof ApiError && error.code === ErrorCode.PERMISSION_DENIED
+          ? copy('仅项目成员可复制该项目密钥。', 'Only project members may copy this key.')
+          : copy('复制失败，请重试。', 'Could not copy the key. Try again.')
+      setOpError(message)
     }
   }
 
@@ -151,7 +196,7 @@ export default function PersonalKeyView() {
                     {secret ?? `${key.request_prefix}••••••••`}
                   </Text>
                 </div>
-                <Badge appearance="tint" color={key.status === 'active' ? 'success' : 'subtle'}>
+                <Badge appearance="tint" color={key.status === 'active' ? 'success' : 'danger'}>
                   {key.status === 'active' ? copy('启用', 'Active') : copy('停用', 'Disabled')}
                 </Badge>
               </div>
@@ -159,8 +204,8 @@ export default function PersonalKeyView() {
                 size={200}
                 style={{ color: tokens.colorNeutralForeground3, display: 'block', marginTop: 16 }}>
                 {copy(
-                  '这是你唯一的固定 API Key。你可以查看或复制明文；不能新建、删除、轮换、启停或修改金额额度。',
-                  'This is your one fixed API key. You may reveal or copy it; creating, deleting, rotating, changing status and editing limits are unavailable.'
+                  '这是你唯一的固定 API Key。你可以查看或复制明文，并启停这把密钥；不能新建、删除、轮换或修改金额额度。',
+                  'This is your one fixed API key. You may reveal or copy it and toggle its status; creating, deleting, rotating and editing limits are unavailable.'
                 )}
               </Text>
               <div className="mt-4 flex flex-wrap gap-2">
@@ -182,7 +227,86 @@ export default function PersonalKeyView() {
                   onClick={() => void revealOrCopy(true)}>
                   {copy('复制完整密钥', 'Copy full key')}
                 </Button>
+                <Button
+                  appearance="secondary"
+                  icon={
+                    key.status === 'active' ? (
+                      <PowerOff className="h-4 w-4" />
+                    ) : (
+                      <Power className="h-4 w-4" />
+                    )
+                  }
+                  disabled={statusMutation.isPending}
+                  onClick={() =>
+                    statusMutation.mutate(key.status === 'active' ? 'disabled' : 'active')
+                  }>
+                  {statusMutation.isPending
+                    ? copy('更新中…', 'Updating…')
+                    : key.status === 'active'
+                      ? copy('停用密钥', 'Disable key')
+                      : copy('启用密钥', 'Enable key')}
+                </Button>
               </div>
+            </ConsolePanel>
+            <ConsolePanel style={{ maxWidth: 900 }}>
+              <Text size={300} weight="semibold">
+                {copy('项目 API Key', 'Project API keys')}
+              </Text>
+              <Text
+                size={200}
+                style={{ color: tokens.colorNeutralForeground3, display: 'block', marginTop: 8 }}>
+                {copy(
+                  '你所属项目的共享 Key。仅可复制使用，不能启停或修改；项目额度不占用你的个人额度。',
+                  'Shared keys of the projects you belong to. Copy only — status and limits are administrator-managed. Project spend never draws on your personal budget.'
+                )}
+              </Text>
+              {projectKeys.isLoading ? (
+                <Text size={200}>{copy('正在读取项目 Key…', 'Loading project keys…')}</Text>
+              ) : projects.length ? (
+                <div className="mt-3 flex flex-col gap-3">
+                  {projects.map(projectKey => (
+                    <div
+                      key={projectKey.id}
+                      className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <Text size={200} weight="semibold">
+                          {projectKey.owner_name || projectKey.name}
+                        </Text>
+                        <Text
+                          size={200}
+                          className="font-mono"
+                          style={{
+                            display: 'block',
+                            color: tokens.colorNeutralForeground3,
+                            marginTop: 2
+                          }}>
+                          {projectKey.request_prefix}••••••••
+                        </Text>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Badge
+                          appearance="tint"
+                          color={projectKey.status === 'active' ? 'success' : 'danger'}>
+                          {projectKey.status === 'active'
+                            ? copy('启用', 'Active')
+                            : copy('停用', 'Disabled')}
+                        </Badge>
+                        <Button
+                          appearance="secondary"
+                          icon={<Copy className="h-4 w-4" />}
+                          disabled={!projectKey.can_reveal || projectKey.status !== 'active'}
+                          onClick={() => void copyProjectKey(projectKey.id)}>
+                          {copy('复制', 'Copy')}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <Text size={200} style={{ color: tokens.colorNeutralForeground3, marginTop: 12 }}>
+                  {copy('你还没有所属的项目 Key。', 'No project keys are available to you yet.')}
+                </Text>
+              )}
             </ConsolePanel>
             <ConsolePanel style={{ maxWidth: 900 }}>
               <Text size={300} weight="semibold">
@@ -305,6 +429,7 @@ export default function PersonalKeyView() {
         tone={toast.tone}
         onDismiss={() => setToast(current => ({ ...current, visible: false }))}
       />
+      <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
     </>
   )
 }

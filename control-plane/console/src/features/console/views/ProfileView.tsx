@@ -17,6 +17,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { tokens } from '@/components/ui/tokens'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
 import { Toast } from '@/features/console/components/Toast'
+import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
 import { useAuth } from '@/state/AuthContext'
@@ -41,6 +42,7 @@ export default function ProfileView() {
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [emailCopied, setEmailCopied] = useState(false)
   const [toast, setToast] = useState('')
+  const [opError, setOpError] = useState('')
   const copiedTimer = useRef<number | null>(null)
   useEffect(() => () => {
     if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current)
@@ -54,7 +56,7 @@ export default function ProfileView() {
       if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current)
       copiedTimer.current = window.setTimeout(() => setEmailCopied(false), 2000)
     } catch {
-      setToast(copy('复制失败。', 'Could not copy email.'))
+      setOpError(copy('复制失败。', 'Could not copy email.'))
     }
   }
 
@@ -121,6 +123,7 @@ export default function ProfileView() {
       onSaved={() => setToast(copy('密码已更新。', 'Password updated.'))}
     />
     <Toast message={toast} visible={Boolean(toast)} onDismiss={() => setToast('')} />
+    <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
   </>
 }
 
@@ -167,6 +170,7 @@ function EditAccountDialog({ open, onClose, onSaved }: { open: boolean; onClose:
   const [showPassword, setShowPassword] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; email?: string; current?: string }>({})
   const [formError, setFormError] = useState('')
+  const [opError, setOpError] = useState('')
   const [saving, setSaving] = useState(false)
   const renderToggle = usePasswordVisibilityToggle()
 
@@ -177,7 +181,7 @@ function EditAccountDialog({ open, onClose, onSaved }: { open: boolean; onClose:
       setName(user?.name ?? '')
       setEmail(user?.email ?? '')
       setCurrentPassword(''); setShowPassword(false)
-      setFieldErrors({}); setFormError('')
+      setFieldErrors({}); setFormError(''); setOpError('')
     }
   }, [open, user?.name, user?.email])
 
@@ -212,20 +216,28 @@ function EditAccountDialog({ open, onClose, onSaved }: { open: boolean; onClose:
         setFieldErrors({ email: copy('该邮箱已被其他账号使用。', 'This email is already used by another account.') })
         return
       }
-      setFormError(describeError(error, locale))
+      // A wrong current password is field-level guidance on the password
+      // input; every other request failure opens the shared error dialog.
+      if (error instanceof ApiError && error.is(ErrorCode.INVALID_CREDENTIALS)) {
+        setFormError(describeError(error, locale))
+        return
+      }
+      setOpError(describeError(error, locale))
     }
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(_, data) => {
-        if (!data.open && saving) return
-        onClose()
-      }}>
-      <DialogSurface className="sm:max-w-md">
-        <DialogBody>
-          <DialogTitle>{copy('编辑资料', 'Edit details')}</DialogTitle>
+    <>
+      <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
+      <Dialog
+        open={open}
+        onOpenChange={(_, data) => {
+          if (!data.open && saving) return
+          onClose()
+        }}>
+        <DialogSurface className="sm:max-w-md">
+          <DialogBody>
+            <DialogTitle>{copy('编辑资料', 'Edit details')}</DialogTitle>
           <DialogDescription>
             {copy('修改登录邮箱需要通过当前密码验证。', 'Changing the login email requires your current password.')}
           </DialogDescription>
@@ -284,7 +296,8 @@ function EditAccountDialog({ open, onClose, onSaved }: { open: boolean; onClose:
           </form>
         </DialogBody>
       </DialogSurface>
-    </Dialog>
+      </Dialog>
+    </>
   )
 }
 
@@ -297,6 +310,7 @@ function ChangePasswordDialog({ open, onClose, onSaved }: { open: boolean; onClo
   const [showNext, setShowNext] = useState(false)
   const [confirmError, setConfirmError] = useState('')
   const [formError, setFormError] = useState('')
+  const [opError, setOpError] = useState('')
   const [saving, setSaving] = useState(false)
   const renderToggle = usePasswordVisibilityToggle()
 
@@ -305,7 +319,7 @@ function ChangePasswordDialog({ open, onClose, onSaved }: { open: boolean; onClo
     if (open) {
       setCurrentPassword(''); setNextPassword(''); setConfirmPassword('')
       setShowCurrent(false); setShowNext(false)
-      setConfirmError(''); setFormError('')
+      setConfirmError(''); setFormError(''); setOpError('')
     }
   }, [open])
 
@@ -323,20 +337,28 @@ function ChangePasswordDialog({ open, onClose, onSaved }: { open: boolean; onClo
       onClose()
     } catch (error) {
       setSaving(false)
-      setFormError(describeError(error, locale))
+      // A wrong current password is field-level guidance; every other request
+      // failure opens the shared error dialog.
+      if (error instanceof ApiError && error.is(ErrorCode.INVALID_CREDENTIALS)) {
+        setFormError(describeError(error, locale))
+        return
+      }
+      setOpError(describeError(error, locale))
     }
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(_, data) => {
-        if (!data.open && saving) return
-        onClose()
-      }}>
-      <DialogSurface className="sm:max-w-md">
-        <DialogBody>
-          <DialogTitle>{copy('修改密码', 'Change password')}</DialogTitle>
+    <>
+      <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
+      <Dialog
+        open={open}
+        onOpenChange={(_, data) => {
+          if (!data.open && saving) return
+          onClose()
+        }}>
+        <DialogSurface className="sm:max-w-md">
+          <DialogBody>
+            <DialogTitle>{copy('修改密码', 'Change password')}</DialogTitle>
           <DialogDescription>{copy('新密码至少 8 个字符，更新后请在其他设备重新登录。', 'Use at least 8 characters. Sign in again on other devices afterwards.')}</DialogDescription>
           <form onSubmit={handleSubmit} noValidate>
             <DialogContent className="flex flex-col gap-4">
@@ -387,6 +409,7 @@ function ChangePasswordDialog({ open, onClose, onSaved }: { open: boolean; onClo
           </form>
         </DialogBody>
       </DialogSurface>
-    </Dialog>
+      </Dialog>
+    </>
   )
 }
