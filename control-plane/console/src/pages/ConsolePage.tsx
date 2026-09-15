@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 
 import { ConsoleLayout } from '@/features/console/layout/ConsoleLayout'
 import { ConsolePageSkeleton } from '@/features/console/components/ConsoleLoadingSkeleton'
+import { ToastHost } from '@/features/console/components/Toast'
 import { usePlatform } from '@/state/PlatformContext'
 import { useI18n } from '@/i18n/I18nProvider'
 import { usePageMeta } from '@/lib/seo'
@@ -12,6 +13,7 @@ const PersonalKeyView = lazy(() => import('@/features/console/views/PersonalKeyV
 const PlatformKeysView = lazy(() => import('@/features/console/views/PlatformKeysView'))
 const SupplyView = lazy(() => import('@/features/console/views/SupplyView'))
 const PlatformModelsView = lazy(() => import('@/features/console/views/PlatformModelsView'))
+const ChatView = lazy(() => import('@/features/console/views/ChatView'))
 const MembersView = lazy(() => import('@/features/console/views/MembersView'))
 const ProjectsView = lazy(() => import('@/features/console/views/ProjectsView'))
 const LlmHealthView = lazy(() => import('@/features/console/views/LlmHealthView'))
@@ -40,7 +42,7 @@ function view(element: ReactElement, admin = false) {
 export default function ConsolePage() {
   const { copy } = useI18n()
   usePageMeta({ title: copy('Mars 控制台', 'Mars Console'), description: copy('管理成员、API 密钥、供应商、模型与调用观测。', 'Manage members, API keys, providers, models and request observations.'), path: '/workspace', robots: 'noindex, nofollow' })
-  return <Routes><Route element={<ConsoleLayout />}>
+  return <><ToastHost /><Routes><Route element={<ConsoleLayout />}>
     <Route index element={<Navigate replace to="api-keys" />} />
     <Route path="api-keys" element={view(<KeyRoute />)} />
     <Route path="overview" element={view(<OverviewView />, true)} />
@@ -48,6 +50,7 @@ export default function ConsolePage() {
     <Route path="providers/:providerId/models" element={view(<SupplyView mode="models" />, true)} />
     <Route path="supply-models" element={view(<SupplyView mode="models" />, true)} />
     <Route path="models" element={view(<PlatformModelsView />)} />
+    <Route path="chat" element={view(<ChatView />)} />
     <Route path="provider-ledger" element={view(<SupplyView mode="ledger" />, true)} />
     <Route path="members" element={view(<MembersView />, true)} />
     <Route path="projects" element={view(<ProjectsView />, true)} />
@@ -59,5 +62,5 @@ export default function ConsolePage() {
     <Route path="profile" element={view(<ProfileView />)} />
     <Route path="security" element={<Navigate replace to="/workspace/profile" />} />
     <Route path="*" element={<Navigate replace to="/workspace/api-keys" />} />
-  </Route></Routes>
+  </Route></Routes></>
 }

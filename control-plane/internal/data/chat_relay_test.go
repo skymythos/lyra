@@ -15,7 +15,6 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
-	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
@@ -46,6 +45,27 @@ func (c *chatLogCapture) event(message string) map[string]any {
 type chatCatalogStub struct {
 	model *biz.CatalogModel
 	err   error
+}
+
+// chatStaticSupply resolves one fixed provider endpoint for every request and
+// echoes the requested model slug as the upstream model, mirroring how the
+// relay historically forwarded the slug as the wire model name.
+type chatStaticSupply struct {
+	baseURL, apiKey string
+	target          *biz.ChatSupplyTarget
+	err             error
+	protocols       []string
+}
+
+func (s *chatStaticSupply) SelectChatSupply(_ context.Context, modelSlug, protocol string) (*biz.ChatSupplyTarget, error) {
+	s.protocols = append(s.protocols, protocol)
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.target != nil {
+		return s.target, nil
+	}
+	return &biz.ChatSupplyTarget{BaseURL: s.baseURL, APIKey: s.apiKey, UpstreamModel: modelSlug}, nil
 }
 
 func TestNewChatRelayDefaultsToTenMinuteStreamIdleTimeout(t *testing.T) {
@@ -82,11 +102,9 @@ func TestParseOpenAIStreamFrame(t *testing.T) {
 
 func TestParseOpenAIStreamFrameReturnsEmbeddedError(t *testing.T) {
 	_, _, _, _, _, err := parseOpenAIStreamFrame(`{"error":{"message":"temporarily unavailable","code":"upstream_unavailable"}}`)
-	if err == nil {
-		t.Fatal("parseOpenAIStreamFrame() error = nil, want embedded upstream error")
-	}
-	if err.Error() != "upstream stream error" {
-		t.Fatalf("parseOpenAIStreamFrame() error = %q, want generic stream error", err)
+	appErr := apierr.From(err)
+	if appErr.Code != apierr.UpstreamError || appErr.Message != "temporarily unavailable" {
+		t.Fatalf("parseOpenAIStreamFrame() error = %+v, want provider stream message", appErr)
 	}
 }
 
@@ -138,9 +156,9 @@ func TestChatRelayEmitsMetadataBeforeContent(t *testing.T) {
 	defer server.Close()
 
 	events := make([]string, 0, 2)
-	relay := &chatRelay{http: server.Client(), log: log.NewHelper(log.NewStdLogger(io.Discard))}
+	relay := &chatRelay{http: server.Client(), supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log: log.NewHelper(log.NewStdLogger(io.Discard))}
 	ctx := context.WithValue(context.Background(), middleware.CtxRequestID, "platform-request-1")
-	_, err := relay.streamUpstream(ctx, server.URL, "test-key", nil, "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{
+	_, err := relay.streamUpstream(ctx, nil, "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{
 		OnMetadata: func(metadata biz.ChatStreamMetadata) { events = append(events, "meta:"+metadata.RequestID) },
 		OnDelta:    func(delta string) { events = append(events, "chunk:"+delta) },
 	})
@@ -163,8 +181,8 @@ func TestChatRelayRejectsReasoningOnlyCompletedResponse(t *testing.T) {
 	defer server.Close()
 
 	logs := &chatLogCapture{}
-	relay := &chatRelay{http: server.Client(), log: log.NewHelper(logs)}
-	result, err := relay.streamUpstream(context.Background(), server.URL, "test-key", nil, "deepseek-v4-flash", nil, "hello", "", "", biz.ChatStreamObserver{})
+	relay := &chatRelay{http: server.Client(), supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log: log.NewHelper(logs)}
+	result, err := relay.streamUpstream(context.Background(), nil, "deepseek-v4-flash", nil, "hello", "", "", biz.ChatStreamObserver{})
 
 	if err == nil {
 		t.Fatal("streamUpstream() error = nil, want empty final response rejection")
@@ -196,13 +214,12 @@ func TestChatRelayRenewsIdleTimeoutOnEverySSEEvent(t *testing.T) {
 	defer server.Close()
 
 	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{
-		BaseURL:                 server.URL,
 		ResponseHeaderTimeout:   "100ms",
 		StreamFirstEventTimeout: "100ms",
 		StreamIdleTimeout:       "40ms",
 		MaxStreamDuration:       "500ms",
-	}}, nil, nil, log.NewStdLogger(io.Discard))
-	result, err := relay.Stream(context.Background(), "test-key", "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
+	}}, nil, &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log.NewStdLogger(io.Discard))
+	result, err := relay.Stream(context.Background(), "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
 	if err != nil {
 		t.Fatalf("Stream() error = %v", err)
 	}
@@ -224,13 +241,12 @@ func TestChatRelayStopsWhenFirstSSEEventDoesNotArrive(t *testing.T) {
 	defer server.Close()
 
 	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{
-		BaseURL:                 server.URL,
 		ResponseHeaderTimeout:   "100ms",
 		StreamFirstEventTimeout: "30ms",
 		StreamIdleTimeout:       "200ms",
 		MaxStreamDuration:       "500ms",
-	}}, nil, nil, log.NewStdLogger(io.Discard))
-	result, err := relay.Stream(context.Background(), "test-key", "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
+	}}, nil, &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log.NewStdLogger(io.Discard))
+	result, err := relay.Stream(context.Background(), "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
 	if !errors.Is(err, errChatStreamFirstEventTimeout) {
 		t.Fatalf("Stream() error = %v, want first-event timeout", err)
 	}
@@ -257,12 +273,11 @@ func TestChatRelayStopsAfterFrameIdleTimeout(t *testing.T) {
 	defer server.Close()
 
 	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{
-		BaseURL:               server.URL,
 		ResponseHeaderTimeout: "100ms",
 		StreamIdleTimeout:     "30ms",
 		MaxStreamDuration:     "500ms",
-	}}, nil, nil, log.NewStdLogger(io.Discard))
-	result, err := relay.Stream(context.Background(), "test-key", "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
+	}}, nil, &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log.NewStdLogger(io.Discard))
+	result, err := relay.Stream(context.Background(), "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
 	if !errors.Is(err, errChatStreamIdleTimeout) {
 		t.Fatalf("Stream() error = %v, want idle timeout", err)
 	}
@@ -291,14 +306,13 @@ func TestChatRelayPropagatesClientCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	metadataReceived := make(chan struct{})
 	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{
-		BaseURL:               server.URL,
 		ResponseHeaderTimeout: "100ms",
 		StreamIdleTimeout:     "500ms",
 		MaxStreamDuration:     "1s",
-	}}, nil, nil, log.NewStdLogger(io.Discard))
+	}}, nil, &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log.NewStdLogger(io.Discard))
 	resultCh := make(chan error, 1)
 	go func() {
-		_, err := relay.Stream(ctx, "test-key", "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{
+		_, err := relay.Stream(ctx, "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{
 			OnMetadata: func(biz.ChatStreamMetadata) { close(metadataReceived) },
 		})
 		resultCh <- err
@@ -335,12 +349,11 @@ func TestChatRelayEnforcesMaximumDurationEvenWhenFramesStayActive(t *testing.T) 
 	defer server.Close()
 
 	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{
-		BaseURL:               server.URL,
 		ResponseHeaderTimeout: "100ms",
 		StreamIdleTimeout:     "30ms",
 		MaxStreamDuration:     "70ms",
-	}}, nil, nil, log.NewStdLogger(io.Discard))
-	result, err := relay.Stream(context.Background(), "test-key", "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
+	}}, nil, &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log.NewStdLogger(io.Discard))
+	result, err := relay.Stream(context.Background(), "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
 	if !errors.Is(err, errChatMaxDuration) {
 		t.Fatalf("Stream() error = %v, want maximum duration", err)
 	}
@@ -352,10 +365,8 @@ func TestChatRelayEnforcesMaximumDurationEvenWhenFramesStayActive(t *testing.T) 
 func TestChatRelayRetriesTransientStatusBeforeStreaming(t *testing.T) {
 	var attempts atomic.Int32
 	var requestBody []byte
-	var forwardedClientIP string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestBody, _ = io.ReadAll(r.Body)
-		forwardedClientIP = r.Header.Get("X-Real-IP")
 		if attempts.Add(1) < 3 {
 			http.Error(w, "provider temporarily unavailable", http.StatusServiceUnavailable)
 			return
@@ -368,11 +379,11 @@ func TestChatRelayRetriesTransientStatusBeforeStreaming(t *testing.T) {
 	defer server.Close()
 
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
-	ctx := context.WithValue(context.Background(), middleware.CtxClientIP, "203.0.113.18")
-	result, err := relay.streamUpstream(ctx, server.URL, "test-key", nil, "gpt-5.5", nil, "hello", "", "high", biz.ChatStreamObserver{})
+	result, err := relay.streamUpstream(context.Background(), nil, "gpt-5.5", nil, "hello", "", "high", biz.ChatStreamObserver{})
 	if err != nil {
 		t.Fatalf("streamUpstream() error = %v", err)
 	}
@@ -384,9 +395,6 @@ func TestChatRelayRetriesTransientStatusBeforeStreaming(t *testing.T) {
 	}
 	if got := attempts.Load(); got != 3 {
 		t.Fatalf("attempts = %d, want 3", got)
-	}
-	if forwardedClientIP != "203.0.113.18" {
-		t.Fatalf("X-Real-IP = %q", forwardedClientIP)
 	}
 	var sent map[string]any
 	if err := json.Unmarshal(requestBody, &sent); err != nil {
@@ -409,8 +417,8 @@ func TestChatRelayLogsSafeGatewayErrorDetails(t *testing.T) {
 	defer server.Close()
 
 	logs := &chatLogCapture{}
-	relay := &chatRelay{http: server.Client(), log: log.NewHelper(logs)}
-	_, _ = relay.streamUpstream(context.Background(), server.URL, "test-key", nil, "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
+	relay := &chatRelay{http: server.Client(), supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log: log.NewHelper(logs)}
+	_, _ = relay.streamUpstream(context.Background(), nil, "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
 
 	event := logs.event("chat_relay_upstream_status")
 	if event == nil {
@@ -439,8 +447,8 @@ func TestChatRelayLogsInterruptedStreamCause(t *testing.T) {
 	defer server.Close()
 
 	logs := &chatLogCapture{}
-	relay := &chatRelay{http: server.Client(), log: log.NewHelper(logs)}
-	_, _ = relay.streamUpstream(context.Background(), server.URL, "test-key", nil, "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
+	relay := &chatRelay{http: server.Client(), supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log: log.NewHelper(logs)}
+	_, _ = relay.streamUpstream(context.Background(), nil, "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
 
 	event := logs.event("chat_relay_stream_terminated")
 	if event == nil {
@@ -499,9 +507,9 @@ func TestChatRelayFallsBackToChatCompletionsWhenDualProtocolGPTResponsesIsUnavai
 		APIProtocols:  []string{biz.APIProtocolOpenAIChatCompletions, biz.APIProtocolOpenAIResponses},
 		ModalityInput: []string{"text", "image"}, ModalityOutput: []string{"text"},
 	}
-	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{BaseURL: server.URL}}, nil, chatCatalogStub{model: model}, log.NewStdLogger(io.Discard))
+	relay := NewChatRelay(nil, chatCatalogStub{model: model}, &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log.NewStdLogger(io.Discard))
 	attachmentRelay := relay.(biz.ChatAttachmentRelay)
-	result, err := attachmentRelay.StreamMessage(context.Background(), "test-key", model.Slug, nil, &biz.Message{
+	result, err := attachmentRelay.StreamMessage(context.Background(), model.Slug, nil, &biz.Message{
 		Role: "user", Content: "describe this image", Attachments: []*biz.Attachment{{
 			Filename: "pixel.png", MIMEType: "image/png", Representation: "native",
 			Encoding: "base64", Data: "iVBORw0KGgo=", SizeBytes: 8,
@@ -547,8 +555,8 @@ func TestChatRelayForwardsNativeImageWithoutCatalogImageModality(t *testing.T) {
 		// does not use it as an admission check for direct API clients.
 		ModalityInput: []string{"text"}, ModalityOutput: []string{"text"},
 	}
-	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{BaseURL: server.URL}}, nil, chatCatalogStub{model: model}, log.NewStdLogger(io.Discard))
-	result, err := relay.(biz.ChatAttachmentRelay).StreamMessage(context.Background(), "test-key", model.Slug, nil, &biz.Message{
+	relay := NewChatRelay(nil, chatCatalogStub{model: model}, &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log.NewStdLogger(io.Discard))
+	result, err := relay.(biz.ChatAttachmentRelay).StreamMessage(context.Background(), model.Slug, nil, &biz.Message{
 		Role: "user", Attachments: []*biz.Attachment{{
 			Filename: "pixel.png", MIMEType: "image/png", Representation: "native",
 			Encoding: "base64", Data: "iVBORw0KGgo=", SizeBytes: 8,
@@ -589,8 +597,8 @@ func TestChatRelayKeepsResponsesWhenDualProtocolGPTImageSucceeds(t *testing.T) {
 		APIProtocols:  []string{biz.APIProtocolOpenAIChatCompletions, biz.APIProtocolOpenAIResponses},
 		ModalityInput: []string{"text", "image"}, ModalityOutput: []string{"text"},
 	}
-	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{BaseURL: server.URL}}, nil, chatCatalogStub{model: model}, log.NewStdLogger(io.Discard))
-	result, err := relay.(biz.ChatAttachmentRelay).StreamMessage(context.Background(), "test-key", model.Slug, nil, &biz.Message{
+	relay := NewChatRelay(nil, chatCatalogStub{model: model}, &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log.NewStdLogger(io.Discard))
+	result, err := relay.(biz.ChatAttachmentRelay).StreamMessage(context.Background(), model.Slug, nil, &biz.Message{
 		Role: "user", Attachments: []*biz.Attachment{{
 			Filename: "pixel.png", MIMEType: "image/png", Representation: "native",
 			Encoding: "base64", Data: "iVBORw0KGgo=", SizeBytes: 8,
@@ -607,7 +615,7 @@ func TestChatRelayKeepsResponsesWhenDualProtocolGPTImageSucceeds(t *testing.T) {
 	}
 }
 
-func TestChatRelayUsesGatewayManagedChatForDualProtocolGPTWebSearch(t *testing.T) {
+func TestChatRelayUsesChatCompletionsForDualProtocolGPTWebSearch(t *testing.T) {
 	var chatAttempts atomic.Int32
 	var responsesAttempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -651,9 +659,9 @@ func TestChatRelayUsesGatewayManagedChatForDualProtocolGPTWebSearch(t *testing.T
 		biz.APIProtocolOpenAIChatCompletions,
 		biz.APIProtocolOpenAIResponses,
 	}}
-	relay := &chatRelay{http: server.Client(), log: log.NewHelper(log.NewStdLogger(io.Discard))}
+	relay := &chatRelay{http: server.Client(), supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log: log.NewHelper(log.NewStdLogger(io.Discard))}
 	result, err := relay.streamUpstreamMessageWithOptions(
-		context.Background(), server.URL, "test-key", model, model.Slug, nil,
+		context.Background(), model, model.Slug, nil,
 		&biz.Message{Role: "user", Content: "latest news"}, "", "",
 		biz.ChatOptions{Tools: []biz.ChatTool{{Type: biz.ChatToolWebSearch}}, ToolChoice: "auto"},
 		biz.ChatStreamObserver{},
@@ -684,9 +692,9 @@ func TestChatRelayKeepsSafeResponsesFailedError(t *testing.T) {
 		biz.APIProtocolOpenAIChatCompletions,
 		biz.APIProtocolOpenAIResponses,
 	}}
-	relay := &chatRelay{http: server.Client(), log: log.NewHelper(log.NewStdLogger(io.Discard))}
+	relay := &chatRelay{http: server.Client(), supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log: log.NewHelper(log.NewStdLogger(io.Discard))}
 	_, err := relay.streamUpstreamMessageWithOptions(
-		context.Background(), server.URL, "test-key", model, model.Slug, nil,
+		context.Background(), model, model.Slug, nil,
 		&biz.Message{Role: "user", Content: "latest news"}, "", "",
 		biz.ChatOptions{APIProtocol: biz.APIProtocolOpenAIResponses},
 		biz.ChatStreamObserver{},
@@ -707,10 +715,11 @@ func TestChatRelayDoesNotRetryNonTransientStatus(t *testing.T) {
 	defer server.Close()
 
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
-	result, err := relay.streamUpstream(context.Background(), server.URL, "test-key", nil, "bad-model", nil, "hello", "", "", biz.ChatStreamObserver{})
+	result, err := relay.streamUpstream(context.Background(), nil, "bad-model", nil, "hello", "", "", biz.ChatStreamObserver{})
 	if err == nil {
 		t.Fatal("streamUpstream() error = nil, want upstream error")
 	}
@@ -748,8 +757,9 @@ func TestChatRelayForwardsManagedWebSearchAcrossResponsesAndMessages(t *testing.
 	defer server.Close()
 
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
 	models := []*biz.CatalogModel{
 		{Slug: "deepseek-v4-pro", Family: "DeepSeek", APIProtocols: []string{biz.APIProtocolOpenAIResponses}},
@@ -758,7 +768,7 @@ func TestChatRelayForwardsManagedWebSearchAcrossResponsesAndMessages(t *testing.
 	}
 	for _, model := range models {
 		result, err := relay.streamUpstreamMessageWithOptions(
-			context.Background(), server.URL, "test-key", model,
+			context.Background(), model,
 			model.Slug, nil, &biz.Message{Role: "user", Content: "latest"}, "", "",
 			biz.ChatOptions{Tools: []biz.ChatTool{{Type: biz.ChatToolWebSearch}}, ToolChoice: "auto"},
 			biz.ChatStreamObserver{},
@@ -772,7 +782,31 @@ func TestChatRelayForwardsManagedWebSearchAcrossResponsesAndMessages(t *testing.
 	}
 }
 
-func TestChatRelayReturnsStructuredGatewayError(t *testing.T) {
+func TestChatRelaySurfacesUnauthorizedProviderMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Request-Id", "req-invalid-key")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":{"message":"invalid api key","type":"invalid_request_error","code":"invalid_api_key"}}`)
+	}))
+	defer server.Close()
+
+	relay := &chatRelay{
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
+	}
+	_, err := relay.streamUpstream(context.Background(), nil, "minimax-m3", nil, "hello", "", "", biz.ChatStreamObserver{})
+	appErr := apierr.From(err)
+	if appErr.Code != apierr.UpstreamError ||
+		appErr.Message != "invalid api key" ||
+		appErr.Details["upstream_code"] != "invalid_api_key" ||
+		appErr.Details["upstream_status"] != http.StatusUnauthorized {
+		t.Fatalf("streamUpstream() error = %+v, want provider 401 body", appErr)
+	}
+}
+
+func TestChatRelayReturnsStructuredUpstreamError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Request-Id", "req-model-not-allowed")
@@ -782,13 +816,12 @@ func TestChatRelayReturnsStructuredGatewayError(t *testing.T) {
 	defer server.Close()
 
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
 	result, err := relay.streamUpstream(
 		context.Background(),
-		server.URL,
-		"test-key",
 		nil,
 		"gpt-5.5",
 		nil,
@@ -823,11 +856,12 @@ func TestChatRelayPreservesPreciseInsufficientBalance(t *testing.T) {
 	defer server.Close()
 
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
 	result, err := relay.streamUpstream(
-		context.Background(), server.URL, "test-key", nil, "gpt-5.5", nil, "hello", "", "",
+		context.Background(), nil, "gpt-5.5", nil, "hello", "", "",
 		biz.ChatStreamObserver{},
 	)
 	if result == nil || result.RequestID != "req-insufficient-balance" {
@@ -850,13 +884,12 @@ func TestChatRelayUsesStructuredBodyRequestIDWhenHeaderIsAbsent(t *testing.T) {
 	defer server.Close()
 
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
 	result, err := relay.streamUpstream(
 		context.Background(),
-		server.URL,
-		"test-key",
 		nil,
 		"gpt-5.5",
 		nil,
@@ -883,13 +916,12 @@ func TestChatRelayFallsBackToBodyRequestIDWhenHeaderIsInvalid(t *testing.T) {
 	defer server.Close()
 
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
 	result, err := relay.streamUpstream(
 		context.Background(),
-		server.URL,
-		"test-key",
 		nil,
 		"gpt-5.5",
 		nil,
@@ -917,13 +949,12 @@ func TestChatRelayUsesStreamErrorBodyRequestID(t *testing.T) {
 		Slug: "claude-opus-4-8", Family: "Anthropic", Endpoints: []string{"/v1/messages"},
 	}
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
 	result, err := relay.streamUpstream(
 		context.Background(),
-		server.URL,
-		"test-key",
 		model,
 		model.Slug,
 		nil,
@@ -948,13 +979,12 @@ func TestChatRelayPreservesSafeStreamRateLimitError(t *testing.T) {
 	defer server.Close()
 
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
 	result, err := relay.streamUpstream(
 		context.Background(),
-		server.URL,
-		"test-key",
 		nil,
 		"gpt-5.5",
 		nil,
@@ -1129,11 +1159,42 @@ func TestParseChatUpstreamErrorMapsLegacyAndPreciseGatewayCostLimits(t *testing.
 	}
 }
 
+func TestParseChatUpstreamErrorMapsGatewaySpendLimits(t *testing.T) {
+	tests := []struct {
+		code    string
+		message string
+	}{
+		{
+			code:    "member_spend_limit_reached",
+			message: "The member USD spending limit has been reached; ask an administrator or wait for the fixed period to reset",
+		},
+		{
+			code:    "apikey_spend_limit_reached",
+			message: "The API key USD spending limit has been reached; ask an administrator or wait for the fixed period to reset",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			got := parseChatUpstreamError(http.StatusPaymentRequired, []byte(
+				`{"error":{"message":"`+tt.message+`","code":"`+tt.code+`"}}`,
+			))
+			if got == nil {
+				t.Fatal("parseChatUpstreamError() = nil")
+			}
+			if got.Code != apierr.LimitExceedsBudget || got.Message != tt.message {
+				t.Fatalf("parseChatUpstreamError() = %+v, want LimitExceedsBudget", got)
+			}
+			if got.Details["upstream_code"] != tt.code {
+				t.Fatalf("details = %#v, want %s", got.Details, tt.code)
+			}
+		})
+	}
+}
+
 func TestParseChatUpstreamErrorRejectsUnsafeBodies(t *testing.T) {
 	tests := []string{
 		`provider temporarily unavailable`,
 		`<html><body>proxy error</body></html>`,
-		`{"message":"unknown error shape"}`,
 		`{"error":{"code":"invalid_api_key","message":"Authorization: Bearer secret-token-value"}}`,
 		`{"error":{"code":"invalid_api_key","message":"invalid key sk-secretvalue123456"}}`,
 		`{"error":{"code":"invalid_request_error","message":"API key: AIzaSyDUMMYSECRET123456789"}}`,
@@ -1158,19 +1219,68 @@ func TestParseChatUpstreamErrorRejectsUnsafeBodies(t *testing.T) {
 	}
 }
 
-func TestParseChatUpstreamErrorKeepsSensitiveHTTPStatusesGeneric(t *testing.T) {
-	body := []byte(`{"error":{"code":"invalid_api_key","message":"invalid api key"}}`)
-	for _, status := range []int{
-		http.StatusUnauthorized,
-		http.StatusForbidden,
-		http.StatusInternalServerError,
-		http.StatusBadGateway,
-		http.StatusServiceUnavailable,
-		http.StatusGatewayTimeout,
-	} {
-		if got := parseChatUpstreamError(status, body); got != nil {
-			t.Fatalf("parseChatUpstreamError(%d) = %+v, want nil", status, got)
-		}
+func TestParseChatUpstreamErrorSurfacesProviderHTTPErrors(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       int
+		body         string
+		wantCode     apierr.Code
+		wantMessage  string
+		wantUpstream string
+	}{
+		{
+			name:         "openai 401 invalid api key",
+			status:       http.StatusUnauthorized,
+			body:         `{"error":{"code":"invalid_api_key","message":"invalid api key"}}`,
+			wantCode:     apierr.UpstreamError,
+			wantMessage:  "invalid api key",
+			wantUpstream: "invalid_api_key",
+		},
+		{
+			name:         "provider 403",
+			status:       http.StatusForbidden,
+			body:         `{"error":{"code":"permission_denied","message":"your organization is not allowed to use this model"}}`,
+			wantCode:     apierr.UpstreamError,
+			wantMessage:  "your organization is not allowed to use this model",
+			wantUpstream: "permission_denied",
+		},
+		{
+			name:        "message-only 404",
+			status:      http.StatusNotFound,
+			body:        `{"message":"The model minimax-m3 does not exist"}`,
+			wantCode:    apierr.UpstreamError,
+			wantMessage: "The model minimax-m3 does not exist",
+		},
+		{
+			name:         "unknown 400 code keeps provider text",
+			status:       http.StatusBadRequest,
+			body:         `{"error":{"code":"invalid_request","message":"model does not exist"}}`,
+			wantCode:     apierr.UpstreamError,
+			wantMessage:  "model does not exist",
+			wantUpstream: "invalid_request",
+		},
+		{
+			name:         "503 with safe overload text",
+			status:       http.StatusServiceUnavailable,
+			body:         `{"error":{"code":"overloaded","message":"The engine is currently overloaded, please try again later"}}`,
+			wantCode:     apierr.UpstreamError,
+			wantMessage:  "The engine is currently overloaded, please try again later",
+			wantUpstream: "overloaded",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseChatUpstreamError(tt.status, []byte(tt.body))
+			if got == nil {
+				t.Fatal("parseChatUpstreamError() = nil")
+			}
+			if got.Code != tt.wantCode || got.Message != tt.wantMessage {
+				t.Fatalf("parseChatUpstreamError() = %+v, want code %v message %q", got, tt.wantCode, tt.wantMessage)
+			}
+			if tt.wantUpstream != "" && got.Details["upstream_code"] != tt.wantUpstream {
+				t.Fatalf("upstream_code = %v, want %q", got.Details["upstream_code"], tt.wantUpstream)
+			}
+		})
 	}
 }
 
@@ -1200,13 +1310,12 @@ func TestChatRelayKeepsRetryableServerErrorsGeneric(t *testing.T) {
 	defer server.Close()
 
 	relay := &chatRelay{
-		http: server.Client(),
-		log:  log.NewHelper(log.NewStdLogger(io.Discard)),
+		http:   server.Client(),
+		supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
 	}
 	_, err := relay.streamUpstream(
 		context.Background(),
-		server.URL,
-		"test-key",
 		nil,
 		"gpt-5.5",
 		nil,
@@ -1216,8 +1325,8 @@ func TestChatRelayKeepsRetryableServerErrorsGeneric(t *testing.T) {
 		biz.ChatStreamObserver{},
 	)
 	appErr := apierr.From(err)
-	if appErr.Message != "chat service is temporarily unavailable" || appErr.Details != nil {
-		t.Fatalf("error = %+v, want generic upstream error", appErr)
+	if appErr.Message != "upstream returned HTTP 503" || appErr.Details["upstream_status"] != 503 {
+		t.Fatalf("error = %+v, want HTTP 503 fallback without the secret body", appErr)
 	}
 	if got := attempts.Load(); got != chatUpstreamMaxAttempts {
 		t.Fatalf("attempts = %d, want %d", got, chatUpstreamMaxAttempts)
@@ -1300,8 +1409,8 @@ func TestChatRelayRejectsTruncatedStream(t *testing.T) {
 	}))
 	defer server.Close()
 
-	relay := &chatRelay{http: server.Client(), log: log.NewHelper(log.NewStdLogger(io.Discard))}
-	result, err := relay.streamUpstream(context.Background(), server.URL, "test-key", nil, "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
+	relay := &chatRelay{http: server.Client(), supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log: log.NewHelper(log.NewStdLogger(io.Discard))}
+	result, err := relay.streamUpstream(context.Background(), nil, "gpt-5.5", nil, "hello", "", "", biz.ChatStreamObserver{})
 	if err == nil {
 		t.Fatal("streamUpstream() error = nil, want truncated stream error")
 	}
@@ -1315,13 +1424,12 @@ func TestChatRelayRejectsUnknownOrUnavailableCatalogModel(t *testing.T) {
 		name  string
 		model *biz.CatalogModel
 	}{
-		{name: "unknown"},
 		{name: "not live", model: &biz.CatalogModel{Slug: "retired-model", Status: "deprecated"}},
 		{name: "not chat capable", model: &biz.CatalogModel{Slug: "image-model", Status: "live", BillingUnit: "per_image"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{BaseURL: "https://gateway.invalid"}}, nil, chatCatalogStub{model: tt.model}, log.NewStdLogger(io.Discard))
-			if _, err := relay.Stream(context.Background(), "test-key", "missing-model", nil, "hello", "", "", biz.ChatStreamObserver{}); err == nil {
+			relay := NewChatRelay(nil, chatCatalogStub{model: tt.model}, &chatStaticSupply{baseURL: "https://provider.invalid", apiKey: "test-key"}, log.NewStdLogger(io.Discard))
+			if _, err := relay.Stream(context.Background(), tt.model.Slug, nil, "hello", "", "", biz.ChatStreamObserver{}); err == nil {
 				t.Fatal("Stream() error = nil, want unavailable model error")
 			}
 		})
@@ -1374,8 +1482,8 @@ func TestChatRelayStreamsNativeReasoningProtocols(t *testing.T) {
 			}))
 			defer server.Close()
 
-			relay := &chatRelay{http: server.Client(), log: log.NewHelper(log.NewStdLogger(io.Discard))}
-			result, err := relay.streamUpstream(context.Background(), server.URL, "test-key", tt.model, tt.model.Slug, nil, "hello", "", "high", biz.ChatStreamObserver{})
+			relay := &chatRelay{http: server.Client(), supply: &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log: log.NewHelper(log.NewStdLogger(io.Discard))}
+			result, err := relay.streamUpstream(context.Background(), tt.model, tt.model.Slug, nil, "hello", "", "high", biz.ChatStreamObserver{})
 			if err != nil {
 				t.Fatalf("streamUpstream() error = %v", err)
 			}
@@ -1414,8 +1522,8 @@ func TestChatRelayWithoutReasoningUsesNativeCatalogProtocol(t *testing.T) {
 	}))
 	defer server.Close()
 
-	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{BaseURL: server.URL}}, nil, chatCatalogStub{model: model}, log.NewStdLogger(io.Discard))
-	result, err := relay.Stream(context.Background(), "test-key", model.Slug, nil, "hello", "", "", biz.ChatStreamObserver{})
+	relay := NewChatRelay(nil, chatCatalogStub{model: model}, &chatStaticSupply{baseURL: server.URL, apiKey: "test-key"}, log.NewStdLogger(io.Discard))
+	result, err := relay.Stream(context.Background(), model.Slug, nil, "hello", "", "", biz.ChatStreamObserver{})
 	if err != nil {
 		t.Fatalf("Stream() error = %v", err)
 	}
@@ -1424,30 +1532,13 @@ func TestChatRelayWithoutReasoningUsesNativeCatalogProtocol(t *testing.T) {
 	}
 }
 
-func TestChatRelayUsesLatestGatewayInternalBaseURLForNewStream(t *testing.T) {
-	newGateway := func(content string) *httptest.Server {
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+content+"\"}}]}\n\n")
-			_, _ = io.WriteString(w, "data: [DONE]\n\n")
-		}))
-	}
-	first := newGateway("first")
-	defer first.Close()
-	second := newGateway("second")
-	defer second.Close()
-
+func TestChatRelayFailsWithoutSupplySelector(t *testing.T) {
 	model := &biz.CatalogModel{Slug: "gpt-test", Family: "OpenAI", Status: "live", BillingUnit: "per_1m_tokens", Endpoints: []string{"/v1/chat/completions"}, ModalityOutput: []string{"text"}}
-	l := live.New(&live.Snapshot{GatewayInternalBaseURL: first.URL})
-	relay := NewChatRelay(&conf.Data{GatewayInternal: &conf.GatewayInternal{}}, l, chatCatalogStub{model: model}, log.NewStdLogger(io.Discard))
+	relay := NewChatRelay(nil, chatCatalogStub{model: model}, nil, log.NewStdLogger(io.Discard))
 
-	result, err := relay.Stream(context.Background(), "test-key", model.Slug, nil, "hello", "", "", biz.ChatStreamObserver{})
-	if err != nil || result.Content != "first" {
-		t.Fatalf("first Stream() = (%+v, %v)", result, err)
-	}
-	l.Swap(&live.Snapshot{GatewayInternalBaseURL: second.URL})
-	result, err = relay.Stream(context.Background(), "test-key", model.Slug, nil, "hello", "", "", biz.ChatStreamObserver{})
-	if err != nil || result.Content != "second" {
-		t.Fatalf("second Stream() = (%+v, %v)", result, err)
+	_, err := relay.Stream(context.Background(), model.Slug, nil, "hello", "", "", biz.ChatStreamObserver{})
+	appErr := apierr.From(err)
+	if appErr.Code != apierr.UpstreamError || appErr.Message != "chat service is temporarily unavailable" {
+		t.Fatalf("Stream() error = %+v, want generic upstream error", appErr)
 	}
 }

@@ -442,8 +442,8 @@ where
                     protocol_error(
                         &path,
                         error.0,
-                        error.1,
                         error.message(),
+                        error.1,
                         &metadata.request_id,
                     ),
                     &metadata.request_id,

@@ -198,20 +198,17 @@ export default function LlmHealthView() {
   const keys = useQuery({
     queryKey: ['apikey/list', 'observability-options'],
     queryFn: () => apikeyList({ page: 1, page_size: 100 }),
-    enabled: isAdmin,
-    staleTime: 30_000
+    enabled: isAdmin
   })
   const providers = useQuery({
     queryKey: ['workspace/providers', 'observability-options'],
     queryFn: () => workspaceSupplyProviders(),
-    enabled: isAdmin,
-    staleTime: 30_000
+    enabled: isAdmin
   })
   const models = useQuery({
     queryKey: ['platform/models', 'observability-options'],
     queryFn: () => platformModels(),
-    enabled: isAdmin,
-    staleTime: 30_000
+    enabled: isAdmin
   })
   const modelOptions = useMemo(() => {
     return (models.data?.items ?? []).filter(
@@ -344,9 +341,10 @@ export default function LlmHealthView() {
       <ConsolePageHeader title={copy('接口健康', 'API Health')} />
       <ConsoleSection>
         <ConsolePanel>
-          <div className="grid items-end gap-3 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_minmax(0,1fr)_auto]">
+          <div className="grid items-end gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
             <Field label="API Key">
               <Dropdown
+                className="w-full"
                 selectedOptions={[apiKeyId || 'all']}
                 value={
                   selectedKey
@@ -369,6 +367,7 @@ export default function LlmHealthView() {
             </Field>
             <Field label={copy('供应商', 'Provider')}>
               <Dropdown
+                className="w-full"
                 selectedOptions={[providerId || 'all']}
                 value={selectedProvider?.name ?? copy('全部供应商', 'All providers')}
                 onOptionSelect={(_, detail) =>
@@ -386,6 +385,7 @@ export default function LlmHealthView() {
             </Field>
             <Field label={copy('模型', 'Model')}>
               <Dropdown
+                className="w-full"
                 disabled={models.isLoading}
                 selectedOptions={[model || 'all']}
                 value={selectedModel?.id ?? copy('全部模型', 'All models')}

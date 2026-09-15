@@ -144,7 +144,7 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 				}
 				maxInput = *in.InputBound
 			}
-			if in.MaxOutputTokens != nil {
+			if in.MaxOutputTokens != nil && *in.MaxOutputTokens > 0 {
 				if *in.MaxOutputTokens > maxOutput {
 					continue
 				}
@@ -259,18 +259,23 @@ func lockSupplyProvidersTx(tx *gorm.DB, providerIDs []int64) error {
 
 func selectSupplyCandidates(tx *gorm.DB, in biz.SupplyReserveInput, modelID int64, affinity SupplyAffinity, affinityFound bool, failed []int64) ([]supplyCandidate, error) {
 	var rows []supplyCandidate
-	q := tx.Table("supply_model_offers AS o").Select("o.*,p.protocol AS provider_protocol,p.base_url,p.base_urls,p.api_key_encrypted,p.available_balance").Joins("JOIN supply_providers AS p ON p.id=o.provider_id").Joins("LEFT JOIN supply_offer_cooldowns AS cd ON cd.offer_id=o.id AND cd.retry_after>now()").Where("o.model_id=? AND o.enabled=true AND p.enabled=true AND o.weight>0 AND cd.offer_id IS NULL", modelID)
+	// Keyless or zero-balance providers are filtered here as well: a model can
+	// enter the snapshot through another healthy provider while this one would
+	// still fail at dispatch. The per-candidate balance hold below remains the
+	// precise check; the SQL one is an early exit for drained accounts.
+	q := tx.Table("supply_model_offers AS o").Select("o.*,p.protocol AS provider_protocol,p.base_url,p.base_urls,p.api_key_encrypted,p.available_balance").Joins("JOIN supply_providers AS p ON p.id=o.provider_id").Joins("LEFT JOIN supply_offer_cooldowns AS cd ON cd.offer_id=o.id AND cd.retry_after>now()").Where("o.model_id=? AND o.enabled=true AND p.enabled=true AND o.weight>0 AND p.api_key_encrypted <> '' AND p.available_balance > 0 AND cd.offer_id IS NULL", modelID)
 	if len(failed) > 0 {
 		q = q.Where("o.provider_id NOT IN ?", failed)
-		if affinityFound && affinity.OfferID != nil {
-			q = q.Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN o.id=? THEN 0 ELSE 1 END, o.weight DESC, random()", Vars: []any{*affinity.OfferID}}})
-		} else {
-			q = q.Order("o.weight DESC, random()")
-		}
-	} else if affinityFound && affinity.OfferID != nil {
-		q = q.Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN o.id=? THEN 0 ELSE 1 END, o.weight DESC, random()", Vars: []any{*affinity.OfferID}}})
+	}
+	// Default routing is purely offer-weight based: the highest weight wins and
+	// ties break on the lowest offer ID, so every API key selects identically
+	// and there is no per-key assignment. Only stateful requests
+	// (RequireAffinity) prefer the offer that already holds their upstream
+	// state, for example a previous response or conversation.
+	if in.RequireAffinity && affinityFound && affinity.OfferID != nil {
+		q = q.Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN o.id=? THEN 0 ELSE 1 END, o.weight DESC, o.id ASC", Vars: []any{*affinity.OfferID}}})
 	} else {
-		q = q.Order("-ln(GREATEST(random(),0.000000001))/o.weight")
+		q = q.Order("o.weight DESC, o.id ASC")
 	}
 	err := q.Scan(&rows).Error
 	return rows, err
@@ -307,32 +312,6 @@ func releaseSupplyAttemptTx(tx *gorm.DB, row *SupplyReservation, outcome string)
 	}
 	entry := SupplyLedger{ID: idcodec.New(), ProviderID: row.ProviderID, Kind: "release", Amount: row.ReservedAmount, BalanceAfter: after, SettledCost: &zero, ReservationID: &row.ID, CreatedAt: now}
 	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entry).Error
-}
-
-func (r *supplyRepo) ResetAffinity(ctx context.Context, apiKeyID, modelID int64) (bool, error) {
-	var deleted bool
-	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", fmt.Sprintf("%d:%d", apiKeyID, modelID)).Error; err != nil {
-			return err
-		}
-		var n int64
-		if err := tx.Model(&APIKey{}).Where("id=?", apiKeyID).Count(&n).Error; err != nil || n != 1 {
-			if err != nil {
-				return err
-			}
-			return apierr.New(apierr.ResourceNotFound, "api key not found")
-		}
-		if err := tx.Model(&SupplyModel{}).Where("id=?", modelID).Count(&n).Error; err != nil || n != 1 {
-			if err != nil {
-				return err
-			}
-			return apierr.New(apierr.ResourceNotFound, "logical model not found")
-		}
-		res := tx.Model(&SupplyAffinity{}).Where("api_key_id=? AND model_id=?", apiKeyID, modelID).Updates(map[string]any{"offer_id": nil, "version": gorm.Expr("version + 1"), "updated_at": time.Now().UTC()})
-		deleted = res.RowsAffected > 0
-		return res.Error
-	})
-	return deleted, err
 }
 
 func (r *supplyRepo) Claim(ctx context.Context, in biz.SupplyClaimInput) error {

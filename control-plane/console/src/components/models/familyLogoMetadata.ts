@@ -9,7 +9,18 @@ const MONOCHROME_LOGO_SOURCES = new Set([
 ])
 
 export function getFamilyLogoSource(family: string): string | null {
-  return FAMILY_LOGO[resolveModelFamilyPresentationKey(family)] ?? null
+  const key = resolveModelFamilyPresentationKey(family)
+  const exact = FAMILY_LOGO[key]
+  if (exact) return exact
+
+  const normalized = key.trim().toLocaleLowerCase()
+  if (!normalized) return null
+  for (const [name, source] of Object.entries(FAMILY_LOGO)) {
+    if (!source) continue
+    const known = name.toLocaleLowerCase()
+    if (normalized === known || normalized.startsWith(`${known} `)) return source
+  }
+  return null
 }
 
 export function isMonochromeFamilyLogo(family: string): boolean {

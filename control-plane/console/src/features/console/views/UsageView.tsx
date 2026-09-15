@@ -432,8 +432,7 @@ export default function UsageView() {
   const scopeMembersQuery = useQuery({
     queryKey: ['member/list', platformScope, 'analytics-scope-options'],
     queryFn: () => listAllAnalyticsMembers(),
-    enabled: ready && permissions.canViewTeamUsage,
-    staleTime: 60_000
+    enabled: ready && permissions.canViewTeamUsage
   })
   const effectiveGroup: Group =
     (!permissions.canViewTeamUsage || scopeSelection.scope !== 'instance') && group === 'member'

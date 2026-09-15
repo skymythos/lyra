@@ -274,7 +274,7 @@ func (uc *AuthUsecase) BootstrapAdmin(ctx context.Context, in BootstrapInput) er
 		LocaleConfirmedAt: localeConfirmedAt, Timezone: PlatformTimezoneOrDefault(in.Timezone),
 	})
 	if errors.Is(err, ErrBootstrapUnavailable) {
-		return apierr.New(apierr.Conflict, "administrator bootstrap is no longer available").WithCause(err)
+		return apierr.New(apierr.BootstrapCompleted, "administrator bootstrap is no longer available").WithCause(err)
 	}
 	return err
 }
@@ -304,10 +304,10 @@ func (uc *AuthUsecase) Login(ctx context.Context, in LoginInput) (*TokenPair, er
 		return nil, apierr.New(apierr.InvalidCredentials, "invalid email or password")
 	}
 	if user.Status == "closed" || user.Status == "closing" {
-		return nil, apierr.New(apierr.PermissionDenied, "account is closed; contact support")
+		return nil, apierr.New(apierr.AccountClosed, "account is closed; contact support")
 	}
 	if user.AccessStatus != AccessActive || user.RemovedAt != nil {
-		return nil, apierr.New(apierr.PermissionDenied, "account access is suspended")
+		return nil, apierr.New(apierr.AccountSuspended, "account access is suspended")
 	}
 	if !crypto.CheckPassword(in.Password, user.passwordHash()) {
 		return nil, apierr.New(apierr.InvalidCredentials, "invalid email or password")

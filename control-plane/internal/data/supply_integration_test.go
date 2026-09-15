@@ -211,6 +211,11 @@ func TestSupplyAffinityFailoverAndLostReply(t *testing.T) {
 		}
 	}
 
+	// Stateful requests require an existing affinity and none exists yet.
+	if _, err = repo.Reserve(ctx, biz.SupplyReserveInput{APIKeyID: 12, RequestID: uuid.NewString(), Model: model.Slug, Protocol: "openai_responses", RequireAffinity: true}); apierr.From(err).Code != apierr.ModelNotAvailable {
+		t.Fatalf("stateful reserve without affinity = %v, want ModelNotAvailable", err)
+	}
+
 	const count = 12
 	results := make(chan *biz.SupplyReservation, count)
 	failures := make(chan error, count)
@@ -247,23 +252,15 @@ func TestSupplyAffinityFailoverAndLostReply(t *testing.T) {
 		t.Fatalf("weight zero provider participated: %v", selected)
 	}
 
-	var boundOffer SupplyModelOffer
-	if err = db.Where("id=?", first.OfferID).Take(&boundOffer).Error; err != nil {
-		t.Fatal(err)
-	}
 	if err = db.Model(&SupplyModelOffer{}).Where("id > ?", 0).Updates(map[string]any{"weight": gorm.Expr("CASE WHEN id=? THEN 1 ELSE 1000 END", first.OfferID)}).Error; err != nil {
 		t.Fatal(err)
 	}
-	sticky, err := repo.Reserve(ctx, biz.SupplyReserveInput{APIKeyID: 12, RequestID: uuid.NewString(), Model: model.Slug, Protocol: "openai_responses"})
-	if err != nil || sticky.ProviderID != first.ProviderID {
-		t.Fatalf("weight edit moved affinity: %+v %v", sticky, err)
-	}
-	reset, err := repo.ResetAffinity(ctx, 12, model.ID)
-	if err != nil || !reset {
-		t.Fatalf("reset affinity=%v %v", reset, err)
-	}
-	if _, err = repo.Reserve(ctx, biz.SupplyReserveInput{APIKeyID: 12, RequestID: uuid.NewString(), Model: model.Slug, Protocol: "openai_responses", RequireAffinity: true}); err == nil {
-		t.Fatal("stateful request recreated a reset affinity")
+	// Default routing follows offer weight, not the key's previous selection:
+	// the reserve must move to the highest-weight offer, whose tie breaks on
+	// the lowest offer ID (providers[1]).
+	moved, err := repo.Reserve(ctx, biz.SupplyReserveInput{APIKeyID: 12, RequestID: uuid.NewString(), Model: model.Slug, Protocol: "openai_responses"})
+	if err != nil || moved.ProviderID != providers[1].ID {
+		t.Fatalf("weight edit did not move selection to the highest-weight offer: %+v %v", moved, err)
 	}
 	reapRequest := uuid.NewString()
 	prepared, err := repo.Reserve(ctx, biz.SupplyReserveInput{APIKeyID: 12, RequestID: reapRequest, Model: model.Slug, Protocol: "openai_responses"})
@@ -341,12 +338,18 @@ func TestSupplyAffinityFailoverAndLostReply(t *testing.T) {
 	if err = db.Model(&SupplyAffinity{}).Where("api_key_id=? AND model_id=?", 12, model.ID).Updates(map[string]any{"offer_id": current.ID, "version": stalePrevious.AffinityVersion + 1}).Error; err != nil {
 		t.Fatal(err)
 	}
-	staleNext, err := repo.Reserve(ctx, biz.SupplyReserveInput{APIKeyID: 12, RequestID: staleRequest, Model: model.Slug, Protocol: "openai_responses", PreviousReservationID: stalePrevious.ReservationID, PreviousStatus: 429})
-	if err != nil {
+	// The selection moved after the stale chain reserved, so its retry must
+	// conflict instead of riding the higher-weight competitor or clobbering
+	// the current selection.
+	if _, err = repo.Reserve(ctx, biz.SupplyReserveInput{APIKeyID: 12, RequestID: staleRequest, Model: model.Slug, Protocol: "openai_responses", PreviousReservationID: stalePrevious.ReservationID, PreviousStatus: 429}); apierr.From(err).Code != apierr.Conflict {
+		t.Fatalf("stale retry = %v, want conflict against the changed selection", err)
+	}
+	var pinned SupplyAffinity
+	if err = db.Where("api_key_id=? AND model_id=?", 12, model.ID).Take(&pinned).Error; err != nil {
 		t.Fatal(err)
 	}
-	if staleNext.OfferID != current.ID {
-		t.Fatalf("stale retry overrode current affinity: got=%d current=%d higher_weight=%d", staleNext.OfferID, current.ID, competitor.ID)
+	if pinned.OfferID == nil || *pinned.OfferID != current.ID {
+		t.Fatalf("stale retry overrode the current selection: offer=%v current=%d higher_weight=%d", pinned.OfferID, current.ID, competitor.ID)
 	}
 	if err = db.Where("id=?", next.ReservationID).Take(&child).Error; err != nil {
 		t.Fatal(err)

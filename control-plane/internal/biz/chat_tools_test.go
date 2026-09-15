@@ -14,16 +14,16 @@ type chatOptionsFakeRelay struct {
 	options             ChatOptions
 }
 
-func (r *chatOptionsFakeRelay) Stream(context.Context, string, string, []*Message, string, string, string, ChatStreamObserver) (*RelayResult, error) {
+func (r *chatOptionsFakeRelay) Stream(context.Context, string, []*Message, string, string, string, ChatStreamObserver) (*RelayResult, error) {
 	return &RelayResult{}, nil
 }
 
-func (r *chatOptionsFakeRelay) StreamMessage(context.Context, string, string, []*Message, *Message, string, string, ChatStreamObserver) (*RelayResult, error) {
+func (r *chatOptionsFakeRelay) StreamMessage(context.Context, string, []*Message, *Message, string, string, ChatStreamObserver) (*RelayResult, error) {
 	r.legacyMessageCalled = true
 	return &RelayResult{}, nil
 }
 
-func (r *chatOptionsFakeRelay) StreamMessageWithOptions(_ context.Context, _, _ string, _ []*Message, _ *Message, _, _ string, options ChatOptions, _ ChatStreamObserver) (*RelayResult, error) {
+func (r *chatOptionsFakeRelay) StreamMessageWithOptions(_ context.Context, _ string, _ []*Message, _ *Message, _, _ string, options ChatOptions, _ ChatStreamObserver) (*RelayResult, error) {
 	r.optionsCalled = true
 	r.options = options
 	return &RelayResult{}, nil
@@ -31,7 +31,7 @@ func (r *chatOptionsFakeRelay) StreamMessageWithOptions(_ context.Context, _, _ 
 
 func TestChatSendForwardsSelectedProtocolWithoutTools(t *testing.T) {
 	relay := &chatOptionsFakeRelay{}
-	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
+	uc := newChatUC(relay)
 
 	_, err := uc.SendMessageWithOptions(
 		context.Background(), 7, nil, &Message{Role: "user", Content: "hello"},
@@ -48,8 +48,7 @@ func TestChatSendForwardsSelectedProtocolWithoutTools(t *testing.T) {
 
 func TestChatSendRejectsWebSearchWhenModelIsNotBound(t *testing.T) {
 	relay := &chatOptionsAttachmentRelay{}
-	keys := &chatFakeKeys{secret: "sk-apg-test"}
-	uc := newChatUC(relay, keys)
+	uc := newChatUC(relay)
 	uc.modelAccess = &chatModelAuthorizerStub{allowed: true, toolDisabled: true}
 
 	_, err := uc.SendMessageWithOptions(context.Background(), 7, nil, &Message{Role: "user", Content: "latest"}, "gpt-unbound", "", "", nil,
@@ -57,14 +56,14 @@ func TestChatSendRejectsWebSearchWhenModelIsNotBound(t *testing.T) {
 	if apierr.From(err).Code != apierr.ValidationFailed {
 		t.Fatalf("error=%v, want validation failure", err)
 	}
-	if relay.called || keys.gotUserID != 0 {
-		t.Fatal("unbound model must fail before API key resolution and relay")
+	if relay.called {
+		t.Fatal("unbound model must fail before relay")
 	}
 }
 
 func TestChatSendRejectsSelectedProtocolWhenRelayCannotAcceptOptions(t *testing.T) {
 	relay := &chatFakeRelay{}
-	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
+	uc := newChatUC(relay)
 
 	_, err := uc.SendMessageWithOptions(
 		context.Background(), 7, nil, &Message{Role: "user", Content: "hello"},
@@ -83,6 +82,10 @@ func TestNormalizeChatOptions(t *testing.T) {
 	got, err := normalizeChatOptions(ChatOptions{APIProtocol: " OPENAI_RESPONSES ", Tools: []ChatTool{{Type: " WEB_SEARCH "}}})
 	if err != nil || got.APIProtocol != APIProtocolOpenAIResponses || len(got.Tools) != 1 || got.Tools[0].Type != ChatToolWebSearch || got.ToolChoice != "auto" {
 		t.Fatalf("normalizeChatOptions() = %#v, %v", got, err)
+	}
+	pinned, err := normalizeChatOptions(ChatOptions{APIProtocol: APIProtocolOpenAIChatCompletions, ProviderID: 91})
+	if err != nil || pinned.APIProtocol != APIProtocolOpenAIChatCompletions || pinned.ProviderID != 91 {
+		t.Fatalf("normalizeChatOptions() dropped provider pin: %#v, %v", pinned, err)
 	}
 	for _, invalid := range []ChatOptions{
 		{APIProtocol: "gemini_generate_content"},

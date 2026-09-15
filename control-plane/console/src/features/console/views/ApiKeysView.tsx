@@ -44,6 +44,8 @@ import {
   MenuTrigger
 } from '@/components/ui/menu'
 import { Dropdown, Option } from '@/components/ui/select'
+import { SegmentedOption } from '@/components/ui/segmented'
+import MemberFilterCombobox from '@/features/console/components/MemberFilterCombobox'
 import { Field, Input } from '@/components/ui/forms'
 import { tokens } from '@/components/ui/tokens'
 
@@ -56,7 +58,7 @@ import {
   apikeySpendLimits
 } from '@/api/endpoints/console'
 import { memberSpendLimits } from '@/api/endpoints/workspace'
-import { ApiError, ErrorCode } from '@/api/errors'
+import { ApiError, ErrorCode, requestErrorMessage } from '@/api/errors'
 import type { SpendLimitPeriod, TokenTrendPreset } from '@/api/types'
 import {
   ConsoleDrawerSkeleton,
@@ -74,7 +76,7 @@ import {
   viewportFillingTablePageStyle
 } from '@/components/table/dataTableStyles'
 import { TablePager } from '@/features/console/components/TablePager'
-import { Toast } from '@/features/console/components/Toast'
+import { toastSuccess } from '@/features/console/components/Toast'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { toLegacyKey } from '@/features/console/state/apiKeyAdapter'
@@ -184,7 +186,7 @@ function LimitInput({
   )
 }
 
-function CreateKeyDialog({
+export function CreateKeyDialog({
   open,
   onClose,
   onCreate,
@@ -192,10 +194,17 @@ function CreateKeyDialog({
 }: {
   open: boolean
   onClose: () => void
-  onCreate: (form: NewKeyForm) => Promise<{ fullSecret?: string; name: string } | null>
+  onCreate: (form: {
+    name: string
+    memberId: string
+    dayLimit: string
+    d7Limit: string
+    d30Limit: string
+    touchedLimits: Record<'dayLimit' | 'd7Limit' | 'd30Limit', boolean>
+  }) => Promise<{ fullSecret?: string; name: string } | null>
   members: LegacyMember[]
 }) {
-  const { copy } = useI18n()
+  const { copy, locale } = useI18n()
   const [form, setForm] = useState<NewKeyForm>(() => ({
     name: '',
     memberId: '',
@@ -249,8 +258,14 @@ function CreateKeyDialog({
         setCreated(result)
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      setOpError(copy(`创建失败：${msg}`, `Create failed: ${msg}`))
+      setOpError(
+        copy('创建失败：', 'Create failed: ') +
+          requestErrorMessage(
+            e,
+            locale === 'zh' ? 'zh-CN' : 'en-US',
+            copy('请重试。', 'try again.')
+          )
+      )
     }
   }
 
@@ -426,7 +441,7 @@ function DeleteKeyDialog({
   onClose: () => void
   onDelete: (keyId: string) => Promise<void>
 }) {
-  const { copy } = useI18n()
+  const { copy, locale } = useI18n()
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -446,7 +461,13 @@ function DeleteKeyDialog({
       await onDelete(selectedKey.id)
       onClose()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(
+        requestErrorMessage(
+          cause,
+          locale === 'zh' ? 'zh-CN' : 'en-US',
+          copy('删除失败，请重试。', 'Delete failed — try again.')
+        )
+      )
     } finally {
       setSubmitting(false)
     }
@@ -503,7 +524,7 @@ export function EditLimitsDialog({
   onClose: () => void
   onSave: (limits: KeyLimits) => Promise<void>
 }) {
-  const { copy } = useI18n()
+  const { copy, locale } = useI18n()
   const [form, setForm] = useState<LimitsForm>(() => initialLimitsForm(keyRecord))
   const [error, setError] = useState<string | null>(null)
   const [opError, setOpError] = useState<string | null>(null)
@@ -532,9 +553,11 @@ export function EditLimitsDialog({
       await onSave(parsed)
     } catch (saveError) {
       setOpError(
-        saveError instanceof Error
-          ? saveError.message
-          : copy('保存失败，请重试', 'Failed to save — try again')
+        requestErrorMessage(
+          saveError,
+          locale === 'zh' ? 'zh-CN' : 'en-US',
+          copy('保存失败，请重试', 'Failed to save — try again')
+        )
       )
       setSubmitting(false)
     }
@@ -719,16 +742,21 @@ function FixedPeriodLimitItem({ period }: { period: SpendLimitPeriod }) {
 }
 
 type KeyStatusFilter = 'all' | 'active' | 'disabled'
+type KeyScopeFilter = 'all' | 'user' | 'project'
 
 interface ApiKeyFilterState {
   query: string
+  memberId: string
   status: KeyStatusFilter
+  scopeType: KeyScopeFilter
 }
 
 function apiKeyFiltersFromSearchParams(params: URLSearchParams): ApiKeyFilterState {
   return {
     query: readQueryParam(params, 'q'),
-    status: readEnumQueryParam(params, 'status', ['all', 'active', 'disabled'], 'all')
+    memberId: readQueryParam(params, 'user_id'),
+    status: readEnumQueryParam(params, 'status', ['all', 'active', 'disabled'], 'all'),
+    scopeType: readEnumQueryParam(params, 'scope_type', ['all', 'user', 'project'], 'all')
   }
 }
 
@@ -759,7 +787,7 @@ export function KeyDetailDrawer({
   showTokenTrend?: boolean
   onClose: () => void
 }) {
-  const { copy } = useI18n()
+  const { copy, locale } = useI18n()
   const [copied, setCopied] = useState(false)
   const [isCopying, setIsCopying] = useState(false)
   const [isRevealing, setIsRevealing] = useState(false)
@@ -856,7 +884,11 @@ export function KeyDetailDrawer({
                 '这把密钥无法恢复原文，请先轮换。',
                 'This key cannot be recovered. Rotate it first.'
               )
-            : copy('无法查看密钥，请重试。', 'Could not reveal the key — try again.')
+            : requestErrorMessage(
+                error,
+                locale === 'zh' ? 'zh-CN' : 'en-US',
+                copy('无法查看密钥，请重试。', 'Could not reveal the key — try again.')
+              )
       )
     } finally {
       setIsRevealing(false)
@@ -892,7 +924,11 @@ export function KeyDetailDrawer({
                 '这把密钥无法恢复原文，请先轮换后再复制。',
                 'This key cannot be recovered. Rotate it before copying.'
               )
-            : copy('复制失败，请重试。', 'Copy failed — try again.')
+            : requestErrorMessage(
+                error,
+                locale === 'zh' ? 'zh-CN' : 'en-US',
+                copy('复制失败，请重试。', 'Copy failed — try again.')
+              )
       )
     } finally {
       setIsCopying(false)
@@ -945,20 +981,6 @@ export function KeyDetailDrawer({
                   <div>
                     <Text size={300} weight="semibold" style={{ display: 'block' }}>
                       {copy('完整密钥', 'Full key')}
-                    </Text>
-                    <Text
-                      as="p"
-                      size={200}
-                      style={{ margin: '3px 0 0', color: tokens.colorNeutralForeground3 }}>
-                      {revealedSecret
-                        ? copy(
-                            '明文仅保留到关闭或隐藏。',
-                            'Plaintext is kept only until you hide or close it.'
-                          )
-                        : copy(
-                            '点击查看明文，或直接复制。',
-                            'Show the plaintext or copy it directly.'
-                          )}
                     </Text>
                   </div>
                   <Badge
@@ -1026,15 +1048,6 @@ export function KeyDetailDrawer({
                   <div>
                     <Text size={300} weight="semibold" style={{ display: 'block' }}>
                       {copy('完整密钥仅所属成员可见', 'The full key is visible only to its member')}
-                    </Text>
-                    <Text
-                      as="p"
-                      size={200}
-                      style={{ margin: '3px 0 0', color: tokens.colorNeutralForeground3 }}>
-                      {copy(
-                        '管理员可以管理状态与金额额度，但只能查看或复制自己的完整密钥。',
-                        'Admins can manage status and spending limits, but can reveal or copy only their own full keys.'
-                      )}
                     </Text>
                   </div>
                   <Badge
@@ -1278,7 +1291,7 @@ export function KeyDetailDrawer({
 }
 
 export default function ApiKeysView() {
-  const { copy } = useI18n()
+  const { copy, locale } = useI18n()
   const {
     platform,
     permissions,
@@ -1303,19 +1316,20 @@ export default function ApiKeysView() {
   const [copyingKeyId, setCopyingKeyId] = useState<string | null>(null)
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null)
   const copyResetTimeoutRef = useRef<number | null>(null)
-  const [toast, setToast] = useState<{
-    message: string
-    visible: boolean
-    tone?: 'success' | 'info' | 'danger'
-  }>({
-    message: '',
-    visible: false
-  })
   const [opError, setOpError] = useState('')
   const query = draftFilters.query
+  const memberIdFilter = draftFilters.memberId
   const statusFilter = draftFilters.status
+  const scopeTypeFilter = draftFilters.scopeType
   const appliedQuery = appliedFilters.query
+  const appliedMemberId = appliedFilters.memberId
   const appliedStatusFilter = appliedFilters.status
+  const appliedScopeType = appliedFilters.scopeType
+  const hasFilters =
+    Boolean(appliedQuery.trim()) ||
+    Boolean(appliedMemberId) ||
+    appliedStatusFilter !== 'all' ||
+    appliedScopeType !== 'all'
   const [pageState, setPageState] = useState({ platformScope: sessionKey, page: 1 })
   const [pageSize, setPageSize] = useState(20)
   const page = pageState.platformScope === sessionKey ? pageState.page : 1
@@ -1325,14 +1339,18 @@ export default function ApiKeysView() {
       sessionKey,
       permissions.scope,
       appliedQuery,
+      appliedMemberId,
       appliedStatusFilter,
+      appliedScopeType,
       page,
       pageSize
     ],
     queryFn: () =>
       apikeyList({
-        q: appliedQuery || undefined,
+        q: appliedQuery.trim() || undefined,
+        user_id: appliedMemberId || undefined,
         status: appliedStatusFilter,
+        scope_type: appliedScopeType === 'all' ? undefined : appliedScopeType,
         page,
         page_size: pageSize
       }).then(result => ({ ...result, items: result.items.map(toLegacyKey) })),
@@ -1350,25 +1368,50 @@ export default function ApiKeysView() {
     []
   )
 
-  function applyApiKeyFilters(nextQuery = query, nextStatus = statusFilter) {
-    const normalizedQuery = nextQuery.trim()
-    setDraftFilters({ query: nextQuery, status: nextStatus })
+  function applyApiKeyFilters(next: ApiKeyFilterState = draftFilters) {
+    const normalized: ApiKeyFilterState = {
+      query: next.query,
+      memberId: next.memberId,
+      status: next.status,
+      scopeType: next.scopeType
+    }
+    setDraftFilters(normalized)
     setPageState({ platformScope: sessionKey, page: 1 })
     setSearchParams(
       current =>
-        replaceManagedQueryParams(current, { q: normalizedQuery, status: nextStatus }, ['all']),
+        replaceManagedQueryParams(
+          current,
+          {
+            q: normalized.query.trim(),
+            user_id: normalized.memberId,
+            status: normalized.status,
+            scope_type: normalized.scopeType
+          },
+          ['all']
+        ),
       { replace: true }
     )
+  }
+
+  function removeApiKeyFilter(id: string) {
+    if (id === 'member') {
+      applyApiKeyFilters({ ...appliedFilters, memberId: '' })
+      return
+    }
+    if (id === 'status') {
+      applyApiKeyFilters({ ...appliedFilters, status: 'all' })
+      return
+    }
+    if (id === 'scopeType') {
+      applyApiKeyFilters({ ...appliedFilters, scopeType: 'all' })
+    }
   }
 
   async function handleCopyKeyIdentity(key: ApiKeyRecord) {
     const payload = JSON.stringify({ name: key.name, id: key.id }, null, 2)
     const result = await copyTextToClipboard(payload)
     if (result.ok) {
-      setToast({
-        message: copy(`${key.name} 的名称和 ID 已复制`, `${key.name} name and ID copied`),
-        visible: true
-      })
+      toastSuccess(copy(`${key.name} 的名称和 ID 已复制`, `${key.name} name and ID copied`))
     } else {
       setOpError(copy('复制失败，请重试', 'Copy failed — try again'))
     }
@@ -1383,11 +1426,7 @@ export default function ApiKeysView() {
       const result = await copyTextToClipboard(revealed.full_secret)
       if (!result.ok) throw new Error('clipboard unavailable')
       setCopiedKeyId(key.id)
-      setToast({
-        message: copy(`${key.name} 的完整密钥已复制`, `${key.name} key copied`),
-        visible: true,
-        tone: 'success'
-      })
+      toastSuccess(copy(`${key.name} 的完整密钥已复制`, `${key.name} key copied`))
       if (copyResetTimeoutRef.current != null) {
         window.clearTimeout(copyResetTimeoutRef.current)
       }
@@ -1404,17 +1443,40 @@ export default function ApiKeysView() {
                 '这把密钥无法恢复原文，请先轮换。',
                 'This key cannot be recovered. Rotate it first.'
               )
-            : copy('复制失败，请重试。', 'Copy failed — try again.')
+            : requestErrorMessage(
+                error,
+                locale === 'zh' ? 'zh-CN' : 'en-US',
+                copy('复制失败，请重试。', 'Copy failed — try again.')
+              )
       )
     } finally {
       setCopyingKeyId(null)
     }
   }
 
-  const apiKeyFilterTags: QueryFilterTag[] =
-    appliedStatusFilter === 'all'
-      ? []
-      : [
+  const apiKeyFilterTags: QueryFilterTag[] = [
+    ...(appliedMemberId
+      ? [
+          {
+            id: 'member',
+            label: copy('成员', 'Member'),
+            value:
+              (platform.members ?? []).find(member => member.id === appliedMemberId)?.name ||
+              appliedMemberId
+          }
+        ]
+      : []),
+    ...(appliedScopeType !== 'all'
+      ? [
+          {
+            id: 'scopeType',
+            label: copy('类型', 'Type'),
+            value: appliedScopeType === 'user' ? copy('个人', 'Personal') : copy('项目', 'Project')
+          }
+        ]
+      : []),
+    ...(appliedStatusFilter !== 'all'
+      ? [
           {
             id: 'status',
             label: copy('状态', 'Status'),
@@ -1422,6 +1484,8 @@ export default function ApiKeysView() {
               appliedStatusFilter === 'active' ? copy('启用', 'Active') : copy('停用', 'Disabled')
           }
         ]
+      : [])
+  ]
 
   return (
     <>
@@ -1439,63 +1503,132 @@ export default function ApiKeysView() {
         title={copy('API 密钥', 'API Keys')}
       />
       <ConsoleSection fillViewport>
-        <div style={{ ...viewportFillingTablePageStyle, gap: 24 }}>
-          <ConsolePanel style={viewportFillingTableCardStyle}>
-            <QueryFilterBar
-              appliedFiltersLabel={copy('已应用', 'Applied')}
-              applyLabel={copy('应用筛选', 'Apply filters')}
-              clearAllLabel={copy('清除全部', 'Clear all')}
-              closeLabel={copy('关闭筛选', 'Close filters')}
-              overflowFiltersLabel={copy('个更多筛选', 'more filters')}
-              filterHeading={copy('高级筛选', 'Advanced filters')}
-              filterLabel={copy('筛选', 'Filters')}
-              loading={keysQuery.isFetching}
-              resetLabel={copy('重置', 'Reset')}
-              searchLabel={copy('查询', 'Search')}
-              searchPlaceholder={copy(
-                '搜索名称、归属、用途或前缀',
-                'Search name, owner, use or prefix'
-              )}
-              searchValue={query}
-              tags={apiKeyFilterTags}
-              onApply={() => applyApiKeyFilters()}
-              onCancelFilters={() =>
-                setDraftFilters(current => ({ ...current, status: appliedStatusFilter }))
-              }
-              onClearAll={() => applyApiKeyFilters('', 'all')}
-              onFilterOpen={() =>
-                setDraftFilters(current => ({ ...current, status: appliedStatusFilter }))
-              }
-              onRemoveFilter={() => applyApiKeyFilters(appliedQuery, 'all')}
-              onResetFilters={() => setDraftFilters(current => ({ ...current, status: 'all' }))}
-              onSearchValueChange={value =>
-                setDraftFilters(current => ({ ...current, query: value }))
-              }
-              filterContent={
-                <Field label={copy('状态', 'Status')}>
-                  <Dropdown
-                    selectedOptions={[statusFilter]}
-                    value={
-                      statusFilter === 'all'
-                        ? copy('全部状态', 'All statuses')
-                        : statusFilter === 'active'
-                          ? copy('启用', 'Active')
-                          : copy('停用', 'Disabled')
-                    }
-                    onOptionSelect={(_, data) =>
-                      setDraftFilters(current => ({
-                        ...current,
-                        status: data.optionValue as KeyStatusFilter
-                      }))
-                    }>
-                    <Option value="all">{copy('全部状态', 'All statuses')}</Option>
-                    <Option value="active">{copy('启用', 'Active')}</Option>
-                    <Option value="disabled">{copy('停用', 'Disabled')}</Option>
-                  </Dropdown>
+        <div className="flex min-h-0 flex-1 flex-col gap-6" style={viewportFillingTablePageStyle}>
+          <QueryFilterBar
+            appliedFiltersLabel={copy('已应用', 'Applied')}
+            applyLabel={copy('应用筛选', 'Apply filters')}
+            clearAllLabel={copy('清除全部', 'Clear all')}
+            closeLabel={copy('关闭筛选', 'Close filters')}
+            overflowFiltersLabel={copy('个更多筛选', 'more filters')}
+            filterHeading={copy('高级筛选', 'Advanced filters')}
+            filterLabel={copy('筛选', 'Filters')}
+            loading={keysQuery.isFetching}
+            resetLabel={copy('重置', 'Reset')}
+            searchLabel={copy('查询', 'Search')}
+            searchPlaceholder={copy('搜索用户名或项目', 'Search username or project')}
+            searchValue={query}
+            tags={apiKeyFilterTags}
+            onApply={() => applyApiKeyFilters()}
+            onCancelFilters={() =>
+              setDraftFilters(current => ({
+                ...current,
+                memberId: appliedMemberId,
+                status: appliedStatusFilter,
+                scopeType: appliedScopeType
+              }))
+            }
+            onClearAll={() =>
+              applyApiKeyFilters({ query: '', memberId: '', status: 'all', scopeType: 'all' })
+            }
+            onFilterOpen={() =>
+              setDraftFilters(current => ({
+                ...current,
+                memberId: appliedMemberId,
+                status: appliedStatusFilter,
+                scopeType: appliedScopeType
+              }))
+            }
+            onRemoveFilter={removeApiKeyFilter}
+            onResetFilters={() =>
+              setDraftFilters(current => ({
+                ...current,
+                memberId: '',
+                status: 'all',
+                scopeType: 'all'
+              }))
+            }
+            onSearchValueChange={value => setDraftFilters(current => ({ ...current, query: value }))}
+            filterContent={
+              <>
+                {permissions.canViewTeamUsage ? (
+                  <Field label={copy('成员', 'Member')}>
+                    <MemberFilterCombobox
+                      members={(platform.members ?? []).map(member => ({
+                        id: member.id,
+                        label: member.name || member.email
+                      }))}
+                      value={memberIdFilter}
+                      onChange={memberId => setDraftFilters(current => ({ ...current, memberId }))}
+                      copy={copy}
+                    />
+                  </Field>
+                ) : null}
+                <Field label={copy('类型', 'Type')}>
+                  <div
+                    role="radiogroup"
+                    aria-label={copy('类型', 'Type')}
+                    className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
+                    <SegmentedOption
+                      value="all"
+                      size="sm"
+                      current={scopeTypeFilter}
+                      label={copy('全部', 'All')}
+                      onSelect={scopeType =>
+                        setDraftFilters(current => ({ ...current, scopeType }))
+                      }
+                    />
+                    <SegmentedOption
+                      value="user"
+                      size="sm"
+                      current={scopeTypeFilter}
+                      label={copy('个人', 'Personal')}
+                      onSelect={scopeType =>
+                        setDraftFilters(current => ({ ...current, scopeType }))
+                      }
+                    />
+                    <SegmentedOption
+                      value="project"
+                      size="sm"
+                      current={scopeTypeFilter}
+                      label={copy('项目', 'Project')}
+                      onSelect={scopeType =>
+                        setDraftFilters(current => ({ ...current, scopeType }))
+                      }
+                    />
+                  </div>
                 </Field>
-              }
-            />
-
+                <Field label={copy('状态', 'Status')}>
+                  <div
+                    role="radiogroup"
+                    aria-label={copy('状态', 'Status')}
+                    className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
+                    <SegmentedOption
+                      value="all"
+                      size="sm"
+                      current={statusFilter}
+                      label={copy('全部', 'All')}
+                      onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+                    />
+                    <SegmentedOption
+                      value="active"
+                      size="sm"
+                      current={statusFilter}
+                      label={copy('启用', 'Active')}
+                      onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+                    />
+                    <SegmentedOption
+                      value="disabled"
+                      size="sm"
+                      current={statusFilter}
+                      label={copy('停用', 'Disabled')}
+                      onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+                    />
+                  </div>
+                </Field>
+              </>
+            }
+          />
+          <ConsolePanel style={{ ...viewportFillingTableCardStyle, padding: 0 }}>
             <DataTableViewport style={viewportFillingDataTableStyle}>
               <Table
                 size="small"
@@ -1751,21 +1884,24 @@ export default function ApiKeysView() {
                                           const next =
                                             key.status === 'active' ? 'disabled' : 'active'
                                           try {
-                                            await setApiKeyStatus(key.id, next)
+                                            // Failure surfaces in the dialog below with recovery guidance.
+                                            await setApiKeyStatus(key.id, next, { error: false })
                                           } catch (error) {
                                             setOpError(
                                               error instanceof ApiError &&
-                                                error.code === ErrorCode.CONFLICT
+                                                error.code === ErrorCode.KEY_OWNER_INACTIVE
                                                 ? copy(
                                                     '无法启用该密钥：所属成员可能已停用，请先在成员管理中恢复后再试。',
                                                     'Could not enable this key: its member may be suspended. Restore the member in Members first.'
                                                   )
-                                                : error instanceof Error
-                                                  ? error.message
-                                                  : copy(
+                                                : requestErrorMessage(
+                                                    error,
+                                                    locale === 'zh' ? 'zh-CN' : 'en-US',
+                                                    copy(
                                                       '操作失败，请重试。',
                                                       'Action failed — try again.'
                                                     )
+                                                  )
                                             )
                                             return
                                           }
@@ -1779,13 +1915,6 @@ export default function ApiKeysView() {
                                               page: page - 1
                                             })
                                           }
-                                          setToast({
-                                            message: copy(
-                                              `${key.name} 已${next === 'active' ? '启用' : '停用'}`,
-                                              `${key.name} ${next === 'active' ? 'enabled' : 'disabled'}`
-                                            ),
-                                            visible: true
-                                          })
                                         }}>
                                         {key.status === 'active'
                                           ? copy('停用', 'Disable')
@@ -1821,16 +1950,14 @@ export default function ApiKeysView() {
                             textAlign: 'center',
                             color: tokens.colorNeutralForeground3
                           }}>
-                          {(keysQuery.data?.total ?? 0) === 0 &&
-                          !appliedQuery &&
-                          appliedStatusFilter === 'all'
+                          {hasFilters
                             ? copy(
-                                '暂无密钥，点击右上角「新建 API Key」开始。',
-                                'No keys yet — use New API key to create one.'
+                                '没有匹配的密钥，试着换个关键词、成员、类型或状态。',
+                                'No matching keys — adjust the search, member, type or status.'
                               )
                             : copy(
-                                '没有匹配的密钥，试着换个关键词或状态。',
-                                'No matching keys — adjust the search or status.'
+                                '暂无密钥，点击右上角「分配 API Key」开始。',
+                                'No keys yet — use Assign API key to create one.'
                               )}
                         </Text>
                       </TableCell>
@@ -1881,10 +2008,6 @@ export default function ApiKeysView() {
                 : (month ?? null)
               : undefined
           })
-          setToast({
-            message: copy('API Key 已分配', 'API key assigned'),
-            visible: true
-          })
           return { fullSecret: result.fullSecret, name: result.key.name }
         }}
       />
@@ -1897,7 +2020,6 @@ export default function ApiKeysView() {
             setPageState({ platformScope: sessionKey, page: page - 1 })
           }
           setDeleting(null)
-          setToast({ message: copy('API Key 已删除', 'API key deleted'), visible: true })
         }}
       />
       <EditLimitsDialog
@@ -1907,10 +2029,6 @@ export default function ApiKeysView() {
         onSave={async limits => {
           if (!editing || !canAllocateLimits) return
           await updateApiKeyLimits(editing.id, limits)
-          setToast({
-            message: copy(`${editing.name} 额度已更新`, `${editing.name} limits updated`),
-            visible: true
-          })
           setEditing(null)
         }}
       />
@@ -1920,12 +2038,6 @@ export default function ApiKeysView() {
         isAdmin={permissions.role === 'admin'}
         keyId={detailKeyId}
         onClose={() => setDetailKeyId(null)}
-      />
-      <Toast
-        message={toast.message}
-        visible={toast.visible}
-        tone={toast.tone}
-        onDismiss={() => setToast({ ...toast, visible: false })}
       />
       <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
     </>

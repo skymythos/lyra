@@ -1,5 +1,5 @@
 /* Static brand layout; maintained with adjacent components. */
-.apigo-features-console-components-queryfilterbar-0-card{min-width:0;padding-block:var(--spacingVerticalM);}
+.apigo-features-console-components-queryfilterbar-0-card{min-width:0;}
 .apigo-features-console-components-queryfilterbar-1-form{display:flex;flex-direction:column;gap:var(--spacingVerticalM);}
 .apigo-features-console-components-queryfilterbar-2-inlineForm{display:flex;align-items:center;flex-direction:row;gap:var(--spacingHorizontalS);width:max-content;min-width:100%;}
 .apigo-features-console-components-queryfilterbar-3-controls{display:grid;grid-template-columns:minmax(260px, 1fr) auto auto auto;align-items:center;gap:var(--spacingHorizontalS);}

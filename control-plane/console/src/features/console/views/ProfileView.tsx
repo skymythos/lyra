@@ -102,9 +102,6 @@ export default function ProfileView() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <Text size={300} weight="semibold">{copy('账号安全', 'Account security')}</Text>
-            <Text size={200} as="div" className="mt-1" style={{ color: tokens.colorNeutralForeground3 }}>
-              {copy('定期更换密码有助于保护账号安全。', 'Change your password regularly to keep your account safe.')}
-            </Text>
           </div>
           <Button appearance="primary" icon={<KeyRound className="h-4 w-4" />} onClick={() => setPasswordOpen(true)}>
             {copy('修改密码', 'Change password')}
@@ -132,9 +129,10 @@ function describeError(error: unknown, locale: 'zh' | 'en'): string {
     if (error.is(ErrorCode.INVALID_CREDENTIALS)) {
       return locale === 'zh' ? '当前密码不正确' : 'The current password is incorrect'
     }
+    // The numeric code maps to precise bilingual copy; the server-provided
+    // English message is debug information and never shown.
     return errorMessage(error.code, locale === 'zh' ? 'zh-CN' : 'en-US')
   }
-  if (error instanceof Error && error.message) return error.message
   return locale === 'zh' ? '操作失败，请重试。' : 'Operation failed. Please try again.'
 }
 
@@ -212,7 +210,7 @@ function EditAccountDialog({ open, onClose, onSaved }: { open: boolean; onClose:
       onClose()
     } catch (error) {
       setSaving(false)
-      if (error instanceof ApiError && error.is(ErrorCode.CONFLICT)) {
+      if (error instanceof ApiError && error.is(ErrorCode.EMAIL_TAKEN)) {
         setFieldErrors({ email: copy('该邮箱已被其他账号使用。', 'This email is already used by another account.') })
         return
       }

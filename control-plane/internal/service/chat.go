@@ -125,7 +125,11 @@ func writeChatModels(ctx transporthttp.Context, models []*biz.CatalogModel, defa
 }
 
 type sendMessageRequest struct {
+	// APIKeyID is accepted for wire compatibility and ignored: console chat is
+	// an unmetered playground that calls the configured supply provider
+	// directly, never a member API key.
 	APIKeyID        string `json:"api_key_id"`
+	ProviderID      string `json:"provider_id"`
 	Content         string `json:"content"`
 	ModelSlug       string `json:"model_slug"`
 	APIProtocol     string `json:"api_protocol"`
@@ -238,6 +242,10 @@ func (s *ChatService) sendMessage(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
+	providerID, err := decodeChatProviderID(req.ProviderID)
+	if err != nil {
+		return fail(ctx, err)
+	}
 	history := make([]*biz.Message, 0, len(req.History))
 	for _, message := range req.History {
 		history = append(history, &biz.Message{
@@ -294,7 +302,7 @@ func (s *ChatService) sendMessage(ctx transporthttp.Context) error {
 	}
 	usage, sendErr := s.uc.SendMessageWithOptions(ctx, userID, apiKeyID,
 		&biz.Message{Role: "user", Content: req.Content, Attachments: toBizChatAttachments(req.Attachments)},
-		req.ModelSlug, req.SystemPrompt, req.ReasoningEffort, history, biz.ChatOptions{APIProtocol: req.APIProtocol, Tools: tools, ToolChoice: req.ToolChoice}, observer)
+		req.ModelSlug, req.SystemPrompt, req.ReasoningEffort, history, biz.ChatOptions{APIProtocol: req.APIProtocol, Tools: tools, ToolChoice: req.ToolChoice, ProviderID: providerID}, observer)
 	writeEvent("timing", timing.complete(time.Now()))
 	if sendErr != nil {
 		writeEvent("error", chatErrorEventPayload(sendErr, usage))
@@ -319,11 +327,22 @@ func chatErrorEventPayload(err error, usage *biz.SendUsage) map[string]any {
 		if upstreamCode, ok := appErr.Details["upstream_code"].(string); ok && upstreamCode != "" {
 			payload["reason_code"] = upstreamCode
 		}
+		if status, ok := appErr.Details["upstream_status"].(int); ok && status > 0 {
+			payload["upstream_status"] = status
+		}
 	}
 	if usage != nil && usage.RequestID != "" {
 		payload["request_id"] = usage.RequestID
 	}
 	return payload
+}
+
+func decodeChatProviderID(raw string) (int64, error) {
+	selector := strings.TrimSpace(raw)
+	if selector == "" {
+		return 0, nil
+	}
+	return supplyID(selector)
 }
 
 func decodeChatAPIKeySelector(raw string) (*int64, error) {

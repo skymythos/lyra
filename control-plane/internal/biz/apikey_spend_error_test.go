@@ -17,7 +17,7 @@ func TestAPIKeyListAndDetailReturnSpendReaderFailures(t *testing.T) {
 	repo.keys[10] = &APIKey{ID: 10, ScopeType: APIKeyScopeUser, ScopeID: 1, UserID: 1}
 	uc.spend = failingAPIKeySpendReader{}
 
-	if _, _, err := uc.List(context.Background(), 1, false, "", "", 0, 20); err == nil {
+	if _, _, err := uc.List(context.Background(), 1, false, "", "", "", 0, 0, 20); err == nil {
 		t.Fatal("List hid API key spend reader failure")
 	}
 	if _, err := uc.Detail(context.Background(), 1, 10); err == nil {

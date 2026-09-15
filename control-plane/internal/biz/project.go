@@ -38,13 +38,25 @@ type Project struct {
 	Key         *ProjectKeyView
 }
 
+// ProjectListFilter is the optional project-list query. Empty Name and
+// Description match all values; Status "all" or empty skips that predicate.
+type ProjectListFilter struct {
+	Name        string
+	Description string
+	Status      string
+}
+
 // ProjectRepo persists projects, memberships and project-owned API keys.
 type ProjectRepo interface {
 	Create(ctx context.Context, name, description string, now time.Time) (*Project, error)
-	List(ctx context.Context, userID *int64) ([]*Project, error)
+	List(ctx context.Context, userID *int64, filter ProjectListFilter) ([]*Project, error)
 	Get(ctx context.Context, projectID int64) (*Project, error)
 	Update(ctx context.Context, projectID int64, name, description *string, now time.Time) (*Project, error)
 	SetStatus(ctx context.Context, projectID int64, status string, now time.Time) (*Project, error)
+	// ReconcileKeyStatuses repairs project keys whose status drifted from their
+	// project row and returns the repaired key IDs. Used at startup to migrate
+	// rows written before the same-transaction sync existed.
+	ReconcileKeyStatuses(ctx context.Context, now time.Time) ([]int64, error)
 	BindMember(ctx context.Context, projectID, userID int64, now time.Time) error
 	UnbindMember(ctx context.Context, projectID, userID int64) error
 	IsProjectMember(ctx context.Context, projectID, userID int64) (bool, error)
@@ -86,16 +98,21 @@ func (uc *ProjectUsecase) Create(ctx context.Context, actorUserID int64, name, d
 
 // List returns all projects for administrators and the joined projects for
 // members.
-func (uc *ProjectUsecase) List(ctx context.Context, actorUserID int64) ([]*Project, error) {
+func (uc *ProjectUsecase) List(ctx context.Context, actorUserID int64, filter ProjectListFilter) ([]*Project, error) {
 	identity, err := uc.identity.Resolve(ctx, actorUserID)
 	if err != nil {
 		return nil, err
 	}
+	if filter.Status != "" && filter.Status != "all" && filter.Status != ProjectActive && filter.Status != ProjectDisabled {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid status")
+	}
+	filter.Name = strings.TrimSpace(filter.Name)
+	filter.Description = strings.TrimSpace(filter.Description)
 	var userID *int64
 	if identity.Role != RoleAdmin {
 		userID = &actorUserID
 	}
-	return uc.repo.List(ctx, userID)
+	return uc.repo.List(ctx, userID, filter)
 }
 
 func (uc *ProjectUsecase) Get(ctx context.Context, actorUserID, projectID int64) (*Project, error) {

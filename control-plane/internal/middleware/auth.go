@@ -197,8 +197,7 @@ func CORSFilterFunc(getter func() []string) func(http.Handler) http.Handler {
 						allowed[candidate] = struct{}{}
 					}
 				}
-				_, explicitlyAllowed := allowed[origin]
-				if !explicitlyAllowed && !sameRequestOrigin(origin, r) {
+				if !originAllowlisted(origin, allowed) && !sameRequestOrigin(origin, r) {
 					http.Error(w, "origin is not allowed", http.StatusForbidden)
 					return
 				} else {
@@ -218,6 +217,48 @@ func CORSFilterFunc(getter func() []string) func(http.Handler) http.Handler {
 			}
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+func originAllowlisted(origin string, allowed map[string]struct{}) bool {
+	for _, candidate := range loopbackOriginEquivalents(origin) {
+		if _, ok := allowed[candidate]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// loopbackOriginEquivalents treats localhost, 127.0.0.1 and [::1] as the same
+// host for an exact scheme and port. Vite is documented at 127.0.0.1:5173 while
+// local allowlists commonly list localhost:5173; browsers send those as distinct Origins.
+func loopbackOriginEquivalents(origin string) []string {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return []string{origin}
+	}
+	if !isLoopbackHostname(parsed.Hostname()) {
+		return []string{origin}
+	}
+	port := parsed.Port()
+	hosts := []string{"localhost", "127.0.0.1", "[::1]"}
+	out := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		if port == "" {
+			out = append(out, parsed.Scheme+"://"+host)
+			continue
+		}
+		out = append(out, parsed.Scheme+"://"+host+":"+port)
+	}
+	return out
+}
+
+func isLoopbackHostname(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
 	}
 }
 

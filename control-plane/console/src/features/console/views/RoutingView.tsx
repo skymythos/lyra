@@ -82,10 +82,6 @@ import { ROUTING_POLICY_QUERY_KEY, routingPolicyIdFromSearch } from '../state/ro
 
 type RoutingDrawerMode = 'create' | 'view' | 'edit'
 
-function errorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback
-}
-
 function routingProtocolLabel(protocol: string) {
   const labels: Record<string, string> = {
     anthropic_messages: 'Anthropic Messages',
@@ -556,57 +552,42 @@ export default function RoutingView() {
     }
 
     setSaving(true)
+    // Success and failure toasts fire inside the endpoint wrappers.
     let savedRule: LegacyRoutingRule
     try {
       savedRule = await saveRoutingRule(rule)
-    } catch (error: unknown) {
-      setOpError(errorMessage(error, copy('策略保存失败', 'Policy save failed')))
+    } catch {
       setSaving(false)
       return
     }
 
     setEditingRule(savedRule)
-    setToastMsg(
-      editingRule
-        ? copy('策略与 API Key 范围已更新', 'Policy and API key scope updated')
-        : copy('策略已创建并生效', 'Policy created and activated')
-    )
     closeDrawer()
     setSaving(false)
   }
 
   const handleToggleStatus = async (rule: LegacyRoutingRule) => {
     const newStatus = rule.status === 'active' ? 'paused' : 'active'
-    try {
-      await setRoutingRuleStatus(rule.id, newStatus)
-      setToastMsg(
-        newStatus === 'active'
-          ? copy('策略已启用', 'Policy activated')
-          : copy('策略已暂停', 'Policy paused')
-      )
-    } catch (error: unknown) {
-      setOpError(errorMessage(error, copy('状态修改失败', 'Status change failed')))
-    }
+    // Success and failure toasts fire inside the endpoint wrapper.
+    await setRoutingRuleStatus(rule.id, newStatus)
   }
 
   const handleDelete = async () => {
     if (!ruleToDelete) return
     try {
+      // Success and failure toasts fire inside the endpoint wrapper.
       await deleteRoutingRule(ruleToDelete.id)
-      setToastMsg(
-        copy('策略已删除，相关 API Key 已解除绑定', 'Policy deleted and API keys unbound')
-      )
       setDeleteDialogOpen(false)
       setRuleToDelete(null)
-    } catch (error: unknown) {
-      setOpError(errorMessage(error, copy('删除失败', 'Delete failed')))
+    } catch {
+      // Failure toast already fired; keep the dialog open so the row stays visible.
     }
   }
 
   return (
     <>
       <ConsolePageHeader
-        title={copy('路由策略', 'Routing Policies')}
+        title={copy('路由策略', 'Routing')}
         actions={
           permissions.canManageWorkspace ? (
             <Button appearance="primary" icon={<Plus />} onClick={openCreateDrawer}>
@@ -828,17 +809,6 @@ export default function RoutingView() {
                 : drawerMode === 'edit'
                   ? copy('编辑路由策略', 'Edit routing policy')
                   : copy('创建路由策略', 'Create routing policy')}
-            </Text>
-            <Text block size={200} style={{ color: tokens.colorNeutralForeground3, marginTop: 4 }}>
-              {drawerMode === 'view'
-                ? copy(
-                    '路由策略详情：查看模型范围、回退顺序，以及该策略应用到哪些 API Key。',
-                    'Routing policy details: review model access, fallback order, and which API keys use this policy.'
-                  )
-                : copy(
-                    '定义模型范围、回退顺序，以及该策略应用到哪些 API Key。',
-                    'Define model access, fallback order, and which API keys use this policy.'
-                  )}
             </Text>
           </header>
 

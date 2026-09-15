@@ -34,8 +34,7 @@ test('logical model prices and provider offer procurement fields stay separated'
   assert.match(offerInterface, /weight: number/)
   assert.doesNotMatch(offerInterface, /employee_input_price/)
   assert.doesNotMatch(offerInterface, /priority: number/)
-  assert.match(source, /workspaceSupplyResetModelAffinity/)
-  assert.match(source, /'\/api\/v1\/supply\/model-affinities\/reset'/)
+  assert.doesNotMatch(source, /model-affinities/)
 })
 
 test('member catalog uses a distinct safe projection and admin mutations use its numeric model ID', () => {
@@ -79,9 +78,11 @@ test('provider templates endpoint is uncached and the view pre-fills drafts from
   // Preset hints surface in the drawer: API key placeholder and docs link.
   assert.match(viewSource, /createTemplate\?\.key_hint/)
   assert.match(viewSource, /createTemplate\?\.docs_url/)
-  // The providers table tags preset vendors and falls back to a custom label.
-  assert.match(viewSource, /templates\.find\(template => template\.key === provider\.vendor\)/)
-  assert.match(viewSource, /vendor: provider\.vendor/)
+  // The providers table lists plain names with no vendor icon; VendorIcon
+  // renders only in the template picker cards.
+  const providersTableSource = viewSource.split('function ProvidersTable')[1]
+  assert.doesNotMatch(providersTableSource, /VendorIcon/)
+  assert.match(viewSource, /<VendorIcon[\s\S]*?vendor=\{template\.key\}/)
 })
 
 test('provider credit requires the domain idempotency key in its request body', () => {
@@ -101,17 +102,33 @@ test('supply delete endpoints exist and the dead pricing route is gone', () => {
   // The view wires delete confirmations for providers, models and offers.
   assert.match(viewSource, /confirmDeleteProvider/)
   assert.match(viewSource, /confirmDeleteModel/)
-  assert.match(viewSource, /realSupply\.workspaceSupplyDeleteOffer\(offer\.id\)/)
+  assert.match(viewSource, /realSupply\.workspaceSupplyDeleteOffer\(offer\.id,/)
   assert.match(viewSource, /删除供应商/)
   assert.match(viewSource, /Delete provider/)
-  // The ledger page filters by provider and paginates client-side.
+  // The ledger page filters by provider and time range, then paginates client-side.
   assert.match(viewSource, /LEDGER_PAGE_SIZE = 20/)
   assert.match(viewSource, /setLedgerFilter/)
+  assert.match(viewSource, /DateTimeRangePicker/)
+  assert.match(viewSource, /ledgerTimeRange/)
   // Calling prices replace the old employee-price copy.
   assert.match(viewSource, /调用价格（\$\/M）/)
   assert.doesNotMatch(viewSource, /员工价/)
-  // The model dialog submit button distinguishes create from save.
-  assert.match(viewSource, /modelDraft\.id\s*\?\s*copy\('保存', 'Save'\)\s*:\s*copy\('创建', 'Create'\)/)
+  // The standalone model dialog is edit-only: creation is unified into the
+  // shared offer dialog, so its submit button always saves.
+  assert.match(viewSource, /title=\{copy\('编辑模型', 'Edit model'\)\}/)
+  assert.match(viewSource, /\? copy\('保存中…', 'Saving…'\) : copy\('保存', 'Save'\)/)
+})
+
+test('the new-model entry opens the exact same dialog as manual add', () => {
+  // The supply-models "New model" button opens the shared offer dialog with
+  // no pre-picked provider and no divergent mode flag: identical fields and
+  // required rules as the provider drawer's manual add.
+  assert.match(
+    viewSource,
+    /function openCreateModel\(\) \{[\s\S]*?setOfferDraft\(\{ \.\.\.emptyOffer\(''\) \}\)/
+  )
+  assert.doesNotMatch(viewSource, /modelFirst/)
+  assert.doesNotMatch(viewSource, /offerModelFirst/)
 })
 
 test('supply view invalidates drafts and in-flight reads when its workspace or mode changes', () => {
@@ -141,16 +158,18 @@ test('catalog import uses the implemented route and binds each row to a logical 
   assert.match(source, /apiPost<\{ items: WorkspaceSupplyModel\[\] \}>/)
   assert.match(viewSource, /input_price: model\.input_price \?\? ''/)
   assert.match(viewSource, /model_id: sameSlug \? sameSlug\.id : `new:\$\{sanitizeSlug\(model\.id\)\}`/)
-  assert.match(viewSource, /绑定已有：/)
+  assert.match(viewSource, /绑定已有模型/)
   // The wizard keeps blank prices editable; the import payload floors them to 0.
   assert.match(viewSource, /input_price: draft\.input_price \|\| '0'/)
 })
 
-test('offer and import payloads carry no protocols; the backend derives them from provider Base URLs', () => {
+test('offer upsert accepts an optional protocol narrowing; import payloads still derive', () => {
+  // The upsert input carries an optional protocols field: a non-empty list
+  // narrows the URL-derived full set server-side, empty keeps every protocol.
   const upsertInput = source
     .split('export function workspaceSupplyUpsertOffer(input: {')[1]
     .split('}) {')[0]
-  assert.doesNotMatch(upsertInput, /protocols/)
+  assert.match(upsertInput, /protocols\?: string\[\]/)
   const importModel = source
     .split('export interface ProviderCatalogImportModel {')[1]
     .split('\n}')[0]
@@ -177,7 +196,7 @@ test('staged offers render as an editable table and flag assumed prices until ed
   // Saving from the edit dialog counts as operator review and clears the flag.
   assert.match(viewSource, /priceAssumed: false/)
   // Rows expose an explicit edit entry plus the assumed-price warning badge.
-  assert.match(viewSource, /设置报价/)
+  assert.match(viewSource, /点击设置/)
   assert.match(viewSource, /价格未设置/)
   assert.match(viewSource, /openPendingOffer\(pending\)/)
   // Staged and saved offers share one table that renders nothing when empty.
@@ -187,17 +206,25 @@ test('staged offers render as an editable table and flag assumed prices until ed
   assert.doesNotMatch(viewSource, /offer: \{[^}]*priceAssumed/)
 })
 
-test('protocol selection UI is gone; offer protocols are read-only derived badges', () => {
-  // No protocol pickers remain in the offer dialog or the import wizard.
-  assert.doesNotMatch(viewSource, /ProtocolCheckboxes/)
-  assert.doesNotMatch(viewSource, /支持协议/)
-  assert.doesNotMatch(viewSource, /请至少选择一种模型协议/)
-  assert.doesNotMatch(viewSource, /FAMILY_DEFAULT_PROTOCOL/)
-  assert.doesNotMatch(viewSource, /draft\.protocols/)
+test('offer dialog exposes endpoint-shape checkboxes narrowed to the provider families', () => {
+  // The offer form renders one checkbox per endpoint shape the selected
+  // provider's base URLs can serve.
+  assert.match(viewSource, /Endpoint Shape（协议）/)
+  assert.match(viewSource, /const ENDPOINT_SHAPE_NAME/)
+  assert.match(viewSource, /toggleProtocol/)
+  // An empty selection means "auto": the backend stores every protocol the
+  // provider endpoints serve; switching providers resets the narrowing.
+  assert.match(viewSource, /protocols: \[\]/)
+  assert.match(viewSource, /provider_id: data\.optionValue \?\? '', protocols: \[\]/)
+  // The last checked shape stays locked so the operator cannot submit an
+  // empty explicit list, which would silently mean "auto" again.
+  assert.match(viewSource, /disabled=\{checked && selectedProtocols\.length === 1\}/)
+  // Staged drafts keep an explicitly narrowed set; otherwise the table
+  // falls back to the provider-derived display set.
+  assert.match(viewSource, /pending\.offer\.protocols && pending\.offer\.protocols\.length > 0/)
   // The Base URL family labels still tag the provider endpoint fields.
   assert.match(viewSource, /const PROTOCOL_FAMILY_LABEL: Record<realSupply\.ProviderProtocolFamily, string>/)
-  // The offer table keeps its protocols column, rendered from the stored
-  // (server-derived) set.
+  // The offer table keeps its protocols column, rendered from the stored set.
   assert.match(viewSource, /PROTOCOL_SHORT_LABEL\[protocol\] \?\? protocol/)
   assert.match(viewSource, /protocols: offer\.protocols \?\? \[\]/)
 })

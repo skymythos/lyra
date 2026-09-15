@@ -117,23 +117,20 @@ func (r *platformRepo) UpdateSettings(ctx context.Context, fields map[string]any
 	return r.GetSettings(ctx)
 }
 
-func (r *platformRepo) ListMembers(ctx context.Context, query, accessStatus string, offset, limit int) ([]*biz.Member, int64, error) {
+func (r *platformRepo) ListMembers(ctx context.Context, filter biz.MemberListFilter, offset, limit int) ([]*biz.Member, int64, error) {
 	db := r.data.primaryDB().WithContext(ctx).Model(&User{}).Where("removed_at IS NULL")
-	if accessStatus != "" && accessStatus != "all" {
-		db = db.Where("access_status = ?", accessStatus)
+	if filter.AccessStatus != "" && filter.AccessStatus != "all" {
+		db = db.Where("access_status = ?", filter.AccessStatus)
 	}
-	if query != "" {
-		like := "%" + strings.ToLower(query) + "%"
+	if filter.Role != "" && filter.Role != "all" {
+		db = db.Where("role = ?", filter.Role)
+	}
+	if filter.Query != "" {
+		like := "%" + strings.ToLower(filter.Query) + "%"
 		db = db.Where("LOWER(name) LIKE ? OR email_normalized LIKE ?", like, like)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var rows []User
-	if err := db.Order("joined_at ASC, id ASC").Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
-		return nil, 0, err
-	}
+	// The month-spend window follows the platform timezone; resolve it before
+	// paging so the optional sort join and the per-row spend reuse one period.
 	settings, err := r.GetSettings(ctx)
 	if err != nil {
 		return nil, 0, err
@@ -147,6 +144,29 @@ func (r *platformRepo) ListMembers(ctx context.Context, query, accessStatus stri
 	now := time.Now().In(location)
 	periodStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, location)
 	periodEnd := periodStart.AddDate(0, 1, 0)
+	if filter.Sort == biz.MemberSortMonthSpendUsd {
+		db = db.Joins(
+			"LEFT JOIN (SELECT user_id, COALESCE(SUM(cost_usd), 0) AS month_spend FROM usage_records WHERE ts >= ? AND ts < ? GROUP BY user_id) month_spend_agg ON month_spend_agg.user_id = users.id",
+			periodStart.UTC(), periodEnd.UTC(),
+		)
+	}
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if filter.Sort == biz.MemberSortMonthSpendUsd {
+		if filter.Order == biz.MemberSortAsc {
+			db = db.Order("month_spend_agg.month_spend ASC NULLS LAST, id ASC")
+		} else {
+			db = db.Order("month_spend_agg.month_spend DESC NULLS LAST, id DESC")
+		}
+	} else {
+		db = db.Order("joined_at ASC, id ASC")
+	}
+	var rows []User
+	if err := db.Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
 	userIDs := make([]int64, 0, len(rows))
 	for i := range rows {
 		userIDs = append(userIDs, rows[i].ID)

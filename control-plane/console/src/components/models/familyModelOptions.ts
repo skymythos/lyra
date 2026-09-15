@@ -19,12 +19,11 @@ export function groupModelsByFamily<T extends FamilyModelOption>(
   query = ''
 ): FamilyModelGroup<T>[] {
   const normalizedQuery = normalizedSearchValue(query)
-  const seenSlugs = new Set<string>()
   const groups = new Map<string, T[]>()
 
   models.forEach(model => {
-    if (seenSlugs.has(model.slug)) return
-    seenSlugs.add(model.slug)
+    const familyModels = groups.get(model.family) ?? []
+    if (familyModels.some(item => item.slug === model.slug)) return
 
     const familyMatches = normalizedSearchValue(model.family).includes(normalizedQuery)
     const modelMatches = [model.slug, model.name].some(value =>
@@ -32,7 +31,7 @@ export function groupModelsByFamily<T extends FamilyModelOption>(
     )
     if (normalizedQuery && !familyMatches && !modelMatches) return
 
-    groups.set(model.family, [...(groups.get(model.family) ?? []), model])
+    groups.set(model.family, [...familyModels, model])
   })
 
   return [...groups.entries()].map(([family, familyModels]) => ({

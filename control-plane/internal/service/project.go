@@ -134,7 +134,12 @@ func (s *ProjectService) List(ctx transporthttp.Context) error {
 	if err != nil {
 		return fail(ctx, err)
 	}
-	projects, err := s.uc.List(ctx, userID)
+	query := ctx.Query()
+	projects, err := s.uc.List(ctx, userID, biz.ProjectListFilter{
+		Name:        query.Get("q"),
+		Description: query.Get("description"),
+		Status:      query.Get("status"),
+	})
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -181,8 +186,8 @@ type setProjectStatusRequest struct {
 	Status    string `json:"status"`
 }
 
-// SetStatus handles POST /api/v1/project/set_status. Disabling a project
-// projects its API key as disabled in the gateway snapshot.
+// SetStatus handles POST /api/v1/project/set_status. The owned project API
+// key is written to the matching status in the same transaction.
 func (s *ProjectService) SetStatus(ctx transporthttp.Context) error {
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {

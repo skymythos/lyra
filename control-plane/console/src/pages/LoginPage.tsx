@@ -4,6 +4,7 @@ import { Eye, EyeOff } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { initializeAdministrator } from '@/api/endpoints/bootstrap'
+import { requestErrorMessage } from '@/api/errors'
 import { Button } from '@/components/ui/button'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { Checkbox, Field, Input } from '@/components/ui/forms'
@@ -33,7 +34,7 @@ export default function LoginPage() {
 }
 
 function LoginCard({ initialized }: { initialized: boolean }) {
-  const { copy } = useI18n()
+  const { copy, locale } = useI18n()
   const { login } = useAuth()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -50,7 +51,7 @@ function LoginCard({ initialized }: { initialized: boolean }) {
     if (!email.trim() || !password) { setError(copy('请输入邮箱和密码。', 'Enter your email and password.')); return }
     setSubmitting(true); setError(null)
     try { await login({ email: email.trim(), password, remember }); navigate(redirect, { replace: true }) }
-    catch (cause) { setOpError(cause instanceof Error ? cause.message : String(cause)); setSubmitting(false) }
+    catch (cause) { setOpError(requestErrorMessage(cause, toUserLocale(locale), copy('登录失败，请重试。', 'Could not sign in. Try again.'))); setSubmitting(false) }
   }
   return (
     <>
@@ -115,9 +116,11 @@ function SetupCard({ onInitialized }: { onInitialized: () => void }) {
       onInitialized()
     } catch (caught) {
       setOpError(
-        caught instanceof Error
-          ? caught.message
-          : copy('初始化失败，请重试。', 'Initialization failed. Please retry.')
+        requestErrorMessage(
+          caught,
+          toUserLocale(locale),
+          copy('初始化失败，请重试。', 'Initialization failed. Please retry.')
+        )
       )
     } finally {
       await queryClient.invalidateQueries({ queryKey: bootstrapStatusKey })

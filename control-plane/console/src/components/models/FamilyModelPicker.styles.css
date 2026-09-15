@@ -6,9 +6,11 @@
   width: 100%;
 }
 .apigo-components-models-familymodelpicker-1-triggerLabel {
+  align-items: center;
+  column-gap: var(--spacingHorizontalS);
+  display: inline-flex;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .apigo-components-models-familymodelpicker-2-surface {
   background-color: var(--colorNeutralBackground1);

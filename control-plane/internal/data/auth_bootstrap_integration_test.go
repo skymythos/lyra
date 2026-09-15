@@ -116,7 +116,7 @@ func TestAuthBootstrapIsAtomicAndSuspendedIdentityIsRejectedPostgres(t *testing.
 		}); err != nil {
 			t.Fatal(err)
 		}
-		members, _, err := NewPlatformRepo(&Data{primary: db}, nil).ListMembers(context.Background(), "", "all", 0, 100)
+		members, _, err := NewPlatformRepo(&Data{primary: db}, nil).ListMembers(context.Background(), biz.MemberListFilter{AccessStatus: "all"}, 0, 100)
 		if err != nil {
 			t.Fatal(err)
 		}

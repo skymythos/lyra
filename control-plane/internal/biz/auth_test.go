@@ -221,7 +221,7 @@ func TestBootstrapAdminCreatesPasswordAccountWithoutSession(t *testing.T) {
 	if len(sessions.byHash) != 0 {
 		t.Fatal("bootstrap must not create a session")
 	}
-	if err := uc.BootstrapAdmin(context.Background(), BootstrapInput{Name: "Other", Email: "other@example.com", Password: "strong-pass-2"}); apierr.From(err).Code != apierr.Conflict {
+	if err := uc.BootstrapAdmin(context.Background(), BootstrapInput{Name: "Other", Email: "other@example.com", Password: "strong-pass-2"}); apierr.From(err).Code != apierr.BootstrapCompleted {
 		t.Fatalf("second bootstrap error = %v", err)
 	}
 }
@@ -245,7 +245,7 @@ func TestLoginRejectsSuspendedAccess(t *testing.T) {
 	uc, repo, _ := newTestAuthUsecase()
 	u := addPasswordUser(t, repo, "member@example.com", "correct-pass-1")
 	u.AccessStatus = AccessSuspended
-	if _, err := uc.Login(context.Background(), LoginInput{Email: u.Email, Password: "correct-pass-1"}); apierr.From(err).Code != apierr.PermissionDenied {
+	if _, err := uc.Login(context.Background(), LoginInput{Email: u.Email, Password: "correct-pass-1"}); apierr.From(err).Code != apierr.AccountSuspended {
 		t.Fatalf("error = %v", err)
 	}
 }

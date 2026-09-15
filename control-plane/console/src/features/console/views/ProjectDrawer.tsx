@@ -2,11 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, KeyRound, X } from 'lucide-react'
 
-import {
-  apikeyList,
-  apikeySetStatus,
-  apikeyUpdateLimits
-} from '@/api/endpoints/apikey'
+import { apikeyList, apikeyReveal, apikeyUpdateLimits } from '@/api/endpoints/apikey'
 import {
   projectBindMember,
   projectCreate,
@@ -15,7 +11,7 @@ import {
   projectUpdate
 } from '@/api/endpoints/project'
 import { memberList } from '@/api/endpoints/workspace'
-import { ApiError, ErrorCode, errorMessage } from '@/api/errors'
+import { requestErrorMessage } from '@/api/errors'
 import type { Member, Project } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, SearchBox, Textarea } from '@/components/ui/forms'
@@ -32,6 +28,7 @@ import {
 import { useI18n } from '@/i18n/I18nProvider'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { MemberAvatar } from '@/features/console/components/MemberAvatar'
+import { toastSuccess } from '@/features/console/components/Toast'
 import { usePlatform } from '@/state/PlatformContext'
 
 const LIMIT_PATTERN = /^\d+(\.\d{1,2})?$/
@@ -91,6 +88,7 @@ export default function ProjectDrawer({
   const [keyLimits, setKeyLimits] = useState<LimitValues | null>(null)
   const [stagedMembers, setStagedMembers] = useState<Set<string> | null>(null)
   const [copied, setCopied] = useState(false)
+  const [keyCopied, setKeyCopied] = useState(false)
 
   const keysQuery = useQuery({
     queryKey: ['apikey/list'],
@@ -161,9 +159,7 @@ export default function ProjectDrawer({
   const readyDirty = profileDirty || limitsDirty || memberDirty
 
   function describeError(caught: unknown, fallback: string) {
-    return caught instanceof ApiError
-      ? errorMessage(caught.code, locale === 'zh' ? 'zh-CN' : 'en-US')
-      : fallback
+    return requestErrorMessage(caught, locale === 'zh' ? 'zh-CN' : 'en-US', fallback)
   }
 
   function refresh() {
@@ -195,14 +191,14 @@ export default function ProjectDrawer({
     if (!project) return
     for (const userID of memberAdds) {
       try {
-        await projectBindMember({ project_id: project.id, user_id: userID })
+        await projectBindMember({ project_id: project.id, user_id: userID }, false)
       } catch {
         notices.push(copy('部分成员绑定失败，请重试。', 'Some members could not be bound; try again.'))
       }
     }
     for (const userID of memberRemoves) {
       try {
-        await projectUnbindMember({ project_id: project.id, user_id: userID })
+        await projectUnbindMember({ project_id: project.id, user_id: userID }, false)
       } catch {
         notices.push(copy('部分成员解绑失败，请重试。', 'Some members could not be unbound; try again.'))
       }
@@ -233,7 +229,10 @@ export default function ProjectDrawer({
         setPhase(copy('正在绑定成员…', 'Binding members…'))
         for (const userID of selectedMembers) {
           try {
-            await projectBindMember({ project_id: createResult.project.id, user_id: userID })
+            await projectBindMember(
+              { project_id: createResult.project.id, user_id: userID },
+              false
+            )
           } catch {
             // Member binding can be retried from the project drawer later.
           }
@@ -241,10 +240,13 @@ export default function ProjectDrawer({
       }
       if (limitValues && validLimits(limitValues)) {
         try {
-          await apikeyUpdateLimits({
-            key_id: createResult.key.id,
-            limits: limitsPayload(limitValues)
-          })
+          await apikeyUpdateLimits(
+            {
+              key_id: createResult.key.id,
+              limits: limitsPayload(limitValues)
+            },
+            false
+          )
         } catch {
           // Limits can be adjusted from the project drawer later.
         }
@@ -276,18 +278,24 @@ export default function ProjectDrawer({
     try {
       if (profileDirty) {
         try {
-          await projectUpdate({
-            project_id: project.id,
-            name: profileName.trim() || undefined,
-            description: profileDescription
-          })
+          await projectUpdate(
+            {
+              project_id: project.id,
+              name: profileName.trim() || undefined,
+              description: profileDescription
+            },
+            false
+          )
         } catch {
           notices.push(copy('项目资料保存失败，请重试。', 'Could not save the profile; try again.'))
         }
       }
       if (limitsDirty && projectKey && keyLimits) {
         try {
-          await apikeyUpdateLimits({ key_id: projectKey.id, limits: limitsPayload(keyLimits) })
+          await apikeyUpdateLimits(
+            { key_id: projectKey.id, limits: limitsPayload(keyLimits) },
+            false
+          )
           setKeyLimits(null)
         } catch {
           notices.push(copy('限额保存失败，请重试。', 'Could not save the limits; try again.'))
@@ -303,6 +311,7 @@ export default function ProjectDrawer({
       refresh()
       return
     }
+    toastSuccess(copy('项目已保存', 'Project saved'))
     refresh()
     onClose()
   }
@@ -311,7 +320,7 @@ export default function ProjectDrawer({
     if (!project) return
     setActionError('')
     try {
-      const result = await projectProvisionKey({ project_id: project.id })
+      const result = await projectProvisionKey({ project_id: project.id }, { error: false })
       if (result.created && result.full_secret) {
         setJustIssuedSecret(result.full_secret)
         setCopied(false)
@@ -324,32 +333,19 @@ export default function ProjectDrawer({
     }
   }
 
-  async function toggleKeyStatus() {
+  async function copyProjectKey() {
     if (!projectKey) return
     setActionError('')
     try {
-      await apikeySetStatus({
-        key_id: projectKey.id,
-        status: projectKey.status === 'active' ? 'disabled' : 'active'
-      })
-      refresh()
+      const result = await apikeyReveal({ key_id: projectKey.id }, false)
+      if (!result.full_secret) throw new Error('secret unavailable')
+      const copiedResult = await copyTextToClipboard(result.full_secret)
+      if (!copiedResult.ok) throw new Error('clipboard unavailable')
+      setKeyCopied(true)
+      setTimeout(() => setKeyCopied(false), 2000)
     } catch (caught) {
-      // Enabling the key of a disabled project is rejected with a generic
-      // conflict code; explain the actual precondition instead.
-      const ownerInactive =
-        caught instanceof ApiError &&
-        caught.code === ErrorCode.CONFLICT &&
-        project?.status !== 'active'
       setOpError(
-        ownerInactive
-          ? copy(
-              '项目已停用，无法启用其 API Key；请先在项目列表中启用该项目。',
-              'The project is disabled, so its API key cannot be enabled. Enable the project from the project list first.'
-            )
-          : describeError(
-              caught,
-              copy('状态更新失败，请重试。', 'Could not update the status. Try again.')
-            )
+        describeError(caught, copy('复制密钥失败，请重试。', 'Could not copy the key. Try again.'))
       )
     }
   }
@@ -540,53 +536,24 @@ export default function ProjectDrawer({
               {keysQuery.isLoading ? (
                 <Text size={200}>{copy('正在读取 Key…', 'Loading the key…')}</Text>
               ) : projectKey ? (
-                <div>
-                  <div className="border-ui-border bg-ui-background flex items-center gap-3 rounded-ui-md border px-3 py-2.5">
-                    <Text size={200} style={mono} className="flex-1 truncate">
-                      {projectKey.request_prefix}
-                    </Text>
-                    <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{
-                          backgroundColor:
-                            projectKey.status === 'active'
-                              ? tokens.colorPaletteGreenForeground1
-                              : tokens.colorNeutralForeground3
-                        }}
-                      />
-                      <Text size={200}>
-                        {projectKey.status === 'active'
-                          ? copy('已启用', 'Enabled')
-                          : copy('已停用', 'Disabled')}
-                      </Text>
-                    </span>
-                    <Button
-                      appearance="subtle"
-                      size="small"
-                      style={{
-                        color:
-                          projectKey.status === 'active'
-                            ? tokens.colorPaletteRedForeground1
-                            : tokens.colorPaletteGreenForeground1
-                      }}
-                      disabled={
-                        saving || (projectKey.status !== 'active' && project?.status !== 'active')
-                      }
-                      onClick={() => void toggleKeyStatus()}>
-                      {projectKey.status === 'active' ? copy('停用', 'Disable') : copy('启用', 'Enable')}
-                    </Button>
-                  </div>
-                  {project?.status !== 'active' && projectKey.status !== 'active' ? (
-                    <Text
-                      size={200}
-                      style={{ color: tokens.colorNeutralForeground3, marginTop: 6 }}>
-                      {copy(
-                        '项目已停用；请先在项目列表中启用该项目，再启用此 Key。',
-                        'The project is disabled; enable it from the project list before enabling this key.'
-                      )}
-                    </Text>
-                  ) : null}
+                <div className="flex items-center gap-2">
+                  <Text size={200} style={mono} className="min-w-0 truncate">
+                    {projectKey.request_prefix}
+                  </Text>
+                  <Badge
+                    appearance="tint"
+                    color={projectKey.status === 'active' ? 'success' : 'danger'}>
+                    {projectKey.status === 'active' ? copy('启用', 'Active') : copy('停用', 'Disabled')}
+                  </Badge>
+                  <Button
+                    appearance="subtle"
+                    size="small"
+                    icon={keyCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    title={copy('复制完整密钥', 'Copy full key')}
+                    aria-label={copy('复制完整密钥', 'Copy full key')}
+                    disabled={saving}
+                    onClick={() => void copyProjectKey()}
+                  />
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-3">

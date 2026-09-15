@@ -55,7 +55,7 @@ func (g *IdempotencyGate) Wrap(next func(transporthttp.Context) error) func(tran
 		// cache miss while the first handler is still producing side effects.
 		rec, claim, err := g.store.Begin(ctx, userID, endpoint, clientKey)
 		if errors.Is(err, idempotency.ErrInProgress) {
-			return apierr.New(apierr.Conflict, "request with this Idempotency-Key is still in progress")
+			return apierr.New(apierr.RequestInProgress, "request with this Idempotency-Key is still in progress")
 		}
 		if err != nil && !errors.Is(err, idempotency.ErrNotFound) {
 			return apierr.New(apierr.InternalError, "idempotency store unavailable").WithCause(err)

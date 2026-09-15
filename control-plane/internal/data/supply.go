@@ -41,7 +41,11 @@ func (r *supplyRepo) SupplyProjection(ctx context.Context) (bool, []string, map[
 		BaseURL             string
 	}
 	var rows []row
-	if err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select("DISTINCT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols").Joins("LEFT JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("LEFT JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND p.enabled=true").Order("m.slug").Scan(&rows).Error; err != nil {
+	// Keyless or zero-balance providers cannot serve traffic, so their offers
+	// are excluded up front: a model whose every provider fails these checks
+	// drops out of the gateway snapshot entirely instead of admitting requests
+	// that would fail at dispatch.
+	if err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select("DISTINCT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols").Joins("LEFT JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("LEFT JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0").Order("m.slug").Scan(&rows).Error; err != nil {
 		return false, nil, nil, err
 	}
 	slugs := make([]string, 0)
@@ -158,7 +162,7 @@ func (r *supplyRepo) UpsertProvider(ctx context.Context, in biz.SupplyProvider) 
 		proposed.BaseURLs = supplyBaseURLsJSON(in.BaseURLs)
 		for _, binding := range bindings {
 			if err := validateProviderOffer(proposed, biz.SupplyOffer{Protocols: decodeAllowedModels(binding.Protocols)}); err != nil {
-				return apierr.New(apierr.ValidationFailed, "provider protocols are still used by model bindings")
+				return apierr.New(apierr.ProviderProtocolInUse, "provider protocols are still used by model bindings")
 			}
 		}
 		updates := map[string]any{"vendor": in.Vendor, "protocols": supplyJSON(in.Protocols), "name": in.Name, "protocol": in.Protocol, "base_url": in.BaseURL, "base_urls": supplyBaseURLsJSON(in.BaseURLs), "enabled": in.Enabled, "updated_at": now}
@@ -204,7 +208,7 @@ func (r *supplyRepo) CreditProvider(ctx context.Context, providerID int64, amoun
 		}
 		if err := tx.Where("provider_id = ? AND idempotency_key = ?", providerID, key).Take(&stored).Error; err == nil {
 			if stored.Amount.String() != amount.String() {
-				return apierr.New(apierr.Conflict, "idempotency key was used for a different amount")
+				return apierr.New(apierr.IdempotencyPayloadMismatch, "idempotency key was used for a different amount")
 			}
 			return nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -273,7 +277,7 @@ func (r *supplyRepo) ListModels(ctx context.Context) ([]biz.SupplyModel, error) 
 	}
 	out := make([]biz.SupplyModel, 0, len(models))
 	for i := range models {
-		out = append(out, biz.SupplyModel{EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Modalities: decodeSupplyModalities(models[i].Modalities), Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
+		out = append(out, biz.SupplyModel{EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Modalities: decodeSupplyModalities(models[i].Modalities), ContextWindow: models[i].ContextWindow, Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
 	}
 	return out, nil
 }
@@ -286,7 +290,7 @@ func (r *supplyRepo) GetModel(ctx context.Context, id int64) (*biz.SupplyModel, 
 		}
 		return nil, err
 	}
-	return &biz.SupplyModel{EmployeeInputPrice: &row.EmployeeInputPrice, EmployeeOutputPrice: &row.EmployeeOutputPrice, EmployeeCachedInputPrice: &row.EmployeeCachedInputPrice, ID: row.ID, Slug: row.Slug, DisplayName: row.DisplayName, Modalities: decodeSupplyModalities(row.Modalities), CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
+	return &biz.SupplyModel{EmployeeInputPrice: &row.EmployeeInputPrice, EmployeeOutputPrice: &row.EmployeeOutputPrice, EmployeeCachedInputPrice: &row.EmployeeCachedInputPrice, ID: row.ID, Slug: row.Slug, DisplayName: row.DisplayName, Modalities: decodeSupplyModalities(row.Modalities), ContextWindow: row.ContextWindow, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
 }
 
 func (r *supplyRepo) CountProviderOffers(ctx context.Context, providerID int64) (int64, error) {
@@ -367,7 +371,7 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		}
 		return *value
 	}
-	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, Modalities: supplyJSON(in.Modalities), EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), CreatedAt: now, UpdatedAt: now}
+	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, Modalities: supplyJSON(in.Modalities), ContextWindow: in.ContextWindow, EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), CreatedAt: now, UpdatedAt: now}
 	if len(row.Modalities) == 0 || string(row.Modalities) == "[]" {
 		row.Modalities = supplyJSON([]string{"text"})
 	}
@@ -384,7 +388,7 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		if existing.Slug != row.Slug {
 			return nil, apierr.New(apierr.ValidationFailed, "model id is immutable")
 		}
-		res := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Where("id = ?", row.ID).Updates(map[string]any{"slug": row.Slug, "display_name": row.DisplayName, "modalities": row.Modalities, "employee_input_price": row.EmployeeInputPrice, "employee_output_price": row.EmployeeOutputPrice, "employee_cached_input_price": row.EmployeeCachedInputPrice, "updated_at": now})
+		res := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Where("id = ?", row.ID).Updates(map[string]any{"slug": row.Slug, "display_name": row.DisplayName, "modalities": row.Modalities, "context_window": row.ContextWindow, "employee_input_price": row.EmployeeInputPrice, "employee_output_price": row.EmployeeOutputPrice, "employee_cached_input_price": row.EmployeeCachedInputPrice, "updated_at": now})
 		if res.Error != nil {
 			return nil, res.Error
 		}

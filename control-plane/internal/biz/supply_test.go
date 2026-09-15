@@ -10,19 +10,20 @@ import (
 )
 
 type supplyRepoProbe struct {
-	reserveCalls int
-	provider     SupplyProvider
-	credentials  *SupplyProvider
-	providers    []SupplyProvider
-	models       []SupplyModel
-	model        SupplyModel
-	offers       int64
-	offer        SupplyOffer
-	imported     []SupplyOffer
-	ledger       int64
-	reservations int64
-	deleted      string
-	offerEnabled *bool
+	reserveCalls      int
+	provider          SupplyProvider
+	credentials       *SupplyProvider
+	providers         []SupplyProvider
+	models            []SupplyModel
+	model             SupplyModel
+	offers            int64
+	offer             SupplyOffer
+	imported          []SupplyImportEntry
+	keyModelsAllUsers bool
+	ledger            int64
+	reservations      int64
+	deleted           string
+	offerEnabled      *bool
 }
 
 func (r *supplyRepoProbe) ListProviders(context.Context) ([]SupplyProvider, error) {
@@ -93,8 +94,13 @@ func (*supplyRepoProbe) Settle(context.Context, SupplySettleInput) error { retur
 func (r *supplyRepoProbe) ProviderCredentials(context.Context, int64) (*SupplyProvider, error) {
 	return r.credentials, nil
 }
-func (r *supplyRepoProbe) ImportModels(_ context.Context, _ int64, offers []SupplyOffer) ([]SupplyModel, error) {
-	r.imported = offers
+func (r *supplyRepoProbe) ImportModels(_ context.Context, _ int64, entries []SupplyImportEntry) ([]SupplyModel, error) {
+	r.imported = entries
+	return nil, nil
+}
+
+func (r *supplyRepoProbe) KeyModels(_ context.Context, _, _ int64, allUsers bool) ([]SupplyKeyModel, error) {
+	r.keyModelsAllUsers = allUsers
 	return nil, nil
 }
 
@@ -122,12 +128,12 @@ func TestSupplyProviderBaseURLsValidationAndLegacyInput(t *testing.T) {
 		{name: "explicit empty overrides legacy", provider: SupplyProvider{Slug: "empty", Name: "Empty", BaseURLs: map[string]string{}, Protocol: "openai", BaseURL: "https://1.1.1.1"}, wantErr: true},
 		{name: "unknown", provider: SupplyProvider{Slug: "unknown", Name: "Unknown", BaseURLs: map[string]string{"cohere": "https://example.com"}}, wantErr: true},
 		{name: "padded family", provider: SupplyProvider{Slug: "padded", Name: "Padded", BaseURLs: map[string]string{" openai": "https://1.1.1.1"}}, wantErr: true},
-		{name: "unsafe", provider: SupplyProvider{Slug: "unsafe", Name: "Unsafe", BaseURLs: map[string]string{"openai": "http://127.0.0.1:8080"}}, wantErr: true},
+		{name: "credentials", provider: SupplyProvider{Slug: "unsafe", Name: "Unsafe", BaseURLs: map[string]string{"openai": "https://user:pass@1.1.1.1"}}, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &supplyRepoProbe{}
-			uc := &SupplyUsecase{repo: repo, identities: identities, allowedHosts: "1.1.1.1"}
+			uc := &SupplyUsecase{repo: repo, identities: identities}
 			got, err := uc.UpsertProvider(context.Background(), 1, tc.provider)
 			if tc.wantErr {
 				if err == nil {
@@ -148,7 +154,7 @@ func TestSupplyProviderBaseURLsValidationAndLegacyInput(t *testing.T) {
 func TestProviderCatalogRequiresOpenAIBaseURL(t *testing.T) {
 	identities := NewIdentityUsecase(routingIdentityRepo{RoleAdmin})
 	repo := &supplyRepoProbe{credentials: &SupplyProvider{BaseURLs: map[string]string{"anthropic": "https://anthropic.example.com"}, APIKey: "secret"}}
-	uc := NewSupplyUsecase(repo, identities, nil, nil)
+	uc := NewSupplyUsecase(repo, identities, nil)
 	if _, err := uc.ProviderCatalog(context.Background(), 1, 20); err == nil {
 		t.Fatal("catalog accepted a provider without an OpenAI base URL")
 	}
@@ -163,8 +169,8 @@ func TestListCatalogModelsLimitsMembersToEnabledOffers(t *testing.T) {
 			{ID: 22, Slug: "disabled/model", Offers: []SupplyOffer{{ID: 32, ProviderID: 12, Enabled: true, InputPrice: input}, {ID: 33, ProviderID: 11, Enabled: false, InputPrice: input}}},
 		},
 	}
-	memberUC := NewSupplyUsecase(repo, NewIdentityUsecase(routingIdentityRepo{RoleMember}), nil, nil)
-	adminUC := NewSupplyUsecase(repo, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), nil, nil)
+	memberUC := NewSupplyUsecase(repo, NewIdentityUsecase(routingIdentityRepo{RoleMember}), nil)
+	adminUC := NewSupplyUsecase(repo, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), nil)
 
 	memberCatalog, err := memberUC.ListCatalogModels(context.Background(), 1)
 	if err != nil {
@@ -184,7 +190,7 @@ func TestListCatalogModelsLimitsMembersToEnabledOffers(t *testing.T) {
 }
 
 func TestListCatalogModelsRequiresIdentity(t *testing.T) {
-	uc := NewSupplyUsecase(&supplyRepoProbe{}, nil, nil, nil)
+	uc := NewSupplyUsecase(&supplyRepoProbe{}, nil, nil)
 	if _, err := uc.ListCatalogModels(context.Background(), 1); err == nil {
 		t.Fatal("expected non-member catalog read to be denied")
 	}
@@ -196,7 +202,7 @@ func TestUpsertProviderNormalizesAndValidatesVendor(t *testing.T) {
 
 	// A blank vendor normalizes to custom instead of wiping the stored value.
 	repo := &supplyRepoProbe{}
-	uc := &SupplyUsecase{repo: repo, identities: identities, allowedHosts: "1.1.1.1"}
+	uc := &SupplyUsecase{repo: repo, identities: identities}
 	if _, err := uc.UpsertProvider(context.Background(), 1, base); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +212,7 @@ func TestUpsertProviderNormalizesAndValidatesVendor(t *testing.T) {
 
 	// A template key is preserved; whitespace is trimmed.
 	repo = &supplyRepoProbe{}
-	uc = &SupplyUsecase{repo: repo, identities: identities, allowedHosts: "1.1.1.1"}
+	uc = &SupplyUsecase{repo: repo, identities: identities}
 	withVendor := base
 	withVendor.Vendor = " deepseek "
 	if _, err := uc.UpsertProvider(context.Background(), 1, withVendor); err != nil {
@@ -219,7 +225,7 @@ func TestUpsertProviderNormalizesAndValidatesVendor(t *testing.T) {
 	// Invalid characters and overlong values are rejected.
 	for _, vendor := range []string{"OpenAI", "with_underscore", strings.Repeat("a", 65)} {
 		repo = &supplyRepoProbe{}
-		uc = &SupplyUsecase{repo: repo, identities: identities, allowedHosts: "1.1.1.1"}
+		uc = &SupplyUsecase{repo: repo, identities: identities}
 		invalid := base
 		invalid.Vendor = vendor
 		if _, err := uc.UpsertProvider(context.Background(), 1, invalid); err == nil {
@@ -267,6 +273,31 @@ func TestUpsertModelPreservesModalitiesWhenOmitted(t *testing.T) {
 	}
 	if len(repo.model.Modalities) != 1 || repo.model.Modalities[0] != "text" {
 		t.Fatalf("new model modalities = %v", repo.model.Modalities)
+	}
+}
+
+func TestUpsertModelValidatesContextWindow(t *testing.T) {
+	identities := NewIdentityUsecase(routingIdentityRepo{RoleAdmin})
+	price, _ := money.ParseDecimal("1")
+	base := func(window int64) SupplyModel {
+		return SupplyModel{Slug: "vision/model", DisplayName: "Vision", ContextWindow: window, EmployeeInputPrice: &price, EmployeeOutputPrice: &price, EmployeeCachedInputPrice: &price}
+	}
+
+	for _, window := range SupplyContextWindowChoices {
+		repo := &supplyRepoProbe{}
+		uc := &SupplyUsecase{repo: repo, identities: identities}
+		if _, err := uc.UpsertModel(context.Background(), 1, base(window)); err != nil {
+			t.Fatalf("context_window %d rejected: %v", window, err)
+		}
+		if repo.model.ContextWindow != window {
+			t.Fatalf("stored context_window = %d, want %d", repo.model.ContextWindow, window)
+		}
+	}
+
+	repo := &supplyRepoProbe{}
+	uc := &SupplyUsecase{repo: repo, identities: identities}
+	if _, err := uc.UpsertModel(context.Background(), 1, base(12345)); err == nil {
+		t.Fatal("non-preset context_window accepted")
 	}
 }
 
@@ -329,7 +360,7 @@ func TestDeleteOfferBlockedByReservations(t *testing.T) {
 // and fully overwrites the stored row.
 func TestSupplyOfferUpsertIsLastWriteWins(t *testing.T) {
 	repo := &supplyRepoProbe{credentials: &SupplyProvider{BaseURLs: map[string]string{"openai": "https://1.1.1.1"}}}
-	uc := &SupplyUsecase{repo: repo, identities: NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), allowedHosts: "1.1.1.1"}
+	uc := &SupplyUsecase{repo: repo, identities: NewIdentityUsecase(routingIdentityRepo{RoleAdmin})}
 	price := func(v string) money.Decimal {
 		d, _ := money.ParseDecimal(v)
 		return d
@@ -359,19 +390,19 @@ func TestSupplyOfferUpsertIsLastWriteWins(t *testing.T) {
 	}
 }
 
-// TestSupplyOfferUpsertDerivesProtocols proves client-supplied protocols are
-// ignored: the stored set always follows the provider's configured base URLs,
-// with embedding-named models narrowed to the embeddings protocol.
+// TestSupplyOfferUpsertDerivesProtocols proves the stored set is the provider's
+// URL-derived full set, optionally narrowed by a client-supplied subset;
+// embedding-named models keep their embeddings-only narrowing and selections
+// the provider cannot serve are rejected.
 func TestSupplyOfferUpsertDerivesProtocols(t *testing.T) {
 	price := func(v string) money.Decimal {
 		d, _ := money.ParseDecimal(v)
 		return d
 	}
-	offer := func(upstream string) SupplyOffer {
+	offer := func(upstream string, protocols ...string) SupplyOffer {
 		return SupplyOffer{
 			ModelID: 2, ProviderID: 3, UpstreamModel: upstream,
-			// A wrong or empty client list must not survive the save.
-			Protocols:      []string{"gemini_generate_content"},
+			Protocols:      protocols,
 			InputPrice:     price("1"),
 			OutputPrice:    price("2"),
 			MaxInputTokens: 1024, MaxOutputTokens: 512,
@@ -379,7 +410,9 @@ func TestSupplyOfferUpsertDerivesProtocols(t *testing.T) {
 		}
 	}
 	repo := &supplyRepoProbe{credentials: &SupplyProvider{BaseURLs: map[string]string{"openai": "https://1.1.1.1", "anthropic": "https://1.1.1.2"}}}
-	uc := &SupplyUsecase{repo: repo, identities: NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), allowedHosts: "1.1.1.1,1.1.1.2"}
+	uc := &SupplyUsecase{repo: repo, identities: NewIdentityUsecase(routingIdentityRepo{RoleAdmin})}
+
+	// Empty client list keeps the full derived set (legacy behavior).
 	if _, err := uc.UpsertOffer(context.Background(), 1, offer("gpt-5")); err != nil {
 		t.Fatal(err)
 	}
@@ -387,6 +420,22 @@ func TestSupplyOfferUpsertDerivesProtocols(t *testing.T) {
 	if strings.Join(repo.offer.Protocols, ",") != strings.Join(want, ",") {
 		t.Fatalf("derived=%v want=%v", repo.offer.Protocols, want)
 	}
+
+	// A valid subset narrows the stored set, and a foreign protocol in the
+	// selection is filtered out rather than stored.
+	if _, err := uc.UpsertOffer(context.Background(), 1, offer("gpt-5", "anthropic_messages", "gemini_generate_content")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(repo.offer.Protocols, ",") != "anthropic_messages" {
+		t.Fatalf("narrowed=%v", repo.offer.Protocols)
+	}
+
+	// A selection disjoint from the served set is rejected.
+	if _, err := uc.UpsertOffer(context.Background(), 1, offer("gpt-5", "gemini_generate_content")); apierr.From(err).Code != apierr.ValidationFailed {
+		t.Fatalf("err=%v", err)
+	}
+
+	// Embedding narrowing still wins for embedding-named models.
 	if _, err := uc.UpsertOffer(context.Background(), 1, offer("Text-Embedding-3-Large")); err != nil {
 		t.Fatal(err)
 	}
@@ -402,6 +451,26 @@ func TestSupplyOfferUpsertDerivesProtocols(t *testing.T) {
 	}
 }
 
+// TestSupplyKeyModelsScope proves members only see their own key catalogs
+// while admins resolve an all-users scope.
+func TestSupplyKeyModelsScope(t *testing.T) {
+	repo := &supplyRepoProbe{}
+	member := &SupplyUsecase{repo: repo, identities: NewIdentityUsecase(routingIdentityRepo{RoleMember})}
+	if _, err := member.KeyModels(context.Background(), 1, 5); err != nil {
+		t.Fatal(err)
+	}
+	if repo.keyModelsAllUsers {
+		t.Fatal("member scope must not be all-users")
+	}
+	admin := &SupplyUsecase{repo: repo, identities: NewIdentityUsecase(routingIdentityRepo{RoleAdmin})}
+	if _, err := admin.KeyModels(context.Background(), 1, 5); err != nil {
+		t.Fatal(err)
+	}
+	if !repo.keyModelsAllUsers {
+		t.Fatal("admin scope must be all-users")
+	}
+}
+
 // TestSupplyImportDerivesProtocols proves the catalog import path stores the
 // same derived protocol set as a manual offer save.
 func TestSupplyImportDerivesProtocols(t *testing.T) {
@@ -411,14 +480,16 @@ func TestSupplyImportDerivesProtocols(t *testing.T) {
 		d, _ := money.ParseDecimal(v)
 		return d
 	}
-	offers := []SupplyOffer{
-		{ModelID: 2, UpstreamModel: "gpt-5", Protocols: []string{"anthropic_messages"}, InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true},
-		{ModelID: 3, UpstreamModel: "text-embedding-3-small", InputPrice: price("0"), OutputPrice: price("0"), MaxInputTokens: 8192, MaxOutputTokens: 512, Weight: 1, Enabled: true},
+	entries := []SupplyImportEntry{
+		{SupplyOffer: SupplyOffer{ModelID: 2, UpstreamModel: "gpt-5", Protocols: []string{"anthropic_messages"}, InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}},
+		{SupplyOffer: SupplyOffer{ModelID: 3, UpstreamModel: "text-embedding-3-small", InputPrice: price("0"), OutputPrice: price("0"), MaxInputTokens: 8192, MaxOutputTokens: 512, Weight: 1, Enabled: true}},
+		// Slug entries let the importer create-or-reuse the logical model.
+		{SupplyOffer: SupplyOffer{UpstreamModel: "gpt-5", InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}, ModelSlug: " gpt-5 ", ModelDisplayName: "  "},
 	}
-	if _, err := uc.ImportModels(context.Background(), 1, 7, offers); err != nil {
+	if _, err := uc.ImportModels(context.Background(), 1, 7, entries); err != nil {
 		t.Fatal(err)
 	}
-	if len(repo.imported) != 2 {
+	if len(repo.imported) != 3 {
 		t.Fatalf("imported=%v", repo.imported)
 	}
 	want := []string{"openai_chat_completions", "openai_responses", "openai_embeddings"}
@@ -430,5 +501,14 @@ func TestSupplyImportDerivesProtocols(t *testing.T) {
 	}
 	if repo.imported[0].ProviderID != 7 {
 		t.Fatalf("provider=%d", repo.imported[0].ProviderID)
+	}
+	if repo.imported[2].ModelSlug != "gpt-5" || repo.imported[2].ModelDisplayName != "gpt-5" {
+		t.Fatalf("slug entry normalized: %q %q", repo.imported[2].ModelSlug, repo.imported[2].ModelDisplayName)
+	}
+	// An entry without model_id and model_slug is rejected.
+	repo.imported = nil
+	entries = append(entries, SupplyImportEntry{SupplyOffer: SupplyOffer{UpstreamModel: "gpt-5", InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}})
+	if _, err := uc.ImportModels(context.Background(), 1, 7, entries); apierr.From(err).Code != apierr.ValidationFailed {
+		t.Fatalf("err=%v", err)
 	}
 }

@@ -31,20 +31,6 @@ func validatePublicHTTPS(raw string, lookup lookupIPAddrFunc) (*url.URL, error) 
 	return u, nil
 }
 
-func ValidateAllowedPublicHTTPS(raw, allowedHosts string) (*url.URL, error) {
-	u, err := ValidatePublicHTTPS(raw)
-	if err != nil {
-		return nil, err
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	for _, allowed := range strings.Split(allowedHosts, ",") {
-		if strings.ToLower(strings.TrimSuffix(strings.TrimSpace(allowed), ".")) == host {
-			return u, nil
-		}
-	}
-	return nil, fmt.Errorf("outbound host is not in the deployment allow-list")
-}
-
 // ValidateGatewayBaseURL accepts HTTP(S) origins. HTTP hostnames are allowed so
 // operators can use deployment-managed service discovery such as Kubernetes
 // Service DNS; IP literals remain limited to unicast IPv4 addresses.

@@ -47,7 +47,6 @@ def main():
         'PLATFORM_SERVER_PUBLIC_HTTP_ADDR': f'127.0.0.1:{public}',
         'PLATFORM_SERVER_INTERNAL_HTTP_ADDR': f'127.0.0.1:{inner}',
         'PLATFORM_DATA_MODEL_CATALOG_BASE_URL': '', 'PLATFORM_DATA_MODEL_CATALOG_API_KEY': '',
-        'PLATFORM_DATA_PROVIDER_UPSTREAM_ALLOWED_HOSTS': '1.1.1.1',
         'SUPPLY_SMOKE_BASE_URL': f'http://127.0.0.1:{public}',
         'SUPPLY_SMOKE_INNER_URL': f'http://127.0.0.1:{inner}',
     })

@@ -279,5 +279,8 @@ export function QueryFilterBar({
     return <ConsoleInlineFilterBar ariaLabel={searchLabel}>{form}</ConsoleInlineFilterBar>
   }
 
-  return <div className={styles.card}>{form}</div>
+  // Standalone root renders as an independent panel block above the table,
+  // matching the health-page filter layout; the inline variant keeps the
+  // compact header toolbar.
+  return <div className={mergeClasses('workspace-panel', styles.card)}>{form}</div>
 }

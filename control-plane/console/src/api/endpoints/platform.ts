@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from '../client'
+import { apiGet, apiPost, resolveToast, type ToastControl } from '../client'
 import type { KeyLimits } from '../types'
 
 export interface PlatformContext {
@@ -23,7 +23,10 @@ export function platformSettings(): Promise<PlatformSettings> {
 }
 
 export function platformSettingsUpdate(
-  input: Partial<PlatformSettings>
+  input: Partial<PlatformSettings>,
+  toast?: ToastControl
 ): Promise<PlatformSettings> {
-  return apiPost('/api/v1/platform/settings', input)
+  return apiPost('/api/v1/platform/settings', input, {
+    toast: resolveToast(toast, { success: { zh: '设置已保存', en: 'Settings saved' } })
+  })
 }

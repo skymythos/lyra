@@ -23,6 +23,7 @@ import {
   DialogSurface
 } from '@/components/ui/dialog'
 import { Dropdown, Option } from '@/components/ui/select'
+import { SegmentedOption } from '@/components/ui/segmented'
 import { Field } from '@/components/ui/forms'
 import { Menu, MenuItem, MenuList, MenuPopover, MenuTrigger } from '@/components/ui/menu'
 import { tokens } from '@/components/ui/tokens'
@@ -34,6 +35,7 @@ import {
   type AuditOutcome
 } from '@/api/endpoints/audit'
 import { memberList } from '@/api/endpoints/workspace'
+import { requestErrorMessage } from '@/api/errors'
 import type { Member } from '@/api/types'
 import { QueryFilterBar, type QueryFilterTag } from '@/features/console/components/QueryFilterBar'
 import { AnalyticsScopePicker } from '@/features/console/components/AnalyticsScopePicker'
@@ -49,7 +51,6 @@ import {
 import { TablePager } from '@/features/console/components/TablePager'
 import { DataTableViewport } from '@/components/table/DataTable'
 import { dataTableClassName } from '@/components/table/dataTableStyles'
-import { DataFreshnessInfo } from '@/components/common/DataFreshnessInfo'
 import {
   ConsolePageSkeleton,
   ConsoleTableSkeleton
@@ -75,6 +76,7 @@ const ACTION_OPTIONS = [
   'member.update',
   'member.remove',
   'apikey.create',
+  'apikey.reassign',
   'apikey.update_limits',
   'apikey.set_status',
   'apikey.rotate',
@@ -156,6 +158,7 @@ function actionLabel(action: string, copy: (zh: string, en: string) => string): 
     'member.update': ['更新成员', 'Updated member'],
     'member.remove': ['移除成员', 'Removed member'],
     'apikey.create': ['创建 API Key', 'Created API key'],
+    'apikey.reassign': ['重新分配 API Key', 'Reassigned API key'],
     'apikey.update_limits': ['更新 API Key 限额', 'Updated API key limits'],
     'apikey.set_status': ['更新 API Key 状态', 'Updated API key status'],
     'apikey.rotate': ['轮换 API Key', 'Rotated API key'],
@@ -234,8 +237,7 @@ export default function AuditView() {
   const membersQuery = useQuery({
     queryKey: ['member/list', sessionKey, 'audit-filter-options'],
     queryFn: () => listAllAuditFilterMembers(),
-    enabled: ready && permissions.scope !== 'self',
-    staleTime: 60_000
+    enabled: ready && permissions.scope !== 'self'
   })
 
   const listQuery = useQuery({
@@ -300,7 +302,9 @@ export default function AuditView() {
         tone: 'success'
       })
     } catch (error) {
-      setOpError(error instanceof Error ? error.message : copy('导出失败', 'Export failed'))
+      setOpError(
+        requestErrorMessage(error, locale === 'zh' ? 'zh-CN' : 'en-US', copy('导出失败', 'Export failed'))
+      )
     } finally {
       setExporting(null)
     }
@@ -409,7 +413,6 @@ export default function AuditView() {
   const data = listQuery.data
   const auditFilterBar = (
     <QueryFilterBar
-      inline
       appliedFiltersLabel={copy('已应用', 'Applied')}
       applyLabel={copy('应用筛选', 'Apply filters')}
       clearAllLabel={copy('清除全部', 'Clear all')}
@@ -445,28 +448,39 @@ export default function AuditView() {
       filterContent={
         <>
           <Field label={copy('结果', 'Outcome')}>
-            <Dropdown
-              selectedOptions={[draftFilters.outcome]}
-              value={
-                draftFilters.outcome === 'all'
-                  ? copy('全部结果', 'All outcomes')
-                  : draftFilters.outcome === 'succeeded'
-                    ? copy('成功', 'Success')
-                    : draftFilters.outcome === 'denied'
-                      ? copy('拒绝', 'Denied')
-                      : copy('失败', 'Failed')
-              }
-              onOptionSelect={(_, data) =>
-                setDraftFilters(current => ({
-                  ...current,
-                  outcome: data.optionValue as 'all' | AuditOutcome
-                }))
-              }>
-              <Option value="all">{copy('全部结果', 'All outcomes')}</Option>
-              <Option value="succeeded">{copy('成功', 'Success')}</Option>
-              <Option value="failed">{copy('失败', 'Failed')}</Option>
-              <Option value="denied">{copy('拒绝', 'Denied')}</Option>
-            </Dropdown>
+            <div
+              role="radiogroup"
+              aria-label={copy('结果', 'Outcome')}
+              className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
+              <SegmentedOption
+                value="all"
+                size="sm"
+                current={draftFilters.outcome}
+                label={copy('全部', 'All')}
+                onSelect={outcome => setDraftFilters(current => ({ ...current, outcome }))}
+              />
+              <SegmentedOption
+                value="succeeded"
+                size="sm"
+                current={draftFilters.outcome}
+                label={copy('成功', 'Success')}
+                onSelect={outcome => setDraftFilters(current => ({ ...current, outcome }))}
+              />
+              <SegmentedOption
+                value="failed"
+                size="sm"
+                current={draftFilters.outcome}
+                label={copy('失败', 'Failed')}
+                onSelect={outcome => setDraftFilters(current => ({ ...current, outcome }))}
+              />
+              <SegmentedOption
+                value="denied"
+                size="sm"
+                current={draftFilters.outcome}
+                label={copy('拒绝', 'Denied')}
+                onSelect={outcome => setDraftFilters(current => ({ ...current, outcome }))}
+              />
+            </div>
           </Field>
           <Field label={copy('动作', 'Action')}>
             <Dropdown
@@ -495,7 +509,6 @@ export default function AuditView() {
   )
   const headerActions = (
     <div className={styles.headerActions}>
-      <div className={styles.headerFilter}>{auditFilterBar}</div>
       <div className={styles.headerManagementActions}>
         <Menu>
           <MenuTrigger disableButtonEnhancement>
@@ -526,7 +539,6 @@ export default function AuditView() {
         <ConsolePageHeader
           inlineActions
           title={copy('操作记录', 'Audit Log')}
-          titleAdornment={<DataFreshnessInfo kind="auditSnapshot" />}
           actions={
             <div className="console-query-header-actions">
               <AnalyticsScopePicker
@@ -545,6 +557,7 @@ export default function AuditView() {
         />
       }>
       <div className={styles.page}>
+        {auditFilterBar}
 
         <ConsolePanel className={styles.tableCard}>
           {listQuery.isLoading && listQuery.data == null ? (
@@ -570,22 +583,22 @@ export default function AuditView() {
                   aria-label={copy('操作记录', 'Audit Log')}>
                   <TableHeader>
                     <TableRow>
-                      <TableHeaderCell className={`w-[17%] ${styles.headerCell}`}>
+                      <TableHeaderCell className={`w-[15%] ${styles.headerCell}`}>
                         {copy('时间', 'Time')}
                       </TableHeaderCell>
-                      <TableHeaderCell className={`w-[22%] ${styles.headerCell}`}>
+                      <TableHeaderCell className={`w-[20%] ${styles.headerCell}`}>
                         {copy('操作人', 'Actor')}
                       </TableHeaderCell>
                       <TableHeaderCell className={`w-[18%] ${styles.headerCell}`}>
                         {copy('动作', 'Action')}
                       </TableHeaderCell>
-                      <TableHeaderCell className={`w-[23%] ${styles.headerCell}`}>
+                      <TableHeaderCell className={`w-[25%] ${styles.headerCell}`}>
                         {copy('对象', 'Target')}
                       </TableHeaderCell>
-                      <TableHeaderCell className={`w-[9%] ${styles.headerCell}`}>
+                      <TableHeaderCell className={`w-[8%] ${styles.headerCell}`}>
                         {copy('结果', 'Outcome')}
                       </TableHeaderCell>
-                      <TableHeaderCell className={`w-[11%] ${styles.headerCell}`}>
+                      <TableHeaderCell className={`w-[14%] ${styles.headerCell}`}>
                         {copy('来源 IP', 'Source IP')}
                       </TableHeaderCell>
                     </TableRow>
@@ -605,12 +618,15 @@ export default function AuditView() {
                           {formatTime(entry.time, locale)}
                         </TableCell>
                         <TableCell>
-                          <div style={{ display: 'flex', flexDirection: 'column' }}>
-                            <Text weight="semibold">
+                          <div className="flex min-w-0 flex-col">
+                            <Text weight="semibold" className="truncate">
                               {entry.actor_name || entry.actor_email || '—'}
                             </Text>
                             {entry.actor_name && entry.actor_email ? (
-                              <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+                              <Text
+                                size={200}
+                                className="truncate"
+                                style={{ color: tokens.colorNeutralForeground3 }}>
                                 {entry.actor_email}
                               </Text>
                             ) : null}

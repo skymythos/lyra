@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
-	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 	"gorm.io/gorm"
@@ -14,19 +13,14 @@ import (
 )
 
 type providerUpstreamRepo struct {
-	data         *Data
-	crypt        *configcrypt.Manager
-	log          *log.Helper
-	allowedHosts string
+	data  *Data
+	crypt *configcrypt.Manager
+	log   *log.Helper
 }
 
 // NewProviderUpstreamRepo builds the provider-upstream repository.
-func NewProviderUpstreamRepo(data *Data, crypt *configcrypt.Manager, dataConf *conf.Data, logger log.Logger) (biz.ProviderUpstreamRepo, error) {
-	allowedHosts := ""
-	if dataConf != nil {
-		allowedHosts = dataConf.ProviderUpstreamAllowedHosts
-	}
-	r := &providerUpstreamRepo{data: data, crypt: crypt, log: log.NewHelper(logger), allowedHosts: allowedHosts}
+func NewProviderUpstreamRepo(data *Data, crypt *configcrypt.Manager, logger log.Logger) (biz.ProviderUpstreamRepo, error) {
+	r := &providerUpstreamRepo{data: data, crypt: crypt, log: log.NewHelper(logger)}
 	if err := r.encryptLegacySecrets(context.Background()); err != nil {
 		return nil, err
 	}
@@ -39,7 +33,7 @@ func (r *providerUpstreamRepo) encryptLegacySecrets(ctx context.Context) error {
 		return err
 	}
 	for i := range rows {
-		if err := biz.ValidateProviderUpstreamBaseURL(rows[i].BaseURL, r.allowedHosts); err != nil {
+		if err := biz.ValidateProviderUpstreamBaseURL(rows[i].BaseURL); err != nil {
 			return err
 		}
 		if rows[i].APIKey == "" || configcrypt.IsCiphertext(rows[i].APIKey) {

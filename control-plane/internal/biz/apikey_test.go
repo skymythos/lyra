@@ -24,6 +24,7 @@ type testAPIKeyRepo struct {
 	secretReads int
 	secret      *APIKeySecretMaterial
 	setErr      error
+	nextID      int64
 }
 
 func (r *testAPIKeyRepo) Get(_ context.Context, id int64) (*APIKey, error) {
@@ -41,7 +42,7 @@ func (r *testAPIKeyRepo) LookupUserDefault(ctx context.Context, id int64) (*APIK
 	}
 	return nil, nil
 }
-func (r *testAPIKeyRepo) List(ctx context.Context, vis *APIKeyVisibility, _, _ string, _, _ int) ([]*APIKey, int64, error) {
+func (r *testAPIKeyRepo) List(ctx context.Context, vis *APIKeyVisibility, _, _, _ string, _ int64, _, _ int) ([]*APIKey, int64, error) {
 	r.vis = vis
 	out := []*APIKey{}
 	for _, k := range r.keys {
@@ -67,6 +68,34 @@ func (r *testAPIKeyRepo) UpdateLimits(ctx context.Context, id int64, l APIKeyLim
 	r.keys[id].DayLimitUsdCents = l.DayLimitUsdCents
 	return r.Get(ctx, id)
 }
+func (r *testAPIKeyRepo) CreateForUser(_ context.Context, userID int64, name, _ string, limits APIKeyLimits) (*APIKey, string, error) {
+	for _, k := range r.keys {
+		if k.ScopeType == APIKeyScopeUser && k.ScopeID == userID {
+			return nil, "", apierr.New(apierr.UserKeyExists, "member already has an API key")
+		}
+	}
+	if r.nextID < 100 {
+		r.nextID = 100
+	}
+	r.nextID++
+	id := r.nextID
+	key := &APIKey{
+		ID: id, ScopeType: APIKeyScopeUser, ScopeID: userID, UserID: userID,
+		Name: name, Status: APIKeyActive, DayLimitUsdCents: limits.DayLimitUsdCents,
+		D7LimitUsdCents: limits.D7LimitUsdCents, D30LimitUsdCents: limits.D30LimitUsdCents,
+	}
+	r.keys[id] = key
+	copy := *key
+	return &copy, "sk-apg-test-secret", nil
+}
+func (r *testAPIKeyRepo) ReassignForUser(_ context.Context, userID int64) (*APIKey, string, error) {
+	for id, k := range r.keys {
+		if k.ScopeType == APIKeyScopeUser && k.ScopeID == userID {
+			delete(r.keys, id)
+		}
+	}
+	return r.CreateForUser(context.Background(), userID, "default", "", APIKeyLimits{})
+}
 func newTestAPIKeyUsecase() (*APIKeyUsecase, *testAPIKeyRepo, *keyIdentityRepo) {
 	r := &testAPIKeyRepo{keys: map[int64]*APIKey{
 		10: {ID: 10, ScopeType: APIKeyScopeUser, ScopeID: 1, UserID: 1, Status: APIKeyActive},
@@ -78,14 +107,14 @@ func newTestAPIKeyUsecase() (*APIKeyUsecase, *testAPIKeyRepo, *keyIdentityRepo) 
 func TestAPIKeyAccessUsesUserOwnership(t *testing.T) {
 	ctx := context.Background()
 	uc, r, _ := newTestAPIKeyUsecase()
-	rows, n, err := uc.List(ctx, 1, false, "", "", 0, 20)
+	rows, n, err := uc.List(ctx, 1, false, "", "", "", 0, 0, 20)
 	if err != nil || n != 1 || len(rows) != 1 || rows[0].UserID != 1 || r.vis == nil || r.vis.UserID != 1 {
 		t.Fatalf("member listing: %v %d %v", rows, n, err)
 	}
 	if _, err := uc.Detail(ctx, 1, 20); apierr.From(err).Code != apierr.PermissionDenied {
 		t.Fatalf("cross user detail: %v", err)
 	}
-	rows, n, err = uc.List(ctx, 3, false, "", "", 0, 20)
+	rows, n, err = uc.List(ctx, 3, false, "", "", "", 0, 0, 20)
 	if err != nil || n != 2 || r.vis != nil {
 		t.Fatalf("admin listing: %v %d %v", rows, n, err)
 	}
@@ -137,8 +166,20 @@ func TestAPIKeyStatusRules(t *testing.T) {
 		t.Fatalf("member limits: %v", err)
 	}
 	r.setErr = ErrOwnerInactiveDuringKeyEnable
-	if _, err := uc.SetStatus(ctx, 3, 10, APIKeyActive); apierr.From(err).Code != apierr.Conflict {
+	if _, err := uc.SetStatus(ctx, 3, 10, APIKeyActive); apierr.From(err).Code != apierr.KeyOwnerInactive {
 		t.Fatalf("concurrent enable: %v", err)
+	}
+	r.setErr = nil
+	// Project keys mirror their project; no caller may flip them directly.
+	r.keys[30] = &APIKey{ID: 30, ScopeType: APIKeyScopeProject, ScopeID: 9, Status: APIKeyActive}
+	if _, err := uc.SetStatus(ctx, 3, 30, APIKeyDisabled); apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("admin project key status: %v", err)
+	}
+	if _, err := uc.AdminSetStatus(ctx, 30, APIKeyDisabled); apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("inner admin project key status: %v", err)
+	}
+	if r.keys[30].Status != APIKeyActive {
+		t.Fatalf("project key status changed: %s", r.keys[30].Status)
 	}
 }
 func TestAPIKeyLimitValidation(t *testing.T) {
@@ -162,6 +203,40 @@ func TestProjectKeySecretUsesSeparateDerivation(t *testing.T) {
 	}
 	plain, err := DecryptAPIKeySecret(ciphertext, APIKeyScopeProject, 77)
 	if err != nil || plain != "sk-project-key" {
-		t.Fatalf("project derivation: %q %v", plain, err)
+		t.Fatalf("project decrypt: %q %v", plain, err)
+	}
+}
+
+func TestAPIKeyCreateAdminAssigns(t *testing.T) {
+	ctx := context.Background()
+	uc, _, _ := newTestAPIKeyUsecase()
+	if _, _, err := uc.Create(ctx, 1, 99, "agent", "", APIKeyLimits{}); apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("member create: %v", err)
+	}
+	if _, _, err := uc.Create(ctx, 3, 1, "dup", "", APIKeyLimits{}); apierr.From(err).Code != apierr.UserKeyExists {
+		t.Fatalf("duplicate create: %v", err)
+	}
+	key, secret, err := uc.Create(ctx, 3, 99, "ops", "support", APIKeyLimits{})
+	if err != nil || key == nil || key.ScopeID != 99 || key.Name != "ops" || secret == "" {
+		t.Fatalf("admin create: key=%+v secret=%q err=%v", key, secret, err)
+	}
+}
+
+func TestAPIKeyReassignReplacesExisting(t *testing.T) {
+	ctx := context.Background()
+	uc, r, _ := newTestAPIKeyUsecase()
+	if _, _, err := uc.Reassign(ctx, 1, 99); apierr.From(err).Code != apierr.PermissionDenied {
+		t.Fatalf("member reassign: %v", err)
+	}
+	first, secret, err := uc.Reassign(ctx, 3, 1)
+	if err != nil || first == nil || secret == "" || first.ScopeID != 1 {
+		t.Fatalf("reassign existing: %+v %q %v", first, secret, err)
+	}
+	if _, ok := r.keys[10]; ok {
+		t.Fatal("old personal key still present")
+	}
+	second, nextSecret, err := uc.Reassign(ctx, 3, 1)
+	if err != nil || second == nil || nextSecret == "" || second.ID == first.ID {
+		t.Fatalf("second reassign: %+v %q %v", second, nextSecret, err)
 	}
 }

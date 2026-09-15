@@ -43,13 +43,12 @@ type WebSecurity struct {
 
 // Data holds datastore and upstream-relay configuration.
 type Data struct {
-	Database                     *Database        `json:"database"`
-	Redis                        *Redis           `json:"redis"`
-	LLMGateway                   *LLMGateway      `json:"llm_gateway"`
-	GatewayInternal              *GatewayInternal `json:"gateway_internal" yaml:"gateway_internal"`
-	ModelCatalog                 *ModelCatalog    `json:"model_catalog" yaml:"model_catalog"`
-	Prometheus                   *Prometheus      `json:"prometheus" yaml:"prometheus"`
-	ProviderUpstreamAllowedHosts string           `json:"provider_upstream_allowed_hosts" yaml:"provider_upstream_allowed_hosts"`
+	Database        *Database        `json:"database"`
+	Redis           *Redis           `json:"redis"`
+	LLMGateway      *LLMGateway      `json:"llm_gateway"`
+	GatewayInternal *GatewayInternal `json:"gateway_internal" yaml:"gateway_internal"`
+	ModelCatalog    *ModelCatalog    `json:"model_catalog" yaml:"model_catalog"`
+	Prometheus      *Prometheus      `json:"prometheus" yaml:"prometheus"`
 }
 
 // Prometheus is deployment-owned observability infrastructure. It is not a

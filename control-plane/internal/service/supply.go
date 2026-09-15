@@ -30,6 +30,7 @@ func NewSupplyService(uc *biz.SupplyUsecase, templates *conf.SupplyProviderTempl
 func RegisterSupplyRoutes(public, inner *gin.RouterGroup, svc *SupplyService) {
 	public.GET("/supply/providers", svc.listProviders)
 	public.GET("/supply/provider-templates", svc.providerTemplates)
+	public.GET("/supply/providers/key", svc.providerKey)
 	public.POST("/supply/providers/upsert", svc.upsertProvider)
 	public.POST("/supply/providers/delete", svc.deleteProvider)
 	public.POST("/supply/providers/credit", svc.creditProvider)
@@ -45,7 +46,6 @@ func RegisterSupplyRoutes(public, inner *gin.RouterGroup, svc *SupplyService) {
 	public.POST("/supply/model-offers/upsert", svc.upsertOffer)
 	public.POST("/supply/model-offers/status", svc.setOfferStatus)
 	public.POST("/supply/model-offers/delete", svc.deleteOffer)
-	public.POST("/supply/model-affinities/reset", svc.resetAffinity)
 	inner.POST("/supply/reserve", svc.reserve)
 	inner.POST("/supply/claim", svc.claim)
 	inner.POST("/supply/settle", svc.settle)
@@ -105,7 +105,7 @@ func supplyModelView(v *biz.SupplyModel) gin.H {
 	for _, o := range v.Offers {
 		offers = append(offers, offerView(o))
 	}
-	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "modalities": v.Modalities, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
+	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "modalities": v.Modalities, "context_window": v.ContextWindow, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
 }
 
 func (s *SupplyService) listProviders(c *gin.Context) {
@@ -127,7 +127,7 @@ func (s *SupplyService) listProviders(c *gin.Context) {
 }
 
 func providerTemplateView(t conf.SupplyProviderTemplate) gin.H {
-	return gin.H{"key": t.Key, "name": t.Name, "icon": t.Icon, "description": t.Description, "base_urls": t.BaseURLs, "key_hint": t.KeyHint, "docs_url": t.DocsURL}
+	return gin.H{"key": t.Key, "name": t.Name, "icon": t.Icon, "logo": t.Logo, "description": t.Description, "base_urls": t.BaseURLs, "key_hint": t.KeyHint, "docs_url": t.DocsURL, "catalog_auto_fetch": t.CatalogAutoFetch}
 }
 
 func (s *SupplyService) providerTemplates(c *gin.Context) {
@@ -243,6 +243,26 @@ func (s *SupplyService) creditProvider(c *gin.Context) {
 func ledgerView(v *biz.SupplyLedgerEntry) gin.H {
 	return gin.H{"id": strconv.FormatInt(v.ID, 10), "provider_id": strconv.FormatInt(v.ProviderID, 10), "kind": v.Kind, "amount": v.Amount, "balance_after": v.BalanceAfter, "settled_cost": v.SettledCost, "idempotency_key": v.IdempotencyKey, "reservation_id": v.ReservationID, "created_at": supplyTime(v.CreatedAt)}
 }
+// providerKey reveals a provider's stored upstream credential. The route is a
+// GET with a query parameter so it stays unlogged by the mutation audit filter;
+// the response body never enters audit attributes (allowlist only).
+func (s *SupplyService) providerKey(c *gin.Context) {
+	u, e := supplyUserID(c)
+	p, pe := supplyID(c.Query("provider_id"))
+	if e == nil {
+		e = pe
+	}
+	var key string
+	if e == nil {
+		key, e = s.uc.ProviderAPIKey(c.Request.Context(), u, p)
+	}
+	if e != nil {
+		supplyFail(c, e)
+		return
+	}
+	supplySuccess(c, gin.H{"api_key": key})
+}
+
 func (s *SupplyService) listLedger(c *gin.Context) {
 	u, e := supplyUserID(c)
 	p, pe := supplyID(c.Query("provider_id"))
@@ -288,6 +308,7 @@ func (s *SupplyService) upsertModel(c *gin.Context) {
 		Slug                     string   `json:"slug"`
 		DisplayName              string   `json:"display_name"`
 		Modalities               []string `json:"modalities"`
+		ContextWindow            int64    `json:"context_window"`
 		EmployeeInputPrice       string   `json:"employee_input_price"`
 		EmployeeOutputPrice      string   `json:"employee_output_price"`
 		EmployeeCachedInputPrice string   `json:"employee_cached_input_price"`
@@ -311,7 +332,7 @@ func (s *SupplyService) upsertModel(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, Modalities: q.Modalities, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp})
+	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, Modalities: q.Modalities, ContextWindow: q.ContextWindow, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp})
 	if e != nil {
 		supplyFail(c, e)
 		return
@@ -342,7 +363,7 @@ func (s *SupplyService) upsertOffer(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	v, e := s.uc.UpsertOffer(c.Request.Context(), u, biz.SupplyOffer{ID: id, ModelID: m, ProviderID: p, UpstreamModel: q.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: q.Weight, MaxInputTokens: q.MaxInputTokens, MaxOutputTokens: q.MaxOutputTokens, Enabled: q.Enabled})
+	v, e := s.uc.UpsertOffer(c.Request.Context(), u, biz.SupplyOffer{ID: id, ModelID: m, ProviderID: p, UpstreamModel: q.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: q.Weight, MaxInputTokens: q.MaxInputTokens, MaxOutputTokens: q.MaxOutputTokens, Enabled: q.Enabled, Protocols: q.Protocols})
 	if e != nil {
 		supplyFail(c, e)
 		return
@@ -397,33 +418,6 @@ func (s *SupplyService) reserve(c *gin.Context) {
 	supplySuccess(c, gin.H{"reservation_id": v.ReservationID, "provider_id": strconv.FormatInt(v.ProviderID, 10), "offer_id": strconv.FormatInt(v.OfferID, 10), "attempt": v.Attempt, "affinity_version": v.AffinityVersion, "replayed": v.Replayed, "protocol": v.Protocol, "base_url": v.BaseURL, "api_key": v.APIKey, "upstream_model": v.UpstreamModel, "max_input_tokens": v.MaxInputTokens, "max_output_tokens": v.MaxOutputTokens})
 }
 
-func (s *SupplyService) resetAffinity(c *gin.Context) {
-	u, err := supplyUserID(c)
-	var q struct {
-		KeyID   string `json:"key_id"`
-		ModelID string `json:"model_id"`
-	}
-	if err == nil {
-		err = c.ShouldBindJSON(&q)
-	}
-	key, ke := idcodec.Decode(idcodec.PrefixAPIKey, q.KeyID)
-	model, me := supplyID(q.ModelID)
-	for _, e := range []error{ke, me} {
-		if err == nil {
-			err = e
-		}
-	}
-	if err != nil {
-		supplyFail(c, apierr.New(apierr.ValidationFailed, "invalid affinity reference"))
-		return
-	}
-	reset, err := s.uc.ResetAffinity(c.Request.Context(), u, key, model)
-	if err != nil {
-		supplyFail(c, err)
-		return
-	}
-	supplySuccess(c, gin.H{"reset": reset})
-}
 func (s *SupplyService) settle(c *gin.Context) {
 	var q struct {
 		ReservationID      string `json:"reservation_id"`

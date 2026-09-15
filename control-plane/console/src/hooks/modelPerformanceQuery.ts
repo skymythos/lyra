@@ -32,7 +32,6 @@ export function modelPerformanceSectionQueryOptions<T extends PerformanceSection
     },
     placeholderData: (previousData, previousQuery) =>
       previousQuery?.queryKey[2] === queryKey[2] ? keepPreviousData(previousData) : undefined,
-    staleTime: 30_000,
     ...monitoringQueryOptions()
   }
 }

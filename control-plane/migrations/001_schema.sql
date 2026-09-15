@@ -497,6 +497,7 @@ CREATE TABLE IF NOT EXISTS supply_models (
         AND jsonb_array_length(modalities) > 0
         AND modalities <@ '["text", "image", "file", "audio", "video"]'::jsonb
     ),
+    context_window bigint NOT NULL DEFAULT 0 CHECK (context_window >= 0),
     employee_input_price numeric(38,18) NOT NULL CHECK (employee_input_price >= 0),
     employee_output_price numeric(38,18) NOT NULL CHECK (employee_output_price >= 0),
     employee_cached_input_price numeric(38,18) NOT NULL CHECK (employee_cached_input_price >= 0),

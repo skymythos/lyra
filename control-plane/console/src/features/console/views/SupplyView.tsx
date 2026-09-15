@@ -5,11 +5,15 @@ import {
   Copy,
   CopyPlus,
   Download,
+  Eye,
+  EyeOff,
   Gauge,
   History,
   Plus,
+  Replace,
   Trash2,
-  Wallet
+  Wallet,
+  X
 } from 'lucide-react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { usePlatform } from '@/state/PlatformContext'
@@ -28,7 +32,7 @@ import {
   Text
 } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
-import { Checkbox, Field, Input, SearchBox, Switch, Textarea } from '@/components/ui/forms'
+import { Checkbox, Field, Input, SearchBox, Switch } from '@/components/ui/forms'
 import {
   Dialog,
   DialogActions,
@@ -45,14 +49,21 @@ import {
 import { Tooltip } from '@/components/ui/tooltip'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { Menu, MenuItem, MenuList, MenuPopover, MenuTrigger } from '@/components/ui/menu'
+import { Combobox, Dropdown, Option } from '@/components/ui/select'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
-import { Toast } from '@/features/console/components/Toast'
+import { DateTimeRangePicker } from '@/features/console/components/DateTimeRangePicker'
+import {
+  resolveDateTimeRangeForRequest,
+  resolveDateTimeRangePreset,
+  type DateTimeRangeValue
+} from '@/features/console/components/dateTimeRange'
+import { toastDanger, toastInfo, toastSuccess } from '@/features/console/components/Toast'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useConsoleState } from '@/features/console/state/platformConsoleState'
 import { useI18n } from '@/i18n/I18nProvider'
 import { toUserLocale } from '@/i18n/locale'
 import { createRandomUUID } from '@/lib/randomUUID'
-import { ApiError } from '@/api/errors'
+import { requestErrorCopy } from '@/api/errors'
 import * as realSupply from '@/api/endpoints/workspaceSupply'
 import * as mockSupply from './supplyMockData'
 import { MockConflictError, USE_SUPPLY_MOCK } from './supplyMockData'
@@ -61,8 +72,9 @@ import {
   providerBaseURLs,
   providerEndpointFields
 } from './providerConfiguration'
-import { normalizeModalities } from './modelModalities'
+import { MODALITY_LABEL, normalizeModalities } from './modelModalities'
 import ModalityCheckboxes from './ModalityCheckboxes'
+import ContextWindowBar from './ContextWindowBar'
 
 type Mode = 'providers' | 'models' | 'ledger'
 type Copy = (zh: string, en: string) => string
@@ -73,6 +85,15 @@ type LedgerEntry = realSupply.WorkspaceSupplyLedgerEntry
 type ProviderDraft = Parameters<typeof realSupply.workspaceSupplyUpsertProvider>[0]
 type OfferDraft = Parameters<typeof realSupply.workspaceSupplyUpsertOffer>[0]
 type ModelDraft = Parameters<typeof realSupply.workspaceSupplyUpsertModel>[0]
+
+// Offer-dialog state: the upsert payload plus UI-only fields used by the
+// "create a new logical model from this dialog" path. model_id holds the
+// literal `new:` placeholder while that path is active; the slug resolves
+// from the upstream model name at submit time.
+type OfferDraftState = OfferDraft & {
+  new_display_name?: string
+  new_modalities?: string[]
+}
 
 // A model staged inside the create-provider drawer: the catalog
 // entry plus its editable offer draft. offer.model_id is either an existing
@@ -98,6 +119,7 @@ type SupplyApi = Pick<
   typeof realSupply,
   | 'workspaceSupplyProviders'
   | 'workspaceSupplyProviderTemplates'
+  | 'workspaceSupplyProviderKey'
   | 'workspaceSupplyModels'
   | 'workspaceSupplyLedger'
   | 'workspaceSupplyUpsertProvider'
@@ -120,6 +142,8 @@ const LEDGER_PAGE_SIZE = 10
 // configured Base URLs, so the console never collects or sends them.
 const DEFAULT_MAX_INPUT_TOKENS = 128000
 const DEFAULT_MAX_OUTPUT_TOKENS = 16384
+// Cap for the offer dialog's model combobox; typing narrows beyond the cap.
+const MAX_MODEL_SUGGESTIONS = 50
 
 const panelStyle = { padding: 0, overflow: 'hidden' } as const
 const emptyProvider: ProviderDraft = {
@@ -140,24 +164,23 @@ const emptyOffer = (model_id: string): OfferDraft => ({
   weight: 100,
   max_input_tokens: 128000,
   max_output_tokens: 16384,
-  enabled: true
+  enabled: true,
+  // Empty means "serve every protocol the provider's endpoints support";
+  // the offer form materializes an explicit list once the operator touches
+  // a checkbox.
+  protocols: []
 })
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+// User-facing reason for a failed request: the numeric code maps to precise
+// bilingual copy via the i18n copy function; the server-provided English
+// message is debug information and never shown.
+function requestReason(cause: unknown, copy: Copy): string {
+  return requestErrorCopy(cause, copy)
 }
 
-// The backend-provided reason for a failed request: an ApiError carries the
-// server's own message (e.g. a 42201 validation reason); only network-level
-// failures (fetch threw without a response) fall through to errorMessage().
-function requestReason(cause: unknown): string {
-  return cause instanceof ApiError && cause.message ? cause.message : errorMessage(cause)
-}
-
-// Wrap a caught exception with the request-failed prefix; validation messages
-// are full sentences already and must not get this prefix.
+// Wrap a caught exception with the request-failed prefix.
 function requestError(cause: unknown, copy: Copy): string {
-  return copy('请求失败：', 'Request failed: ') + requestReason(cause)
+  return copy('请求失败：', 'Request failed: ') + requestReason(cause, copy)
 }
 
 function isPositiveDecimal(value: string): boolean {
@@ -237,6 +260,17 @@ const FAMILY_PROTOCOLS: Record<realSupply.ProviderProtocolFamily, string[]> = {
   gemini: ['gemini_generate_content']
 }
 
+// Short display names for endpoint shapes, matching the API-protocol filter
+// vocabulary (chat.completions / responses / embeddings / messages /
+// generateContent). Bilingual pairs share the same wire identifier.
+const ENDPOINT_SHAPE_NAME: Record<string, { zh: string; en: string }> = {
+  openai_chat_completions: { zh: 'chat.completions', en: 'chat.completions' },
+  openai_responses: { zh: 'responses', en: 'responses' },
+  openai_embeddings: { zh: 'embeddings', en: 'embeddings' },
+  anthropic_messages: { zh: 'messages', en: 'messages' },
+  gemini_generate_content: { zh: 'generateContent', en: 'generateContent' }
+}
+
 // Display-only mirror of the backend derivation (DeriveOfferProtocols): an
 // offer serves every protocol of the provider's configured Base URL families,
 // narrowed to embeddings when the upstream model name says so. Used for
@@ -262,19 +296,6 @@ function configuredFamilies(baseURLs: realSupply.ProviderBaseURLs): Set<realSupp
   )
 }
 
-// Mock-only disabled-reason codes, mapped to bilingual operator text.
-const PROVIDER_STATUS_REASON: Record<string, { zh: string; en: string }> = {
-  manual: { zh: '手动停用', en: 'Disabled manually' },
-  zero_balance: {
-    zh: '余额为 0，自动退出选路',
-    en: 'Zero balance; removed from routing automatically'
-  },
-  key_missing: {
-    zh: '未配置 API Key，已暂停选路',
-    en: 'No API key configured; paused from routing'
-  }
-}
-
 function providerFamilies(provider: Provider): realSupply.ProviderProtocolFamily[] {
   return providerEndpointFields
     .map(({ key }) => key)
@@ -293,7 +314,8 @@ function offerDraftFrom(offer: Offer): OfferDraft {
     weight: offer.weight,
     max_input_tokens: offer.max_input_tokens,
     max_output_tokens: offer.max_output_tokens,
-    enabled: offer.enabled
+    enabled: offer.enabled,
+    protocols: offer.protocols ?? []
   }
 }
 
@@ -301,7 +323,10 @@ const LEDGER_KIND_META: Record<string, { color: 'success' | 'warning' | 'informa
   credit: { color: 'success', zh: '充值', en: 'Credit' },
   reserve: { color: 'warning', zh: '预扣', en: 'Reserve' },
   settle: { color: 'informative', zh: '结算', en: 'Settle' },
-  release: { color: 'subtle', zh: '释放', en: 'Release' }
+  release: { color: 'subtle', zh: '释放', en: 'Release' },
+  // The gateway could not confirm the outcome, or actual cost overran the
+  // reserved amount; balance is left untouched and the row is a trace only.
+  unknown: { color: 'subtle', zh: '未知', en: 'Unknown' }
 }
 
 function LedgerKindBadge({ kind, copy }: { kind: string; copy: Copy }) {
@@ -325,6 +350,7 @@ type OfferTableRow = {
   protocols: string[]
   inputPrice: string
   outputPrice: string
+  enabled: boolean
   priceAssumed: boolean
 }
 
@@ -360,7 +386,7 @@ function OfferTable({
           {rows.map(row => (
             <TableRow
               key={row.key}
-              title={copy('点击设置报价', 'Click to set the offer')}
+              title={copy('点击设置', 'Click to set up')}
               className="cursor-pointer"
               onClick={() => onEdit(row.key)}>
               <TableCell>
@@ -388,11 +414,19 @@ function OfferTable({
                 </Text>
               </TableCell>
               <TableCell>
-                {row.priceAssumed ? (
-                  <Badge appearance="tint" color="warning" size="small">
-                    {copy('价格未设置', 'Price not set')}
+                <div className="flex flex-wrap items-center gap-1">
+                  <Badge
+                    appearance="tint"
+                    color={row.enabled ? 'success' : 'subtle'}
+                    size="small">
+                    {row.enabled ? copy('启用', 'Enabled') : copy('停用', 'Disabled')}
                   </Badge>
-                ) : null}
+                  {row.priceAssumed ? (
+                    <Badge appearance="tint" color="warning" size="small">
+                      {copy('价格未设置', 'Price not set')}
+                    </Badge>
+                  ) : null}
+                </div>
               </TableCell>
               <TableCell>
                 <div className="flex items-center gap-1 whitespace-nowrap">
@@ -405,7 +439,7 @@ function OfferTable({
                       event.stopPropagation()
                       onEdit(row.key)
                     }}>
-                    {copy('设置报价', 'Set pricing')}
+                    {copy('设置', 'Set up')}
                   </Button>
                   <Button
                     type="button"
@@ -464,17 +498,23 @@ function SupplyDialog({
   title,
   children,
   wide = false,
+  autoFocus = true,
   onOpenChange
 }: {
   open: boolean
   title: string
   children: ReactNode
   wide?: boolean
+  // The offer dialog opts out: auto-focusing its model combobox would expand
+  // the suggestion list before the operator has typed anything.
+  autoFocus?: boolean
   onOpenChange: (open: boolean) => void
 }) {
   return (
     <Dialog open={open} onOpenChange={(_, data) => onOpenChange(data.open)}>
-      <DialogSurface style={{ maxWidth: wide ? 960 : 620 }}>
+      <DialogSurface
+        style={{ maxWidth: wide ? 960 : 620 }}
+        onOpenAutoFocus={autoFocus ? undefined : event => event.preventDefault()}>
         <DialogBody>
           <DialogTitle>{title}</DialogTitle>
           {children}
@@ -484,18 +524,33 @@ function SupplyDialog({
   )
 }
 
-// Brand background for a template/vendor icon; anything unrecognized
-// (including 'custom') falls back to a neutral square with the initial.
+// Brand background for a template/vendor icon; anything unrecognized falls
+// back to the solid neutral below with the initial. The fixed dark tone
+// (not a theme CSS variable) keeps the white initial readable in both themes.
 const VENDOR_ICON_BACKGROUND: Record<string, string> = {
+  custom: '#5b5b5b',
   openai: '#10a37f',
   anthropic: '#d97757',
   gemini: '#1a73e8',
-  deepseek: '#4d6bfe'
+  deepseek: '#4d6bfe',
+  apigo: '#6e3fd8'
 }
 
-function VendorIcon({ vendor, label }: { vendor: string; label: string }) {
+function VendorIcon({ vendor, label, logo }: { vendor: string; label: string; logo?: string }) {
   const initial = (label.trim() || vendor || '?')[0].toUpperCase()
-  const background = VENDOR_ICON_BACKGROUND[vendor] ?? 'var(--colorNeutralBackground3, #616161)'
+  const background = VENDOR_ICON_BACKGROUND[vendor] ?? '#5b5b5b'
+  const [logoFailed, setLogoFailed] = useState(false)
+  if (logo && !logoFailed) {
+    return (
+      <img
+        src={logo}
+        alt=""
+        className="h-8 w-8 shrink-0 object-contain dark:invert"
+        draggable={false}
+        onError={() => setLogoFailed(true)}
+      />
+    )
+  }
   return (
     <span
       aria-hidden
@@ -550,11 +605,6 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   // Failed requests and operations open the shared centered error dialog.
   const [operationError, setOperationError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [toast, setToast] = useState<{
-    message: string
-    visible: boolean
-    tone: 'success' | 'info' | 'danger'
-  }>({ message: '', visible: false, tone: 'success' })
 
   // Provider tab state.
   const [providerSearch, setProviderSearch] = useState('')
@@ -570,12 +620,18 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   }>({})
   const [expandedEndpoints, setExpandedEndpoints] = useState<Set<string>>(new Set())
   const [disableTarget, setDisableTarget] = useState<Provider | null>(null)
+  // Credit dialog: visibility plus the selected target provider. The header
+  // entry opens it without a target, so the dialog leads with a picker.
+  const [creditOpen, setCreditOpen] = useState(false)
   const [creditProvider, setCreditProvider] = useState<Provider | null>(null)
   const [creditAmount, setCreditAmount] = useState('')
   const [creditKey, setCreditKey] = useState('')
   const [ledgerProviderId, setLedgerProviderId] = useState<string | null>(null)
-  // Ledger page provider filter and current page (client-side pagination).
+  // Ledger page provider filter, time range and current page (client-side).
   const [ledgerFilter, setLedgerFilter] = useState<string>('all')
+  const [ledgerTimeRange, setLedgerTimeRange] = useState<DateTimeRangeValue>(() =>
+    resolveDateTimeRangePreset('30d')
+  )
   const [ledgerPage, setLedgerPage] = useState(1)
 
   // Models tab state.
@@ -588,10 +644,9 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   useEffect(() => {
     setProviderFilter(urlProviderId ?? 'all')
   }, [urlProviderId])
-  const [supplyFilter, setSupplyFilter] = useState<'all' | 'none'>('all')
   const [expandedModels, setExpandedModels] = useState<Set<string>>(new Set())
   const [highlightModels, setHighlightModels] = useState<Set<string>>(new Set())
-  const [offerDraft, setOfferDraft] = useState<OfferDraft | null>(null)
+  const [offerDraft, setOfferDraft] = useState<OfferDraftState | null>(null)
   const [modelDraft, setModelDraft] = useState<ModelDraft | null>(null)
   // The catalog wizard opens from either page, with or without a preselected
   // provider; stayInDialog keeps the operator inside the provider dialog
@@ -636,10 +691,13 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   const [pendingEditKey, setPendingEditKey] = useState<string | null>(null)
   // Fetch failures surface as a centered error dialog, not the drawer banner.
   const [fetchCatalogError, setFetchCatalogError] = useState<string | null>(null)
-  // The mock store can echo a configured key back; the real API never does,
-  // so the reveal row stays masked outside mock mode.
+  // Revealed key cache for the edit drawer: fetched on demand from the
+  // provider-key endpoint, never shipped with the provider list.
   const [revealedKey, setRevealedKey] = useState<string | null>(null)
   const [keyRevealed, setKeyRevealed] = useState(false)
+  // Edit drawer: the stored key shows masked with reveal/copy/replace
+  // actions; "replace" swaps the display for an editable input.
+  const [replacingKey, setReplacingKey] = useState(false)
 
   const mounted = useRef(true)
   const requestGeneration = useRef(0)
@@ -663,6 +721,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setOfferDraft(null)
     setModelDraft(null)
     setCreditProvider(null)
+    setCreditOpen(false)
     setCatalogWizard({ open: false })
     setCreatedProvider(null)
     setClearOffersProvider(null)
@@ -678,6 +737,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setPendingEditKey(null)
     setRevealedKey(null)
     setKeyRevealed(false)
+    setReplacingKey(false)
     setDisableTarget(null)
     setLedgerProviderId(null)
     setLedgerFilter('all')
@@ -688,11 +748,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setFetchCatalogError(null)
   }, [sessionKey])
 
-  const showToast = useCallback(
-    (message: string, tone: 'success' | 'info' | 'danger' = 'success') =>
-      setToast({ message, visible: true, tone }),
-    []
-  )
+  const showToast = useCallback((message: string, tone: 'success' | 'info' | 'danger' = 'success') => {
+    if (tone === 'danger') toastDanger(message)
+    else if (tone === 'info') toastInfo(message)
+    else toastSuccess(message)
+  }, [])
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -751,16 +811,19 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     [providers]
   )
 
-  // Ledger page: provider filter + client-side pagination over the merged,
-  // time-sorted entries of every provider.
+  // Ledger page: provider + time-range filters and client-side pagination
+  // over the merged, time-sorted entries of every provider.
   const LEDGER_PAGE_SIZE = 20
-  const filteredLedger = useMemo(
-    () =>
-      ledgerFilter === 'all'
-        ? ledger
-        : ledger.filter(entry => entry.provider_id === ledgerFilter),
-    [ledger, ledgerFilter]
-  )
+  const filteredLedger = useMemo(() => {
+    const requestRange = resolveDateTimeRangeForRequest(ledgerTimeRange)
+    const fromMs = Date.parse(requestRange.from)
+    const toMs = Date.parse(requestRange.to)
+    return ledger.filter(entry => {
+      if (ledgerFilter !== 'all' && entry.provider_id !== ledgerFilter) return false
+      const createdAt = Date.parse(entry.created_at)
+      return !Number.isNaN(createdAt) && createdAt >= fromMs && createdAt <= toMs
+    })
+  }, [ledger, ledgerFilter, ledgerTimeRange])
   const ledgerPageCount = Math.max(1, Math.ceil(filteredLedger.length / LEDGER_PAGE_SIZE))
   const ledgerPageSafe = Math.min(ledgerPage, ledgerPageCount)
   const pagedLedger = filteredLedger.slice(
@@ -799,6 +862,29 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           ? copy('请先填写 API Key。', 'Fill in the API key first.')
           : null
   const createCatalogDisabled = createCatalogHint !== null
+
+  // First-party presets (catalog_auto_fetch) sync models and prices without a
+  // click: once the drawer has an OpenAI base URL and an API key, fetch the
+  // catalog once per key. Failures leave the manual fetch button in charge.
+  const autoFetchedCatalogKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!createTemplate?.catalog_auto_fetch) return
+    if (!providerDraft || providerDraft.id) return
+    if (createCatalogDisabled || createCatalogLoading) return
+    if (createCatalog !== null || pendingOffers.length > 0) return
+    const attemptKey = `${createDraftOpenAiUrl}|${(providerDraft.api_key ?? '').trim()}`
+    if (autoFetchedCatalogKeyRef.current === attemptKey) return
+    autoFetchedCatalogKeyRef.current = attemptKey
+    void fetchCreateCatalog()
+  }, [
+    createTemplate,
+    providerDraft,
+    createCatalogDisabled,
+    createCatalogLoading,
+    createCatalog,
+    pendingOffers.length,
+    createDraftOpenAiUrl
+  ])
 
   // Offers of the provider currently open in the edit dialog, with their
   // logical model attached, rendered as removable tags (new-api style).
@@ -839,8 +925,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           updated_at: ''
         }
       : null
-  // A stand-in model row when the staged offer targets a logical model that
-  // only gets created at submit time (`new:<slug>`).
+  // A stand-in model row when the offer dialog targets a logical model that
+  // only gets created at submit time (`new:<slug>`), or a staged draft.
   const offerDialogModel: Model | undefined = offerDraft
     ? (models.find(model => model.id === offerDraft.model_id) ??
       (pendingEdit
@@ -857,7 +943,19 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             created_at: '',
             updated_at: ''
           }
-        : undefined))
+        : offerDraft.model_id.startsWith('new:')
+          ? {
+              id: offerDraft.model_id,
+              slug: offerDraft.model_id.slice(4),
+              display_name: offerDraft.new_display_name?.trim() || offerDraft.model_id.slice(4),
+              employee_input_price: '0',
+              employee_output_price: '0',
+              employee_cached_input_price: '0',
+              offers: [],
+              created_at: '',
+              updated_at: ''
+            }
+          : undefined))
     : undefined
 
   function patchProvider(id: string, patch: Partial<Provider>) {
@@ -934,8 +1032,10 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setExpandedEndpoints(new Set())
     setRevealedKey(null)
     setKeyRevealed(false)
+    setReplacingKey(false)
     setError(null)
     resetCreateCatalogState()
+    autoFetchedCatalogKeyRef.current = null
     setCreateTemplate(template)
     setProviderSnapshot(draft)
     setProviderDraft(draft)
@@ -946,6 +1046,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setExpandedEndpoints(new Set())
     setRevealedKey(null)
     setKeyRevealed(false)
+    setReplacingKey(false)
     setError(null)
     resetCreateCatalogState()
     setCreateTemplate(null)
@@ -1016,9 +1117,9 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       // Default to importing everything the upstream offers.
       setCreateCatalogSelected(new Set(result.models.map(model => model.id)))
     } catch (cause) {
-      // The reason (e.g. "provider catalog returned HTTP 401") goes to the
-      // centered error dialog; the drawer banner stays for form-level errors.
-      setFetchCatalogError(requestReason(cause))
+      // The code-mapped reason goes to the centered error dialog; the drawer
+      // banner stays for form-level errors.
+      setFetchCatalogError(requestReason(cause, copy))
     } finally {
       setCreateCatalogLoading(false)
     }
@@ -1107,53 +1208,53 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setProviderError(null)
     const isCreate = !providerDraft.id
     try {
-      const saved = await supply.workspaceSupplyUpsertProvider({
-        ...providerDraft,
-        // Editing keeps the original slug; creating derives one from the name.
-        slug: providerDraft.id
-          ? providerDraft.slug
-          : uniqueProviderSlug(slugifyProviderName(providerDraft.name), providers),
-        base_urls: baseURLs,
-        ...(providerDraft.api_key ? {} : { api_key: undefined })
-      })
+      const saved = await supply.workspaceSupplyUpsertProvider(
+        {
+          ...providerDraft,
+          // Editing keeps the original slug; creating derives one from the name.
+          slug: providerDraft.id
+            ? providerDraft.slug
+            : uniqueProviderSlug(slugifyProviderName(providerDraft.name), providers),
+          base_urls: baseURLs,
+          ...(providerDraft.api_key ? {} : { api_key: undefined })
+        },
+        // Custom success copy and the operation error dialog cover both outcomes.
+        false
+      )
       if (isCreate && pendingOffers.length > 0) {
-        // Close the loop in one submit: create or reuse a logical model per
-        // staged entry (same-slug binding, like the import wizard), then
-        // create the offer on the freshly created provider.
-        const freshModels = (await supply.workspaceSupplyModels()).items
-        let imported = 0
-        for (const pending of pendingOffers) {
-          let modelId = pending.offer.model_id
+        // One batch call closes the loop: the backend reuses same-slug
+        // logical models or creates the missing ones inside the import
+        // transaction, so no per-model requests leave the console.
+        const entries: realSupply.ProviderCatalogImportModel[] = pendingOffers.map(pending => {
+          const base = {
+            upstream_model: pending.offer.upstream_model,
+            input_price: pending.offer.input_price || '0.0000',
+            output_price: pending.offer.output_price || '0.0000',
+            cached_input_price: pending.offer.cached_input_price || '0.0000',
+            weight: pending.offer.weight,
+            max_input_tokens: pending.offer.max_input_tokens,
+            max_output_tokens: pending.offer.max_output_tokens,
+            enabled: pending.offer.enabled
+          }
+          const modelId = pending.offer.model_id
           if (modelId.startsWith('new:')) {
-            const slug = modelId.slice(4)
-            const sameSlug = freshModels.find(item => item.slug === slug)
-            if (sameSlug) {
-              modelId = sameSlug.id
-            } else {
-              const created = await supply.workspaceSupplyUpsertModel({
-                slug,
-                display_name: pending.displayName,
-                employee_input_price: pending.offer.input_price || '0.0000',
-                employee_output_price: pending.offer.output_price || '0.0000',
-                employee_cached_input_price: pending.offer.cached_input_price || '0.0000'
-              })
-              freshModels.push(created)
-              modelId = created.id
+            return {
+              ...base,
+              model_slug: modelId.slice(4),
+              model_display_name: pending.displayName
             }
           }
-          const offerBody: OfferDraft = { ...pending.offer, provider_id: saved.id, model_id: modelId }
-          delete (offerBody as Partial<OfferDraft>).id
-          await supply.workspaceSupplyUpsertOffer(offerBody)
-          imported += 1
-        }
+          return { ...base, model_id: modelId }
+        })
+        await supply.workspaceSupplyImportProviderCatalog({ provider_id: saved.id, models: entries }, false)
         await load()
         resetCreateCatalogState()
         setProviderDraft(null)
         setProviderSnapshot(null)
         showToast(
           copy(
-            `已创建供应商并导入 ${imported} 个模型`,
-            `Created the provider and imported ${imported} models`
+            `已创建供应商并导入 ${entries.length} 个模型`,
+            `Created the provider and imported ${entries.length} models`
           )
         )
         return
@@ -1188,16 +1289,19 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   async function setProviderEnabled(provider: Provider, enabled: boolean) {
     patchProvider(provider.id, { enabled })
     try {
-      await supply.workspaceSupplyUpsertProvider({
-        id: provider.id,
-        name: provider.name,
-        slug: provider.slug,
-        base_urls: providerBaseURLs(provider),
-        enabled
-      })
+      await supply.workspaceSupplyUpsertProvider(
+        {
+          id: provider.id,
+          name: provider.name,
+          slug: provider.slug,
+          base_urls: providerBaseURLs(provider),
+          enabled
+        },
+        { error: false }
+      )
     } catch (cause) {
       patchProvider(provider.id, { enabled: !enabled })
-      setOperationError(copy('操作失败，已回滚：', 'Failed, rolled back: ') + errorMessage(cause))
+      setOperationError(copy('操作失败，已回滚：', 'Failed, rolled back: ') + requestReason(cause, copy))
     }
   }
 
@@ -1217,11 +1321,14 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     await setProviderEnabled(target, false)
     setSaving(false)
     setDisableTarget(null)
-    showToast(copy(`已停用「${target.name}」`, `Disabled "${target.name}"`), 'info')
   }
 
   async function submitCredit() {
-    if (!creditProvider || saving) return
+    if (saving) return
+    if (!creditProvider) {
+      setDialogError(copy('请选择供应商。', 'Select a provider.'))
+      return
+    }
     if (!isPositiveDecimal(creditAmount) || !/^\d+(\.\d{1,2})?$/.test(creditAmount)) {
       setDialogError(copy('请输入大于零、最多两位小数的 USD 金额。', 'Enter a positive USD amount with at most 2 decimals.'))
       return
@@ -1229,14 +1336,17 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setSaving(true)
     setDialogError(null)
     try {
-      await supply.workspaceSupplyCreditProvider({
-        provider_id: creditProvider.id,
-        amount: creditAmount,
-        idempotency_key: creditKey
-      })
+      await supply.workspaceSupplyCreditProvider(
+        {
+          provider_id: creditProvider.id,
+          amount: creditAmount,
+          idempotency_key: creditKey
+        },
+        { error: false }
+      )
       await load()
-      showToast(copy('充值成功，余额已更新', 'Balance credited'))
       setCreditProvider(null)
+      setCreditOpen(false)
     } catch (cause) {
       setOperationError(requestError(cause, copy))
     } finally {
@@ -1249,11 +1359,14 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   async function saveOfferWeight(modelId: string, offer: Offer, weight: number) {
     patchOffer(modelId, offer.id, { weight })
     try {
-      await supply.workspaceSupplyUpsertOffer({ ...offerDraftFrom(offer), weight })
+      // Weight-only saves reuse the offer upsert; silence its generic
+      // "offer saved" toast and confirm the field that actually changed.
+      await supply.workspaceSupplyUpsertOffer({ ...offerDraftFrom(offer), weight }, false)
+      toastSuccess(copy('权重已保存', 'Weight saved'))
     } catch (cause) {
       patchOffer(modelId, offer.id, { weight: offer.weight })
       setOperationError(
-        copy('权重保存失败，已回滚：', 'Weight save failed, rolled back: ') + errorMessage(cause)
+        copy('权重保存失败，已回滚：', 'Weight save failed, rolled back: ') + requestReason(cause, copy)
       )
     }
   }
@@ -1261,10 +1374,10 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   async function setOfferEnabled(modelId: string, offer: Offer, enabled: boolean) {
     patchOffer(modelId, offer.id, { enabled })
     try {
-      await supply.workspaceSupplySetOfferEnabled({ id: offer.id, enabled })
+      await supply.workspaceSupplySetOfferEnabled({ id: offer.id, enabled }, { error: false })
     } catch (cause) {
       patchOffer(modelId, offer.id, { enabled: !enabled })
-      setOperationError(copy('操作失败，已回滚：', 'Failed, rolled back: ') + errorMessage(cause))
+      setOperationError(copy('操作失败，已回滚：', 'Failed, rolled back: ') + requestReason(cause, copy))
     }
   }
 
@@ -1280,11 +1393,10 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       if (USE_SUPPLY_MOCK) {
         await mockSupply.workspaceSupplyDeleteOffer({ id: offer.id })
       } else {
-        await realSupply.workspaceSupplyDeleteOffer(offer.id)
+        await realSupply.workspaceSupplyDeleteOffer(offer.id, { error: false })
       }
       await load()
       setRemoveOfferTarget(null)
-      showToast(copy('已移除该模型供应', 'Offer removed'))
     } catch (cause) {
       setOperationError(requestError(cause, copy))
     } finally {
@@ -1297,10 +1409,9 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setSaving(true)
     setDialogError(null)
     try {
-      await realSupply.workspaceSupplyDeleteProvider(deleteProviderTarget.id)
+      await realSupply.workspaceSupplyDeleteProvider(deleteProviderTarget.id, { error: false })
       await load()
       setDeleteProviderTarget(null)
-      showToast(copy('已删除供应商', 'Provider deleted'))
     } catch (cause) {
       setOperationError(requestError(cause, copy))
     } finally {
@@ -1313,10 +1424,9 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setSaving(true)
     setDialogError(null)
     try {
-      await realSupply.workspaceSupplyDeleteModel(deleteModelTarget.id)
+      await realSupply.workspaceSupplyDeleteModel(deleteModelTarget.id, { error: false })
       await load()
       setDeleteModelTarget(null)
-      showToast(copy('已删除模型', 'Model deleted'))
     } catch (cause) {
       setOperationError(requestError(cause, copy))
     } finally {
@@ -1337,7 +1447,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         if (USE_SUPPLY_MOCK) {
           await mockSupply.workspaceSupplyDeleteOffer({ id: offer.id })
         } else {
-          await realSupply.workspaceSupplyDeleteOffer(offer.id)
+          await realSupply.workspaceSupplyDeleteOffer(offer.id, false)
         }
       }
       await load()
@@ -1350,20 +1460,32 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     }
   }
 
+  // Reveal/copy share one fetch: the backend decrypts the stored credential
+  // on demand; the console never receives it with the provider list.
+  async function fetchProviderKey(): Promise<string | null> {
+    if (!providerDraft?.id) return null
+    try {
+      const { api_key } = await supply.workspaceSupplyProviderKey({
+        provider_id: providerDraft.id
+      })
+      setRevealedKey(api_key)
+      return api_key
+    } catch (cause) {
+      setOperationError(requestError(cause, copy))
+      return null
+    }
+  }
+
   async function toggleRevealKey() {
-    if (!providerDraft?.id) return
     if (keyRevealed) {
       setKeyRevealed(false)
       return
     }
     if (revealedKey === null) {
-      try {
-        const { api_key } = await mockSupply.workspaceSupplyProviderKey({
-          provider_id: providerDraft.id
-        })
-        setRevealedKey(api_key)
-      } catch (cause) {
-        setOperationError(requestError(cause, copy))
+      const key = await fetchProviderKey()
+      if (key === null) return
+      if (!key) {
+        showToast(copy('该供应商尚未配置密钥', 'No API key configured for this provider'), 'info')
         return
       }
     }
@@ -1371,20 +1493,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   }
 
   async function copyCurrentKey() {
-    if (!providerDraft?.id) return
     let key = revealedKey
-    if (key === null && USE_SUPPLY_MOCK) {
-      try {
-        key = (
-          await mockSupply.workspaceSupplyProviderKey({ provider_id: providerDraft.id })
-        ).api_key
-        setRevealedKey(key)
-      } catch (cause) {
-        setOperationError(requestError(cause, copy))
-        return
-      }
+    if (key === null) {
+      key = await fetchProviderKey()
+      if (!key) return
     }
-    if (!key) return
     try {
       await navigator.clipboard.writeText(key)
       showToast(copy('密钥已复制', 'Key copied'))
@@ -1393,9 +1506,22 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     }
   }
 
-  function validateOfferDraft(draft: OfferDraft): string | null {
+  function validateOfferDraft(draft: OfferDraftState): string | null {
+    if (!draft.id && !draft.model_id) return copy('请选择模型。', 'Select a model.')
+    if (
+      !draft.id &&
+      draft.model_id === 'new:' &&
+      !(draft.new_display_name && draft.new_display_name.trim())
+    )
+      return copy('请选择已有模型，或输入名称以新建模型。', 'Pick an existing model or type a name to create one.')
     if (!draft.provider_id) return copy('请选择供应商。', 'Select a provider.')
     if (!draft.upstream_model.trim()) return copy('请填写上游模型名。', 'Enter the upstream model.')
+    if (
+      !draft.id &&
+      draft.model_id === 'new:' &&
+      !(draft.new_modalities && draft.new_modalities.length > 0)
+    )
+      return copy('请至少选择一种模态。', 'Select at least one modality.')
     if (![draft.input_price, draft.output_price, draft.cached_input_price].every(isNonNegativeDecimal))
       return copy('采购价必须是非负数字。', 'Procurement prices must be non-negative numbers.')
     if (draft.max_input_tokens <= 0 || draft.max_output_tokens <= 0)
@@ -1429,10 +1555,41 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setSaving(true)
     setDialogError(null)
     try {
-      await supply.workspaceSupplyUpsertOffer(offerDraft)
+      let modelId = offerDraft.model_id
+      // The manual-add path resolves the `new:` placeholder into a fresh
+      // logical model; its slug derives from the typed name, falling back to
+      // the upstream model name.
+      if (modelId === 'new:') {
+        const displayName =
+          offerDraft.new_display_name?.trim() || offerDraft.upstream_model.trim()
+        const slug = sanitizeSlug(displayName)
+        if (models.some(model => model.slug === slug)) {
+          setDialogError(
+            copy(
+              `模型标识 ${slug} 已存在，请在「模型」中搜索并选择该模型。`,
+              `Model slug ${slug} already exists; search for it in "Model" and pick it instead.`
+            )
+          )
+          return
+        }
+        const created = await supply.workspaceSupplyUpsertModel(
+          {
+            slug,
+            display_name: displayName,
+            employee_input_price: '0',
+            employee_output_price: '0',
+            employee_cached_input_price: '0',
+            modalities: offerDraft.new_modalities?.length ? offerDraft.new_modalities : ['text']
+          },
+          { error: false }
+        )
+        modelId = created.id
+      }
+      // UI-only fields never reach the offer payload.
+      const { new_display_name: _newName, new_modalities: _newModalities, ...payload } = offerDraft
+      await supply.workspaceSupplyUpsertOffer({ ...payload, model_id: modelId }, { error: false })
       await load()
       setOfferDraft(null)
-      showToast(copy('报价已保存', 'Offer saved'))
     } catch (cause) {
       setOperationError(requestError(cause, copy))
     } finally {
@@ -1440,24 +1597,10 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     }
   }
 
+  // The standalone model dialog is edit-only now: creation goes through the
+  // shared offer dialog (openCreateModel), which can also add first supply.
   async function submitModel() {
     if (!modelDraft || saving) return
-    if (!modelDraft.id) {
-      // Create mode: the slug becomes the addressable model identifier.
-      if (!/^[a-z0-9][a-z0-9.-]*$/.test(modelDraft.slug)) {
-        setDialogError(
-          copy(
-            '模型标识必填，仅允许小写字母、数字、点和横线。',
-            'A slug is required; lowercase letters, digits, dots and dashes only.'
-          )
-        )
-        return
-      }
-      if (models.some(model => model.slug === modelDraft.slug)) {
-        setDialogError(copy('该模型标识已存在。', 'This model slug already exists.'))
-        return
-      }
-    }
     if (!modelDraft.display_name.trim()) {
       setDialogError(copy('展示名必填。', 'A display name is required.'))
       return
@@ -1479,14 +1622,9 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setSaving(true)
     setDialogError(null)
     try {
-      await supply.workspaceSupplyUpsertModel(modelDraft)
+      await supply.workspaceSupplyUpsertModel(modelDraft, { error: false })
       await load()
       setModelDraft(null)
-      showToast(
-        modelDraft.id
-          ? copy('调用价格已保存', 'Calling prices saved')
-          : copy('模型已创建', 'Model created')
-      )
     } catch (cause) {
       setOperationError(requestError(cause, copy))
     } finally {
@@ -1494,23 +1632,22 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     }
   }
 
+  // The supply-models "New model" entry opens the exact same offer dialog as
+  // the provider drawer's manual add — just without a pre-picked provider.
   function openCreateModel() {
     setDialogError(null)
-    setModelDraft({
-      slug: '',
-      display_name: '',
-      employee_input_price: '0',
-      employee_output_price: '0',
-      employee_cached_input_price: '0',
-      modalities: ['text']
-    })
+    setPendingEditKey(null)
+    setOfferDraft({ ...emptyOffer('') })
   }
 
-  function openCredit(provider: Provider) {
-    setCreditProvider(provider)
+  // A row action passes its provider so the dialog opens preselected; the
+  // header entry opens it with the picker (auto-selecting a lone provider).
+  function openCreditDialog(provider?: Provider) {
+    setCreditProvider(provider ?? (providers.length === 1 ? providers[0] : null))
     setCreditAmount('')
     setCreditKey(createRandomUUID())
     setDialogError(null)
+    setCreditOpen(true)
   }
 
   // Mock-only: duplicate a provider, optionally with all of its offers.
@@ -1568,7 +1705,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         copy(`余额已刷新：$${formatPrice(updated.available_balance)}`, `Balance refreshed: $${formatPrice(updated.available_balance)}`)
       )
     } catch (cause) {
-      setOperationError(copy('刷新失败：', 'Refresh failed: ') + errorMessage(cause))
+      setOperationError(copy('刷新失败：', 'Refresh failed: ') + requestReason(cause, copy))
     }
   }
 
@@ -1641,9 +1778,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             model.display_name.toLowerCase().includes(keyword)
         )
       : scoped
-    const bySupply =
-      supplyFilter === 'none' ? matched.filter(model => model.offers.length === 0) : matched
-    const setKey = bySupply
+    const setKey = matched
       .map(model => model.id)
       .sort()
       .join('|')
@@ -1651,7 +1786,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       const enabledCount = (model: Model) => model.offers.filter(offer => offer.enabled).length
       modelOrderCache.current = {
         key: setKey,
-        ids: [...bySupply]
+        ids: [...matched]
           .sort(
             (left, right) =>
               enabledCount(right) - enabledCount(left) || left.slug.localeCompare(right.slug)
@@ -1659,11 +1794,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           .map(model => model.id)
       }
     }
-    const byId = new Map(bySupply.map(model => [model.id, model]))
+    const byId = new Map(matched.map(model => [model.id, model]))
     return modelOrderCache.current.ids
       .map(id => byId.get(id))
       .filter((model): model is Model => Boolean(model))
-  }, [models, modelSearch, providerFilter, supplyFilter])
+  }, [models, modelSearch, providerFilter])
 
   // Per-model breakdown of what disabling the provider affects (B#17).
   const disableAffected = disableTarget
@@ -1711,9 +1846,46 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         title={title}
         actions={
           !canManage ? null : mode === 'providers' ? (
-            <Button appearance="primary" icon={<Plus />} onClick={openCreateProvider}>
-              {copy('新建供应商', 'Add provider')}
-            </Button>
+            <>
+              {/* Frequent supply actions live outside the table so they stay
+                  reachable without opening a row's "More" menu; both target a
+                  provider chosen inside their dialogs. */}
+              <Tooltip
+                content={
+                  providers.length === 0
+                    ? copy('先创建一个供应商。', 'Create a provider first.')
+                    : copy('为供应商登记充值余额。', 'Record a balance top-up for a provider.')
+                }>
+                <span>
+                  <Button
+                    appearance="secondary"
+                    icon={<Wallet />}
+                    disabled={providers.length === 0}
+                    onClick={() => openCreditDialog()}>
+                    {copy('充值', 'Top up')}
+                  </Button>
+                </span>
+              </Tooltip>
+              <Tooltip
+                content={
+                  providers.length === 0
+                    ? copy('先创建并启用一个供应商。', 'Create and enable a provider first.')
+                    : copy('从供应商目录导入模型。', 'Import models from a provider catalog.')
+                }>
+                <span>
+                  <Button
+                    appearance="secondary"
+                    icon={<Download />}
+                    disabled={providers.length === 0}
+                    onClick={() => setCatalogWizard({ open: true })}>
+                    {copy('导入模型', 'Import models')}
+                  </Button>
+                </span>
+              </Tooltip>
+              <Button appearance="primary" icon={<Plus />} onClick={openCreateProvider}>
+                {copy('新建供应商', 'Add provider')}
+              </Button>
+            </>
           ) : mode === 'models' ? (
             <>
               <Button appearance="secondary" icon={<Plus />} onClick={openCreateModel}>
@@ -1731,7 +1903,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                     icon={<Download />}
                     disabled={providers.length === 0}
                     onClick={() => setCatalogWizard({ open: true, providerId: providerFilter !== 'all' ? providerFilter : undefined })}>
-                    {copy('导入模型', 'Import models')}
+                    {copy('从上游获取', 'Fetch from upstream')}
                   </Button>
                 </span>
               </Tooltip>
@@ -1740,15 +1912,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         }
       />
       <ConsoleSection fillViewport>
-        <div className="flex min-h-0 flex-1 flex-col gap-4">
-          {mode === 'models' ? (
-            <Text size={200} className="text-ui-muted-foreground">
-              {copy(
-                '管理模型的供货渠道、采购价与对内结算价；全局模型目录在「全局模型」页。',
-                'Manage each model’s suppliers, procurement prices and internal settlement prices; the global model catalog lives on the "Global models" page.'
-              )}
-            </Text>
-          ) : null}
+        <div className="flex min-h-0 flex-1 flex-col gap-6">
           {USE_SUPPLY_MOCK ? (
             <MessageBar intent="info">
               <MessageBarBody>
@@ -1776,27 +1940,55 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           ) : null}
           {mode === 'ledger' ? (
             <>
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <select
-                  className="h-9 rounded-ui-md border border-ui-input bg-transparent px-3 text-sm"
-                  value={ledgerFilter}
-                  onChange={event => {
-                    setLedgerFilter(event.target.value)
+              <ConsolePanel>
+                <div className="flex flex-wrap items-center gap-3">
+                <Dropdown
+                  className="h-9"
+                  selectedOptions={[ledgerFilter]}
+                  value={
+                    ledgerFilter === 'all'
+                      ? copy('全部供应商', 'All providers')
+                      : (providerById.get(ledgerFilter)?.name ?? ledgerFilter)
+                  }
+                  onOptionSelect={(_, data) => {
+                    setLedgerFilter(data.optionValue ?? 'all')
                     setLedgerPage(1)
                   }}>
-                  <option value="all">{copy('全部供应商', 'All providers')}</option>
+                  <Option value="all">{copy('全部供应商', 'All providers')}</Option>
                   {providers.map(provider => (
-                    <option key={provider.id} value={provider.id}>
+                    <Option key={provider.id} value={provider.id}>
                       {provider.name}
-                    </option>
+                    </Option>
                   ))}
-                </select>
+                </Dropdown>
+                <DateTimeRangePicker
+                  presets={['1h', '1d', '7d', '30d']}
+                  value={ledgerTimeRange}
+                  onChange={value => {
+                    setLedgerTimeRange(value)
+                    setLedgerPage(1)
+                  }}
+                />
                 <Text size={200} className="text-ui-muted-foreground">
                   {copy(`共 ${filteredLedger.length} 条流水`, `${filteredLedger.length} entries`)}
                 </Text>
-              </div>
+                </div>
+              </ConsolePanel>
               <ConsolePanel style={panelStyle}>
-                <LedgerTable entries={pagedLedger} providers={providerById} loading={loading} copy={copy} />
+                <LedgerTable
+                  entries={pagedLedger}
+                  providers={providerById}
+                  loading={loading}
+                  copy={copy}
+                  emptyLabel={
+                    ledger.length === 0
+                      ? copy('暂无余额流水。', 'No balance entries.')
+                      : copy(
+                          '当前筛选范围内没有流水。',
+                          'No ledger entries match these filters.'
+                        )
+                  }
+                />
               </ConsolePanel>
               <div className="flex items-center justify-end gap-2">
                 <Button
@@ -1820,44 +2012,50 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             </>
           ) : mode === 'providers' ? (
             <>
-              <div className="flex flex-wrap items-center gap-3 pt-1">
+              <ConsolePanel>
+                <div className="flex flex-wrap items-center gap-3">
                 <SearchBox
                   className="w-64"
                   placeholder={copy('搜索名称或标识', 'Search name or slug')}
                   value={providerSearch}
                   onChange={(_, data) => setProviderSearch(data.value)}
                 />
-                <select
-                  className="h-9 rounded-ui-md border border-ui-input bg-transparent px-3 text-sm"
-                  value={protocolFilter}
-                  onChange={event =>
+                <Dropdown
+                  className="h-9"
+                  selectedOptions={[protocolFilter]}
+                  value={
+                    protocolFilter === 'all'
+                      ? copy('全部协议', 'All protocols')
+                      : PROTOCOL_FAMILY_LABEL[protocolFilter]
+                  }
+                  onOptionSelect={(_, data) =>
                     setProtocolFilter(
-                      event.target.value as 'all' | realSupply.ProviderProtocolFamily
+                      (data.optionValue ?? 'all') as 'all' | realSupply.ProviderProtocolFamily
                     )
                   }>
-                  <option value="all">{copy('全部协议', 'All protocols')}</option>
+                  <Option value="all">{copy('全部协议', 'All protocols')}</Option>
                   {providerEndpointFields.map(({ key }) => (
-                    <option key={key} value={key}>
+                    <Option key={key} value={key}>
                       {PROTOCOL_FAMILY_LABEL[key]}
-                    </option>
+                    </Option>
                   ))}
-                </select>
-              </div>
+                </Dropdown>
+                </div>
+              </ConsolePanel>
               <ConsolePanel style={panelStyle}>
                 <ProvidersTable
                   providers={filteredProviders}
                   offerCounts={offerCounts}
-                  templates={templates}
                   loading={loading}
                   searching={providerSearch.trim() !== '' || protocolFilter !== 'all'}
                   canManage={canManage}
                   copy={copy}
                   onEdit={openEditProvider}
-                  onCredit={openCredit}
-                  onLedger={provider => setLedgerProviderId(provider.id)}
+                  onCredit={provider => openCreditDialog(provider)}
                   onCatalog={provider =>
                     setCatalogWizard({ open: true, providerId: provider.id })
                   }
+                  onLedger={provider => setLedgerProviderId(provider.id)}
                   onViewOffers={provider =>
                     navigate(`/workspace/supply-models?provider=${encodeURIComponent(provider.id)}`)
                   }
@@ -1875,18 +2073,24 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-center gap-3 pt-1">
+              <ConsolePanel>
+                <div className="flex flex-wrap items-center gap-3">
                 <SearchBox
                   className="w-64"
                   placeholder={copy('搜索模型', 'Search models')}
                   value={modelSearch}
                   onChange={(_, data) => setModelSearch(data.value)}
                 />
-                <select
-                  className="h-9 rounded-ui-md border border-ui-input bg-transparent px-3 text-sm"
-                  value={providerFilter}
-                  onChange={event => {
-                    const next = event.target.value
+                <Dropdown
+                  className="h-9"
+                  selectedOptions={[providerFilter]}
+                  value={
+                    providerFilter === 'all'
+                      ? copy('全部供应商', 'All providers')
+                      : (providerById.get(providerFilter)?.name ?? providerFilter)
+                  }
+                  onOptionSelect={(_, data) => {
+                    const next = data.optionValue ?? 'all'
                     // Keep the URL in sync so sidebar highlighting stays on
                     // "Supply models" and the filter survives a reload.
                     navigate(
@@ -1895,37 +2099,23 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                         : `/workspace/supply-models?provider=${encodeURIComponent(next)}`
                     )
                   }}>
-                  <option value="all">{copy('全部供应商', 'All providers')}</option>
+                  <Option value="all">{copy('全部供应商', 'All providers')}</Option>
                   {providers.map(provider => (
-                    <option key={provider.id} value={provider.id}>
+                    <Option key={provider.id} value={provider.id}>
                       {provider.name}
-                    </option>
+                    </Option>
                   ))}
-                </select>
-                <select
-                  className="h-9 rounded-ui-md border border-ui-input bg-transparent px-3 text-sm"
-                  value={supplyFilter}
-                  onChange={event => setSupplyFilter(event.target.value as 'all' | 'none')}>
-                  <option value="all">{copy('全部供货状态', 'Any supply state')}</option>
-                  <option value="none">{copy('无报价', 'No supply')}</option>
-                </select>
+                </Dropdown>
                 {providerFilter !== 'all' ? (
-                  <span className="inline-flex items-center gap-2">
-                    <Text size={200} className="text-ui-muted-foreground">
-                      {copy(
-                        `当前只看「${providerById.get(providerFilter)?.name ?? providerFilter}」的报价`,
-                        `Showing offers from "${providerById.get(providerFilter)?.name ?? providerFilter}" only`
-                      )}
-                    </Text>
-                    <Button
-                      appearance="subtle"
-                      size="small"
-                      onClick={() => navigate('/workspace/supply-models')}>
-                      {copy('清除筛选', 'Clear filter')}
-                    </Button>
-                  </span>
+                  <Button
+                    appearance="subtle"
+                    size="small"
+                    onClick={() => navigate('/workspace/supply-models')}>
+                    {copy('清除筛选', 'Clear filter')}
+                  </Button>
                 ) : null}
-              </div>
+                </div>
+              </ConsolePanel>
               <ConsolePanel style={panelStyle}>
                 <ModelsTable
                   models={filteredModels}
@@ -1951,6 +2141,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                       id: model.id,
                       slug: model.slug,
                       display_name: model.display_name,
+                      context_window: model.context_window ?? 0,
                       employee_input_price: model.employee_input_price,
                       employee_output_price: model.employee_output_price,
                       employee_cached_input_price: model.employee_cached_input_price,
@@ -2013,12 +2204,6 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   ? copy('编辑供应商', 'Edit provider')
                   : copy('新建供应商', 'Add provider')}
               </DrawerHeaderTitle>
-              <Text size={200} className="text-ui-muted-foreground">
-                {copy(
-                  '配置供应商的基本信息、API 凭证与模型供应。',
-                  'Configure the basics, API credentials and model supply.'
-                )}
-              </Text>
             </DrawerHeader>
             <DrawerBody>
               <div className="flex flex-col gap-6">
@@ -2026,15 +2211,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
 
                 {/* Basics: name and enable switch. */}
                 <section className="flex flex-col gap-3">
-                  <div>
-                    <Text weight="semibold">{copy('基本信息', 'Basics')}</Text>
-                    <Text block size={200} className="text-ui-muted-foreground">
-                      {copy(
-                        '供应商的展示名称与启用状态。',
-                        'Display name and availability of this provider.'
-                      )}
-                    </Text>
-                  </div>
+                  <Text weight="semibold">{copy('基本信息', 'Basics')}</Text>
                   <Field
                     label={copy('名称', 'Name')}
                     required
@@ -2079,12 +2256,6 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                     <Text weight="semibold" size={200}>
                       {copy('API 地址', 'API addresses')}
                       <span className="text-ui-destructive"> *</span>
-                    </Text>
-                    <Text size={200} className="text-ui-muted-foreground">
-                      {copy(
-                        '自定义 API 基础 URL。官方渠道有内置地址，仅第三方代理或特殊端点需要填写。',
-                        'Custom API base URL. Official channels have built-in endpoints; only third-party proxies or special endpoints need one.'
-                      )}
                     </Text>
                     {providerFieldErrors.baseUrls ? (
                       <Text className="text-ui-destructive" size={200} role="alert">
@@ -2149,81 +2320,122 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   </div>
                   {providerDraft.id ? (
                     <Field
-                      label={copy('当前密钥', 'Current key')}
-                      hint={
-                        USE_SUPPLY_MOCK
-                          ? undefined
-                          : copy(
-                              '出于安全考虑，服务端不回显已保存的密钥。',
-                              'For security, the server never returns a saved key.'
-                            )
-                      }>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          readOnly
-                          className="flex-1 font-mono"
-                          value={
-                            !providerById.get(providerDraft.id)?.api_key_configured
-                              ? copy('未配置', 'Not configured')
-                              : keyRevealed && revealedKey
-                                ? revealedKey
-                                : '••••••••••••••••••••'
-                          }
-                        />
-                        {USE_SUPPLY_MOCK &&
-                        providerById.get(providerDraft.id)?.api_key_configured ? (
-                          <Button
-                            type="button"
-                            appearance="subtle"
-                            size="small"
-                            onClick={() => void toggleRevealKey()}>
-                            {keyRevealed
-                              ? copy('隐藏密钥', 'Hide key')
-                              : copy('显示密钥', 'Show key')}
-                          </Button>
-                        ) : null}
-                        <Button
-                          type="button"
-                          appearance="subtle"
-                          size="small"
-                          icon={<Copy />}
-                          disabled={
-                            !USE_SUPPLY_MOCK ||
-                            !providerById.get(providerDraft.id)?.api_key_configured
-                          }
-                          onClick={() => void copyCurrentKey()}>
-                          {copy('复制', 'Copy')}
-                        </Button>
-                      </div>
+                      label={copy('ApiKey', 'ApiKey')}
+                      validationState={providerFieldErrors.apiKey ? 'error' : undefined}
+                      validationMessage={providerFieldErrors.apiKey}>
+                      {replacingKey || !providerById.get(providerDraft.id)?.api_key_configured ? (
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            type="password"
+                            autoComplete="new-password"
+                            className="flex-1"
+                            placeholder={
+                              providerById.get(providerDraft.id)?.api_key_configured
+                                ? copy('输入新的 ApiKey', 'Enter the new ApiKey')
+                                : copy('输入 ApiKey', 'Enter the ApiKey')
+                            }
+                            value={providerDraft.api_key ?? ''}
+                            onChange={(_, data) =>
+                              setProviderDraft({ ...providerDraft, api_key: data.value })
+                            }
+                          />
+                          {replacingKey ? (
+                            <Tooltip
+                              content={copy('取消更换', 'Cancel replacing')}
+                              relationship="label">
+                              <Button
+                                type="button"
+                                appearance="subtle"
+                                size="small"
+                                aria-label={copy('取消更换', 'Cancel replacing')}
+                                icon={<X />}
+                                onClick={() => {
+                                  setReplacingKey(false)
+                                  setProviderDraft({ ...providerDraft, api_key: '' })
+                                }}
+                              />
+                            </Tooltip>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <div className="relative flex-1">
+                            <Input
+                              readOnly
+                              className="pr-10 font-mono"
+                              value={
+                                keyRevealed && revealedKey
+                                  ? revealedKey
+                                  : '••••••••••••••••••••'
+                              }
+                            />
+                            <Tooltip
+                              content={
+                                keyRevealed
+                                  ? copy('隐藏密钥', 'Hide key')
+                                  : copy('显示密钥', 'Show key')
+                              }
+                              relationship="label">
+                              <button
+                                type="button"
+                                aria-label={
+                                  keyRevealed
+                                    ? copy('隐藏密钥', 'Hide key')
+                                    : copy('显示密钥', 'Show key')
+                                }
+                                className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center text-ui-muted-foreground transition-colors hover:text-ui-foreground"
+                                onClick={() => void toggleRevealKey()}>
+                                {keyRevealed ? (
+                                  <EyeOff className="h-4 w-4" />
+                                ) : (
+                                  <Eye className="h-4 w-4" />
+                                )}
+                              </button>
+                            </Tooltip>
+                          </div>
+                          <Tooltip content={copy('复制密钥', 'Copy key')} relationship="label">
+                            <Button
+                              type="button"
+                              appearance="subtle"
+                              size="small"
+                              aria-label={copy('复制密钥', 'Copy key')}
+                              icon={<Copy />}
+                              onClick={() => void copyCurrentKey()}
+                            />
+                          </Tooltip>
+                          <Tooltip content={copy('更换密钥', 'Replace key')} relationship="label">
+                            <Button
+                              type="button"
+                              appearance="subtle"
+                              size="small"
+                              aria-label={copy('更换密钥', 'Replace key')}
+                              icon={<Replace />}
+                              onClick={() => {
+                                setKeyRevealed(false)
+                                setReplacingKey(true)
+                              }}
+                            />
+                          </Tooltip>
+                        </div>
+                      )}
                     </Field>
-                  ) : null}
-                  <Field
-                    label={copy('API Key', 'API key')}
-                    required={!providerDraft.id}
-                    validationState={providerFieldErrors.apiKey ? 'error' : undefined}
-                    validationMessage={providerFieldErrors.apiKey}
-                    hint={
-                      providerDraft.id
-                        ? copy('留空将保留已有密钥。', 'Leave blank to retain the configured key.')
-                        : undefined
-                    }>
-                    <Input
-                      type="password"
-                      autoComplete="new-password"
-                      placeholder={
-                        providerDraft.id &&
-                        providerById.get(providerDraft.id)?.api_key_configured
-                          ? copy('已配置，输入以更换', 'Configured; type to replace')
-                          : !providerDraft.id && createTemplate?.key_hint
-                            ? createTemplate.key_hint
-                            : undefined
-                      }
-                      value={providerDraft.api_key ?? ''}
-                      onChange={(_, data) =>
-                        setProviderDraft({ ...providerDraft, api_key: data.value })
-                      }
-                    />
-                  </Field>
+                  ) : (
+                    <Field
+                      label={copy('ApiKey', 'ApiKey')}
+                      required
+                      validationState={providerFieldErrors.apiKey ? 'error' : undefined}
+                      validationMessage={providerFieldErrors.apiKey}>
+                      <Input
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder={createTemplate?.key_hint ?? undefined}
+                        value={providerDraft.api_key ?? ''}
+                        onChange={(_, data) =>
+                          setProviderDraft({ ...providerDraft, api_key: data.value })
+                        }
+                      />
+                    </Field>
+                  )}
                   {!providerDraft.id && createTemplate?.docs_url ? (
                     <a
                       href={createTemplate.docs_url}
@@ -2243,6 +2455,20 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                     </div>
                     {providerDraft.id ? (
                       <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          appearance="subtle"
+                          size="small"
+                          icon={<Plus />}
+                          onClick={() => {
+                            setDialogError(null)
+                            setOfferDraft({
+                              ...emptyOffer(''),
+                              provider_id: providerDraft.id ?? ''
+                            })
+                          }}>
+                          {copy('手动添加', 'Add manually')}
+                        </Button>
                         <Tooltip
                           content={copy(
                             '打开导入向导，从该供应商拉取模型目录。',
@@ -2290,6 +2516,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                         protocols: offer.protocols ?? [],
                         inputPrice: offer.input_price,
                         outputPrice: offer.output_price,
+                        enabled: offer.enabled,
                         priceAssumed: false
                       }))}
                       removeLabel={copy('删除报价', 'Remove offer')}
@@ -2344,12 +2571,16 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                           key: pending.key,
                           displayName: pending.displayName,
                           upstreamModel: pending.offer.upstream_model,
-                          protocols: derivedOfferProtocols(
-                            providerDraft?.base_urls ?? {},
-                            pending.offer.upstream_model
-                          ),
+                          protocols:
+                            pending.offer.protocols && pending.offer.protocols.length > 0
+                              ? pending.offer.protocols
+                              : derivedOfferProtocols(
+                                  providerDraft?.base_urls ?? {},
+                                  pending.offer.upstream_model
+                                ),
                           inputPrice: pending.offer.input_price,
                           outputPrice: pending.offer.output_price,
+                          enabled: pending.offer.enabled,
                           priceAssumed: pending.priceAssumed ?? false
                         }))}
                         removeLabel={copy('移除待导入模型', 'Remove staged model')}
@@ -2403,7 +2634,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                 type="button"
                 className="flex items-start gap-3 rounded-ui-md border border-ui-border p-4 text-left transition-colors hover:bg-ui-muted"
                 onClick={() => pickProviderTemplate(template)}>
-                <VendorIcon vendor={template.key} label={template.name} />
+                <VendorIcon vendor={template.key} label={template.name} logo={template.logo} />
                 <div className="flex min-w-0 flex-col gap-1">
                   <Text weight="semibold">{template.name}</Text>
                   <Text size={200} className="text-ui-muted-foreground">
@@ -2737,53 +2968,80 @@ export default function SupplyView({ mode }: { mode: Mode }) {
 
       {/* Credit dialog */}
       <SupplyDialog
-        open={creditProvider !== null}
+        open={creditOpen}
         title={copy('充值', 'Top up balance')}
-        onOpenChange={open => !open && !saving && setCreditProvider(null)}>
-        {creditProvider ? (
-          <form
-            className="flex flex-col gap-4"
-            onSubmit={event => {
-              event.preventDefault()
-              void submitCredit()
-            }}>
-            <DialogContent className="grid gap-4">
-              <DialogError error={dialogError} copy={copy} />
-              <Text>
-                {copy('供应商：', 'Provider: ')}
-                {creditProvider.name}
-                {copy('（当前余额 $', ' (current balance $')}
-                {formatPrice(creditProvider.available_balance)}
-                {copy('）', ')')}
+        onOpenChange={open => {
+          if (open || saving) return
+          setCreditProvider(null)
+          setCreditOpen(false)
+        }}>
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={event => {
+            event.preventDefault()
+            void submitCredit()
+          }}>
+          <DialogContent className="grid gap-4">
+            <DialogError error={dialogError} copy={copy} />
+            <Field label={copy('供应商', 'Provider')} required>
+              <Dropdown
+                selectedOptions={[creditProvider?.id ?? '']}
+                value={
+                  creditProvider
+                    ? creditProvider.name
+                    : ''
+                }
+                placeholder={copy('选择供应商', 'Select provider')}
+                onOptionSelect={(_, data) =>
+                  setCreditProvider(
+                    providers.find(provider => provider.id === data.optionValue) ?? null
+                  )
+                }>
+                {providers.map(provider => (
+                  <Option key={provider.id} value={provider.id}>
+                    {provider.name}
+                  </Option>
+                ))}
+              </Dropdown>
+            </Field>
+            {creditProvider ? (
+              <Text size={200} className="text-ui-muted-foreground">
+                {copy(
+                  `当前余额 $${formatPrice(creditProvider.available_balance)}`,
+                  `Current balance $${formatPrice(creditProvider.available_balance)}`
+                )}
               </Text>
-              <Field
-                label={copy('充值金额（USD）', 'Top-up amount (USD)')}
-                required
-                hint={copy(
-                  '仅登记余额，不产生真实付款；充值后该供应商的报价立即恢复选路资格。',
-                  'Records balance only — no real payment; the provider’s offers rejoin routing right after top-up.'
-                )}>
-                <Input
-                  inputMode="decimal"
-                  value={creditAmount}
-                  onChange={(_, data) => setCreditAmount(data.value)}
-                />
-              </Field>
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                type="button"
-                disabled={saving}
-                onClick={() => setCreditProvider(null)}>
-                {copy('取消', 'Cancel')}
-              </Button>
-              <Button appearance="primary" type="submit" disabled={saving}>
-                {saving ? copy('充值中…', 'Crediting…') : copy('充值', 'Top up')}
-              </Button>
-            </DialogActions>
-          </form>
-        ) : null}
+            ) : null}
+            <Field
+              label={copy('充值金额（USD）', 'Top-up amount (USD)')}
+              required
+              hint={copy(
+                '仅登记余额，不产生真实付款；充值后该供应商的报价立即恢复选路资格。',
+                'Records balance only — no real payment; the provider’s offers rejoin routing right after top-up.'
+              )}>
+              <Input
+                inputMode="decimal"
+                value={creditAmount}
+                onChange={(_, data) => setCreditAmount(data.value)}
+              />
+            </Field>
+          </DialogContent>
+          <DialogActions>
+            <Button
+              appearance="secondary"
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setCreditProvider(null)
+                setCreditOpen(false)
+              }}>
+              {copy('取消', 'Cancel')}
+            </Button>
+            <Button appearance="primary" type="submit" disabled={saving}>
+              {saving ? copy('充值中…', 'Crediting…') : copy('充值', 'Top up')}
+            </Button>
+          </DialogActions>
+        </form>
       </SupplyDialog>
 
       {/* Ledger drawer */}
@@ -2945,12 +3203,13 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           create-provider flow, which write back without an API call) */}
       <SupplyDialog
         open={offerDraft !== null}
+        autoFocus={false}
         title={
           pendingEdit
             ? copy('编辑待导入报价', 'Edit staged offer')
             : offerDraft?.id
               ? copy('编辑供应商报价', 'Edit provider offer')
-              : copy('添加供应商报价', 'Add provider offer')
+              : copy('添加模型', 'Add model')
         }
         onOpenChange={open => {
           if (open || saving) return
@@ -2961,6 +3220,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           <OfferForm
             draft={offerDraft}
             model={offerDialogModel}
+            models={models}
+            modelChoice={!pendingEdit}
             providers={pendingPseudoProvider ? [...providers, pendingPseudoProvider] : providers}
             copy={copy}
             error={dialogError}
@@ -2978,14 +3239,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         ) : null}
       </SupplyDialog>
 
-      {/* Model create / employee pricing dialog */}
+      {/* Model edit dialog (model attributes; creation goes through the
+          shared offer dialog so first supply can be added in one pass) */}
       <SupplyDialog
         open={modelDraft !== null}
-        title={
-          modelDraft?.id
-            ? copy('编辑模型', 'Edit model')
-            : copy('新建模型', 'New model')
-        }
+        title={copy('编辑模型', 'Edit model')}
         onOpenChange={open => !open && !saving && setModelDraft(null)}>
         {modelDraft ? (
           <form
@@ -2994,36 +3252,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
               event.preventDefault()
               void submitModel()
             }}>
-            <DialogContent className="grid gap-4 sm:grid-cols-3">
+            <DialogContent className="grid gap-5 sm:grid-cols-3">
               <DialogError error={dialogError} copy={copy} />
-              <Text className="sm:col-span-3" size={200}>
-                {copy(
-                  '调用价格是对内统一结算价，修改不影响各供应商进货价。',
-                  'Calling prices are the internal settlement rate; changing them does not affect provider procurement prices.'
-                )}
-              </Text>
-              {modelDraft.id ? (
-                <Field className="sm:col-span-3" label={copy('模型标识（只读）', 'Model slug (read-only)')}>
-                  <Input readOnly value={modelDraft.slug} />
-                </Field>
-              ) : (
-                <Field
-                  className="sm:col-span-3"
-                  label={copy('模型标识', 'Model slug')}
-                  required
-                  hint={copy(
-                    '小写字母、数字、点和横线；创建后不可修改。',
-                    'Lowercase letters, digits, dots and dashes; cannot be changed later.'
-                  )}>
-                  <Input
-                    required
-                    value={modelDraft.slug}
-                    onChange={(_, data) =>
-                      setModelDraft({ ...modelDraft, slug: data.value })
-                    }
-                  />
-                </Field>
-              )}
+              <Field className="sm:col-span-3" label={copy('模型标识（只读）', 'Model slug (read-only)')}>
+                <Input readOnly value={modelDraft.slug} />
+              </Field>
               <Field className="sm:col-span-3" label={copy('展示名', 'Display name')} required>
                 <Input
                   required
@@ -3033,11 +3266,19 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   }
                 />
               </Field>
-              <Field className="sm:col-span-3" label={copy('模态', 'Modalities')}>
+              <Field className="sm:col-span-3" label={copy('模态', 'Modalities')} required>
                 <ModalityCheckboxes
                   value={modelDraft.modalities ?? []}
                   copy={copy}
                   onChange={modalities => setModelDraft({ ...modelDraft, modalities })}
+                />
+              </Field>
+              <Field className="sm:col-span-3" label={copy('上下文窗口', 'Context window')} required>
+                <ContextWindowBar
+                  value={modelDraft.context_window ?? 0}
+                  disabled={saving}
+                  copy={copy}
+                  onChange={context_window => setModelDraft({ ...modelDraft, context_window })}
                 />
               </Field>
               <Field label={copy('输入 USD/M', 'Input USD/M')} required>
@@ -3077,23 +3318,13 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                 {copy('取消', 'Cancel')}
               </Button>
               <Button appearance="primary" type="submit" disabled={saving}>
-                {saving
-                  ? copy('保存中…', 'Saving…')
-                  : modelDraft.id
-                    ? copy('保存', 'Save')
-                    : copy('创建', 'Create')}
+                {saving ? copy('保存中…', 'Saving…') : copy('保存', 'Save')}
               </Button>
             </DialogActions>
           </form>
         ) : null}
       </SupplyDialog>
 
-      <Toast
-        message={toast.message}
-        visible={toast.visible}
-        tone={toast.tone}
-        onDismiss={() => setToast(previous => ({ ...previous, visible: false }))}
-      />
       <ErrorDialog error={operationError} onClose={() => setOperationError(null)} />
     </>
   )
@@ -3104,15 +3335,14 @@ export default function SupplyView({ mode }: { mode: Mode }) {
 function ProvidersTable({
   providers,
   offerCounts,
-  templates,
   loading,
   searching,
   canManage,
   copy,
   onEdit,
   onCredit,
-  onLedger,
   onCatalog,
+  onLedger,
   onViewOffers,
   onToggle,
   onTest,
@@ -3123,15 +3353,14 @@ function ProvidersTable({
 }: {
   providers: Provider[]
   offerCounts: Map<string, number>
-  templates: realSupply.SupplyProviderTemplate[]
   loading: boolean
   searching: boolean
   canManage: boolean
   copy: Copy
   onEdit: (provider: Provider) => void
   onCredit: (provider: Provider) => void
-  onLedger: (provider: Provider) => void
   onCatalog: (provider: Provider) => void
+  onLedger: (provider: Provider) => void
   onViewOffers: (provider: Provider) => void
   onToggle: (provider: Provider, enabled: boolean) => void
   onTest: (provider: Provider) => void
@@ -3144,24 +3373,25 @@ function ProvidersTable({
     <Table className="table-fixed">
       <TableHeader>
         <TableRow>
-          <TableHeaderCell className="w-[22%]">{copy('名称', 'Name')}</TableHeaderCell>
-          <TableHeaderCell className="w-[16%]">{copy('协议', 'Protocols')}</TableHeaderCell>
+          <TableHeaderCell className="w-[20%]">{copy('名称', 'Name')}</TableHeaderCell>
+          <TableHeaderCell className="w-[14%]">{copy('协议', 'Protocols')}</TableHeaderCell>
+          <TableHeaderCell className="w-[8%]">{copy('模型', 'Models')}</TableHeaderCell>
           <TableHeaderCell className="w-[16%]">
             {copy('余额（USD）', 'Balance (USD)')}
           </TableHeaderCell>
-          <TableHeaderCell className="w-[14%]">{copy('状态', 'Status')}</TableHeaderCell>
-          <TableHeaderCell className="w-[32%]">
+          <TableHeaderCell className="w-[16%]">{copy('状态', 'Status')}</TableHeaderCell>
+          <TableHeaderCell className="w-[26%]">
             {copy('操作', 'Actions')}
           </TableHeaderCell>
         </TableRow>
       </TableHeader>
       <TableBody>
         {loading ? (
-          <EmptyRow columns={5}>
+          <EmptyRow columns={6}>
             <Text>{copy('正在加载…', 'Loading…')}</Text>
           </EmptyRow>
         ) : providers.length === 0 ? (
-          <EmptyRow columns={5}>
+          <EmptyRow columns={6}>
             {searching ? (
               <Text>{copy('没有匹配的供应商。', 'No providers match the filters.')}</Text>
             ) : (
@@ -3184,41 +3414,40 @@ function ProvidersTable({
           providers.map(provider => {
             const lowBalance = Number(provider.available_balance) < LOW_BALANCE_THRESHOLD
             const offerCount = offerCounts.get(provider.id) ?? 0
-            // Mock-only reason code explaining why a disabled provider is out
-            // of routing; surfaced as a tooltip on the status badge.
-            const reason = !provider.enabled && provider.status_reason
-              ? PROVIDER_STATUS_REASON[provider.status_reason]
-              : undefined
-            // Vendor tag next to the name: preset vendors get their template
-            // icon and name; anything else reads as a custom provider.
-            const vendorTemplate =
-              provider.vendor && provider.vendor !== 'custom'
-                ? templates.find(template => template.key === provider.vendor)
-                : undefined
-            const isPresetVendor = provider.vendor !== '' && provider.vendor !== 'custom'
+            // Vendor icons are shown only in the template picker; the provider
+            // table lists names as plain text so every row reads the same.
             return (
               <TableRow key={provider.id} className={provider.enabled ? '' : 'opacity-60'}>
                 <TableCell className="overflow-hidden">
-                  <span className="flex items-center gap-2">
-                    {isPresetVendor ? (
-                      <VendorIcon
-                        vendor={provider.vendor}
-                        label={vendorTemplate?.name ?? provider.vendor}
-                      />
-                    ) : null}
-                    <Text weight="semibold" className="truncate">
-                      {provider.name}
-                    </Text>
-                  </span>
+                  <Text weight="semibold" className="truncate">
+                    {provider.name}
+                  </Text>
                 </TableCell>
                 <TableCell>
                   <div className="flex flex-wrap gap-1">
                     {providerFamilies(provider).map(family => (
-                      <Badge key={family} appearance="tint" color="brand">
-                        {PROTOCOL_FAMILY_LABEL[family]}
-                      </Badge>
+                      <Tooltip
+                        key={family}
+                        content={copy(
+                          '已配置该协议的 API 地址',
+                          'The API address for this protocol is configured'
+                        )}
+                        relationship="label">
+                        <Badge appearance="outline" color="informative" size="small">
+                          {PROTOCOL_FAMILY_LABEL[family]}
+                        </Badge>
+                      </Tooltip>
                     ))}
                   </div>
+                </TableCell>
+                <TableCell>
+                  <Button
+                    variant="link"
+                    size="small"
+                    className="h-auto px-0 font-mono tabular-nums hover:no-underline hover:opacity-80"
+                    onClick={() => onViewOffers(provider)}>
+                    {offerCount}
+                  </Button>
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-2">
@@ -3229,13 +3458,13 @@ function ProvidersTable({
                       {USE_SUPPLY_MOCK ? (
                         <button
                           type="button"
-                          className="min-w-[72px] cursor-pointer rounded-ui-sm px-1 text-left font-mono text-sm tabular-nums hover:bg-ui-muted"
+                          className="cursor-pointer rounded-ui-sm px-1 text-left font-mono text-sm tabular-nums hover:bg-ui-muted"
                           aria-label={copy('刷新余额', 'Refresh balance')}
                           onClick={() => onRefreshBalance(provider)}>
                           ${Number(provider.available_balance).toFixed(2)}
                         </button>
                       ) : (
-                        <Text className="inline-block min-w-[72px] text-left font-mono tabular-nums">
+                        <Text className="inline-block text-left font-mono tabular-nums">
                           ${Number(provider.available_balance).toFixed(2)}
                         </Text>
                       )}
@@ -3261,11 +3490,14 @@ function ProvidersTable({
                       aria-label={copy('启用供应商', 'Enable provider')}
                       onChange={(_, data) => onToggle(provider, data.checked)}
                     />
-                    {reason ? (
+                    {!provider.api_key_configured ? (
                       <Tooltip
-                        content={`${copy(reason.zh, reason.en)} · ${new Date(provider.updated_at).toLocaleString()}`}>
-                        <Badge appearance="tint" color="danger">
-                          {copy('已停用', 'Disabled')}
+                        content={copy(
+                          '尚未配置 API Key，该供应商无法正常采购。',
+                          'No API key configured; this provider cannot serve traffic.'
+                        )}>
+                        <Badge appearance="tint" color="warning">
+                          {copy('未配置密钥', 'No key')}
                         </Badge>
                       </Tooltip>
                     ) : null}
@@ -3277,16 +3509,17 @@ function ProvidersTable({
                       variant="link"
                       size="small"
                       className="h-auto px-0 hover:no-underline hover:opacity-80"
-                      onClick={() => onViewOffers(provider)}>
-                      {copy(`报价 (${offerCount})`, `Suppliers (${offerCount})`)}
+                      disabled={!canManage}
+                      onClick={() => onEdit(provider)}>
+                      {copy('编辑', 'Edit')}
                     </Button>
                     <Button
                       variant="link"
                       size="small"
                       className="h-auto px-0 hover:no-underline hover:opacity-80"
                       disabled={!canManage}
-                      onClick={() => onEdit(provider)}>
-                      {copy('编辑', 'Edit')}
+                      onClick={() => onCredit(provider)}>
+                      {copy('充值', 'Top up')}
                     </Button>
                     <Button
                       variant="link"
@@ -3318,23 +3551,9 @@ function ProvidersTable({
                               {copy('复制', 'Duplicate')}
                             </MenuItem>
                           ) : null}
-                          <MenuItem
-                            icon={<Wallet />}
-                            disabled={!canManage}
-                            onSelect={() => onCredit(provider)}>
-                            {copy('充值', 'Top up')}
-                          </MenuItem>
                           <MenuItem icon={<History />} onSelect={() => onLedger(provider)}>
                             {copy('流水', 'Ledger')}
                           </MenuItem>
-                          {offerCount > 0 ? (
-                            <MenuItem
-                              icon={<Download />}
-                              disabled={!canManage}
-                              onSelect={() => onCatalog(provider)}>
-                              {copy('导入模型', 'Import models')}
-                            </MenuItem>
-                          ) : null}
                           <MenuItem
                             icon={<Trash2 />}
                             disabled={!canManage}
@@ -3357,13 +3576,31 @@ function ProvidersTable({
 
 // ─── Tab2: models & offers master-detail table ────────────────────────────
 
+// Share of one offer's weight among the routing-eligible offers of its model:
+// offers that are disabled, zero-weight, or under a disabled provider never
+// join supplier selection, so they are excluded from both numerator and
+// denominator. Returns null when no percentage can be derived.
+function offerWeightShare(
+  offer: Offer,
+  offers: Offer[],
+  enabledProviderIds: Set<string>
+): number | null {
+  const eligible = (item: Offer) =>
+    item.enabled && item.weight > 0 && enabledProviderIds.has(item.provider_id)
+  if (!eligible(offer)) return null
+  const total = offers.reduce((sum, item) => sum + (eligible(item) ? item.weight : 0), 0)
+  return total > 0 ? offer.weight / total : null
+}
+
 function WeightEditor({
   value,
+  share,
   disabled,
   copy,
   onSave
 }: {
   value: number
+  share: number | null
   disabled: boolean
   copy: Copy
   onSave: (weight: number) => Promise<void>
@@ -3376,8 +3613,8 @@ function WeightEditor({
     return (
       <Tooltip
         content={copy(
-          '点击直接编辑权重；0 等同于停用，但报价仍保留在列表里',
-          'Click to edit the weight inline; 0 works like disabling but keeps the offer listed'
+          '点击直接编辑权重；0 等同于停用，但报价仍保留在列表里。括号内为该报价占当前参与路由报价总权重的比例',
+          'Click to edit the weight inline; 0 works like disabling but keeps the offer listed. The parenthesis shows this offer\'s share of the total weight of routing-eligible offers'
         )}
         relationship="label">
         <button
@@ -3390,6 +3627,7 @@ function WeightEditor({
             setEditing(true)
           }}>
           {value}
+          {share === null ? '' : ` (${(share * 100).toFixed(1)}%)`}
         </button>
       </Tooltip>
     )
@@ -3483,6 +3721,7 @@ function ModelsTable({
   onCreateProvider: () => void
 }) {
   const enabledProviders = providers.filter(provider => provider.enabled)
+  const enabledProviderIds = new Set(enabledProviders.map(provider => provider.id))
   const filteredProvider = filteredProviderId
     ? providers.find(provider => provider.id === filteredProviderId)
     : undefined
@@ -3490,24 +3729,25 @@ function ModelsTable({
     <Table className="table-fixed">
       <TableHeader>
         <TableRow>
-          <TableHeaderCell className="w-[34%]">{copy('模型', 'Model')}</TableHeaderCell>
-          <TableHeaderCell className="w-[30%]">
+          <TableHeaderCell className="w-[30%]">{copy('模型', 'Model')}</TableHeaderCell>
+          <TableHeaderCell className="w-[26%]">
             {copy('调用价格（$/M）', 'Calling price ($/M)')}
             <Text size={100} className="text-ui-muted-foreground" block>
               {copy('对内统一结算价', 'Internal settlement rate')}
             </Text>
           </TableHeaderCell>
-          <TableHeaderCell className="w-[12%]">{copy('供货数', 'Supply')}</TableHeaderCell>
-          <TableHeaderCell className="w-[24%]">{copy('操作', 'Actions')}</TableHeaderCell>
+          <TableHeaderCell className="w-[14%]">{copy('模态', 'Modalities')}</TableHeaderCell>
+          <TableHeaderCell className="w-[10%]">{copy('供货数', 'Supply')}</TableHeaderCell>
+          <TableHeaderCell className="w-[20%]">{copy('操作', 'Actions')}</TableHeaderCell>
         </TableRow>
       </TableHeader>
       <TableBody>
         {loading ? (
-          <EmptyRow columns={4}>
+          <EmptyRow columns={5}>
             <Text>{copy('正在加载…', 'Loading…')}</Text>
           </EmptyRow>
         ) : models.length === 0 ? (
-          <EmptyRow columns={4}>
+          <EmptyRow columns={5}>
             {searching ? (
               <Text>{copy('没有匹配的模型。', 'No models match the search.')}</Text>
             ) : providers.length === 0 ? (
@@ -3590,6 +3830,15 @@ function ModelsTable({
                   </Text>
                 </TableCell>
                 <TableCell>
+                  <div className="flex flex-wrap gap-1">
+                    {normalizeModalities(model.modalities).map(modality => (
+                      <Badge key={modality} appearance="outline" color="informative" size="small">
+                        {copy(...MODALITY_LABEL[modality])}
+                      </Badge>
+                    ))}
+                  </div>
+                </TableCell>
+                <TableCell>
                   {supplyCount > 0 ? (
                     <Badge appearance="tint" color="informative">
                       {copy(`${supplyCount} 家供货`, `${supplyCount} suppliers`)}
@@ -3630,11 +3879,12 @@ function ModelsTable({
               </TableRow>,
               isOpen ? (
                 <TableRow key={`${model.id}-offers`} appearance="none" className="bg-ui-muted/30 hover:bg-ui-muted/30">
-                  <TableCell colSpan={4}>
+                  <TableCell colSpan={5}>
                     <div className="flex flex-col gap-1 px-2 py-1">
-                      <div className="grid grid-cols-[14fr_20fr_24fr_13fr_8fr_8fr_13fr] items-center gap-3 px-1 py-1 text-xs text-ui-muted-foreground">
+                      <div className="grid grid-cols-[14fr_17fr_16fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 px-1 py-1 text-xs text-ui-muted-foreground">
                         <span>{copy('供应商', 'Provider')}</span>
                         <span>{copy('上游模型名', 'Upstream model')}</span>
+                        <span>{copy('协议', 'Protocols')}</span>
                         <span>{copy('采购价 入/出/缓存（$/M）', 'Procurement in/out/cache ($/M)')}</span>
                         <span>{copy('窗口 入/出', 'Window in/out')}</span>
                         <span>{copy('权重', 'Weight')}</span>
@@ -3649,13 +3899,24 @@ function ModelsTable({
                         model.offers.map(offer => (
                           <div
                             key={offer.id}
-                            className={`grid grid-cols-[14fr_20fr_24fr_13fr_8fr_8fr_13fr] items-center gap-3 rounded-ui-md px-1 py-1 text-left hover:bg-ui-muted/60${offer.enabled ? '' : ' opacity-60'}`}>
+                            className={`grid grid-cols-[14fr_17fr_16fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 border-t border-ui-border/60 px-1 py-1.5 text-left hover:bg-ui-muted/60${offer.enabled ? '' : ' opacity-60'}`}>
                             <Text size={200} className="min-w-0 truncate">
                               {offer.provider_name}
                             </Text>
                             <Text size={200} className="min-w-0 truncate font-mono">
                               {offer.upstream_model}
                             </Text>
+                            <div className="flex min-w-0 flex-wrap gap-1">
+                              {offer.protocols.map(protocol => (
+                                <Badge
+                                  key={protocol}
+                                  appearance="outline"
+                                  color="informative"
+                                  size="small">
+                                  {PROTOCOL_SHORT_LABEL[protocol] ?? protocol}
+                                </Badge>
+                              ))}
+                            </div>
                             <Text size={200} className="min-w-0 truncate font-mono">
                               ${formatPrice(offer.input_price)} / ${formatPrice(offer.output_price)}{' '}
                               / ${formatPrice(offer.cached_input_price)}
@@ -3668,6 +3929,7 @@ function ModelsTable({
                               <WeightEditor
                                 key={`${offer.id}:${offer.weight}`}
                                 value={offer.weight}
+                                share={offerWeightShare(offer, model.offers, enabledProviderIds)}
                                 disabled={!canManage}
                                 copy={copy}
                                 onSave={weight => onSaveWeight(model.id, offer, weight)}
@@ -3714,7 +3976,7 @@ function ModelsTable({
                             )}>
                             <span>
                               <Button
-                                appearance="subtle"
+                                appearance="secondary"
                                 size="small"
                                 icon={<Plus />}
                                 disabled
@@ -3725,7 +3987,7 @@ function ModelsTable({
                           </Tooltip>
                         ) : (
                           <Button
-                            appearance="subtle"
+                            appearance="secondary"
                             size="small"
                             icon={<Plus />}
                             onClick={() => onAddOffer(model)}>
@@ -4123,12 +4385,14 @@ function LedgerTable({
   entries,
   providers,
   loading,
-  copy
+  copy,
+  emptyLabel
 }: {
   entries: LedgerEntry[]
   providers: Map<string, Provider>
   loading: boolean
   copy: Copy
+  emptyLabel?: string
 }) {
   return (
     <Table className="table-fixed">
@@ -4149,7 +4413,7 @@ function LedgerTable({
           </EmptyRow>
         ) : entries.length === 0 ? (
           <EmptyRow columns={6}>
-            <Text>{copy('暂无余额流水。', 'No balance entries.')}</Text>
+            <Text>{emptyLabel ?? copy('暂无余额流水。', 'No balance entries.')}</Text>
           </EmptyRow>
         ) : (
           entries.map(entry => (
@@ -4187,6 +4451,9 @@ function LedgerTable({
 // ─── Catalog import three-step wizard ─────────────────────────────────────
 
 type CatalogDraft = realSupply.ProviderCatalogImportModel & {
+  // Wizard drafts always resolve a binding before import: either an existing
+  // logical model id or a new:slug placeholder for an auto-created model.
+  model_id: string
   // Input modalities of the logical model; sent only when the binding
   // creates a new model, and stripped from the offer import payload.
   modalities: string[]
@@ -4195,6 +4462,16 @@ type CatalogDraft = realSupply.ProviderCatalogImportModel & {
 function sanitizeSlug(value: string): string {
   const slug = value.toLowerCase().replace(/[^a-z0-9.-]+/g, '-')
   return slug || 'model'
+}
+
+// Model picker label: "slug · display name" collapses to a single copy when
+// the two are effectively the same string (manual add derives the slug from
+// the typed name, so they differ only in separators).
+function modelOptionLabel(model: { slug: string; display_name: string }): string {
+  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '')
+  return normalize(model.slug) === normalize(model.display_name)
+    ? model.display_name
+    : `${model.slug} · ${model.display_name}`
 }
 
 function catalogDraftValid(draft: CatalogDraft | undefined): boolean {
@@ -4248,10 +4525,6 @@ function CatalogImportWizard({
   // Failed catalog fetches and import submissions open the shared centered
   // error dialog; validation guidance stays inline via error.
   const [opError, setOpError] = useState<string | null>(null)
-  // Step-1 source: probe the upstream catalog over the provider API, or let
-  // the operator type upstream model names by hand.
-  const [sourceMode, setSourceMode] = useState<'fetch' | 'manual'>('fetch')
-  const [manualText, setManualText] = useState('')
 
   const provider = providerId ? (providers.find(item => item.id === providerId) ?? null) : null
 
@@ -4264,8 +4537,6 @@ function CatalogImportWizard({
     setSelected(new Set())
     setDrafts({})
     setSearch('')
-    setSourceMode('fetch')
-    setManualText('')
     setError(null)
     setOpError(null)
     setProviderId(
@@ -4284,12 +4555,6 @@ function CatalogImportWizard({
     setDrafts({})
     setError(null)
     setOpError(null)
-    // Manual mode skips the upstream probe entirely; the operator types the
-    // model list by hand.
-    if (sourceMode === 'manual') {
-      setLoading(false)
-      return
-    }
     setLoading(true)
     supply
       .workspaceSupplyProviderCatalog(providerId)
@@ -4317,8 +4582,8 @@ function CatalogImportWizard({
                     : DEFAULT_MAX_OUTPUT_TOKENS,
                   weight: 100,
                   enabled: true,
-                  // The upstream catalog does not declare modalities; default
-                  // to text and let the operator adjust before importing.
+                  // The upstream catalog does not declare modalities; new
+                  // logical models are auto-created as text models.
                   modalities: ['text']
                 }
               ]
@@ -4333,7 +4598,7 @@ function CatalogImportWizard({
     }
     // Drafts initialize from the models snapshot at fetch time; later edits must not reset them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, providerId, sourceMode])
+  }, [open, providerId])
 
   const boundUpstream = useMemo(() => {
     if (!provider) return new Set<string>()
@@ -4382,40 +4647,6 @@ function CatalogImportWizard({
     })
   }
 
-  // Manual entry: each non-empty line becomes one catalog row. Prices stay
-  // blank (import floors them to 0) and protocols derive server-side from the
-  // provider's Base URLs, exactly like a fetched model without declarations.
-  function addManualModels() {
-    const names = [...new Set(manualText.split('\n').map(line => line.trim()).filter(Boolean))]
-    const fresh = names.filter(name => !catalog.some(model => model.id === name))
-    if (fresh.length === 0) return
-    setCatalog(previous => [
-      ...previous,
-      ...fresh.map(name => ({ id: name, name: '', protocols: [] }))
-    ])
-    setDrafts(previous => {
-      const next = { ...previous }
-      for (const name of fresh) {
-        const sameSlug = logicalModels.find(item => item.slug === name)
-        next[name] = {
-          model_id: sameSlug ? sameSlug.id : `new:${sanitizeSlug(name)}`,
-          upstream_model: name,
-          input_price: '',
-          output_price: '',
-          cached_input_price: '',
-          max_input_tokens: DEFAULT_MAX_INPUT_TOKENS,
-          max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
-          weight: 100,
-          enabled: true,
-          modalities: ['text']
-        }
-      }
-      return next
-    })
-    setSelected(previous => new Set([...previous, ...fresh]))
-    setManualText('')
-  }
-
   async function importSelected() {
     if (!providerId || selectedModels.length === 0 || invalidCount > 0 || saving) return
     setSaving(true)
@@ -4424,7 +4655,9 @@ function CatalogImportWizard({
       const items: realSupply.ProviderCatalogImportModel[] = []
       for (const model of selectedModels) {
         const draft = drafts[model.id]
-        let modelId = draft.model_id
+        // Catalog rows auto-bind: same-slug models reuse the existing logical
+        // model, everything else creates one at import with upstream defaults.
+        let modelId = draft.model_id ?? ''
         if (modelId.startsWith('new:')) {
           // The "new logical model" binding creates the model first so the
           // flow works identically against the real API and the mock.
@@ -4467,8 +4700,7 @@ function CatalogImportWizard({
 
   const stepTitles = [
     copy('拉取目录', 'Fetch catalog'),
-    copy('绑定模型', 'Bind models'),
-    copy('填写价格', 'Set prices')
+    copy('价格与参数', 'Prices & parameters')
   ]
 
   return (
@@ -4511,28 +4743,19 @@ function CatalogImportWizard({
           <Text size={200} className="text-ui-muted-foreground">
             {copy('供应商：', 'Provider: ')}
           </Text>
-          <select
-            className="h-9 rounded-ui-md border border-ui-input bg-transparent px-3 text-sm"
-            value={providerId ?? ''}
+          <Dropdown
+            className="h-9"
             disabled={saving || step > 1}
-            onChange={event => setProviderId(event.target.value || null)}>
-            <option value="" disabled>
-              {copy('选择供应商', 'Select provider')}
-            </option>
+            selectedOptions={[providerId ?? '']}
+            value={providerId ? (providers.find(item => item.id === providerId)?.name ?? providerId) : ''}
+            placeholder={copy('选择供应商', 'Select provider')}
+            onOptionSelect={(_, data) => setProviderId(data.optionValue || null)}>
             {providers.map(item => (
-              <option key={item.id} value={item.id}>
+              <Option key={item.id} value={item.id}>
                 {item.name}
-              </option>
+              </Option>
             ))}
-          </select>
-          {step > 1 ? (
-            <Text size={200} className="text-ui-muted-foreground">
-              {copy(
-                '进入下一步后不可更换供应商；如需更换请取消后重开向导。',
-                'The provider cannot be changed past this step; cancel and reopen the wizard to switch.'
-              )}
-            </Text>
-          ) : null}
+          </Dropdown>
         </div>
         <DialogError error={error} copy={copy} />
         <ErrorDialog error={opError} onClose={() => setOpError(null)} />
@@ -4546,59 +4769,12 @@ function CatalogImportWizard({
             </Text>
           ) : (
             <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  appearance={sourceMode === 'fetch' ? 'primary' : 'secondary'}
-                  size="small"
-                  onClick={() => setSourceMode('fetch')}>
-                  {copy('自动拉取', 'Fetch from API')}
-                </Button>
-                <Button
-                  appearance={sourceMode === 'manual' ? 'primary' : 'secondary'}
-                  size="small"
-                  onClick={() => setSourceMode('manual')}>
-                  {copy('手动输入', 'Manual entry')}
-                </Button>
-              </div>
-              {sourceMode === 'manual' ? (
-                <>
-                  <Field
-                    label={copy('上游模型名', 'Upstream model names')}
-                    hint={copy(
-                      '每行一个模型名，不调用供应商接口；协议按 Base URL 自动派生，价格默认 0，可在后续步骤修改。',
-                      'One model name per line without calling the provider API; protocols derive from the Base URLs and prices default to 0, editable in the next steps.'
-                    )}>
-                    <Textarea
-                      rows={3}
-                      value={manualText}
-                      placeholder={'deepseek-chat\ndeepseek-reasoner'}
-                      onChange={(_, data) => setManualText(data.value)}
-                    />
-                  </Field>
-                  <div>
-                    <Button
-                      appearance="secondary"
-                      size="small"
-                      disabled={!manualText.trim()}
-                      onClick={addManualModels}>
-                      {copy('添加模型', 'Add models')}
-                    </Button>
-                  </div>
-                </>
-              ) : null}
               {loading ? (
                 <Text>{copy('正在从供应商拉取目录…', 'Fetching the provider catalog…')}</Text>
               ) : catalog.length === 0 ? (
-                sourceMode === 'manual' ? (
-                  <Text size={200} className="text-ui-muted-foreground">
-                    {copy(
-                      '还没有手动添加的模型，请在上方输入后点击「添加模型」。',
-                      'No models added yet; type names above and click "Add models".'
-                    )}
-                  </Text>
-                ) : // A failed fetch already opened the error dialog; skip the
-                  // empty-catalog copy in that case.
-                  error || opError ? null : (
+                // A failed fetch already opened the error dialog; skip the
+                // empty-catalog copy in that case.
+                error || opError ? null : (
                     <Text>
                       {copy('目录中没有可导入的模型。', 'No importable models were found in the catalog.')}
                     </Text>
@@ -4704,67 +4880,10 @@ function CatalogImportWizard({
           <div className="flex flex-col gap-3">
             <Text size={200} className="text-ui-muted-foreground">
               {copy(
-                '每个上游模型要绑定到货架上的哪个模型展示名？同名展示名默认绑定已有的，其余默认新建。',
-                'Which model display name does each upstream model map to? Same-name models bind to existing ones by default; the rest create new ones.'
+                '同名模型自动绑定已有模型，其余将按上游名称自动新建；价格与参数可在导入后调整。',
+                'Same-name models auto-bind to existing ones; the rest are created from the upstream name. Prices and parameters stay editable after import.'
               )}
             </Text>
-            {selectedModels.map(model => {
-              const draft = drafts[model.id]
-              const creating = draft?.model_id.startsWith('new:')
-              return (
-                <div key={model.id} className="grid items-center gap-3 sm:grid-cols-2">
-                  <Text className="font-mono" size={200} weight="semibold">
-                    {model.id}
-                  </Text>
-                  <select
-                    className="h-9 w-full rounded-ui-md border border-ui-input bg-transparent px-3 text-sm"
-                    value={draft?.model_id ?? ''}
-                    onChange={event => update(model.id, 'model_id', event.target.value)}>
-                    <option value={`new:${sanitizeSlug(model.id)}`}>
-                      {copy(
-                        `新建模型展示名（${sanitizeSlug(model.id)}）`,
-                        `Create model display name (${sanitizeSlug(model.id)})`
-                      )}
-                    </option>
-                    {logicalModels.map(logicalModel => (
-                      <option key={logicalModel.id} value={logicalModel.id}>
-                        {copy('绑定已有：', 'Bind existing: ')}
-                        {logicalModel.slug} · {logicalModel.display_name}
-                      </option>
-                    ))}
-                  </select>
-                  {creating ? (
-                    <>
-                      <Text size={200} className="text-ui-muted-foreground sm:col-span-2">
-                        {copy(
-                          '导入时会先用上游名创建模型展示名，调用价格默认取下方填写的采购价。',
-                          'Import creates the model display name with the upstream name first; calling prices default to the procurement prices below.'
-                        )}
-                      </Text>
-                      <div className="sm:col-span-2">
-                        <Field
-                          label={copy('模态', 'Modalities')}
-                          required
-                          hint={copy(
-                            '新建模型展示名可接收的内容类型；全局模型页按它筛选。',
-                            'Content types the new model display name accepts; the global model page filters by it.'
-                          )}>
-                          <ModalityCheckboxes
-                            value={draft?.modalities ?? ['text']}
-                            copy={copy}
-                            onChange={value => update(model.id, 'modalities', value)}
-                          />
-                        </Field>
-                      </div>
-                    </>
-                  ) : null}
-                </div>
-              )
-            })}
-          </div>
-        ) : null}
-        {step === 3 ? (
-          <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-end gap-2">
               <Field label={copy('批量设置权重', 'Batch weight')}>
                 <Input
@@ -4781,8 +4900,8 @@ function CatalogImportWizard({
               {invalidCount > 0 ? (
                 <Text size={200} className="text-ui-destructive" role="alert">
                   {copy(
-                    `${invalidCount} 行校验未通过：价格需非负，tokens 需为正整数，新建模型至少选择一种模态。`,
-                    `${invalidCount} rows invalid: prices must be non-negative, tokens positive integers, and new models need at least one modality.`
+                    `${invalidCount} 行校验未通过：价格需非负，tokens 需为正整数。`,
+                    `${invalidCount} rows invalid: prices must be non-negative and tokens positive integers.`
                   )}
                 </Text>
               ) : null}
@@ -4799,7 +4918,7 @@ function CatalogImportWizard({
               const tokensMessage = copy('需为正整数。', 'Positive integer required.')
               const weightInvalid =
                 draft === undefined || !Number.isSafeInteger(draft.weight) || draft.weight < 0
-              const bindingLabel = draft?.model_id.startsWith('new:')
+              const bindingLabel = draft?.model_id?.startsWith('new:')
                 ? copy(`新建 ${draft.model_id.slice(4)}`, `New ${draft.model_id.slice(4)}`)
                 : (logicalModels.find(item => item.id === draft?.model_id)?.slug ?? draft?.model_id)
               return (
@@ -4910,7 +5029,7 @@ function CatalogImportWizard({
             {copy('上一步', 'Back')}
           </Button>
         ) : null}
-        {step < 3 ? (
+        {step < 2 ? (
           <Button
             appearance="primary"
             disabled={loading || selected.size === 0}
@@ -4937,6 +5056,8 @@ function CatalogImportWizard({
 function OfferForm({
   draft,
   model,
+  models,
+  modelChoice,
   providers,
   copy,
   error,
@@ -4945,49 +5066,137 @@ function OfferForm({
   onCancel,
   onSubmit
 }: {
-  draft: OfferDraft
+  draft: OfferDraftState
   model: Model | undefined
+  models: Model[]
+  modelChoice: boolean
   providers: Provider[]
   copy: Copy
   error: string | null
   saving: boolean
-  onChange: (draft: OfferDraft) => void
+  onChange: (draft: OfferDraftState) => void
   onCancel: () => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
 }) {
-  const update = <K extends keyof OfferDraft>(key: K, value: OfferDraft[K]) =>
+  const update = <K extends keyof OfferDraftState>(key: K, value: OfferDraftState[K]) =>
     onChange({ ...draft, [key]: value })
   const editing = Boolean(draft.id)
+  // Manual add lets the operator pick the logical model (or create one);
+  // other entry points fix it, so they only see the display name.
+  const choosingModel = modelChoice && !editing
+  const creatingModel = choosingModel && draft.model_id === 'new:'
+  // When adding an offer, hide models this provider already supplies so the
+  // same model cannot be offered twice by one provider.
+  const offeredModelIds = new Set(
+    models
+      .flatMap(item => item.offers)
+      .filter(offer => offer.provider_id === draft.provider_id)
+      .map(offer => offer.model_id)
+  )
+  const selectableModels = models.filter(item => !offeredModelIds.has(item.id))
+  const chosenModel = models.find(item => item.id === draft.model_id)
+  // The model combobox doubles as free-text entry: typing detaches from any
+  // bound model, so the text itself names the model to be created.
+  const boundModel = !creatingModel && chosenModel
+  const modelInput = boundModel
+    ? modelOptionLabel(chosenModel)
+    : (draft.new_display_name ?? '')
+  const modelKeyword = modelInput.trim().toLowerCase()
+  const modelSuggestions = (
+    creatingModel
+      ? selectableModels.filter(
+          item =>
+            item.slug.toLowerCase().includes(modelKeyword) ||
+            item.display_name.toLowerCase().includes(modelKeyword)
+        )
+      : selectableModels
+  ).slice(0, MAX_MODEL_SUGGESTIONS)
   // When adding an offer, hide providers that already supply this model so
   // the same provider cannot be picked twice for one model.
   const takenProviderIds = new Set((model?.offers ?? []).map(offer => offer.provider_id))
   const selectableProviders = editing
     ? providers
     : providers.filter(provider => provider.enabled && !takenProviderIds.has(provider.id))
+  // The provider's configured base URLs define which endpoint shapes this
+  // offer can serve; the model name may narrow it further (embeddings).
+  const offerProvider = providers.find(provider => provider.id === draft.provider_id)
+  const availableProtocols = offerProvider
+    ? derivedOfferProtocols(providerBaseURLs(offerProvider), draft.upstream_model)
+    : []
+  // An empty draft list means "auto": the backend stores every available
+  // protocol. Once the operator touches a checkbox the list becomes explicit.
+  const selectedProtocols =
+    draft.protocols && draft.protocols.length > 0
+      ? draft.protocols.filter(protocol => availableProtocols.includes(protocol))
+      : availableProtocols
+  const toggleProtocol = (protocol: string) => {
+    const next = selectedProtocols.includes(protocol)
+      ? selectedProtocols.filter(item => item !== protocol)
+      : [...selectedProtocols, protocol]
+    onChange({ ...draft, protocols: next })
+  }
   return (
     <form className="flex flex-col gap-4" onSubmit={onSubmit}>
       <DialogContent className="grid gap-4 sm:grid-cols-2">
         <DialogError error={error} copy={copy} />
-        <Field className="sm:col-span-2" label={copy('模型展示名', 'Model display name')}>
-          <Input readOnly value={model ? model.display_name : draft.model_id} />
-        </Field>
-        <Field
-          label={copy('供应商', 'Provider')}
-          required
-          hint={editing ? copy('报价的供应商不可更换。', 'The offer provider cannot be changed.') : undefined}>
-          <select
-            required
+        {choosingModel ? (
+          <Field
+            className="sm:col-span-2"
+            label={copy('展示模型名', 'Model display name')}
+            required>
+            <Combobox
+              className="h-9"
+              autoComplete="off"
+              selectedOptions={boundModel ? [boundModel.id] : []}
+              value={modelInput}
+              placeholder={copy('搜索已有模型，或输入新名称', 'Search models, or type a new name')}
+              onChange={event =>
+                onChange({
+                  ...draft,
+                  model_id: 'new:',
+                  new_display_name: event.currentTarget.value,
+                  new_modalities: draft.new_modalities ?? ['text']
+                })
+              }
+              onOptionSelect={(_, data) => {
+                if (!data.optionValue) return
+                onChange({ ...draft, model_id: data.optionValue, new_display_name: undefined })
+              }}>
+              {modelSuggestions.map(item => (
+                <Option key={item.id} value={item.id}>
+                  {modelOptionLabel(item)}
+                </Option>
+              ))}
+            </Combobox>
+          </Field>
+        ) : (
+          <Field className="sm:col-span-2" label={copy('展示模型名', 'Model display name')}>
+            <Input readOnly value={model ? model.display_name : draft.model_id} />
+          </Field>
+        )}
+        <Field label={copy('供应商', 'Provider')} required>
+          <Dropdown
+            className="w-full"
             disabled={editing}
-            className="h-9 rounded-ui-md border border-ui-input bg-transparent px-3 text-sm disabled:opacity-60"
-            value={draft.provider_id}
-            onChange={event => onChange({ ...draft, provider_id: event.target.value })}>
-            <option value="">{copy('选择供应商', 'Select provider')}</option>
+            selectedOptions={[draft.provider_id]}
+            value={
+              draft.provider_id
+                ? (selectableProviders.find(provider => provider.id === draft.provider_id)?.name ??
+                  draft.provider_id)
+                : ''
+            }
+            placeholder={copy('选择供应商', 'Select provider')}
+            onOptionSelect={(_, data) =>
+              // The available protocol set follows the provider's base URLs,
+              // so switching providers drops any explicit narrowing.
+              onChange({ ...draft, provider_id: data.optionValue ?? '', protocols: [] })
+            }>
             {selectableProviders.map(provider => (
-              <option key={provider.id} value={provider.id}>
+              <Option key={provider.id} value={provider.id}>
                 {provider.name}
-              </option>
+              </Option>
             ))}
-          </select>
+          </Dropdown>
         </Field>
         <Field label={copy('上游模型名', 'Upstream model')} required>
           <Input
@@ -4995,6 +5204,44 @@ function OfferForm({
             onChange={(_, data) => update('upstream_model', data.value)}
           />
         </Field>
+        <Field
+          className="sm:col-span-2"
+          label={copy('Endpoint Shape（协议）', 'Endpoint shapes (protocols)')}>
+          {availableProtocols.length === 0 ? (
+            <p className="text-sm text-ui-muted">
+              {copy('请先选择供应商。', 'Select a provider first.')}
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              {availableProtocols.map(protocol => {
+                const checked = selectedProtocols.includes(protocol)
+                return (
+                  <label key={protocol} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4"
+                      checked={checked}
+                      // Keep at least one shape selected: an empty explicit
+                      // list would mean "auto" again and surprise the operator.
+                      disabled={checked && selectedProtocols.length === 1}
+                      onChange={() => toggleProtocol(protocol)}
+                    />
+                    <span>{ENDPOINT_SHAPE_NAME[protocol]?.zh ?? protocol}</span>
+                  </label>
+                )
+              })}
+            </div>
+          )}
+        </Field>
+        {creatingModel ? (
+          <Field className="sm:col-span-2" label={copy('模态', 'Modalities')} required>
+            <ModalityCheckboxes
+              value={draft.new_modalities ?? ['text']}
+              copy={copy}
+              onChange={value => update('new_modalities', value)}
+            />
+          </Field>
+        ) : null}
         <Field label={copy('采购输入价格 (USD/M)', 'Procurement input price (USD/M)')} required>
           <Input
             inputMode="decimal"
@@ -5018,13 +5265,7 @@ function OfferForm({
             onChange={(_, data) => update('cached_input_price', data.value)}
           />
         </Field>
-        <Field
-          label={copy('权重', 'Weight')}
-          required
-          hint={copy(
-            '同模型多家时按权重比例分摊流量；0 = 暂停供货。',
-            'Traffic splits by weight across suppliers of one model; 0 = pause supply.'
-          )}>
+        <Field label={copy('权重', 'Weight')} required>
           <Input
             type="number"
             min="0"

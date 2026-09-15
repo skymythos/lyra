@@ -41,15 +41,6 @@ func TestIsPublicRejectsLimitedBroadcast(t *testing.T) {
 	}
 }
 
-func TestValidateAllowedPublicHTTPSRequiresExactHost(t *testing.T) {
-	if _, err := ValidateAllowedPublicHTTPS("https://1.1.1.1/v1", "1.1.1.1,example.com"); err != nil {
-		t.Fatalf("allowed host rejected: %v", err)
-	}
-	if _, err := ValidateAllowedPublicHTTPS("https://1.1.1.1.evil.example", "1.1.1.1"); err == nil {
-		t.Fatal("suffix-confusion host was allowed")
-	}
-}
-
 func TestValidateGatewayBaseURLAcceptsHTTPHostnameAndIPv4Literal(t *testing.T) {
 	for _, raw := range []string{
 		"http://llm-gateway.apigo-oversea-test.svc.cluster.local:8080",

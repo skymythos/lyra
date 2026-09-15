@@ -13,7 +13,6 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
-	"github.com/apigo-labs/gateway-control-plane/internal/pkg/outboundurl"
 )
 
 var supplySlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -76,7 +75,17 @@ type SupplyCatalogModel struct {
 
 type SupplyCatalogRepo interface {
 	ProviderCredentials(context.Context, int64) (*SupplyProvider, error)
-	ImportModels(context.Context, int64, []SupplyOffer) ([]SupplyModel, error)
+	ImportModels(context.Context, int64, []SupplyImportEntry) ([]SupplyModel, error)
+}
+
+// SupplyImportEntry is one batch import entry. It binds an upstream model to
+// an existing logical model via ModelID, or to a new one referenced by
+// ModelSlug: the import transaction reuses the same-slug logical model or
+// creates it with employee prices defaulting to the procurement prices.
+type SupplyImportEntry struct {
+	SupplyOffer
+	ModelSlug        string
+	ModelDisplayName string
 }
 
 func (uc *SupplyUsecase) ProviderCatalog(ctx context.Context, userID, providerID int64) ([]SupplyCatalogModel, error) {
@@ -111,7 +120,7 @@ func (uc *SupplyUsecase) ProviderCatalogPreview(ctx context.Context, userID int6
 }
 
 func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, apiKey string) ([]SupplyCatalogModel, error) {
-	if err := ValidateProviderUpstreamBaseURL(baseURL, uc.allowedHosts); err != nil {
+	if err := ValidateProviderUpstreamBaseURL(baseURL); err != nil {
 		return nil, err
 	}
 	base := supplyOpenAICatalogBase(baseURL)
@@ -124,7 +133,6 @@ func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, a
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	transport.DialContext = outboundurl.PublicDialContext
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(req)
@@ -265,11 +273,11 @@ func ParseSupplyCatalog(raw []byte, providerProtocols []string) ([]SupplyCatalog
 	return out, nil
 }
 
-func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID int64, offers []SupplyOffer) ([]SupplyModel, error) {
+func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID int64, entries []SupplyImportEntry) ([]SupplyModel, error) {
 	if err := uc.authorizeManagement(ctx, userID); err != nil {
 		return nil, err
 	}
-	if len(offers) == 0 || len(offers) > 200 {
+	if len(entries) == 0 || len(entries) > 200 {
 		return nil, apierr.New(apierr.ValidationFailed, "select between 1 and 200 models")
 	}
 	repo, ok := uc.repo.(SupplyCatalogRepo)
@@ -285,15 +293,30 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 	if provider == nil {
 		return nil, apierr.New(apierr.ResourceNotFound, "provider not found")
 	}
-	seen := map[int64]bool{}
-	for i := range offers {
-		o := &offers[i]
+	seen := map[string]bool{}
+	for i := range entries {
+		entry := &entries[i]
+		o := &entry.SupplyOffer
 		o.ProviderID = providerID
 		o.UpstreamModel = strings.TrimSpace(o.UpstreamModel)
-		if o.ModelID <= 0 || o.UpstreamModel == "" || len(o.UpstreamModel) > 200 || seen[o.ModelID] || o.InputPrice.Sign() < 0 || o.OutputPrice.Sign() < 0 || o.CachedInputPrice.Sign() < 0 || o.MaxInputTokens <= 0 || o.MaxOutputTokens <= 0 {
+		entry.ModelSlug = strings.TrimSpace(entry.ModelSlug)
+		key := fmt.Sprintf("id:%d", o.ModelID)
+		if o.ModelID <= 0 {
+			key = "slug:" + entry.ModelSlug
+		}
+		if o.ModelID <= 0 && entry.ModelSlug == "" {
+			return nil, apierr.New(apierr.ValidationFailed, "each import entry needs model_id or model_slug")
+		}
+		if o.ModelID <= 0 && !supplySlugPattern.MatchString(entry.ModelSlug) {
+			return nil, apierr.New(apierr.ValidationFailed, "model slug must be a stable lowercase identifier")
+		}
+		if entry.ModelDisplayName = strings.TrimSpace(entry.ModelDisplayName); entry.ModelDisplayName == "" {
+			entry.ModelDisplayName = entry.ModelSlug
+		}
+		if o.UpstreamModel == "" || len(o.UpstreamModel) > 200 || seen[key] || o.InputPrice.Sign() < 0 || o.OutputPrice.Sign() < 0 || o.CachedInputPrice.Sign() < 0 || o.MaxInputTokens <= 0 || o.MaxOutputTokens <= 0 {
 			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate model binding")
 		}
-		seen[o.ModelID] = true
+		seen[key] = true
 		o.Protocols = DeriveOfferProtocols(provider.BaseURLs, o.UpstreamModel)
 		if len(o.Protocols) == 0 {
 			return nil, apierr.New(apierr.ValidationFailed, "provider does not configure any upstream base URL")
@@ -302,7 +325,7 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 			return nil, err
 		}
 	}
-	models, err := repo.ImportModels(ctx, providerID, offers)
+	models, err := repo.ImportModels(ctx, providerID, entries)
 	if err == nil && uc.refresher != nil {
 		err = uc.refresher.RefreshPlatform(ctx)
 	}
@@ -315,18 +338,17 @@ type SupplyKeyModel struct {
 }
 
 func (uc *SupplyUsecase) KeyModels(ctx context.Context, userID, keyID int64) ([]SupplyKeyModel, error) {
-	identity, err := uc.identities.Resolve(ctx, userID)
+	// Admins may inspect any key's catalog (the console renders key details
+	// workspace-wide); members are restricted to their own keys.
+	scope, err := uc.identities.ResolveUserScope(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	if identity == nil {
-		return nil, apierr.New(apierr.PermissionDenied, "not a platform member")
-	}
 	repo, ok := uc.repo.(interface {
-		KeyModels(context.Context, int64, int64) ([]SupplyKeyModel, error)
+		KeyModels(context.Context, int64, int64, bool) ([]SupplyKeyModel, error)
 	})
 	if !ok {
 		return nil, fmt.Errorf("key model repository unavailable")
 	}
-	return repo.KeyModels(ctx, keyID, userID)
+	return repo.KeyModels(ctx, keyID, userID, scope.AllUsers)
 }

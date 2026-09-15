@@ -381,3 +381,60 @@ async fn transport_uncertainty_keeps_the_original_reservation_unknown() {
     assert_eq!(reports[0].supply_reservation_id, "reservation-1");
     assert_eq!(reports[0].delivery_status, "unknown");
 }
+
+#[tokio::test]
+async fn spend_limit_rejection_surfaces_code_and_message_in_order() {
+    for (reason, message) in [
+        (
+            "member_spend_limit_reached",
+            "The member USD spending limit has been reached; ask an administrator or wait for the fixed period to reset",
+        ),
+        (
+            "apikey_spend_limit_reached",
+            "The API key USD spending limit has been reached; ask an administrator or wait for the fixed period to reset",
+        ),
+    ] {
+        let mut harness = managed_search_harness("logical-model", vec![]).await;
+        let mut snapshot = valid_snapshot(1, "12", 1, 0);
+        snapshot.config.authorized_models_present = true;
+        snapshot.config.authorized_models = vec!["logical-model".into()];
+        snapshot.config.supply_enabled = true;
+        let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(60))));
+        assert!(cache.set_snapshot(snapshot));
+        harness.engine.resolver = Arc::new(Resolver::new(
+            Arc::new(FixedIdentityStore),
+            cache,
+            Duration::from_secs(1),
+        ));
+        let callback = http_fixture(move |_, body| {
+            if body["_fixture_path"].as_str().unwrap().ends_with("/claim") {
+                return (
+                    StatusCode::OK,
+                    "application/json",
+                    json_bytes(json!({"code":0,"data":{"claimed":true}})),
+                );
+            }
+            (
+                StatusCode::PAYMENT_REQUIRED,
+                "application/json",
+                json_bytes(json!({"code":402,"details":{"reason":reason,"period_days":1}})),
+            )
+        })
+        .await;
+        harness.engine.supply = crate::gateway::supply::SupplyClient::from_report_url(
+            crate::adapters::platform_http::PlatformHttpClient::new(
+                Some("internal-key"),
+                Duration::from_secs(1),
+                4096,
+            )
+            .unwrap(),
+            &format!("{}/inner/api/v1/gateway/usage/report", callback.url),
+        );
+        let (status, bytes, reports) = run_request(&harness, request(false)).await;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], reason);
+        assert_eq!(body["error"]["message"], message);
+        assert!(reports.is_empty());
+    }
+}

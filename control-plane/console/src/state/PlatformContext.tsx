@@ -25,14 +25,12 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
   const contextQuery = useQuery({
     queryKey: ['platform/context', authUserId],
     queryFn: platformContext,
-    enabled: Boolean(authUserId),
-    staleTime: 60_000
+    enabled: Boolean(authUserId)
   })
   const settingsQuery = useQuery({
     queryKey: ['platform/settings', authUserId],
     queryFn: platformSettings,
-    enabled: Boolean(authUserId),
-    staleTime: 60_000
+    enabled: Boolean(authUserId)
   })
   const value = useMemo<PlatformContextValue>(() => {
     return {

@@ -121,3 +121,50 @@ func TestSPAAllowsOnlyBuiltFrameworkInlineScripts(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleDevProxyForwardsBrowserTrafficButKeepsAPISurfacesLocal(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("vite-dev:" + r.URL.Path))
+	}))
+	defer upstream.Close()
+
+	public := transporthttp.NewServer()
+	public.Route("/api/v1").GET("/ping", func(ctx transporthttp.Context) error {
+		return ctx.Result(http.StatusOK, map[string]string{"status": "ok"})
+	})
+	servers := &HTTPServers{Public: public}
+	WithConsoleDevProxy(upstream.URL)(servers)
+
+	// Unmatched browser navigation is proxied to the Vite dev server.
+	page := httptest.NewRecorder()
+	pageRequest := httptest.NewRequest(http.MethodGet, "/workspace/supply", nil)
+	public.ServeHTTP(page, pageRequest)
+	if page.Code != http.StatusOK || page.Body.String() != "vite-dev:/workspace/supply" {
+		t.Fatalf("proxied page = %d %q", page.Code, page.Body.String())
+	}
+	if got := page.Header().Get("Content-Security-Policy"); !strings.Contains(got, "script-src 'self' 'unsafe-inline'") {
+		t.Fatalf("proxied CSP = %q", got)
+	}
+
+	// Registered API routes still resolve locally instead of looping back.
+	api := httptest.NewRecorder()
+	public.ServeHTTP(api, httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil))
+	if api.Code != http.StatusOK || !strings.Contains(api.Body.String(), "ok") {
+		t.Fatalf("api response = %d %q", api.Code, api.Body.String())
+	}
+
+	// Unmatched API paths must not leak to the dev server.
+	missing := httptest.NewRecorder()
+	public.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/api/v1/nope", nil))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("unmatched api status = %d, want 404", missing.Code)
+	}
+
+	// Non-browser methods are rejected before they reach the proxy.
+	post := httptest.NewRecorder()
+	public.ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/workspace/supply", nil))
+	if post.Code != http.StatusNotFound {
+		t.Fatalf("post status = %d, want 404", post.Code)
+	}
+}

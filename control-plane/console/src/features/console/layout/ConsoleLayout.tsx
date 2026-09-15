@@ -25,18 +25,20 @@ import {
   History,
   KeyRound,
   LayoutDashboard,
+  MessageSquare,
   Network,
   PackageOpen,
   Receipt,
   ScrollText,
   User
 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Outlet, Link as RouterLink, useLocation, useNavigate } from 'react-router-dom'
 
 import { getUserPrimaryIdentifier, useAuth } from '@/state/AuthContext'
 import { useI18n } from '@/i18n/I18nProvider'
 import { usePlatform } from '@/state/PlatformContext'
+import { installTableOverflowTitleSync } from '@/components/table/tableCellOverflow'
 import {
   workspaceNavigationItemIsActive
 } from '@/lib/workspaceNavigation'
@@ -128,6 +130,11 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
       label: copy('全局模型', 'Global models'),
       icon: <Boxes className="h-4 w-4" />
     },
+    chat: {
+      to: '/workspace/chat',
+      label: copy('对话', 'Chat'),
+      icon: <MessageSquare className="h-4 w-4" />
+    },
     'provider-ledger': {
       to: '/workspace/provider-ledger',
       label: copy('供应商账本', 'Provider ledger'),
@@ -180,7 +187,7 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
     }
   }
   const groups: NavGroupDefinition[] = [
-    { id: 'access', title: copy('接入', 'Access'), items: isAdmin ? [items.overview, items['api-keys'], items.models] : [items['api-keys'], items.models] },
+    { id: 'access', title: copy('接入', 'Access'), items: isAdmin ? [items.overview, items.models, items.chat, items['api-keys']] : [items.models, items.chat, items['api-keys']] },
     {
       id: 'monitoring',
       title: copy('监控', 'Monitoring'),
@@ -325,6 +332,15 @@ export function ConsoleLayout() {
   const location = useLocation()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [lastPath, setLastPath] = useState(location.pathname)
+  const shellRef = useRef<HTMLDivElement>(null)
+
+  // Tables outside a DataTableViewport (health, supply, and similar pages)
+  // still get hover titles for overflowing cells.
+  useEffect(() => {
+    const shell = shellRef.current
+    if (!shell) return
+    return installTableOverflowTitleSync(shell)
+  }, [])
 
   if (lastPath !== location.pathname) {
     setLastPath(location.pathname)
@@ -332,7 +348,7 @@ export function ConsoleLayout() {
   }
 
   const segment = location.pathname.split('/').filter(Boolean).at(-1) ?? 'overview'
-  const fillViewport = ['api-keys', 'routing', 'logs', 'audit'].includes(segment)
+  const fillViewport = ['api-keys', 'routing', 'logs', 'audit', 'chat'].includes(segment)
   const skeletonVariant =
     segment === 'overview'
       ? 'overview'
@@ -366,7 +382,7 @@ export function ConsoleLayout() {
           </div>
         </div>
 
-        <div className={styles.shell}>
+        <div className={styles.shell} ref={shellRef}>
           <aside className={styles.aside}>
             <SidebarBody showFooter />
           </aside>

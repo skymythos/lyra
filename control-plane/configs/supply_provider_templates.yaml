@@ -3,9 +3,26 @@
 # console renders one card per template and pre-fills the create drawer.
 # The template key is written to supply_providers.vendor on creation.
 templates:
+  - key: apigo
+    name: Apigo
+    icon: apigo
+    logo: /vendors/apigo.png
+    description:
+      zh-CN: 接入 Apigo 官方渠道，自动同步全部模型与价格
+      en-US: Connect to the official Apigo channel and auto-sync all models and prices
+    base_urls:
+      openai: https://api.apigo.ai
+      anthropic: https://api.apigo.ai/anthropic
+      gemini: https://api.apigo.ai
+    key_hint: sk-apg-...
+    docs_url: https://www.apigo.ai/docs/
+    # First-party channel: /v1/models returns inline prices, so the create
+    # drawer fetches the catalog automatically once the API key is filled.
+    catalog_auto_fetch: true
   - key: openai
     name: OpenAI
     icon: openai
+    logo: /vendors/openai.svg
     description:
       zh-CN: 接入 OpenAI API 或兼容其接口的服务
       en-US: Connect to the OpenAI API or compatible services
@@ -16,6 +33,7 @@ templates:
   - key: anthropic
     name: Anthropic
     icon: anthropic
+    logo: /vendors/anthropic.svg
     description:
       zh-CN: 接入 Anthropic Claude 系列模型（同时兼容 OpenAI 协议）
       en-US: Connect to Anthropic Claude models (also OpenAI-compatible)
@@ -26,6 +44,7 @@ templates:
   - key: gemini
     name: Gemini
     icon: gemini
+    logo: /vendors/gemini-color.svg
     description:
       zh-CN: 通过 Google Gemini API 接入模型服务
       en-US: Connect via the Google Gemini API
@@ -35,6 +54,7 @@ templates:
   - key: deepseek
     name: DeepSeek
     icon: deepseek
+    logo: /vendors/deepseek-color.svg
     description:
       zh-CN: 接入 DeepSeek 模型服务（兼容 OpenAI 与 Anthropic 协议）
       en-US: Connect to DeepSeek (OpenAI- and Anthropic-compatible)
@@ -42,3 +62,4 @@ templates:
       openai: https://api.deepseek.com
       anthropic: https://api.deepseek.com/anthropic
     docs_url: https://api-docs.deepseek.com
+

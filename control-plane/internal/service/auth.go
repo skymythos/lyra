@@ -465,7 +465,7 @@ func (s *AuthService) ChangeEmail(ctx transporthttp.Context) error {
 	}
 	user, err := s.uc.ChangeEmail(ctx, userID, req.Email, req.Current)
 	if errors.Is(err, biz.ErrAccountEmailExists) {
-		err = apierr.New(apierr.Conflict, "account email already exists")
+		err = apierr.New(apierr.EmailTaken, "account email already exists")
 	}
 	if err != nil {
 		return fail(ctx, err)

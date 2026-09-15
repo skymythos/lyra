@@ -116,6 +116,28 @@ const inputAppearanceClassNames = {
   'filled-lighter': 'bg-ui-background dark:bg-ui-background/70'
 } as const
 
+// Search inputs render a single shared clear button; the native WebKit/Blink
+// cancel button is hidden globally in ui.css so the two never stack.
+function SearchClearButton() {
+  return (
+    <button
+      type="button"
+      data-slot="input-clear"
+      className="ui-input-clear inline-flex cursor-pointer items-center rounded-ui-sm text-ui-muted-foreground transition-colors hover:text-ui-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ui-ring/50"
+      aria-label="Clear search"
+      onClick={event => {
+        const input = event.currentTarget.closest('.ui-input-root')?.querySelector('input')
+        if (!input) return
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+        setter?.call(input, '')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.focus()
+      }}>
+      <X size={14} />
+    </button>
+  )
+}
+
 export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Input(
   {
     size,
@@ -147,7 +169,13 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
       .join(' ') || undefined
   const ariaInvalid = field?.invalid || props['aria-invalid'] || nestedAriaInvalid || undefined
   const required = field?.required || props.required || nestedRequired || undefined
-  const hasAdornment = Boolean(contentBefore || contentAfter)
+  const isSearch = (nestedInputProps.type ?? props.type) === 'search'
+  const inputValue = nestedInputProps.value ?? props.value
+  const searchClear =
+    isSearch && !contentAfter && typeof inputValue === 'string' && inputValue.length > 0 ? (
+      <SearchClearButton />
+    ) : null
+  const hasAdornment = Boolean(contentBefore || contentAfter || searchClear)
   const commonInputProps = {
     ...props,
     ...nestedInputProps,
@@ -168,7 +196,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
     inputClassName
   )
 
-  if (!hasAdornment) {
+  if (!hasAdornment && !isSearch) {
     return (
       <input
         {...commonInputProps}
@@ -206,11 +234,11 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
         )}
         style={inputStyle}
       />
-      {contentAfter ? (
+      {contentAfter ?? searchClear ? (
         <span
           data-slot="input-adornment-after"
           className="ui-input-adornment inline-flex shrink-0 items-center text-ui-muted-foreground [&_svg]:size-4">
-          {contentAfter}
+          {contentAfter ?? searchClear}
         </span>
       ) : null}
     </span>
@@ -219,43 +247,11 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
 
 export function SearchBox({
   contentBefore = <Search size={16} />,
-  contentAfter,
-  value,
-  onChange,
   ...props
 }: InputProps) {
-  return (
-    <Input
-      {...props}
-      type="search"
-      value={value}
-      onChange={onChange}
-      contentBefore={contentBefore}
-      contentAfter={
-        contentAfter ??
-        (value ? (
-          <button
-            type="button"
-            data-slot="input-clear"
-            className="ui-input-clear inline-flex cursor-pointer items-center rounded-ui-sm text-ui-muted-foreground transition-colors hover:text-ui-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ui-ring/50"
-            aria-label="Clear search"
-            onClick={event => {
-              const input = event.currentTarget.closest('.ui-input-root')?.querySelector('input')
-              if (!input) return
-              const setter = Object.getOwnPropertyDescriptor(
-                HTMLInputElement.prototype,
-                'value'
-              )?.set
-              setter?.call(input, '')
-              input.dispatchEvent(new Event('input', { bubbles: true }))
-              input.focus()
-            }}>
-            <X size={14} />
-          </button>
-        ) : undefined)
-      }
-    />
-  )
+  // The shared Input owns the search clear button; SearchBox only pins the
+  // leading search icon and the search semantics.
+  return <Input {...props} type="search" contentBefore={contentBefore} />
 }
 
 export interface TextareaProps extends Omit<
@@ -357,7 +353,10 @@ export function Checkbox({
         checked={checked === 'mixed' ? 'indeterminate' : checked}
         aria-describedby={field?.description}
         aria-invalid={field?.invalid || undefined}
-        required={field?.required}
+        // Never forward the surrounding Field's required flag: native checkbox
+        // semantics demand THIS box be checked, which would block submitting a
+        // checkbox group (e.g. modalities) while siblings stay unchecked. The
+        // asterisk stays label-only; group rules validate in JS instead.
         onCheckedChange={next => {
           onCheckedChange?.(next)
           onChange?.(new Event('change'), { checked: next === 'indeterminate' ? 'mixed' : next })

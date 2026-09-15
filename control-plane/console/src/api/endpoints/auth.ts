@@ -1,5 +1,5 @@
 // Password authentication and account profile endpoints.
-import { apiGet, apiPost, clearAuthToken, setAuthToken } from '../client'
+import { apiGet, apiPost, clearAuthToken, resolveToast, setAuthToken, type ToastControl } from '../client'
 import {
   normalizeAuthenticationResult,
   normalizeAuthUser,
@@ -54,14 +54,20 @@ export async function accountUpdateLocale(locale: UserLocale): Promise<AuthUser>
 export async function accountPasswordChange(input: {
   current: string
   next: string
-}): Promise<{ ok: boolean; password_changed_at: string }> {
-  return apiPost('/api/v1/account/password/change', input, {})
+}, toast?: ToastControl): Promise<{ ok: boolean; password_changed_at: string }> {
+  return apiPost('/api/v1/account/password/change', input, {
+    toast: resolveToast(toast, { success: { zh: '密码已更新', en: 'Password updated' } })
+  })
 }
 
 // Changing the login email re-verifies the current password server-side.
 export async function accountEmailChange(input: {
   email: string
   current: string
-}): Promise<AuthUser> {
-  return normalizeAuthUser(await apiPost<AuthUserPayload>('/api/v1/account/email/change', input, {}))
+}, toast?: ToastControl): Promise<AuthUser> {
+  return normalizeAuthUser(
+    await apiPost<AuthUserPayload>('/api/v1/account/email/change', input, {
+      toast: resolveToast(toast, { success: { zh: '邮箱已修改', en: 'Email updated' } })
+    })
+  )
 }

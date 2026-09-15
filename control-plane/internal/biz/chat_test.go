@@ -8,7 +8,6 @@ import (
 )
 
 type chatFakeRelay struct {
-	gotAPIKey          string
 	gotModel           string
 	gotPrompt          string
 	gotSystemPrompt    string
@@ -44,9 +43,8 @@ func TestNormalizeChatHistoryPreservesBoundedAssistantReasoning(t *testing.T) {
 	}
 }
 
-func (r *chatOptionsAttachmentRelay) StreamMessageWithOptions(_ context.Context, apiKey, model string, history []*Message, prompt *Message, _, _ string, options ChatOptions, _ ChatStreamObserver) (*RelayResult, error) {
+func (r *chatOptionsAttachmentRelay) StreamMessageWithOptions(_ context.Context, model string, history []*Message, prompt *Message, _, _ string, options ChatOptions, _ ChatStreamObserver) (*RelayResult, error) {
 	r.called = true
-	r.gotAPIKey = apiKey
 	r.gotModel = model
 	r.prompt = prompt
 	r.history = history
@@ -54,9 +52,8 @@ func (r *chatOptionsAttachmentRelay) StreamMessageWithOptions(_ context.Context,
 	return &RelayResult{Content: "ok", RequestID: "req-chat-attachment"}, nil
 }
 
-func (r *chatFakeRelay) Stream(_ context.Context, apiKey, model string, history []*Message, prompt, systemPrompt, reasoningEffort string, observer ChatStreamObserver) (*RelayResult, error) {
+func (r *chatFakeRelay) Stream(_ context.Context, model string, history []*Message, prompt, systemPrompt, reasoningEffort string, observer ChatStreamObserver) (*RelayResult, error) {
 	r.called = true
-	r.gotAPIKey = apiKey
 	r.gotModel = model
 	r.gotPrompt = prompt
 	r.gotSystemPrompt = systemPrompt
@@ -85,7 +82,7 @@ func TestChatSendPreservesRequestIDWhenStreamFails(t *testing.T) {
 		result: &RelayResult{RequestID: "req-interrupted-123"},
 		err:    apierr.New(apierr.UpstreamError, "stream interrupted"),
 	}
-	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
+	uc := newChatUC(relay)
 
 	usage, err := uc.Send(context.Background(), 7, nil, "hi", "gpt-5.5", "", "", nil, ChatStreamObserver{})
 	if err == nil {
@@ -103,7 +100,7 @@ func TestChatSendPreservesSafeUpstreamError(t *testing.T) {
 		result: &RelayResult{RequestID: "req-model-not-allowed"},
 		err:    relayErr,
 	}
-	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
+	uc := newChatUC(relay)
 
 	usage, err := uc.Send(context.Background(), 7, nil, "hi", "gpt-5.5", "", "", nil, ChatStreamObserver{})
 	if usage == nil || usage.RequestID != "req-model-not-allowed" {
@@ -122,7 +119,7 @@ func TestChatSendPreservesInsufficientBalance(t *testing.T) {
 		result: &RelayResult{RequestID: "req-insufficient-balance"},
 		err:    relayErr,
 	}
-	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
+	uc := newChatUC(relay)
 
 	usage, err := uc.Send(context.Background(), 7, nil, "hi", "gpt-5.5", "", "", nil, ChatStreamObserver{})
 	if usage == nil || usage.RequestID != "req-insufficient-balance" {
@@ -134,21 +131,27 @@ func TestChatSendPreservesInsufficientBalance(t *testing.T) {
 	}
 }
 
+func TestChatSendPreservesModelNotAvailable(t *testing.T) {
+	relayErr := apierr.New(apierr.ModelNotAvailable,
+		"no enabled provider offer is available for this model; ask an administrator to connect a supplier")
+	relay := &chatFakeRelay{err: relayErr}
+	uc := newChatUC(relay)
+
+	_, err := uc.Send(context.Background(), 7, nil, "hi", "gpt-5.5", "", "", nil, ChatStreamObserver{})
+	appErr := apierr.From(err)
+	if appErr.Code != apierr.ModelNotAvailable || appErr.Message != relayErr.Message {
+		t.Fatalf("Send() error = %+v, want preserved ModelNotAvailable", appErr)
+	}
+}
+
 func TestChatSendPreservesModelValidationError(t *testing.T) {
 	relay := &chatFakeRelay{err: apierr.New(apierr.ValidationFailed, "model is not available")}
-	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
+	uc := newChatUC(relay)
 
 	_, err := uc.Send(context.Background(), 7, nil, "hi", "image-model", "", "", nil, ChatStreamObserver{})
 	if got := apierr.From(err).Code; got != apierr.ValidationFailed {
 		t.Fatalf("error = %v, want ValidationFailed", err)
 	}
-}
-
-type chatFakeKeys struct {
-	secret    string
-	err       error
-	gotUserID int64
-	gotKeyID  *int64
 }
 
 type chatModelAuthorizerStub struct {
@@ -173,39 +176,49 @@ func (s *chatModelAuthorizerStub) SupportsTool(context.Context, string, string) 
 	return s.toolEnabled || s.allowed, s.err
 }
 
-func (f *chatFakeKeys) ResolveForChat(_ context.Context, userID int64, keyID *int64) (string, error) {
-	f.gotUserID = userID
-	f.gotKeyID = keyID
-	return f.secret, f.err
-}
-
-func newChatUC(relay ChatRelay, keys ChatAPIKeyResolver) *ChatUsecase {
+func newChatUC(relay ChatRelay) *ChatUsecase {
 	identity := NewIdentityUsecase(&keyIdentityRepo{roles: map[int64]string{7: RoleMember}})
-	return NewChatUsecase(identity, relay, keys, &chatModelAuthorizerStub{allowed: true})
+	return NewChatUsecase(identity, relay, &chatModelAuthorizerStub{allowed: true})
 }
 
-func TestChatSendRejectsPlatformUnauthorizedModelBeforeResolvingKey(t *testing.T) {
+func TestChatSendForwardsWithoutPlatformCatalogCheck(t *testing.T) {
 	relay := &chatFakeRelay{}
-	keys := &chatFakeKeys{secret: "sk-apg-test"}
 	identity := NewIdentityUsecase(&keyIdentityRepo{roles: map[int64]string{7: RoleMember}})
-	uc := NewChatUsecase(identity, relay, keys, &chatModelAuthorizerStub{allowed: false})
+	uc := NewChatUsecase(identity, relay, &chatModelAuthorizerStub{allowed: false})
 
-	_, err := uc.Send(context.Background(), 7, nil, "hi", "private-model", "", "", nil, ChatStreamObserver{})
-	if got := apierr.From(err).Code; got != apierr.ModelNotAvailable {
-		t.Fatalf("error = %v, want ModelNotAvailable", err)
+	_, err := uc.Send(context.Background(), 7, nil, "hi", "minimax-m3", "", "", nil, ChatStreamObserver{})
+	if err != nil {
+		t.Fatalf("Send() error = %v", err)
 	}
-	if relay.called || keys.gotUserID != 0 {
-		t.Fatal("unauthorized model must be rejected before key resolution and relay")
+	if !relay.called || relay.gotModel != "minimax-m3" {
+		t.Fatalf("playground send = model=%q called=%v", relay.gotModel, relay.called)
+	}
+}
+
+func TestChatSendPinnedProviderAllowsSupplyOnlyModel(t *testing.T) {
+	relay := &chatOptionsAttachmentRelay{}
+	identity := NewIdentityUsecase(&keyIdentityRepo{roles: map[int64]string{7: RoleMember}})
+	uc := NewChatUsecase(identity, relay, &chatModelAuthorizerStub{allowed: false})
+
+	_, err := uc.SendMessageWithOptions(
+		context.Background(), 7, nil, &Message{Role: "user", Content: "hi"},
+		"minimax-m3", "", "", nil, ChatOptions{ProviderID: 91}, ChatStreamObserver{},
+	)
+	if err != nil {
+		t.Fatalf("SendMessageWithOptions() error = %v", err)
+	}
+	if !relay.called || relay.gotModel != "minimax-m3" || relay.options.ProviderID != 91 {
+		t.Fatalf("pinned playground send = model=%q provider=%d called=%v", relay.gotModel, relay.options.ProviderID, relay.called)
 	}
 }
 
 func TestChatSendIsStatelessAndForwardsClientHistory(t *testing.T) {
 	const userID = int64(7)
 	relay := &chatFakeRelay{}
-	keys := &chatFakeKeys{secret: "sk-apg-test-secret-123"}
-	uc := newChatUC(relay, keys)
+	uc := newChatUC(relay)
 	history := []*Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "second"}}
 
+	// api_key_id stays accepted for wire compatibility and must be ignored.
 	selectedKeyID := int64(91)
 	usage, err := uc.Send(context.Background(), userID, &selectedKeyID, "hi", "gpt-5.5", "be concise", "high", history, ChatStreamObserver{})
 	if err != nil {
@@ -214,8 +227,8 @@ func TestChatSendIsStatelessAndForwardsClientHistory(t *testing.T) {
 	if !relay.called {
 		t.Fatal("relay was not called")
 	}
-	if relay.gotAPIKey != keys.secret || relay.gotModel != "gpt-5.5" || relay.gotPrompt != "hi" {
-		t.Fatalf("relay request = key %q model %q prompt %q", relay.gotAPIKey, relay.gotModel, relay.gotPrompt)
+	if relay.gotModel != "gpt-5.5" || relay.gotPrompt != "hi" {
+		t.Fatalf("relay request = model %q prompt %q", relay.gotModel, relay.gotPrompt)
 	}
 	if relay.gotSystemPrompt != "be concise" || relay.gotReasoningEffort != "high" {
 		t.Fatalf("relay options = system %q reasoning %q", relay.gotSystemPrompt, relay.gotReasoningEffort)
@@ -223,62 +236,40 @@ func TestChatSendIsStatelessAndForwardsClientHistory(t *testing.T) {
 	if len(relay.gotHistory) != 2 || relay.gotHistory[0].Content != "first" || relay.gotHistory[1].Content != "second" {
 		t.Fatalf("relay history = %+v", relay.gotHistory)
 	}
-	if keys.gotUserID != userID {
-		t.Fatalf("key resolver scope = user %d", keys.gotUserID)
-	}
-	if keys.gotKeyID == nil || *keys.gotKeyID != selectedKeyID {
-		t.Fatalf("key resolver id = %v, want %d", keys.gotKeyID, selectedKeyID)
-	}
 	if usage.RequestID == "" || usage.TokensInput != 1 || usage.TokensOutput != 2 || usage.TokensReasoning != 1 {
 		t.Fatalf("usage = %+v", usage)
 	}
 }
 
-func TestChatSendRejectsNonMemberBeforeResolvingKey(t *testing.T) {
+func TestChatSendRejectsNonMemberBeforeRelay(t *testing.T) {
 	relay := &chatFakeRelay{}
-	keys := &chatFakeKeys{secret: "sk-apg-test"}
-	uc := newChatUC(relay, keys)
+	uc := newChatUC(relay)
 
 	_, err := uc.Send(context.Background(), 8, nil, "hi", "gpt-5.5", "", "", nil, ChatStreamObserver{})
 	if got := apierr.From(err).Code; got != apierr.PermissionDenied {
 		t.Fatalf("platform membership error = %v, want PermissionDenied", err)
 	}
-	if relay.called || keys.gotUserID != 0 {
-		t.Fatal("relay and key resolution must not run for a non-member")
+	if relay.called {
+		t.Fatal("relay must not run for a non-member")
 	}
 }
 
 func TestChatSendRequiresModelSlug(t *testing.T) {
 	relay := &chatFakeRelay{}
-	keys := &chatFakeKeys{secret: "sk-apg-test"}
-	uc := newChatUC(relay, keys)
+	uc := newChatUC(relay)
 
 	_, err := uc.Send(context.Background(), 7, nil, "hi", "", "", "", nil, ChatStreamObserver{})
 	if got := apierr.From(err).Code; got != apierr.ValidationFailed {
 		t.Fatalf("model error = %v, want ValidationFailed", err)
 	}
-	if relay.called || keys.gotUserID != 0 {
-		t.Fatal("relay and key resolution must not run without a model")
-	}
-}
-
-func TestChatSendErrorsWhenNoActiveKey(t *testing.T) {
-	relay := &chatFakeRelay{}
-	keys := &chatFakeKeys{err: apierr.New(apierr.APIKeyRequired, "no active key")}
-	uc := newChatUC(relay, keys)
-
-	_, err := uc.Send(context.Background(), 7, nil, "hi", "gpt-5.5", "", "", nil, ChatStreamObserver{})
-	if got := apierr.From(err).Code; got != apierr.APIKeyRequired {
-		t.Fatalf("error = %v, want APIKeyRequired", err)
-	}
 	if relay.called {
-		t.Fatal("relay must not be called when key resolution fails")
+		t.Fatal("relay must not run without a model")
 	}
 }
 
 func TestChatSendRejectsInvalidReasoningEffort(t *testing.T) {
 	relay := &chatFakeRelay{}
-	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
+	uc := newChatUC(relay)
 
 	_, err := uc.Send(context.Background(), 7, nil, "hi", "gpt-5.5", "", "extreme", nil, ChatStreamObserver{})
 	if got := apierr.From(err).Code; got != apierr.ValidationFailed {
@@ -291,7 +282,7 @@ func TestChatSendRejectsInvalidReasoningEffort(t *testing.T) {
 
 func TestChatSendRejectsInvalidHistoryBeforeRelay(t *testing.T) {
 	relay := &chatFakeRelay{}
-	uc := newChatUC(relay, &chatFakeKeys{secret: "sk-apg-test"})
+	uc := newChatUC(relay)
 
 	_, err := uc.Send(context.Background(), 7, nil, "hi", "gpt-5.5", "", "", []*Message{{Role: "system", Content: "not allowed"}}, ChatStreamObserver{})
 	if got := apierr.From(err).Code; got != apierr.ValidationFailed {

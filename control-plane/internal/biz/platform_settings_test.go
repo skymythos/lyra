@@ -6,9 +6,10 @@ import (
 )
 
 type platformRepoStub struct {
-	members       map[int64]*Member
-	lastFields    map[string]any
-	lastNewMember NewUserInput
+	members        map[int64]*Member
+	lastFields     map[string]any
+	lastNewMember  NewUserInput
+	lastListFilter MemberListFilter
 }
 
 func (r *platformRepoStub) GetSettings(context.Context) (*PlatformSettings, error) {
@@ -18,7 +19,8 @@ func (r *platformRepoStub) UpdateSettings(_ context.Context, fields map[string]a
 	r.lastFields = fields
 	return &PlatformSettings{CreatorUserID: 1, Label: "Mars", Timezone: "UTC"}, nil
 }
-func (r *platformRepoStub) ListMembers(context.Context, string, string, int, int) ([]*Member, int64, error) {
+func (r *platformRepoStub) ListMembers(_ context.Context, filter MemberListFilter, _, _ int) ([]*Member, int64, error) {
+	r.lastListFilter = filter
 	return nil, 0, nil
 }
 func (r *platformRepoStub) GetMember(_ context.Context, id int64) (*Member, error) {
@@ -52,8 +54,28 @@ func (r identityRepoStub) ResolveUserIdentity(_ context.Context, id int64) (*Use
 func TestPlatformUsecaseRequiresAdminForMemberList(t *testing.T) {
 	identity := NewIdentityUsecase(identityRepoStub{2: {UserID: 2, Role: RoleMember}})
 	uc := NewPlatformUsecase(&platformRepoStub{}, identity)
-	if _, _, err := uc.ListMembers(context.Background(), 2, "", "all", 0, 20); err == nil {
+	if _, _, err := uc.ListMembers(context.Background(), 2, MemberListFilter{AccessStatus: "all"}, 0, 20); err == nil {
 		t.Fatal("member was allowed to list all users")
+	}
+}
+
+func TestListMembersRejectsInvalidRoleAndPassesFilters(t *testing.T) {
+	repo := &platformRepoStub{members: map[int64]*Member{1: {
+		UserID: 1, Role: RoleAdmin, AccountStatus: "active", AccessStatus: AccessActive,
+	}}}
+	uc := NewPlatformUsecase(repo, NewIdentityUsecase(identityRepoStub{1: {UserID: 1, Role: RoleAdmin}}))
+	ctx := context.Background()
+
+	if _, _, err := uc.ListMembers(ctx, 1, MemberListFilter{Role: "owner"}, 0, 20); err == nil {
+		t.Fatal("invalid role accepted")
+	}
+
+	filter := MemberListFilter{Query: "  ann  ", AccessStatus: AccessActive, Role: RoleAdmin}
+	if _, _, err := uc.ListMembers(ctx, 1, filter, 0, 20); err != nil {
+		t.Fatal(err)
+	}
+	if repo.lastListFilter.Query != "ann" || repo.lastListFilter.AccessStatus != AccessActive || repo.lastListFilter.Role != RoleAdmin {
+		t.Fatalf("filters not propagated: %+v", repo.lastListFilter)
 	}
 }
 

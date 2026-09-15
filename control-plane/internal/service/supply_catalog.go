@@ -21,6 +21,10 @@ type supplyOfferRequest struct {
 	MaxInputTokens   int64  `json:"max_input_tokens"`
 	MaxOutputTokens  int64  `json:"max_output_tokens"`
 	Enabled          bool   `json:"enabled"`
+	// Optional operator-narrowed protocol subset. The usecase intersects it
+	// with the full set derived from the provider's base URLs; empty means
+	// "serve every protocol the configured endpoints support".
+	Protocols []string `json:"protocols"`
 }
 
 func parseEmployeePrices(input, output, cached string) (*money.Decimal, *money.Decimal, *money.Decimal, error) {
@@ -91,8 +95,14 @@ func (s *SupplyService) catalogPreview(c *gin.Context) {
 func (s *SupplyService) importModels(c *gin.Context) {
 	u, e := supplyUserID(c)
 	var q struct {
-		ProviderID string               `json:"provider_id"`
-		Models     []supplyOfferRequest `json:"models"`
+		ProviderID string `json:"provider_id"`
+		Models     []struct {
+			supplyOfferRequest
+			// Entries without model_id create (or reuse by slug) a logical
+			// model inside the import transaction.
+			ModelSlug        string `json:"model_slug"`
+			ModelDisplayName string `json:"model_display_name"`
+		} `json:"models"`
 	}
 	if e == nil {
 		e = c.ShouldBindJSON(&q)
@@ -107,25 +117,34 @@ func (s *SupplyService) importModels(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	offers := make([]biz.SupplyOffer, 0, len(q.Models))
+	entries := make([]biz.SupplyImportEntry, 0, len(q.Models))
 	for _, m := range q.Models {
 		ip, ie := money.ParseDecimal(m.InputPrice)
 		op, oe := money.ParseDecimal(m.OutputPrice)
 		cp, ce := money.ParseDecimal(m.CachedInputPrice)
 		for _, err := range []error{ie, oe, ce} {
 			if err != nil {
-				supplyFail(c, apierr.New(apierr.ValidationFailed, "explicit valid procurement prices are required"))
-				return
+				e = apierr.New(apierr.ValidationFailed, "explicit valid procurement prices are required")
 			}
 		}
-		modelID, err := supplyID(m.ModelID)
-		if err != nil {
-			supplyFail(c, apierr.New(apierr.ValidationFailed, "logical model_id is required"))
+		var modelID int64
+		if m.ModelID != "" {
+			modelID, e = supplyID(m.ModelID)
+			if e != nil {
+				e = apierr.New(apierr.ValidationFailed, "logical model_id is required")
+			}
+		}
+		if e != nil {
+			supplyFail(c, e)
 			return
 		}
-		offers = append(offers, biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, Enabled: m.Enabled})
+		entries = append(entries, biz.SupplyImportEntry{
+			SupplyOffer:      biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, Enabled: m.Enabled},
+			ModelSlug:        m.ModelSlug,
+			ModelDisplayName: m.ModelDisplayName,
+		})
 	}
-	models, e := s.uc.ImportModels(c.Request.Context(), u, p, offers)
+	models, e := s.uc.ImportModels(c.Request.Context(), u, p, entries)
 	if e != nil {
 		supplyFail(c, e)
 		return
@@ -178,6 +197,7 @@ func catalogModelView(model biz.SupplyModel, enabled map[int64]bool) gin.H {
 		"model_id":                    strconv.FormatInt(model.ID, 10),
 		"display_name":                model.DisplayName,
 		"modalities":                  model.Modalities,
+		"context_window":              model.ContextWindow,
 		"protocols":                   protocols,
 		"providers":                   providers,
 		"provider_count":              len(providers),

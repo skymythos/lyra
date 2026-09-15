@@ -1,6 +1,13 @@
 import type { PlatformModel } from '@/api/endpoints/workspaceSupply'
 import { normalizeModalities } from './modelModalities'
 
+/** Declared context window wins; otherwise fall back to the offers' input limit. */
+export function effectiveContextWindow(model: PlatformModel): number {
+  return model.context_window && model.context_window > 0
+    ? model.context_window
+    : model.max_input_tokens
+}
+
 export const protocolNames: Record<string, string> = {
   openai_chat_completions: 'chat.completions',
   openai_responses: 'responses',
@@ -63,7 +70,7 @@ export function filterCatalog(
         (!filters.protocols.length || model.protocols.some(protocol => filters.protocols.includes(protocol))) &&
         (!filters.modalities.length ||
           normalizeModalities(model.modalities).some(modality => filters.modalities.includes(modality))) &&
-        (!filters.minInput || model.max_input_tokens >= filters.minInput)
+        (!filters.minInput || effectiveContextWindow(model) >= filters.minInput)
     )
     .sort((a, b) => {
       const result =

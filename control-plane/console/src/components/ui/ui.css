@@ -72,10 +72,31 @@
     width: 40%;
     animation: ui-progress-indeterminate 1.4s ease-in-out infinite;
   }
+  /* Search fields render one shared clear button in the input adornment; hide
+     the native WebKit/Blink cancel button so the two never appear together. */
+  input[type='search']::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
   .ui-table-cell-layout {
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  /* Clamp cell content to the column width: overflowing text collapses into an
+     ellipsis, and the full content stays reachable through the hover title
+     that the table overflow sync attaches to the cell. */
+  .ui-table th,
+  .ui-table td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Flex or block wrappers inside a cell must be allowed to shrink below their
+     content width so the cell clips the overflow instead of growing wider. */
+  .ui-table th > div,
+  .ui-table td > div {
+    min-width: 0;
   }
   .ui-table[data-size='small'] .ui-table-cell,
   .ui-table[data-size='small'] .ui-table-header-cell {

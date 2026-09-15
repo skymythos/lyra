@@ -1,5 +1,5 @@
 // Feature endpoints: routing, catalog, and chat
-import { apiGet, apiPost } from '../client'
+import { apiGet, apiPost, resolveToast, type ToastControl } from '../client'
 import type {
   CatalogModel,
   CatalogModelDetail,
@@ -55,8 +55,10 @@ export async function routingPolicyCreate(input: {
   allowed_models: string[]
   fallback_mode: string
   fallback_chains?: RoutingFallbackChain[]
-}): Promise<RoutingRule> {
-  return apiPost('/api/v1/routing/policy/create', input, {  })
+}, toast?: ToastControl): Promise<RoutingRule> {
+  return apiPost('/api/v1/routing/policy/create', input, {
+    toast: resolveToast(toast, { success: { zh: '路由策略已创建', en: 'Routing policy created' } })
+  })
 }
 
 export async function routingPolicyUpdate(input: {
@@ -69,35 +71,50 @@ export async function routingPolicyUpdate(input: {
   allowed_models: string[]
   fallback_mode: string
   fallback_chains?: RoutingFallbackChain[]
-}): Promise<RoutingRule> {
-  return apiPost('/api/v1/routing/policy/update', input, {  })
+}, toast?: ToastControl): Promise<RoutingRule> {
+  return apiPost('/api/v1/routing/policy/update', input, {
+    toast: resolveToast(toast, { success: { zh: '路由策略已保存', en: 'Routing policy saved' } })
+  })
 }
 
 export async function routingPolicySetStatus(input: {
   policy_id: string
   status: RoutingStatus
-}): Promise<RoutingRule> {
-  return apiPost('/api/v1/routing/policy/set_status', input, {  })
+}, toast?: ToastControl): Promise<RoutingRule> {
+  return apiPost('/api/v1/routing/policy/set_status', input, {
+    toast: resolveToast(toast, {
+      success:
+        input.status === 'active'
+          ? { zh: '路由策略已启用', en: 'Routing policy enabled' }
+          : { zh: '路由策略已停用', en: 'Routing policy disabled' }
+    })
+  })
 }
 
 export async function routingPolicyDelete(input: {
   policy_id: string
-}): Promise<{ ok: boolean }> {
-  return apiPost('/api/v1/routing/policy/delete', input, {  })
+}, toast?: ToastControl): Promise<{ ok: boolean }> {
+  return apiPost('/api/v1/routing/policy/delete', input, {
+    toast: resolveToast(toast, { success: { zh: '路由策略已删除', en: 'Routing policy deleted' } })
+  })
 }
 
 export async function routingPolicyBind(input: {
   policy_id: string
   api_key_id: string
-}): Promise<{ ok: boolean }> {
-  return apiPost('/api/v1/routing/policy/bind', input, {  })
+}, toast?: ToastControl): Promise<{ ok: boolean }> {
+  return apiPost('/api/v1/routing/policy/bind', input, {
+    toast: resolveToast(toast, { success: { zh: '密钥已绑定策略', en: 'Key bound to policy' } })
+  })
 }
 
 export async function routingPolicyUnbind(input: {
   policy_id: string
   api_key_id: string
-}): Promise<{ ok: boolean }> {
-  return apiPost('/api/v1/routing/policy/unbind', input, {  })
+}, toast?: ToastControl): Promise<{ ok: boolean }> {
+  return apiPost('/api/v1/routing/policy/unbind', input, {
+    toast: resolveToast(toast, { success: { zh: '密钥已解绑策略', en: 'Key unbound from policy' } })
+  })
 }
 
 // ─── Catalog ───────────────────────────────────────────────────────────

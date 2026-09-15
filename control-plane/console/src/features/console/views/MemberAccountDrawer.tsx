@@ -1,22 +1,29 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Check, Copy, Eye, EyeOff, X } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Ban, Check, Copy, Eye, EyeOff, KeyRound, Play, RefreshCw, X } from 'lucide-react'
 
+import { apikeyList, apikeyReassign, apikeySetStatus } from '@/api/endpoints/apikey'
 import {
   memberCreate,
   memberSpendLimits,
   memberSpendLimitsUpdate,
   memberUpdate
 } from '@/api/endpoints/workspace'
-import { ApiError, errorMessage } from '@/api/errors'
-import type { Member } from '@/api/types'
+import { requestErrorMessage } from '@/api/errors'
+import type { ApiKey, Member } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { Field, Input } from '@/components/ui/forms'
-import { MessageBar, MessageBarBody, Text } from '@/components/ui/display'
+import { SegmentedOption } from '@/components/ui/segmented'
+import { Badge, MessageBar, MessageBarBody, Text } from '@/components/ui/display'
 import { tokens } from '@/components/ui/tokens'
 import {
-  DialogDescription,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
   DrawerBody,
   DrawerFooter,
   DrawerHeader,
@@ -35,6 +42,10 @@ import {
 } from './keyMembersViewModel'
 
 const LIMIT_PATTERN = /^\d+(\.\d{1,2})?$/
+const mono: React.CSSProperties = {
+  fontFamily: tokens.fontFamilyMonospace,
+  fontVariantNumeric: 'tabular-nums'
+}
 
 export default function MemberAccountDrawer({
   mode,
@@ -50,6 +61,7 @@ export default function MemberAccountDrawer({
   const isCreate = mode === 'create'
   const { copy, locale } = useI18n()
   const { settings, loading: settingsLoading } = usePlatform()
+  const queryClient = useQueryClient()
   const [name, setName] = useState(member?.name ?? '')
   const [email, setEmail] = useState(member?.email ?? '')
   const [role, setRole] = useState<'admin' | 'member'>(member?.role === 'admin' ? 'admin' : 'member')
@@ -67,6 +79,8 @@ export default function MemberAccountDrawer({
   const [error, setError] = useState('')
   const [opError, setOpError] = useState('')
   const [notice, setNotice] = useState('')
+  const [issuedSecret, setIssuedSecret] = useState<string | null>(null)
+  const [confirmReassign, setConfirmReassign] = useState(false)
 
   // Edit mode reads the member's current limits; saving stays disabled until
   // they load so an unread limit is never overwritten with "unlimited".
@@ -75,6 +89,72 @@ export default function MemberAccountDrawer({
     queryFn: () => memberSpendLimits({ user_id: member!.user_id }),
     enabled: !isCreate && Boolean(member?.user_id)
   })
+  const personalKeyQuery = useQuery({
+    queryKey: ['member/personal-apikey', member?.user_id],
+    queryFn: () =>
+      apikeyList({
+        user_id: member!.user_id,
+        scope_type: 'user',
+        page: 1,
+        page_size: 1
+      }),
+    enabled: !isCreate && Boolean(member?.user_id)
+  })
+  const personalKey = personalKeyQuery.data?.items[0] ?? null
+
+  const reassignKey = useMutation({
+    mutationFn: () => apikeyReassign({ user_id: member!.user_id }, { success: false }),
+    onSuccess: result => {
+      setIssuedSecret(result.full_secret ?? null)
+      setConfirmReassign(false)
+      setNotice(
+        personalKey
+          ? copy('个人 API Key 已重新分配。', 'Personal API key reassigned.')
+          : copy('个人 API Key 已分配。', 'Personal API key assigned.')
+      )
+      void queryClient.invalidateQueries({ queryKey: ['member/personal-apikey', member?.user_id] })
+      void queryClient.invalidateQueries({ queryKey: ['platform/apikeys'] })
+      // Keep the drawer open so the issued-secret dialog and notice stay visible.
+    },
+    onError: caught => {
+      setConfirmReassign(false)
+      setOpError(
+        requestErrorMessage(
+          caught,
+          toUserLocale(locale),
+          copy('分配失败，请重试。', 'Could not assign the key. Please retry.')
+        )
+      )
+    }
+  })
+
+  const toggleKeyStatus = useMutation({
+    mutationFn: (next: ApiKey['status']) =>
+      apikeySetStatus({ key_id: personalKey!.id, status: next }, { success: false }),
+    onSuccess: (_, next) => {
+      setNotice(
+        next === 'active'
+          ? copy('个人 API Key 已启用。', 'Personal API key enabled.')
+          : copy('个人 API Key 已停用。', 'Personal API key disabled.')
+      )
+      void queryClient.invalidateQueries({ queryKey: ['member/personal-apikey', member?.user_id] })
+      void queryClient.invalidateQueries({ queryKey: ['platform/apikeys'] })
+      // Keep the drawer open so the status change and notice stay visible.
+    },
+    onError: caught => {
+      setOpError(
+        requestErrorMessage(
+          caught,
+          toUserLocale(locale),
+          copy('更新密钥状态失败，请重试。', 'Could not update key status. Please retry.')
+        )
+      )
+    }
+  })
+
+  const keyBusy = reassignKey.isPending || toggleKeyStatus.isPending
+  const memberDisabled = accessStatus !== 'active'
+
   useEffect(() => {
     if (!isCreate && limitsQuery.data) setLimitValues(limitsToEditorValues(limitsQuery.data))
   }, [isCreate, limitsQuery.data])
@@ -131,20 +211,24 @@ export default function MemberAccountDrawer({
     setSaving(true)
     try {
       if (isCreate) {
-        const result = await memberCreate({
-          name: name.trim(),
-          email: email.trim(),
-          password,
-          locale: toUserLocale(locale),
-          role,
-          access_status: accessStatus,
-          ...editorValuesToLimitPayload(limitValues)
-        })
+        const result = await memberCreate(
+          {
+            name: name.trim(),
+            email: email.trim(),
+            password,
+            locale: toUserLocale(locale),
+            role,
+            access_status: accessStatus,
+            ...editorValuesToLimitPayload(limitValues)
+          }
+        )
         setName(result.member.name)
         setEmail(result.member.email)
         setConfirm('')
         setVisible(false)
         setCreated(true)
+        onSaved()
+        onClose()
       } else if (member) {
         await memberUpdate({
           user_id: member.user_id,
@@ -162,11 +246,11 @@ export default function MemberAccountDrawer({
       onSaved()
     } catch (caught) {
       setOpError(
-        caught instanceof ApiError
-          ? errorMessage(caught.code, toUserLocale(locale))
-          : caught instanceof Error
-            ? caught.message
-            : copy('保存失败，请重试。', 'Could not save. Please retry.')
+        requestErrorMessage(
+          caught,
+          toUserLocale(locale),
+          copy('保存失败，请重试。', 'Could not save. Please retry.')
+        )
       )
     } finally {
       setSaving(false)
@@ -224,22 +308,6 @@ export default function MemberAccountDrawer({
               onClick={onClose}
             />
           </div>
-          <DialogDescription className="mt-2">
-            {isCreate
-              ? created
-                ? copy(
-                    '将以下账户信息交给员工，即可直接登录。',
-                    'Share these account details with the employee so they can sign in.'
-                  )
-                : copy(
-                    '设置员工的登录账户、额度与初始密码，创建后立即可用。',
-                    'Set the employee’s account, spending limits and initial password. The account is ready immediately.'
-                  )
-              : copy(
-                  '更新成员的资料、角色、状态与金额额度。',
-                  'Update the member’s profile, role, status and spending limits.'
-                )}
-          </DialogDescription>
         </DrawerHeader>
         <form className="flex min-h-0 flex-1 flex-col" onSubmit={onSubmit}>
           <DrawerBody className="space-y-5 pt-1">
@@ -348,12 +416,6 @@ export default function MemberAccountDrawer({
                     />
                   </Field>
                 ) : null}
-                <p className="text-xs leading-5 text-ui-muted-foreground">
-                  {copy(
-                    '员工登录后可以在“个人信息 → 登录密码”中自行修改密码。',
-                    'Employees can change their password under Profile → Login password after signing in.'
-                  )}
-                </p>
               </>
             ) : null}
             <SectionTitle>{copy('角色与状态', 'Role & status')}</SectionTitle>
@@ -414,6 +476,135 @@ export default function MemberAccountDrawer({
                 />
               </div>
             </Field>
+            {!isCreate && !created ? (
+              <div>
+                <SectionTitle>{copy('个人 API Key', 'Personal API key')}</SectionTitle>
+                <Text
+                  size={200}
+                  style={{
+                    display: 'block',
+                    marginTop: 8,
+                    color: tokens.colorNeutralForeground3
+                  }}>
+                  {copy(
+                    '每位成员最多一把个人密钥。重新分配会使旧密钥立即失效。',
+                    'Each member has at most one personal key. Reassigning immediately invalidates the previous secret.'
+                  )}
+                </Text>
+                {personalKeyQuery.isLoading ? (
+                  <Text size={200} style={{ display: 'block', marginTop: 12 }}>
+                    {copy('正在读取个人密钥…', 'Loading personal key…')}
+                  </Text>
+                ) : personalKeyQuery.isError ? (
+                  <Text
+                    size={200}
+                    style={{
+                      display: 'block',
+                      marginTop: 12,
+                      color: tokens.colorPaletteRedForeground1
+                    }}>
+                    {copy('个人密钥加载失败。', 'Could not load the personal key.')}
+                  </Text>
+                ) : personalKey ? (
+                  <div
+                    className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-ui-md border border-ui-border p-3"
+                    style={{ background: tokens.colorNeutralBackground2 }}>
+                    <Badge
+                      appearance="tint"
+                      color={personalKey.status === 'active' ? 'success' : 'danger'}>
+                      {personalKey.status === 'active'
+                        ? copy('启用', 'Active')
+                        : copy('停用', 'Disabled')}
+                    </Badge>
+                    <Text
+                      size={200}
+                      style={{ ...mono, color: tokens.colorNeutralForeground3 }}
+                      className="min-w-0 flex-1 truncate">
+                      {personalKey.request_prefix}
+                    </Text>
+                    <div className="ml-auto flex flex-wrap items-center gap-3">
+                      <Button
+                        variant="link"
+                        size="small"
+                        className="h-auto px-0 hover:no-underline hover:opacity-80"
+                        icon={<RefreshCw className="h-3.5 w-3.5" />}
+                        disabled={saving || keyBusy || memberDisabled}
+                        title={
+                          memberDisabled
+                            ? copy('成员已停用，无法重新分配密钥。', 'The member is disabled, so the key cannot be reassigned.')
+                            : copy('重新分配会使旧密钥立即失效。', 'Reassigning immediately invalidates the previous secret.')
+                        }
+                        onClick={() => setConfirmReassign(true)}>
+                        {copy('重新分配', 'Reassign')}
+                      </Button>
+                      <Button
+                        variant="link"
+                        size="small"
+                        className="h-auto px-0 hover:no-underline hover:opacity-80"
+                        icon={
+                          personalKey.status === 'active' ? (
+                            <Ban className="h-3.5 w-3.5" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )
+                        }
+                        disabled={
+                          saving ||
+                          keyBusy ||
+                          (personalKey.status === 'disabled' && memberDisabled)
+                        }
+                        title={
+                          personalKey.status === 'disabled' && memberDisabled
+                            ? copy('成员已停用，无法启用密钥。', 'The member is disabled, so the key cannot be enabled.')
+                            : undefined
+                        }
+                        onClick={() =>
+                          toggleKeyStatus.mutate(
+                            personalKey.status === 'active' ? 'disabled' : 'active'
+                          )
+                        }>
+                        {personalKey.status === 'active'
+                          ? copy('停用', 'Disable')
+                          : copy('启用', 'Enable')}
+                      </Button>
+                      <Button
+                        variant="link"
+                        size="small"
+                        className="h-auto px-0 hover:no-underline hover:opacity-80"
+                        icon={<Copy className="h-3.5 w-3.5" />}
+                        title={copy('复制密钥前缀', 'Copy key prefix')}
+                        onClick={() => {
+                          void (async () => {
+                            const result = await copyTextToClipboard(personalKey.request_prefix)
+                            setNotice(
+                              result.ok
+                                ? copy('密钥前缀已复制。', 'Key prefix copied.')
+                                : copy('复制失败，请手动复制。', 'Copy failed. Copy it manually.')
+                            )
+                          })()
+                        }}>
+                        {copy('复制前缀', 'Copy prefix')}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-3">
+                    <Button
+                      appearance="primary"
+                      size="small"
+                      icon={<KeyRound className="h-4 w-4" />}
+                      disabled={
+                        saving ||
+                        reassignKey.isPending ||
+                        accessStatus !== 'active'
+                      }
+                      onClick={() => reassignKey.mutate()}>
+                      {copy('分配 API Key', 'Assign API key')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ) : null}
             <div>
               <SectionTitle>{copy('金额额度', 'Spending limits')}</SectionTitle>
               {!limitsReady ? (
@@ -477,9 +668,6 @@ export default function MemberAccountDrawer({
                   />
                 </Field>
               </div>
-              <p className="mt-2 text-xs leading-5 text-ui-muted-foreground">
-                {copy('留空表示不限额度。', 'Leave a field empty for no limit.')}
-              </p>
             </div>
           </DrawerBody>
           <DrawerFooter className="border-t border-ui-border">
@@ -507,6 +695,84 @@ export default function MemberAccountDrawer({
           </DrawerFooter>
         </form>
       </OverlayDrawer>
+      <Dialog
+        open={confirmReassign}
+        onOpenChange={(_, data) => {
+          if (!data.open && !reassignKey.isPending) setConfirmReassign(false)
+        }}>
+        <DialogSurface style={{ maxWidth: 440 }}>
+          <DialogBody>
+            <DialogTitle>{copy('重新分配个人 API Key？', 'Reassign personal API key?')}</DialogTitle>
+            <DialogContent>
+              <Text as="p" size={200} style={{ margin: 0, color: tokens.colorNeutralForeground3 }}>
+                {copy(
+                  '将签发新的密钥，旧密钥立即失效。请确认该成员已准备好更新客户端配置。',
+                  'A new secret will be issued and the previous one stops working immediately. Confirm the member is ready to update client credentials.'
+                )}
+              </Text>
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                disabled={reassignKey.isPending}
+                onClick={() => setConfirmReassign(false)}>
+                {copy('取消', 'Cancel')}
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={reassignKey.isPending}
+                onClick={() => reassignKey.mutate()}>
+                {reassignKey.isPending
+                  ? copy('分配中…', 'Assigning…')
+                  : copy('确认重新分配', 'Confirm reassign')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog
+        open={Boolean(issuedSecret)}
+        onOpenChange={(_, data) => {
+          if (!data.open) setIssuedSecret(null)
+        }}>
+        <DialogSurface style={{ maxWidth: 520 }}>
+          <DialogBody>
+            <DialogTitle>{copy('新的个人 API Key', 'New personal API key')}</DialogTitle>
+            <DialogContent>
+              <Text as="p" size={200} style={{ margin: '0 0 12px', color: tokens.colorNeutralForeground3 }}>
+                {copy(
+                  '请立即复制完整密钥。关闭后管理员无法再次查看明文，需由成员本人在个人密钥页查看。',
+                  'Copy the full secret now. After closing, admins cannot view the plaintext again; the member can reveal it on their personal key page.'
+                )}
+              </Text>
+              <Input readOnly value={issuedSecret ?? ''} style={mono} />
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setIssuedSecret(null)}>
+                {copy('关闭', 'Close')}
+              </Button>
+              <Button
+                appearance="primary"
+                icon={<Copy className="h-4 w-4" />}
+                onClick={() => {
+                  void (async () => {
+                    if (!issuedSecret) return
+                    const result = await copyTextToClipboard(issuedSecret)
+                    if (!result.ok) {
+                      setOpError(
+                        copy('复制失败，请手动复制密钥。', 'Copy failed. Copy the secret manually.')
+                      )
+                      return
+                    }
+                    setNotice(copy('完整密钥已复制。', 'Full secret copied.'))
+                  })()
+                }}>
+                {copy('复制密钥', 'Copy secret')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
       <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
     </>
   )
@@ -520,36 +786,5 @@ function SectionTitle({ children }: { children: ReactNode }) {
         {children}
       </Text>
     </div>
-  )
-}
-
-function SegmentedOption<T extends string>({
-  value,
-  current,
-  label,
-  disabled,
-  onSelect
-}: {
-  value: T
-  current: T
-  label: string
-  disabled?: boolean
-  onSelect: (value: T) => void
-}) {
-  const selected = value === current
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      disabled={disabled}
-      onClick={() => onSelect(value)}
-      className={`h-9 flex-1 rounded-ui-md text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-ring disabled:pointer-events-none ${
-        selected
-          ? 'bg-ui-primary text-ui-primary-foreground shadow-xs'
-          : 'text-ui-muted-foreground hover:bg-ui-accent/60 hover:text-ui-foreground'
-      }`}>
-      {label}
-    </button>
   )
 }

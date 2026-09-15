@@ -121,8 +121,8 @@ func TestGatewaySupplyUsageCostPostgresUnknownConfirmationAndIndependentKey(t *t
 	if err := db.Where("id = ?", 13).Take(&key).Error; err != nil {
 		t.Fatal(err)
 	}
-	if key.UserID != 2 {
-		t.Fatalf("key user=%d, want 2", key.UserID)
+	if key.ScopeType != "user" || key.ScopeID != 2 {
+		t.Fatalf("key scope=%s:%d, want user:2", key.ScopeType, key.ScopeID)
 	}
 }
 
@@ -220,7 +220,7 @@ func newGatewaySupplyCostIntegrationDB(t *testing.T) (*gorm.DB, biz.SupplyRepo) 
 	}
 	for _, statement := range []string{
 		`INSERT INTO users(id,email,email_normalized,password_hash,name,status,role,day_limit_usd_cents,d7_limit_usd_cents,d30_limit_usd_cents) VALUES (1,'supply@test.local','supply@test.local','x','Supply','active','member',NULL,NULL,NULL),(2,'second@test.local','second@test.local','x','Second','active','member',NULL,NULL,NULL)`,
-		`INSERT INTO api_keys(id,user_id,name,secret_hash,secret_prefix,status,day_limit_usd_cents,d7_limit_usd_cents,d30_limit_usd_cents,limits_anchor) VALUES (12,1,'member','member-hash','sk-member','active',NULL,NULL,NULL,now()),(13,2,'second','second-hash','sk-second','active',NULL,NULL,NULL,now())`,
+		`INSERT INTO api_keys(id,scope_type,scope_id,name,secret_hash,secret_prefix,status,day_limit_usd_cents,d7_limit_usd_cents,d30_limit_usd_cents,limits_anchor) VALUES (12,'user',1,'member','member-hash','sk-member','active',NULL,NULL,NULL,now()),(13,'user',2,'second','second-hash','sk-second','active',NULL,NULL,NULL,now())`,
 	} {
 		if err := db.Exec(statement).Error; err != nil {
 			t.Fatal(err)

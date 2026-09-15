@@ -299,7 +299,7 @@ func ReserveSpendBudgetTx(tx *gorm.DB, in SpendBudgetReserveInput) error {
 			if limit := centsLimitUSD(scope.limits[index]); limit != nil && spent.Add(reserved).Add(in.Amount).GreaterThan(*limit) {
 				reason := "apikey_spend_limit_reached"
 				if scope.kind == "user" {
-					reason = "user_spend_limit_reached"
+					reason = "member_spend_limit_reached"
 				}
 				return apierr.New(apierr.InsufficientBalance, "spend budget limit reached").WithDetails(map[string]any{"reason": reason, "period_days": days})
 			}

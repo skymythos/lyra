@@ -15,8 +15,7 @@ import { modelPerformanceSectionQueryOptions } from './modelPerformanceQuery'
 function catalogModelsQuery() {
   return {
     queryKey: ['catalog', 'models'],
-    queryFn: () => modelsList(),
-    staleTime: 30_000
+    queryFn: () => modelsList()
   } as const
 }
 
@@ -30,8 +29,7 @@ export function useCatalogModels() {
 export function useModelSummary() {
   return useQuery({
     queryKey: ['catalog', 'summary'],
-    queryFn: modelsSummary,
-    staleTime: 30_000
+    queryFn: modelsSummary
   })
 }
 
@@ -50,8 +48,7 @@ export function useModelDetail(slug: string | undefined) {
     queryFn: async () => {
       const detail = await modelsDetail({ slug: slug as string, include_performance: false })
       return { model: toApigoModel(detail) }
-    },
-    staleTime: 30_000
+    }
   })
 }
 

@@ -110,6 +110,5 @@ const validServerBootstrapSecretJSON = `{
   "platform-mfa-encrypt-key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "turnstile-secret": "turnstile-secret",
   "gateway-token": "gateway-token",
-  "config-encrypt-key": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-  "provider-upstream-allowed-hosts": ""
+  "config-encrypt-key": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 }`

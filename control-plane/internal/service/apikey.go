@@ -92,7 +92,15 @@ func (s *APIKeyService) List(ctx transporthttp.Context) error {
 	}
 	q := ctx.Query()
 	page := pagination.Normalize(atoiDefault(q.Get("page"), 1), atoiDefault(q.Get("page_size"), 20))
-	keys, total, err := s.uc.List(ctx, userID, q.Get("owned_only") == "true", q.Get("q"), q.Get("status"), page.Offset(), page.Limit())
+	var ownerUserID int64
+	if encoded := q.Get("user_id"); encoded != "" {
+		id, derr := idcodec.Decode(idcodec.PrefixUser, encoded)
+		if derr != nil {
+			return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid user_id"))
+		}
+		ownerUserID = id
+	}
+	keys, total, err := s.uc.List(ctx, userID, q.Get("owned_only") == "true", q.Get("q"), q.Get("status"), q.Get("scope_type"), ownerUserID, page.Offset(), page.Limit())
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -115,6 +123,63 @@ func (s *APIKeyService) Personal(ctx transporthttp.Context) error {
 		return fail(ctx, err)
 	}
 	return success(ctx, map[string]any{"key": toAPIKeyView(key)})
+}
+
+// Create handles POST /api/v1/apikey/create: administrators assign a personal
+// API key to an active member. The plaintext secret is returned once.
+func (s *APIKeyService) Create(ctx transporthttp.Context) error {
+	userID, err := userIDFromCtx(ctx)
+	if err != nil {
+		return fail(ctx, err)
+	}
+	var probe struct {
+		Name   string                     `json:"name"`
+		Use    string                     `json:"use"`
+		UserID string                     `json:"user_id"`
+		Limits map[string]json.RawMessage `json:"limits"`
+	}
+	if err := bindJSON(ctx, &probe); err != nil {
+		return fail(ctx, err)
+	}
+	targetUserID, derr := idcodec.Decode(idcodec.PrefixUser, probe.UserID)
+	if derr != nil {
+		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid user_id"))
+	}
+	limits, limitErr := keyLimitsFromJSON(probe.Limits)
+	if limitErr != nil {
+		return fail(ctx, limitErr)
+	}
+	key, fullSecret, err := s.uc.Create(ctx, userID, targetUserID, probe.Name, probe.Use, limits)
+	if err != nil {
+		return fail(ctx, err)
+	}
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	return success(ctx, map[string]any{"key": toAPIKeyView(key), "full_secret": fullSecret})
+}
+
+// Reassign handles POST /api/v1/apikey/reassign: administrators replace a
+// member's personal API key and receive the plaintext secret once.
+func (s *APIKeyService) Reassign(ctx transporthttp.Context) error {
+	userID, err := userIDFromCtx(ctx)
+	if err != nil {
+		return fail(ctx, err)
+	}
+	var req struct {
+		UserID string `json:"user_id"`
+	}
+	if err := bindJSON(ctx, &req); err != nil {
+		return fail(ctx, err)
+	}
+	targetUserID, derr := idcodec.Decode(idcodec.PrefixUser, req.UserID)
+	if derr != nil {
+		return fail(ctx, apierr.New(apierr.ValidationFailed, "invalid user_id"))
+	}
+	key, fullSecret, err := s.uc.Reassign(ctx, userID, targetUserID)
+	if err != nil {
+		return fail(ctx, err)
+	}
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	return success(ctx, map[string]any{"key": toAPIKeyView(key), "full_secret": fullSecret})
 }
 
 func keyLimitsFromJSON(values map[string]json.RawMessage) (biz.APIKeyLimits, error) {

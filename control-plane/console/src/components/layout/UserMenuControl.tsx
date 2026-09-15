@@ -73,7 +73,7 @@ export function UserMenuControl({
 
   const permissions = { canViewBilling: isAdmin, canManageWorkspace: isAdmin }
   const consoleShortcuts = [
-    { to: '/workspace/api-keys', icon: KeyRound, label: copy('API Keys', 'API Keys') },
+    { to: '/workspace/api-keys', icon: KeyRound, label: copy('API 密钥', 'API Keys') },
     { to: '/workspace/usage', icon: BarChart3, label: copy('用量', 'Usage') },
     { to: '/workspace/billing', icon: CreditCard, label: copy('账单', 'Billing') },
     { to: '/workspace/routing', icon: Split, label: copy('路由', 'Routing') },

@@ -22,6 +22,11 @@ const (
 	WeakPassword       Code = 40005
 
 	PermissionDenied Code = 40301
+	// AccountClosed: the account is permanently closed; login is rejected.
+	AccountClosed Code = 40303
+	// AccountSuspended: the account is suspended; login is rejected until an
+	// administrator restores access.
+	AccountSuspended Code = 40304
 
 	ResourceNotFound  Code = 40401
 	KeyNotFound       Code = 40402
@@ -37,11 +42,51 @@ const (
 	RoutingWeightsInvalid  Code = 40905
 	RoutingModeLocked      Code = 40906
 	RoutingFallbackInvalid Code = 40908
+	// PlatformCreatorProtected: the platform creator's access cannot be
+	// suspended or demoted.
+	PlatformCreatorProtected Code = 40907
+	// KeyOwnerInactive: an API key cannot be enabled while its owning member
+	// or project is disabled.
+	KeyOwnerInactive Code = 40909
+	// BootstrapCompleted: one-time administrator bootstrap already ran.
+	BootstrapCompleted Code = 40910
+	// RequestInProgress: a request with the same Idempotency-Key is still
+	// being processed.
+	RequestInProgress Code = 40911
+	// EmailTaken: the email address is already used by another account.
+	EmailTaken Code = 40912
+	// ProjectKeyExists: the project already has an API key.
+	ProjectKeyExists Code = 40913
+	// UserKeyExists: the member already has a personal API key.
+	UserKeyExists Code = 40916
+	// IdempotencyPayloadMismatch: the Idempotency-Key was already used with a
+	// different request payload.
+	IdempotencyPayloadMismatch Code = 40914
+	// SelfSuspensionForbidden: the signed-in administrator cannot suspend its
+	// own account.
+	SelfSuspensionForbidden Code = 40915
 
 	ValidationFailed      Code = 42201
 	LimitExceedsBudget    Code = 42202
 	ExportTypeUnsupported Code = 42203
 	PayloadTooLarge       Code = 41301
+	// ProviderHasOffers: the provider cannot be deleted while model offers
+	// still reference it.
+	ProviderHasOffers Code = 42204
+	// ProviderHasLedger: the provider cannot be deleted because fund ledger
+	// records exist.
+	ProviderHasLedger Code = 42206
+	// ModelHasOffers: the model cannot be deleted while offers reference it.
+	ModelHasOffers Code = 42207
+	// OfferHasRecords: the offer cannot be deleted because reservation or
+	// settlement records exist; disable it instead.
+	OfferHasRecords Code = 42208
+	// ProviderProtocolInUse: a provider protocol cannot be removed while
+	// model bindings still use it.
+	ProviderProtocolInUse Code = 42209
+	// ModelProtocolUnsupported: the model protocol is not supported by the
+	// provider it is being bound to.
+	ModelProtocolUnsupported Code = 42210
 
 	RateLimited        Code = 42901
 	ExportLimitReached Code = 42902
@@ -51,6 +96,8 @@ const (
 	// APIKeyRequired: an API-key-backed action cannot use the selected key
 	// because it is missing, inactive, or not recoverable.
 	APIKeyRequired Code = 40204
+	// APIKeyInactive: the selected API key is disabled; reactivate it first.
+	APIKeyInactive Code = 40205
 
 	InternalError Code = 50001
 	UpstreamError Code = 50201
@@ -70,6 +117,10 @@ func (c Code) String() string {
 		return "WEAK_PASSWORD"
 	case PermissionDenied:
 		return "PERMISSION_DENIED"
+	case AccountClosed:
+		return "ACCOUNT_CLOSED"
+	case AccountSuspended:
+		return "ACCOUNT_SUSPENDED"
 	case ResourceNotFound:
 		return "RESOURCE_NOT_FOUND"
 	case KeyNotFound:
@@ -96,12 +147,42 @@ func (c Code) String() string {
 		return "ROUTING_MODE_LOCKED"
 	case RoutingFallbackInvalid:
 		return "ROUTING_FALLBACK_INVALID"
+	case PlatformCreatorProtected:
+		return "PLATFORM_CREATOR_PROTECTED"
+	case KeyOwnerInactive:
+		return "KEY_OWNER_INACTIVE"
+	case BootstrapCompleted:
+		return "BOOTSTRAP_COMPLETED"
+	case RequestInProgress:
+		return "REQUEST_IN_PROGRESS"
+	case EmailTaken:
+		return "EMAIL_TAKEN"
+	case ProjectKeyExists:
+		return "PROJECT_KEY_EXISTS"
+	case UserKeyExists:
+		return "USER_KEY_EXISTS"
+	case IdempotencyPayloadMismatch:
+		return "IDEMPOTENCY_PAYLOAD_MISMATCH"
+	case SelfSuspensionForbidden:
+		return "SELF_SUSPENSION_FORBIDDEN"
 	case ValidationFailed:
 		return "VALIDATION_FAILED"
 	case LimitExceedsBudget:
 		return "LIMIT_EXCEEDS_BUDGET"
 	case ExportTypeUnsupported:
 		return "EXPORT_TYPE_UNSUPPORTED"
+	case ProviderHasOffers:
+		return "PROVIDER_HAS_OFFERS"
+	case ProviderHasLedger:
+		return "PROVIDER_HAS_LEDGER"
+	case ModelHasOffers:
+		return "MODEL_HAS_OFFERS"
+	case OfferHasRecords:
+		return "OFFER_HAS_RECORDS"
+	case ProviderProtocolInUse:
+		return "PROVIDER_PROTOCOL_IN_USE"
+	case ModelProtocolUnsupported:
+		return "MODEL_PROTOCOL_UNSUPPORTED"
 	case PayloadTooLarge:
 		return "PAYLOAD_TOO_LARGE"
 	case RateLimited:
@@ -114,6 +195,8 @@ func (c Code) String() string {
 		return "STRIPE_CHECKOUT_FAILED"
 	case APIKeyRequired:
 		return "API_KEY_REQUIRED"
+	case APIKeyInactive:
+		return "API_KEY_INACTIVE"
 	case InternalError:
 		return "INTERNAL_ERROR"
 	case UpstreamError:

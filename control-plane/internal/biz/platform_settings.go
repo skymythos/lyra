@@ -63,7 +63,7 @@ type Member struct {
 type PlatformRepo interface {
 	GetSettings(context.Context) (*PlatformSettings, error)
 	UpdateSettings(context.Context, map[string]any) (*PlatformSettings, error)
-	ListMembers(context.Context, string, string, int, int) ([]*Member, int64, error)
+	ListMembers(context.Context, MemberListFilter, int, int) ([]*Member, int64, error)
 	GetMember(context.Context, int64) (*Member, error)
 	CreateMemberAccount(context.Context, NewUserInput) (*Member, error)
 	UpdateMember(context.Context, int64, map[string]any) (*Member, error)
@@ -149,14 +149,41 @@ func (uc *PlatformUsecase) UpdateSettings(ctx context.Context, actorUserID int64
 	return uc.repo.UpdateSettings(ctx, fields)
 }
 
-func (uc *PlatformUsecase) ListMembers(ctx context.Context, actorUserID int64, query, accessStatus string, offset, limit int) ([]*Member, int64, error) {
+// Legal member-list sort keys. Empty keeps the default join order.
+const (
+	MemberSortMonthSpendUsd = "month_spend_usd"
+	MemberSortAsc           = "asc"
+	MemberSortDesc          = "desc"
+)
+
+// MemberListFilter is the optional member-list query. Empty Query matches all
+// names; AccessStatus/Role "all" or empty skip those predicates.
+type MemberListFilter struct {
+	Query        string
+	AccessStatus string
+	Role         string
+	Sort         string
+	Order        string
+}
+
+func (uc *PlatformUsecase) ListMembers(ctx context.Context, actorUserID int64, filter MemberListFilter, offset, limit int) ([]*Member, int64, error) {
 	if _, err := uc.identity.RequireAdmin(ctx, actorUserID); err != nil {
 		return nil, 0, err
 	}
-	if accessStatus != "" && accessStatus != "all" && accessStatus != AccessActive && accessStatus != AccessSuspended {
+	if filter.AccessStatus != "" && filter.AccessStatus != "all" && filter.AccessStatus != AccessActive && filter.AccessStatus != AccessSuspended {
 		return nil, 0, apierr.New(apierr.ValidationFailed, "invalid access_status")
 	}
-	return uc.repo.ListMembers(ctx, strings.TrimSpace(query), accessStatus, offset, limit)
+	if filter.Role != "" && filter.Role != "all" && filter.Role != RoleAdmin && filter.Role != RoleMember {
+		return nil, 0, apierr.New(apierr.ValidationFailed, "invalid role")
+	}
+	if filter.Sort != "" && filter.Sort != MemberSortMonthSpendUsd {
+		return nil, 0, apierr.New(apierr.ValidationFailed, "invalid sort")
+	}
+	if filter.Order != "" && filter.Order != MemberSortAsc && filter.Order != MemberSortDesc {
+		return nil, 0, apierr.New(apierr.ValidationFailed, "invalid order")
+	}
+	filter.Query = strings.TrimSpace(filter.Query)
+	return uc.repo.ListMembers(ctx, filter, offset, limit)
 }
 
 func (uc *PlatformUsecase) ResolveAssignableUser(ctx context.Context, actorUserID, targetUserID int64) (*Member, error) {
@@ -290,10 +317,10 @@ func (uc *PlatformUsecase) UpdateMember(ctx context.Context, in UpdateMemberInpu
 			return nil, apierr.New(apierr.ValidationFailed, "invalid access_status")
 		}
 		if member.IsPlatformCreator && *in.AccessStatus != AccessActive {
-			return nil, apierr.New(apierr.Conflict, "platform creator access cannot be suspended")
+			return nil, apierr.New(apierr.PlatformCreatorProtected, "platform creator access cannot be suspended")
 		}
 		if in.ActorUserID == in.UserID && *in.AccessStatus != AccessActive {
-			return nil, apierr.New(apierr.Conflict, "current administrator cannot suspend itself")
+			return nil, apierr.New(apierr.SelfSuspensionForbidden, "current administrator cannot suspend itself")
 		}
 		return uc.setAccessStatus(ctx, in.UserID, *in.AccessStatus, fields)
 	}

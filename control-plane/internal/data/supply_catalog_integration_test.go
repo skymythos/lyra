@@ -36,7 +36,7 @@ func TestSupplyImportNamespaceProtocolsAndDualSettlement(t *testing.T) {
 		if _, e = repo.CreditProvider(ctx, p.ID, price("1"), "initial"); e != nil {
 			t.Fatal(e)
 		}
-		if _, e = repo.ImportModels(ctx, p.ID, []biz.SupplyOffer{offer}); e != nil {
+		if _, e = repo.ImportModels(ctx, p.ID, []biz.SupplyImportEntry{{SupplyOffer: offer}}); e != nil {
 			t.Fatal(e)
 		}
 		if slug == "supplier-a" {
@@ -47,7 +47,7 @@ func TestSupplyImportNamespaceProtocolsAndDualSettlement(t *testing.T) {
 	if e != nil || len(models) != 1 || models[0].Slug != "same-model" || len(models[0].Offers) != 2 {
 		t.Fatalf("namespaces: %+v %v", models, e)
 	}
-	if _, e = repo.ImportModels(ctx, primary.ID, []biz.SupplyOffer{offer}); e != nil {
+	if _, e = repo.ImportModels(ctx, primary.ID, []biz.SupplyImportEntry{{SupplyOffer: offer}}); e != nil {
 		t.Fatal(e)
 	}
 	var count int64
@@ -64,9 +64,10 @@ func TestSupplyImportNamespaceProtocolsAndDualSettlement(t *testing.T) {
 	}
 	for _, scope := range []struct {
 		key, user int64
+		allUsers  bool
 		allowed   bool
-	}{{12, 1, true}, {12, 2, false}} {
-		items, err := repo.KeyModels(ctx, scope.key, scope.user)
+	}{{12, 1, false, true}, {12, 2, false, false}, {12, 2, true, true}} {
+		items, err := repo.KeyModels(ctx, scope.key, scope.user, scope.allUsers)
 		if scope.allowed {
 			if err != nil || len(items) != 1 || items[0].ID != "same-model" || len(items[0].Protocols) != 1 {
 				t.Fatalf("key catalog scope %+v: %+v %v", scope, items, err)

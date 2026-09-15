@@ -60,6 +60,36 @@ func TestCORSFilterAllowsOnlyConfiguredOrigins(t *testing.T) {
 	}
 }
 
+func TestCORSFilterAllowsLoopbackHostAliases(t *testing.T) {
+	h := CORSFilter("http://localhost:5173")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{}`))
+	req.Header.Set("Origin", "http://127.0.0.1:5173")
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	if res.Code != http.StatusOK || res.Header().Get("Access-Control-Allow-Origin") != "http://127.0.0.1:5173" {
+		t.Fatalf("loopback alias rejected: code=%d origin=%q body=%q", res.Code, res.Header().Get("Access-Control-Allow-Origin"), res.Body.String())
+	}
+
+	v6 := httptest.NewRequest(http.MethodOptions, "/api/v1/auth/login", nil)
+	v6.Header.Set("Origin", "http://[::1]:5173")
+	v6Res := httptest.NewRecorder()
+	h.ServeHTTP(v6Res, v6)
+	if v6Res.Code != http.StatusNoContent {
+		t.Fatalf("IPv6 loopback alias rejected: code=%d body=%q", v6Res.Code, v6Res.Body.String())
+	}
+
+	otherPort := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{}`))
+	otherPort.Header.Set("Origin", "http://127.0.0.1:3000")
+	otherPortRes := httptest.NewRecorder()
+	h.ServeHTTP(otherPortRes, otherPort)
+	if otherPortRes.Code != http.StatusForbidden {
+		t.Fatalf("different loopback port code = %d, want %d", otherPortRes.Code, http.StatusForbidden)
+	}
+}
+
 func TestCORSFilterFuncReadsLiveAllowlistOnEveryRequest(t *testing.T) {
 	l := live.New(&live.Snapshot{WebSecurity: conf.WebSecurity{
 		AllowedOrigins: []string{"https://old.example"},

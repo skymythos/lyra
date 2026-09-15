@@ -32,6 +32,7 @@ var consoleAuditActions = []string{
 	"member.update",
 	"member.remove",
 	"apikey.create",
+	"apikey.reassign",
 	"apikey.update_limits",
 	"apikey.set_status",
 	"apikey.rotate",

@@ -198,11 +198,22 @@ impl ReplayableRequest {
             }
         }
 
-        let authority = uri
-            .authority()
-            .ok_or(RewriteError::MissingBaseAuthority)?
-            .as_str();
-        headers.insert(HOST, HeaderValue::from_str(authority)?);
+        match self.version {
+            // HTTP/2 and HTTP/3 carry the authority in the `:authority`
+            // pseudo-header. An explicit host header on those versions is
+            // rejected by strict upstream edges (observed: api.kimi.com
+            // answers 400), so only HTTP/1.x requests get the rewritten host.
+            Version::HTTP_2 | Version::HTTP_3 => {
+                headers.remove(HOST);
+            }
+            _ => {
+                let authority = uri
+                    .authority()
+                    .ok_or(RewriteError::MissingBaseAuthority)?
+                    .as_str();
+                headers.insert(HOST, HeaderValue::from_str(authority)?);
+            }
+        }
         if let Ok(request_id) = HeaderValue::from_str(target.request_id) {
             headers.insert(X_REQUEST_ID, request_id);
         } else {
@@ -768,7 +779,15 @@ mod tests {
     }
 
     fn replayable(uri: &str, body: &'static [u8]) -> ReplayableRequest {
-        let request = Request::builder()
+        replayable_with_version(uri, body, Version::HTTP_11)
+    }
+
+    fn replayable_with_version(
+        uri: &str,
+        body: &'static [u8],
+        version: Version,
+    ) -> ReplayableRequest {
+        let mut request = Request::builder()
             .method(Method::POST)
             .uri(uri)
             .header(AUTHORIZATION, "Bearer sk-apg-client")
@@ -783,6 +802,7 @@ mod tests {
             .header("x-tidemind-quota-retry-terminal", "terminal")
             .body(())
             .expect("request");
+        *request.version_mut() = version;
         let (parts, ()) = request.into_parts();
         ReplayableRequest::from_parts(parts, Bytes::from_static(body))
     }
@@ -846,6 +866,33 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<Value>(&request_body(request).await).expect("JSON"),
             serde_json::json!({"model":"fallback","messages":[]})
+        );
+    }
+
+    #[test]
+    fn http2_attempt_drops_explicit_host_header() {
+        let request = replayable_with_version(
+            "/v1/chat/completions",
+            br#"{"model":"primary"}"#,
+            Version::HTTP_2,
+        )
+        .attempt(
+            ProviderTarget {
+                base_url: "https://provider.example",
+                credential: "provider-secret",
+                user_id: "",
+                protocol: ProviderProtocol::OpenAi,
+                request_id: "request-h2",
+            },
+            None,
+        )
+        .expect("rewrite");
+
+        assert_eq!(request.version(), Version::HTTP_2);
+        assert!(!request.headers().contains_key(HOST));
+        assert_eq!(
+            request.uri().authority().expect("authority").as_str(),
+            "provider.example"
         );
     }
 

@@ -29,7 +29,9 @@ export type ModelFamily = string
 const MODEL_FAMILY_PRESENTATION_ALIASES: Readonly<Record<string, string>> = {
   'Zhipu AI': 'Zhipu',
   ZhipuAI: 'Zhipu',
-  Doubao: 'ByteDance'
+  Doubao: 'ByteDance',
+  Apigo: 'ApiGo',
+  APIGO: 'ApiGo'
 }
 
 export function resolveModelFamilyPresentationKey(family: ModelFamily): ModelFamily {

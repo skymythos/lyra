@@ -10,3 +10,26 @@
 /.local/
 **/__pycache__/
 .idea
+
+# Binary archives and compressed files
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+*.bz2
+*.xz
+*.7z
+*.rar
+
+# Compiled binaries and OS artifacts
+*.exe
+*.dll
+*.so
+*.dylib
+*.dmg
+.DS_Store
+
+# Local agent workspace and dependencies
+/.zcode/
+node_modules/

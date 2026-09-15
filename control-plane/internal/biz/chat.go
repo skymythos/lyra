@@ -32,18 +32,19 @@ type Attachment struct {
 	SizeBytes      int
 }
 
-// ChatRelay streams an assistant completion from the upstream gateway. The
-// resolved sk-apg-* key keeps console chat on the same auth, rate-limit, usage,
-// billing, request-id, and call-log path as a direct API call.
+// ChatRelay streams an assistant completion directly from the configured
+// supply provider. Console chat is an unmetered playground: the relay resolves
+// the provider's own upstream credential and base URL per request and never
+// touches member API keys, budget reservations, or usage settlement.
 type ChatRelay interface {
-	Stream(ctx context.Context, apiKey, model string, history []*Message, prompt, systemPrompt, reasoningEffort string, observer ChatStreamObserver) (*RelayResult, error)
+	Stream(ctx context.Context, model string, history []*Message, prompt, systemPrompt, reasoningEffort string, observer ChatStreamObserver) (*RelayResult, error)
 }
 
 // ChatAttachmentRelay is implemented by relays that can map canonical
 // attachments to provider-native request bodies. Keeping the legacy Stream
 // seam preserves pure-text callers and test doubles.
 type ChatAttachmentRelay interface {
-	StreamMessage(ctx context.Context, apiKey, model string, history []*Message, prompt *Message, systemPrompt, reasoningEffort string, observer ChatStreamObserver) (*RelayResult, error)
+	StreamMessage(ctx context.Context, model string, history []*Message, prompt *Message, systemPrompt, reasoningEffort string, observer ChatStreamObserver) (*RelayResult, error)
 }
 
 const ChatToolWebSearch = "web_search"
@@ -56,13 +57,16 @@ type ChatOptions struct {
 	APIProtocol string
 	Tools       []ChatTool
 	ToolChoice  string
+	// ProviderID pins console chat to one supply provider. Zero leaves
+	// selection to the highest-weight eligible offer.
+	ProviderID int64
 }
 
 // ChatOptionsRelay preserves protocol and tool choices together with the
 // canonical message. Callers must not silently fall back to an option-less
 // relay when any explicit option was supplied.
 type ChatOptionsRelay interface {
-	StreamMessageWithOptions(ctx context.Context, apiKey, model string, history []*Message, prompt *Message, systemPrompt, reasoningEffort string, options ChatOptions, observer ChatStreamObserver) (*RelayResult, error)
+	StreamMessageWithOptions(ctx context.Context, model string, history []*Message, prompt *Message, systemPrompt, reasoningEffort string, options ChatOptions, observer ChatStreamObserver) (*RelayResult, error)
 }
 
 // ChatToolRelay is kept as a compatibility alias for callers that adopted the
@@ -91,7 +95,7 @@ type ChatStreamObserver struct {
 	OnCitation       func(ChatCitation)
 }
 
-// RelayResult is the normalized result returned by the gateway relay.
+// RelayResult is the normalized result returned by the provider relay.
 type RelayResult struct {
 	Content          string
 	ReasoningContent string
@@ -101,23 +105,17 @@ type RelayResult struct {
 	RequestID        string
 }
 
-// ChatAPIKeyResolver resolves the exact caller-owned credential used by chat.
-// A nil key ID means the protected member default.
-type ChatAPIKeyResolver interface {
-	ResolveForChat(ctx context.Context, userID int64, keyID *int64) (string, error)
-}
-
 // ChatUsecase implements stateless in-console chat. Conversation state belongs
-// to the client; Platform only validates and relays one model call.
+// to the client; Platform forwards one model call to the selected supplier.
 type ChatUsecase struct {
 	identity    *IdentityUsecase
 	relay       ChatRelay
-	apikeys     ChatAPIKeyResolver
 	modelAccess ModelAuthorizer
 }
 
-// ModelAuthorizer is the narrow Platform model-access seam used immediately
-// before Chat resolves a customer API key or contacts Gateway.
+// ModelAuthorizer is the Platform model-access seam Chat uses for the model
+// list and optional web-search capability checks. Playground send does not
+// consult catalog entitlements.
 type ModelAuthorizer interface {
 	IsAuthorized(context.Context, string) (bool, error)
 	VisibleChatModels(context.Context) ([]*CatalogModel, string, error)
@@ -125,8 +123,8 @@ type ModelAuthorizer interface {
 }
 
 // NewChatUsecase constructs the stateless chat usecase.
-func NewChatUsecase(identity *IdentityUsecase, relay ChatRelay, apikeys ChatAPIKeyResolver, modelAccess ModelAuthorizer) *ChatUsecase {
-	return &ChatUsecase{identity: identity, relay: relay, apikeys: apikeys, modelAccess: modelAccess}
+func NewChatUsecase(identity *IdentityUsecase, relay ChatRelay, modelAccess ModelAuthorizer) *ChatUsecase {
+	return &ChatUsecase{identity: identity, relay: relay, modelAccess: modelAccess}
 }
 
 // ListModels returns the caller's Platform-scoped Chat inventory. Membership
@@ -170,6 +168,8 @@ type SendUsage struct {
 
 // Send validates caller-owned context and streams one stateless model call.
 // It does not create threads, persist messages, or retain prompt/response text.
+// apiKeyID is accepted for wire compatibility and ignored: console chat calls
+// the configured supply provider directly with the provider credential.
 func (uc *ChatUsecase) Send(ctx context.Context, userID int64, apiKeyID *int64, content, modelSlug,
 	systemPrompt, reasoningEffort string, history []*Message, observer ChatStreamObserver) (*SendUsage, error) {
 	return uc.SendMessage(ctx, userID, apiKeyID, &Message{Role: "user", Content: content}, modelSlug,
@@ -177,7 +177,8 @@ func (uc *ChatUsecase) Send(ctx context.Context, userID int64, apiKeyID *int64, 
 }
 
 // SendMessage validates and relays a canonical user message with optional
-// attachments. Attachments-only messages are valid.
+// attachments. Attachments-only messages are valid. apiKeyID is accepted for
+// wire compatibility and ignored (see Send).
 func (uc *ChatUsecase) SendMessage(ctx context.Context, userID int64, apiKeyID *int64, prompt *Message, modelSlug,
 	systemPrompt, reasoningEffort string, history []*Message, observer ChatStreamObserver) (*SendUsage, error) {
 	return uc.SendMessageWithOptions(ctx, userID, apiKeyID, prompt, modelSlug, systemPrompt, reasoningEffort, history, ChatOptions{}, observer)
@@ -234,13 +235,9 @@ func (uc *ChatUsecase) sendMessageWithOptions(ctx context.Context, userID int64,
 	if uc.modelAccess == nil {
 		return nil, apierr.New(apierr.InternalError, "model access resolver not configured")
 	}
-	allowed, err := uc.modelAccess.IsAuthorized(ctx, model)
-	if err != nil {
-		return nil, err
-	}
-	if !allowed {
-		return nil, apierr.New(apierr.ModelNotAvailable, "model is not available")
-	}
+	// Console chat is an unmetered playground: it forwards to the selected
+	// supply provider. Platform catalog entitlements do not apply; the supply
+	// offer is the only availability gate.
 	if len(options.Tools) > 0 {
 		enabled, toolErr := uc.modelAccess.SupportsTool(ctx, model, options.Tools[0].Type)
 		if toolErr != nil {
@@ -250,30 +247,29 @@ func (uc *ChatUsecase) sendMessageWithOptions(ctx context.Context, userID int64,
 			return nil, apierr.New(apierr.ValidationFailed, "WebSearch is not enabled for this model")
 		}
 	}
-	apiKey, err := uc.resolveUserAPIKey(ctx, userID, apiKeyID)
-	if err != nil {
-		return nil, err
-	}
+	// apiKeyID is intentionally unused: chat is an unmetered playground that
+	// calls the supply provider directly, so no member credential is resolved.
+	_ = apiKeyID
 	if uc.relay == nil {
 		return nil, apierr.New(apierr.InternalError, "chat relay not configured")
 	}
 	var relayResult *RelayResult
 	if optionsRelay, ok := uc.relay.(ChatOptionsRelay); ok {
-		relayResult, err = optionsRelay.StreamMessageWithOptions(ctx, apiKey, model, normalizedHistory, prompt, systemPrompt, reasoningEffort, options, observer)
+		relayResult, err = optionsRelay.StreamMessageWithOptions(ctx, model, normalizedHistory, prompt, systemPrompt, reasoningEffort, options, observer)
 	} else if options.APIProtocol != "" || len(options.Tools) > 0 {
 		return nil, apierr.New(apierr.InternalError, "chat options relay not configured")
 	} else if attachmentRelay, ok := uc.relay.(ChatAttachmentRelay); ok {
-		relayResult, err = attachmentRelay.StreamMessage(ctx, apiKey, model, normalizedHistory, prompt, systemPrompt, reasoningEffort, observer)
+		relayResult, err = attachmentRelay.StreamMessage(ctx, model, normalizedHistory, prompt, systemPrompt, reasoningEffort, observer)
 	} else if len(prompt.Attachments) > 0 {
 		return nil, apierr.New(apierr.InternalError, "chat attachment relay not configured")
 	} else {
-		relayResult, err = uc.relay.Stream(ctx, apiKey, model, normalizedHistory, prompt.Content, systemPrompt, reasoningEffort, observer)
+		relayResult, err = uc.relay.Stream(ctx, model, normalizedHistory, prompt.Content, systemPrompt, reasoningEffort, observer)
 	}
 	if err != nil {
 		relayErr := apierr.From(err)
 		switch relayErr.Code {
 		case apierr.ValidationFailed, apierr.RateLimited, apierr.LimitExceedsBudget,
-			apierr.InsufficientBalance, apierr.UpstreamError:
+			apierr.InsufficientBalance, apierr.ModelNotAvailable, apierr.UpstreamError:
 			return sendUsageFromRelayResult(relayResult, model), err
 		}
 		return sendUsageFromRelayResult(relayResult, model), apierr.New(apierr.UpstreamError, "upstream stream failed").WithCause(err)
@@ -293,7 +289,7 @@ func normalizeChatOptions(options ChatOptions) (ChatOptions, error) {
 		if strings.TrimSpace(options.ToolChoice) != "" {
 			return ChatOptions{}, apierr.New(apierr.ValidationFailed, "tool_choice requires tools")
 		}
-		return ChatOptions{APIProtocol: protocol}, nil
+		return ChatOptions{APIProtocol: protocol, ProviderID: options.ProviderID}, nil
 	}
 	if len(options.Tools) != 1 || strings.ToLower(strings.TrimSpace(options.Tools[0].Type)) != ChatToolWebSearch {
 		return ChatOptions{}, apierr.New(apierr.ValidationFailed, "unsupported chat tool")
@@ -309,6 +305,7 @@ func normalizeChatOptions(options ChatOptions) (ChatOptions, error) {
 		APIProtocol: protocol,
 		Tools:       []ChatTool{{Type: ChatToolWebSearch}},
 		ToolChoice:  choice,
+		ProviderID:  options.ProviderID,
 	}, nil
 }
 
@@ -453,11 +450,4 @@ func normalizeChatHistory(history []*Message) ([]*Message, error) {
 		})
 	}
 	return normalized, nil
-}
-
-func (uc *ChatUsecase) resolveUserAPIKey(ctx context.Context, userID int64, keyID *int64) (string, error) {
-	if uc.apikeys == nil {
-		return "", apierr.New(apierr.InternalError, "chat apikey resolver not configured")
-	}
-	return uc.apikeys.ResolveForChat(ctx, userID, keyID)
 }

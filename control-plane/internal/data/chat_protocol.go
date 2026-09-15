@@ -110,18 +110,7 @@ func buildChatUpstreamMessageRequestsWithOptions(model *biz.CatalogModel, modelS
 			return nil, err
 		}
 	}
-	var primary *chatUpstreamRequest
-	var err error
-	switch protocol {
-	case chatProtocolResponses:
-		primary, err = buildOpenAIResponsesRequest(modelSlug, history, prompt, systemPrompt, reasoningEffort, options)
-	case chatProtocolAnthropic:
-		primary, err = buildAnthropicChatRequest(model, modelSlug, history, prompt, systemPrompt, reasoningEffort, options)
-	case chatProtocolGemini:
-		primary, err = buildGeminiChatRequest(modelSlug, history, prompt, systemPrompt, reasoningEffort, options)
-	default:
-		primary, err = buildOpenAIChatRequest(model, modelSlug, history, prompt, systemPrompt, reasoningEffort, options)
-	}
+	primary, err := buildChatUpstreamRequestForWire(protocol, model, modelSlug, history, prompt, systemPrompt, reasoningEffort, options)
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +128,19 @@ func buildChatUpstreamMessageRequestsWithOptions(model *biz.CatalogModel, modelS
 		return nil, err
 	}
 	return append(requests, fallback), nil
+}
+
+func buildChatUpstreamRequestForWire(protocol chatWireProtocol, model *biz.CatalogModel, modelSlug string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, options biz.ChatOptions) (*chatUpstreamRequest, error) {
+	switch protocol {
+	case chatProtocolResponses:
+		return buildOpenAIResponsesRequest(modelSlug, history, prompt, systemPrompt, reasoningEffort, options)
+	case chatProtocolAnthropic:
+		return buildAnthropicChatRequest(model, modelSlug, history, prompt, systemPrompt, reasoningEffort, options)
+	case chatProtocolGemini:
+		return buildGeminiChatRequest(modelSlug, history, prompt, systemPrompt, reasoningEffort, options)
+	default:
+		return buildOpenAIChatRequest(model, modelSlug, history, prompt, systemPrompt, reasoningEffort, options)
+	}
 }
 
 func strictChatProtocol(model *biz.CatalogModel, history []*biz.Message, prompt *biz.Message, options biz.ChatOptions) (chatWireProtocol, error) {
@@ -871,4 +873,121 @@ func safeChatCitation(rawURL, title string) (biz.ChatCitation, bool) {
 		titleRunes = titleRunes[:256]
 	}
 	return biz.ChatCitation{URL: parsed.String(), Title: string(titleRunes)}, true
+}
+
+// chatSupplyRequestProtocol maps a relay wire protocol to the supply request
+// protocol stored on offers and used by gateway reservations.
+func chatSupplyRequestProtocol(protocol chatWireProtocol) string {
+	switch protocol {
+	case chatProtocolResponses:
+		return "openai_responses"
+	case chatProtocolAnthropic:
+		return "anthropic_messages"
+	case chatProtocolGemini:
+		return "gemini_generate_content"
+	default:
+		return "openai_chat_completions"
+	}
+}
+
+func chatWireProtocolFromSupply(protocol string) chatWireProtocol {
+	switch strings.TrimSpace(protocol) {
+	case "openai_responses":
+		return chatProtocolResponses
+	case "anthropic_messages", "anthropic":
+		return chatProtocolAnthropic
+	case "gemini_generate_content", "gemini":
+		return chatProtocolGemini
+	default:
+		return chatProtocolOpenAI
+	}
+}
+
+// retargetChatUpstreamRequest rewrites the wire model name to the selected
+// offer's upstream model: inside the JSON body for OpenAI and Anthropic
+// protocols, and inside the URL path for Gemini.
+func retargetChatUpstreamRequest(req *chatUpstreamRequest, upstreamModel string) (*chatUpstreamRequest, error) {
+	upstreamModel = strings.TrimSpace(upstreamModel)
+	if upstreamModel == "" {
+		return nil, errors.New("chat supply target has no upstream model")
+	}
+	out := *req
+	if req.Protocol == chatProtocolGemini {
+		const prefix = "/v1beta/models/"
+		rest, ok := strings.CutPrefix(req.Path, prefix)
+		if !ok {
+			return nil, fmt.Errorf("gemini upstream path %q is invalid", req.Path)
+		}
+		index := strings.Index(rest, ":")
+		if index < 0 {
+			return nil, fmt.Errorf("gemini upstream path %q is invalid", req.Path)
+		}
+		out.Path = prefix + url.PathEscape(upstreamModel) + rest[index:]
+		return &out, nil
+	}
+	var body map[string]any
+	if err := json.Unmarshal(req.Body, &body); err != nil {
+		return nil, fmt.Errorf("chat upstream request body is invalid: %w", err)
+	}
+	body["model"] = upstreamModel
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("chat upstream request body is invalid: %w", err)
+	}
+	out.Body = raw
+	return &out, nil
+}
+
+// joinChatProviderURL targets a provider base URL with a request path,
+// mirroring the gateway's base-URL rewrite: the base URL may carry a path
+// prefix and the request path keeps its own query string. The escaped request
+// path is concatenated verbatim so already-escaped segments (for example a
+// Gemini model name) are never double-encoded.
+func joinChatProviderURL(baseURL, path string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("provider base url is invalid")
+	}
+	base := strings.TrimRight(parsed.String(), "/")
+	reqPath, reqQuery, _ := strings.Cut(path, "?")
+	joined := base + "/" + strings.TrimLeft(reqPath, "/")
+	if reqQuery != "" {
+		joined += "?" + reqQuery
+	}
+	return joined, nil
+}
+
+// chatProviderAuthHeader returns the provider credential header for the
+// protocol family, mirroring the gateway's provider auth rewrite. Gemini
+// authenticates with a query parameter instead, so it returns empty strings.
+func chatProviderAuthHeader(protocol chatWireProtocol, apiKey string) (string, string) {
+	key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(apiKey), "Bearer "))
+	if key == "" {
+		return "", ""
+	}
+	if protocol == chatProtocolAnthropic {
+		return "x-api-key", key
+	}
+	if protocol == chatProtocolGemini {
+		return "", ""
+	}
+	return "Authorization", "Bearer " + key
+}
+
+// withGeminiAPIKey appends the key query parameter Gemini providers expect,
+// preserving the request's existing query (for example alt=sse).
+func withGeminiAPIKey(rawURL, apiKey string) (string, error) {
+	key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(apiKey), "Bearer "))
+	if key == "" {
+		return "", errors.New("provider api key is empty")
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "", errors.New("provider request url is invalid")
+	}
+	query := parsed.Query()
+	query.Set("key", key)
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
 }

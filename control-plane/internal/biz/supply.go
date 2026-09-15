@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/google/uuid"
@@ -34,8 +33,11 @@ type SupplyModel struct {
 	ID                                                                int64
 	Slug, DisplayName                                                 string
 	Modalities                                                        []string
-	Offers                                                            []SupplyOffer
-	CreatedAt, UpdatedAt                                              time.Time
+	// ContextWindow is the operator-declared context window in tokens.
+	// Zero means "follow the bound offers' input limits" (legacy behavior).
+	ContextWindow        int64
+	Offers               []SupplyOffer
+	CreatedAt, UpdatedAt time.Time
 }
 
 type SupplyOffer struct {
@@ -105,6 +107,31 @@ type SupplyClaimInput struct {
 	AffinityVersion int64
 }
 
+// ChatSupplyTarget is the direct provider endpoint a console chat stream
+// calls. The API key is the provider's own upstream credential, decrypted at
+// selection time; chat never touches member API keys, budget reservations, or
+// usage settlement.
+type ChatSupplyTarget struct {
+	ProviderID, OfferID int64
+	Protocol            string
+	BaseURL, APIKey     string
+	UpstreamModel       string
+}
+
+// ChatSupplySelector resolves the direct provider target for one chat request
+// protocol (for example "openai_chat_completions" or "anthropic_messages").
+// Console chat is an unmetered playground: selection only reads the offer and
+// provider rows.
+type ChatSupplySelector interface {
+	SelectChatSupply(ctx context.Context, modelSlug, protocol string) (*ChatSupplyTarget, error)
+}
+
+// ChatSupplyPinSelector optionally restricts console chat to one provider so
+// the playground can test a specific supplier instead of the highest-weight offer.
+type ChatSupplyPinSelector interface {
+	SelectChatSupplyForProvider(ctx context.Context, modelSlug, protocol string, providerID int64) (*ChatSupplyTarget, error)
+}
+
 type SupplyRepo interface {
 	ListProviders(context.Context) ([]SupplyProvider, error)
 	UpsertProvider(context.Context, SupplyProvider) (*SupplyProvider, error)
@@ -135,18 +162,13 @@ type SupplyCacheRefresher interface {
 }
 
 type SupplyUsecase struct {
-	repo         SupplyRepo
-	identities   *IdentityUsecase
-	refresher    SupplyCacheRefresher
-	allowedHosts string
+	repo       SupplyRepo
+	identities *IdentityUsecase
+	refresher  SupplyCacheRefresher
 }
 
-func NewSupplyUsecase(repo SupplyRepo, identities *IdentityUsecase, refresher SupplyCacheRefresher, dataConf *conf.Data) *SupplyUsecase {
-	allowedHosts := ""
-	if dataConf != nil {
-		allowedHosts = dataConf.ProviderUpstreamAllowedHosts
-	}
-	return &SupplyUsecase{repo: repo, identities: identities, refresher: refresher, allowedHosts: allowedHosts}
+func NewSupplyUsecase(repo SupplyRepo, identities *IdentityUsecase, refresher SupplyCacheRefresher) *SupplyUsecase {
+	return &SupplyUsecase{repo: repo, identities: identities, refresher: refresher}
 }
 
 func (uc *SupplyUsecase) authorizeManagement(ctx context.Context, userID int64) error {
@@ -211,6 +233,26 @@ func (uc *SupplyUsecase) ListProviders(ctx context.Context, userID int64) ([]Sup
 	return uc.repo.ListProviders(ctx)
 }
 
+// ProviderAPIKey reveals one provider's decrypted upstream credential so the
+// console can display it to administrators; only management roles may call it.
+func (uc *SupplyUsecase) ProviderAPIKey(ctx context.Context, userID, providerID int64) (string, error) {
+	if err := uc.authorizeManagement(ctx, userID); err != nil {
+		return "", err
+	}
+	repo, ok := uc.repo.(SupplyCatalogRepo)
+	if !ok {
+		return "", fmt.Errorf("supply provider repository unavailable")
+	}
+	provider, err := repo.ProviderCredentials(ctx, providerID)
+	if err != nil {
+		return "", err
+	}
+	if provider == nil {
+		return "", apierr.New(apierr.ResourceNotFound, "provider not found")
+	}
+	return provider.APIKey, nil
+}
+
 func (uc *SupplyUsecase) UpsertProvider(ctx context.Context, userID int64, in SupplyProvider) (*SupplyProvider, error) {
 	if err := uc.authorizeManagement(ctx, userID); err != nil {
 		return nil, err
@@ -234,7 +276,7 @@ func (uc *SupplyUsecase) UpsertProvider(ctx context.Context, userID int64, in Su
 		if raw == "" {
 			continue
 		}
-		if err := ValidateProviderUpstreamBaseURL(raw, uc.allowedHosts); err != nil {
+		if err := ValidateProviderUpstreamBaseURL(raw); err != nil {
 			return nil, err
 		}
 		baseURLs[family] = raw
@@ -242,7 +284,7 @@ func (uc *SupplyUsecase) UpsertProvider(ctx context.Context, userID int64, in Su
 	// Legacy clients supplied one protocol/base_url pair. Preserve that exact
 	// family without inventing endpoints for any other protocol.
 	if in.BaseURLs == nil && in.BaseURL != "" && (in.Protocol == "openai" || in.Protocol == "anthropic" || in.Protocol == "gemini") {
-		if err := ValidateProviderUpstreamBaseURL(in.BaseURL, uc.allowedHosts); err != nil {
+		if err := ValidateProviderUpstreamBaseURL(in.BaseURL); err != nil {
 			return nil, err
 		}
 		baseURLs[in.Protocol] = in.BaseURL
@@ -286,6 +328,22 @@ func DeriveOfferProtocols(baseURLs map[string]string, upstreamModel string) []st
 	return narrowEmbeddingProtocols(SupplyProtocolsForBaseURLs(baseURLs), upstreamModel)
 }
 
+// intersectSupplyProtocols keeps the protocols present in both lists,
+// preserving allowed's order so stored sets stay canonical.
+func intersectSupplyProtocols(allowed, selected []string) []string {
+	want := make(map[string]bool, len(selected))
+	for _, protocol := range selected {
+		want[protocol] = true
+	}
+	out := make([]string, 0, len(allowed))
+	for _, protocol := range allowed {
+		if want[protocol] {
+			out = append(out, protocol)
+		}
+	}
+	return out
+}
+
 // narrowEmbeddingProtocols restricts embedding-named models to the embeddings
 // protocol because embedding endpoints speak no chat protocol. Providers
 // without an OpenAI base URL keep the full derived set.
@@ -317,7 +375,13 @@ func (uc *SupplyUsecase) CreditProvider(ctx context.Context, userID, providerID 
 	if amount.Sign() <= 0 || strings.TrimSpace(key) == "" {
 		return nil, apierr.New(apierr.ValidationFailed, "positive amount and idempotency_key are required")
 	}
-	return uc.repo.CreditProvider(ctx, providerID, amount, strings.TrimSpace(key))
+	entry, err := uc.repo.CreditProvider(ctx, providerID, amount, strings.TrimSpace(key))
+	// The snapshot projection drops zero-balance providers, so a top-up must
+	// rebuild it for the provider's models to return to the gateway list.
+	if err == nil && uc.refresher != nil {
+		err = uc.refresher.RefreshPlatform(ctx)
+	}
+	return entry, err
 }
 
 func (uc *SupplyUsecase) ListLedger(ctx context.Context, userID, providerID int64) ([]SupplyLedgerEntry, error) {
@@ -356,6 +420,9 @@ func (uc *SupplyUsecase) UpsertModel(ctx context.Context, userID int64, in Suppl
 		}
 		in.Modalities = existing.Modalities
 	}
+	if err := validateSupplyContextWindow(in.ContextWindow); err != nil {
+		return nil, err
+	}
 	var err error
 	if in.Modalities, err = normalizeSupplyModalities(in.Modalities); err != nil {
 		return nil, err
@@ -368,6 +435,20 @@ func (uc *SupplyUsecase) UpsertModel(ctx context.Context, userID int64, in Suppl
 }
 
 var SupplyModalities = []string{"text", "image", "file", "audio", "video"}
+
+// SupplyContextWindowChoices is the selectable context window preset list,
+// aligned with the console's 16K/64K/128K/256K/1M segmented bar. Zero is
+// always valid and means "follow the bound offers' input limits".
+var SupplyContextWindowChoices = []int64{0, 16000, 64000, 128000, 256000, 1000000}
+
+func validateSupplyContextWindow(value int64) error {
+	for _, choice := range SupplyContextWindowChoices {
+		if value == choice {
+			return nil
+		}
+	}
+	return apierr.New(apierr.ValidationFailed, "context_window must be 0 or one of 16000, 64000, 128000, 256000, 1000000")
+}
 
 // normalizeSupplyModalities validates the modality set; empty means text-only.
 func normalizeSupplyModalities(values []string) ([]string, error) {
@@ -399,11 +480,19 @@ func (uc *SupplyUsecase) UpsertOffer(ctx context.Context, userID int64, in Suppl
 	if strings.TrimSpace(in.UpstreamModel) == "" || in.InputPrice.Sign() < 0 || in.OutputPrice.Sign() < 0 || in.CachedInputPrice.Sign() < 0 || in.MaxInputTokens <= 0 || in.MaxOutputTokens <= 0 {
 		return nil, apierr.New(apierr.ValidationFailed, "valid model offer fields are required")
 	}
-	// Protocols are derived from the provider's configured base URLs; any
-	// client-supplied list is ignored.
+	// The provider's base URLs define the full protocol set the upstream can
+	// serve; an operator-supplied list narrows it to the subset this model
+	// actually speaks. An empty list keeps the full derived set so legacy
+	// clients behave exactly as before.
 	protocols, err := uc.offerProtocols(ctx, in.ProviderID, in.UpstreamModel)
 	if err != nil {
 		return nil, err
+	}
+	if len(in.Protocols) > 0 {
+		protocols = intersectSupplyProtocols(protocols, in.Protocols)
+		if len(protocols) == 0 {
+			return nil, apierr.New(apierr.ValidationFailed, "selected protocols are not served by the provider's configured base URLs")
+		}
 	}
 	in.Protocols = protocols
 	if err := validateSupplyOffer(&in); err != nil {
@@ -465,14 +554,14 @@ func (uc *SupplyUsecase) DeleteProvider(ctx context.Context, userID, providerID 
 		return err
 	}
 	if offers > 0 {
-		return apierr.New(apierr.ValidationFailed, "该供应商下仍存在报价，请先删除全部报价")
+		return apierr.New(apierr.ProviderHasOffers, "provider still has offers; delete all offers first")
 	}
 	ledger, err := uc.repo.CountProviderLedger(ctx, providerID)
 	if err != nil {
 		return err
 	}
 	if ledger > 0 {
-		return apierr.New(apierr.ValidationFailed, "该供应商存在资金流水记录，不可删除")
+		return apierr.New(apierr.ProviderHasLedger, "provider has fund ledger records and cannot be deleted")
 	}
 	if err := uc.repo.DeleteProvider(ctx, providerID); err != nil {
 		return err
@@ -493,7 +582,7 @@ func (uc *SupplyUsecase) DeleteModel(ctx context.Context, userID, modelID int64)
 		return err
 	}
 	if offers > 0 {
-		return apierr.New(apierr.ValidationFailed, "该模型下仍存在报价，请先删除全部报价")
+		return apierr.New(apierr.ModelHasOffers, "model still has offers; delete all offers first")
 	}
 	if err := uc.repo.DeleteModel(ctx, modelID); err != nil {
 		return err
@@ -515,7 +604,7 @@ func (uc *SupplyUsecase) DeleteOffer(ctx context.Context, userID, offerID int64)
 		return err
 	}
 	if reservations > 0 {
-		return apierr.New(apierr.ValidationFailed, "该报价存在预留或结算记录，不可删除，可改为停用")
+		return apierr.New(apierr.OfferHasRecords, "offer has reservation or settlement records; disable it instead of deleting")
 	}
 	if err := uc.repo.DeleteOffer(ctx, offerID); err != nil {
 		return err
@@ -524,22 +613,6 @@ func (uc *SupplyUsecase) DeleteOffer(ctx context.Context, userID, offerID int64)
 		return uc.refresher.RefreshPlatform(ctx)
 	}
 	return nil
-}
-
-func (uc *SupplyUsecase) ResetAffinity(ctx context.Context, userID, apiKeyID, modelID int64) (bool, error) {
-	if err := uc.authorizeManagement(ctx, userID); err != nil {
-		return false, err
-	}
-	if apiKeyID <= 0 || modelID <= 0 {
-		return false, apierr.New(apierr.ValidationFailed, "key_id and model_id are required")
-	}
-	repo, ok := uc.repo.(interface {
-		ResetAffinity(context.Context, int64, int64) (bool, error)
-	})
-	if !ok {
-		return false, fmt.Errorf("supply affinity repository unavailable")
-	}
-	return repo.ResetAffinity(ctx, apiKeyID, modelID)
 }
 
 func (uc *SupplyUsecase) Reserve(ctx context.Context, in SupplyReserveInput) (*SupplyReservation, error) {

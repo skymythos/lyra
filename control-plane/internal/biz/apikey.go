@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
@@ -25,7 +26,8 @@ const (
 	APIKeyScopeProject = "project"
 )
 
-// Project lifecycle states. A disabled project projects its key as disabled.
+// Project lifecycle states. Updating a project writes the matching status onto
+// its API key; the gateway then reads only api_keys.status.
 const (
 	ProjectActive   = "active"
 	ProjectDisabled = "disabled"
@@ -125,12 +127,18 @@ type APIKeySpendReader interface {
 }
 
 type APIKeyRepo interface {
-	List(ctx context.Context, vis *APIKeyVisibility, query, status string, offset, limit int) ([]*APIKey, int64, error)
+	List(ctx context.Context, vis *APIKeyVisibility, query, status, scopeType string, ownerUserID int64, offset, limit int) ([]*APIKey, int64, error)
 	Get(ctx context.Context, keyID int64) (*APIKey, error)
 	GetSecretMaterial(ctx context.Context, keyID int64) (*APIKeySecretMaterial, error)
 	LookupByID(ctx context.Context, keyID int64) (*APIKey, error)
 	GetBySecretHash(ctx context.Context, secretHash string) (*APIKey, error)
 	LookupUserDefault(ctx context.Context, userID int64) (*APIKey, error)
+	// CreateForUser provisions the member's single personal API key. The
+	// plaintext secret is returned only on success and never stored again.
+	CreateForUser(ctx context.Context, userID int64, name, use string, limits APIKeyLimits) (*APIKey, string, error)
+	// ReassignForUser soft-deletes any existing personal key and issues a new
+	// one. Returns the plaintext secret once.
+	ReassignForUser(ctx context.Context, userID int64) (*APIKey, string, error)
 	UpdateLimits(ctx context.Context, keyID int64, limits APIKeyLimits) (*APIKey, error)
 	SetStatus(ctx context.Context, keyID int64, status string) (*APIKey, error)
 }
@@ -165,7 +173,7 @@ func (uc *APIKeyUsecase) canView(ctx context.Context, actorUserID int64, identit
 	return false, nil
 }
 
-func (uc *APIKeyUsecase) List(ctx context.Context, actorUserID int64, ownedOnly bool, query, status string, offset, limit int) ([]*APIKey, int64, error) {
+func (uc *APIKeyUsecase) List(ctx context.Context, actorUserID int64, ownedOnly bool, query, status, scopeType string, ownerUserID int64, offset, limit int) ([]*APIKey, int64, error) {
 	identity, err := uc.identity.Resolve(ctx, actorUserID)
 	if err != nil {
 		return nil, 0, err
@@ -181,7 +189,7 @@ func (uc *APIKeyUsecase) List(ctx context.Context, actorUserID int64, ownedOnly 
 			vis.ProjectIDs = projectIDs
 		}
 	}
-	keys, total, err := uc.repo.List(ctx, vis, query, status, offset, limit)
+	keys, total, err := uc.repo.List(ctx, vis, query, status, scopeType, ownerUserID, offset, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -265,7 +273,7 @@ func (uc *APIKeyUsecase) Reveal(ctx context.Context, userID, keyID int64) (strin
 		return "", apierr.New(apierr.PermissionDenied, "only the key owner or a project member may reveal this API key")
 	}
 	if key.Status != APIKeyActive {
-		return "", apierr.New(apierr.APIKeyRequired, "API key is disabled")
+		return "", apierr.New(apierr.APIKeyInactive, "API key is disabled")
 	}
 	material, err := uc.repo.GetSecretMaterial(ctx, keyID)
 	if err != nil {
@@ -281,16 +289,53 @@ func (uc *APIKeyUsecase) Reveal(ctx context.Context, userID, keyID int64) (strin
 	}
 	return secret, nil
 }
-func (uc *APIKeyUsecase) ResolveForChat(ctx context.Context, userID int64, keyID *int64) (string, error) {
-	if keyID == nil {
-		key, err := uc.Personal(ctx, userID)
-		if err != nil {
-			return "", err
-		}
-		keyID = &key.ID
+
+// Create assigns a personal API key to an active member. Administrators only;
+// each member may hold at most one non-deleted personal key.
+func (uc *APIKeyUsecase) Create(ctx context.Context, actorUserID, targetUserID int64, name, use string, limits APIKeyLimits) (*APIKey, string, error) {
+	if _, err := uc.identity.RequireAdmin(ctx, actorUserID); err != nil {
+		return nil, "", err
 	}
-	return uc.Reveal(ctx, userID, *keyID)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, "", apierr.New(apierr.ValidationFailed, "name is required")
+	}
+	if targetUserID <= 0 {
+		return nil, "", apierr.New(apierr.ValidationFailed, "user_id is required")
+	}
+	if err := validateKeyLimitPyramid(limits); err != nil {
+		return nil, "", err
+	}
+	key, secret, err := uc.repo.CreateForUser(ctx, targetUserID, name, strings.TrimSpace(use), limits)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := uc.populateSpend(ctx, []*APIKey{key}); err != nil {
+		return nil, "", err
+	}
+	return key, secret, nil
 }
+
+// Reassign replaces a member's personal API key with a newly issued secret.
+// Administrators only. Prefer this over Create when an existing key may already
+// be present.
+func (uc *APIKeyUsecase) Reassign(ctx context.Context, actorUserID, targetUserID int64) (*APIKey, string, error) {
+	if _, err := uc.identity.RequireAdmin(ctx, actorUserID); err != nil {
+		return nil, "", err
+	}
+	if targetUserID <= 0 {
+		return nil, "", apierr.New(apierr.ValidationFailed, "user_id is required")
+	}
+	key, secret, err := uc.repo.ReassignForUser(ctx, targetUserID)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := uc.populateSpend(ctx, []*APIKey{key}); err != nil {
+		return nil, "", err
+	}
+	return key, secret, nil
+}
+
 func (uc *APIKeyUsecase) UpdateLimits(ctx context.Context, userID, keyID int64, limits APIKeyLimits) (*APIKey, error) {
 	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
 		return nil, err
@@ -313,8 +358,8 @@ func (uc *APIKeyUsecase) SetStatus(ctx context.Context, userID, keyID int64, sta
 		return nil, err
 	}
 	if identity.Role != RoleAdmin {
-		// Members may only toggle their own personal key; project keys stay
-		// administrator-only.
+		// Members may only toggle their own personal key; project keys are
+		// rejected for everyone in setStatus below.
 		key, err := uc.repo.Get(ctx, keyID)
 		if err != nil {
 			return nil, err
@@ -342,9 +387,14 @@ func (uc *APIKeyUsecase) setStatus(ctx context.Context, actorUserID, keyID int64
 	if key == nil {
 		return nil, apierr.New(apierr.KeyNotFound, "key not found")
 	}
+	// A project key's status mirrors its project row; flipping it here would
+	// desync the pair, so only the project status endpoints may move it.
+	if key.ScopeType == APIKeyScopeProject {
+		return nil, apierr.New(apierr.PermissionDenied, "project key status follows its project; change the project status instead")
+	}
 	key, err = uc.repo.SetStatus(ctx, keyID, status)
 	if errors.Is(err, ErrOwnerInactiveDuringKeyEnable) {
-		return nil, apierr.New(apierr.Conflict, "inactive owner cannot enable an API key")
+		return nil, apierr.New(apierr.KeyOwnerInactive, "inactive owner cannot enable an API key")
 	}
 	return key, err
 }

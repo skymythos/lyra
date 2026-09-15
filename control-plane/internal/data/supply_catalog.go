@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -123,7 +124,7 @@ func validateProviderOffer(provider SupplyProvider, offer biz.SupplyOffer) error
 			}
 		}
 		if !found {
-			return apierr.New(apierr.ValidationFailed, "model protocol is not supported by provider")
+			return apierr.New(apierr.ModelProtocolUnsupported, "model protocol is not supported by provider")
 		}
 	}
 	return nil
@@ -141,20 +142,36 @@ func (r *supplyRepo) ProviderCredentials(ctx context.Context, providerID int64) 
 	return &result, nil
 }
 
-func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, offers []biz.SupplyOffer) ([]biz.SupplyModel, error) {
+func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, entries []biz.SupplyImportEntry) ([]biz.SupplyModel, error) {
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var provider SupplyProvider
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", providerID).Take(&provider).Error; err != nil {
 			return err
 		}
-		for _, offer := range offers {
+		for _, entry := range entries {
+			offer := entry.SupplyOffer
 			if err := validateProviderOffer(provider, offer); err != nil {
 				return err
 			}
 			now := time.Now().UTC()
 			var model SupplyModel
-			if err := tx.Where("id=?", offer.ModelID).Take(&model).Error; err != nil {
-				return err
+			if offer.ModelID > 0 {
+				if err := tx.Where("id=?", offer.ModelID).Take(&model).Error; err != nil {
+					return err
+				}
+			} else {
+				// Reuse the same-slug logical model or create it inside the
+				// import transaction, with employee prices defaulting to the
+				// procurement prices.
+				err := tx.Where("slug=?", entry.ModelSlug).Take(&model).Error
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					model = SupplyModel{ID: idcodec.New(), Slug: entry.ModelSlug, DisplayName: entry.ModelDisplayName, Modalities: supplyJSON([]string{"text"}), EmployeeInputPrice: offer.InputPrice, EmployeeOutputPrice: offer.OutputPrice, EmployeeCachedInputPrice: offer.CachedInputPrice, CreatedAt: now, UpdatedAt: now}
+					if err := tx.Create(&model).Error; err != nil {
+						return err
+					}
+				} else if err != nil {
+					return err
+				}
 			}
 			row := SupplyModelOffer{ID: idcodec.New(), ModelID: model.ID, ProviderID: providerID, UpstreamModel: offer.UpstreamModel, Protocols: supplyJSON(offer.Protocols), InputPrice: offer.InputPrice, OutputPrice: offer.OutputPrice, CachedInputPrice: offer.CachedInputPrice, Weight: offer.Weight, MaxInputTokens: offer.MaxInputTokens, MaxOutputTokens: offer.MaxOutputTokens, Enabled: offer.Enabled, Version: 1, CreatedAt: now, UpdatedAt: now}
 			// Re-import keeps existing bindings and administrator prices unchanged.
@@ -170,12 +187,12 @@ func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, offers 
 	return r.ListModels(ctx)
 }
 
-func (r *supplyRepo) KeyModels(ctx context.Context, keyID, userID int64) ([]biz.SupplyKeyModel, error) {
+func (r *supplyRepo) KeyModels(ctx context.Context, keyID, actorUserID int64, allUsers bool) ([]biz.SupplyKeyModel, error) {
 	db := r.data.primaryDB().WithContext(ctx)
 	var key APIKey
 	query := db.Where("id=? AND status <> 'deleted'", keyID)
-	if userID != 0 {
-		query = query.Where("user_id=?", userID)
+	if !allUsers {
+		query = query.Where("scope_type=? AND scope_id=?", biz.APIKeyScopeUser, actorUserID)
 	}
 	if err := query.Take(&key).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {

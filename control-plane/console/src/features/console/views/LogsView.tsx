@@ -15,7 +15,8 @@ import {
   Text
 } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
-import { Dropdown, Option } from '@/components/ui/select'
+import { SegmentedOption } from '@/components/ui/segmented'
+import MemberFilterCombobox from '@/features/console/components/MemberFilterCombobox'
 import { Field } from '@/components/ui/forms'
 import { mergeClasses } from '@/components/ui/utils'
 import { tokens } from '@/components/ui/tokens'
@@ -56,8 +57,7 @@ import {
   logsListQueryInput,
   resolveLogsFilters,
   type LogsFilterDraft,
-  type LogsFilterValidationError,
-  type LogsStatusFilter
+  type LogsFilterValidationError
 } from './logsQueryFilters'
 
 const mono: React.CSSProperties = {
@@ -208,7 +208,6 @@ export default function LogsView() {
     }
   }
 
-  const statusOptions: LogsStatusFilter[] = ['all', 'ok', 'fail']
   const draftTimeRange = {
     preset: draftFilters.time,
     from: draftFilters.from,
@@ -330,7 +329,6 @@ export default function LogsView() {
 
   const filterBar = (
     <QueryFilterBar
-      inline
       appliedFiltersLabel={copy('已应用', 'Applied')}
       applyLabel={copy('应用筛选', 'Apply filters')}
       clearAllLabel={copy('清除全部', 'Clear all')}
@@ -375,56 +373,44 @@ export default function LogsView() {
         <>
           {permissions.canViewTeamUsage ? (
             <Field label={copy('成员', 'Member')}>
-              <Dropdown
-                selectedOptions={[draftFilters.userId || 'all']}
-                value={
-                  platform.members?.find(member => member.id === draftFilters.userId)?.name ??
-                  copy('全部成员', 'All members')
-                }
-                onOptionSelect={(_, data) =>
-                  setDraftFilters(current => ({
-                    ...current,
-                    userId: data.optionValue === 'all' ? '' : String(data.optionValue ?? '')
-                  }))
-                }>
-                <Option value="all">{copy('全部成员', 'All members')}</Option>
-                {(platform.members ?? []).map(member => (
-                  <Option
-                    key={member.id}
-                    text={member.name || member.email}
-                    value={member.id}>
-                    {member.name || member.email}
-                  </Option>
-                ))}
-              </Dropdown>
+              <MemberFilterCombobox
+                members={(platform.members ?? []).map(member => ({
+                  id: member.id,
+                  label: member.name || member.email
+                }))}
+                value={draftFilters.userId}
+                onChange={userId => setDraftFilters(current => ({ ...current, userId }))}
+                copy={copy}
+              />
             </Field>
           ) : null}
           <Field label={copy('状态', 'Status')}>
-            <Dropdown
-              selectedOptions={[draftFilters.status]}
-              value={
-                draftFilters.status === 'all'
-                  ? copy('全部状态', 'All statuses')
-                  : draftFilters.status === 'ok'
-                    ? copy('成功', 'Success')
-                    : copy('失败', 'Failed')
-              }
-              onOptionSelect={(_, data) =>
-                setDraftFilters(current => ({
-                  ...current,
-                  status: data.optionValue as LogsStatusFilter
-                }))
-              }>
-              {statusOptions.map(option => (
-                <Option key={option} value={option}>
-                  {option === 'all'
-                    ? copy('全部状态', 'All statuses')
-                    : option === 'ok'
-                      ? copy('成功', 'Success')
-                      : copy('失败', 'Failed')}
-                </Option>
-              ))}
-            </Dropdown>
+            <div
+              role="radiogroup"
+              aria-label={copy('状态', 'Status')}
+              className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
+              <SegmentedOption
+                value="all"
+                size="sm"
+                current={draftFilters.status}
+                label={copy('全部', 'All')}
+                onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+              />
+              <SegmentedOption
+                value="ok"
+                size="sm"
+                current={draftFilters.status}
+                label={copy('成功', 'Success')}
+                onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+              />
+              <SegmentedOption
+                value="fail"
+                size="sm"
+                current={draftFilters.status}
+                label={copy('失败', 'Failed')}
+                onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+              />
+            </div>
           </Field>
           <Field label={copy('模型', 'Model')}>
             <FamilyModelPicker
@@ -457,9 +443,6 @@ export default function LogsView() {
         inlineActions
         title={copy('调用日志', 'Call Logs')}
         titleAdornment={<DataFreshnessInfo kind="usageSnapshot" />}
-        actions={
-          <div className="console-query-header-actions">{filterBar}</div>
-        }
       />
       <ConsoleSection fillViewport>
         <div
@@ -470,6 +453,7 @@ export default function LogsView() {
             minHeight: 0,
             gap: 16
           }}>
+          {filterBar}
           {filterError ? (
             <Text
               id="logs-custom-range-error"

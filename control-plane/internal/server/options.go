@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"path"
 	"strings"
 
@@ -74,6 +76,54 @@ func WithSPA(files fs.FS) HTTPServersOption {
 			if c.Request.Method != http.MethodHead {
 				_, _ = c.Writer.Write(content)
 			}
+		})
+	}
+}
+
+// WithConsoleDevProxy forwards unmatched browser traffic to a local Vite dev
+// server, giving operators hot module replacement on the platform's single
+// public port during frontend development. Registered routes (including every
+// /api surface) still take precedence because NoRoute only sees unmatched
+// requests. The Vite dev server keeps its own listener on 127.0.0.1 and its
+// /api proxy points back at this server, so the browser only ever talks to
+// the public port. Applied after WithSPA, this option replaces its fallback.
+func WithConsoleDevProxy(target string) HTTPServersOption {
+	return func(servers *HTTPServers) {
+		if servers == nil || servers.Public == nil || strings.TrimSpace(target) == "" {
+			return
+		}
+		upstream, err := url.Parse(target)
+		if err != nil || upstream.Host == "" {
+			return
+		}
+		proxy := &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(upstream)
+				pr.Out.Host = upstream.Host
+			},
+		}
+		servers.Public.Engine.NoRoute(func(c *gin.Context) {
+			// API and internal surfaces are owned by this server; never proxy them.
+			requestPath := path.Clean("/" + strings.TrimPrefix(c.Request.URL.Path, "/"))
+			if strings.HasPrefix(requestPath, "/api/") || requestPath == "/api" ||
+				strings.HasPrefix(requestPath, "/inner/") || requestPath == "/inner" ||
+				strings.HasPrefix(requestPath, "/v1/") || requestPath == "/v1" ||
+				strings.HasPrefix(requestPath, "/v1beta/") || requestPath == "/v1beta" ||
+				requestPath == "/healthz" {
+				c.Status(http.StatusNotFound)
+				return
+			}
+			// Browser traffic is GET/HEAD plus the HMR WebSocket upgrade.
+			isUpgrade := strings.EqualFold(c.Request.Header.Get("Upgrade"), "websocket")
+			if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead && !isUpgrade {
+				c.Status(http.StatusNotFound)
+				return
+			}
+			// The platform security filter stamps a deny-all CSP on every
+			// response, which would neuter the dev console's hydration and
+			// HMR scripts; dev traffic gets its own permissive policy instead.
+			c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
+			proxy.ServeHTTP(c.Writer, c.Request)
 		})
 	}
 }

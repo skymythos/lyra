@@ -80,6 +80,8 @@ func NewPublicHTTPServer(c *conf.Server, runtime *live.Live, authConf *conf.Auth
 	api.GET("/apikey/list", apiKeySvc.List)
 	api.GET("/apikey/personal", apiKeySvc.Personal)
 	api.GET("/apikey/get", apiKeySvc.Get)
+	api.POST("/apikey/create", apiKeySvc.Create)
+	api.POST("/apikey/reassign", apiKeySvc.Reassign)
 	api.POST("/apikey/reveal", apiKeySvc.Reveal)
 	api.POST("/apikey/update_limits", apiKeySvc.UpdateLimits)
 	api.POST("/apikey/set_status", apiKeySvc.SetStatus)

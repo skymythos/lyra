@@ -344,6 +344,47 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezone(ctx context.Contex
 	return generation, err
 }
 
+// gatewayAPIKeyStatus is the status written into the gateway snapshot.
+// Project keys use the stored api_keys.status as-is once the project row exists;
+// disabling a project writes the key row in the same transaction. User keys still
+// overlay member suspension so a personal key cannot outlive a suspended account.
+func gatewayAPIKeyStatus(ak APIKey, projectFound bool, _ string, userFound bool, userActive bool) string {
+	switch ak.ScopeType {
+	case biz.APIKeyScopeProject:
+		if !projectFound {
+			return biz.APIKeyDisabled
+		}
+		return ak.Status
+	default:
+		if !userFound || !userActive {
+			return biz.APIKeyDisabled
+		}
+		return ak.Status
+	}
+}
+
+func (w *APIKeyCacheWriter) snapshotAPIKeyStatus(ctx context.Context, ak APIKey) (string, error) {
+	switch ak.ScopeType {
+	case biz.APIKeyScopeProject:
+		var n int64
+		if err := w.data.primaryDB().WithContext(ctx).Model(&Project{}).Where("id = ?", ak.ScopeID).Count(&n).Error; err != nil {
+			return "", fmt.Errorf("api key project: %w", err)
+		}
+		return gatewayAPIKeyStatus(ak, n > 0, "", false, false), nil
+	default:
+		var user User
+		err := w.data.primaryDB().WithContext(ctx).Select("status", "access_status", "removed_at").Where("id = ?", ak.ScopeID).Take(&user).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return gatewayAPIKeyStatus(ak, false, "", false, false), nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("api key user: %w", err)
+		}
+		active := user.Status == "active" && user.AccessStatus == biz.AccessActive && user.RemovedAt == nil
+		return gatewayAPIKeyStatus(ak, false, "", true, active), nil
+	}
+}
+
 func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx context.Context, apikeyID int64, retiredHashes []string, expectedSpendProjection *apikeycache.SpendProjection) (int64, error) {
 	// 1. apikey row (any status; we'll delete if deleted).
 	var ak APIKey
@@ -358,30 +399,9 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 	if ak.Status == "deleted" {
 		return 0, w.cache.Delete(ctx, apikeyID, []string{ak.SecretHash})
 	}
-	effectiveStatus := ak.Status
-	switch ak.ScopeType {
-	case biz.APIKeyScopeProject:
-		// Project keys fail closed exactly like user keys: a missing,
-		// disabled or suspended owning subject projects the key as disabled.
-		var project Project
-		err := w.data.primaryDB().WithContext(ctx).Select("status").Where("id = ?", ak.ScopeID).Take(&project).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			effectiveStatus = biz.APIKeyDisabled
-		} else if err != nil {
-			return 0, fmt.Errorf("api key project: %w", err)
-		} else if project.Status != biz.ProjectActive {
-			effectiveStatus = biz.APIKeyDisabled
-		}
-	default:
-		var user User
-		err := w.data.primaryDB().WithContext(ctx).Select("status", "access_status", "removed_at").Where("id = ?", ak.ScopeID).Take(&user).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			effectiveStatus = biz.APIKeyDisabled
-		} else if err != nil {
-			return 0, fmt.Errorf("api key user: %w", err)
-		} else if user.Status != "active" || user.AccessStatus != biz.AccessActive || user.RemovedAt != nil {
-			effectiveStatus = biz.APIKeyDisabled
-		}
+	effectiveStatus, err := w.snapshotAPIKeyStatus(ctx, ak)
+	if err != nil {
+		return 0, err
 	}
 	var ws PlatformSettings
 	if err := w.data.primaryDB().WithContext(ctx).Where("id = ?", 1).First(&ws).Error; err != nil {

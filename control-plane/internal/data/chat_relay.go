@@ -4,23 +4,18 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
-	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
@@ -32,17 +27,17 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// chatRelay implements biz.ChatRelay by forwarding to the platform-owned
-// gateway (OpenAI-compatible /v1/chat/completions with stream=true). When no
-// gateway base URL / platform key is configured it fails with an UpstreamError
-// (the internal reason is logged, never surfaced to the client). Reads the live
-// snapshot per Stream so admin `system_configs/reload` takes effect without a
-// restart.
+// chatRelay implements biz.ChatRelay by calling the configured supply provider
+// directly (OpenAI/Anthropic/Gemini streaming endpoints) with the provider's
+// own upstream credential. Console chat is an unmetered playground: no member
+// API key, budget reservation, or usage settlement is involved, and the
+// gateway base URL is not consulted. When no eligible provider offer exists
+// the stream fails with ModelNotAvailable; infrastructure failures surface as
+// a generic UpstreamError. Provider HTTP errors return a sanitized copy of the
+// upstream error message so the playground can show what the supplier returned.
 type chatRelay struct {
-	bootstrapBaseURL        string
-	trustedRelayToken       string
-	live                    *live.Live
 	catalog                 biz.CatalogRepo
+	supply                  biz.ChatSupplySelector
 	http                    *http.Client
 	streamFirstEventTimeout time.Duration
 	streamIdleTimeout       time.Duration
@@ -80,17 +75,14 @@ var (
 	errChatEmptyResponse           = errors.New("chat stream completed without final content")
 )
 
-// NewChatRelay builds the chat relay adapter.
-func NewChatRelay(dataConf *conf.Data, runtime *live.Live, catalog biz.CatalogRepo, logger log.Logger) biz.ChatRelay {
-	baseURL := ""
-	trustedRelayToken := ""
+// NewChatRelay builds the chat relay adapter. The GatewayInternal timeout keys
+// double as the upstream HTTP tunables for provider-direct calls.
+func NewChatRelay(dataConf *conf.Data, catalog biz.CatalogRepo, supply biz.ChatSupplySelector, logger log.Logger) biz.ChatRelay {
 	responseHeaderTimeout := defaultChatResponseHeaderTimeout
 	streamFirstEventTimeout := defaultChatStreamFirstEventTimeout
 	streamIdleTimeout := defaultChatStreamIdleTimeout
 	maxStreamDuration := defaultChatMaxStreamDuration
 	if dataConf != nil && dataConf.GatewayInternal != nil {
-		baseURL = strings.TrimRight(strings.TrimSpace(dataConf.GatewayInternal.BaseURL), "/")
-		trustedRelayToken = strings.TrimSpace(dataConf.GatewayInternal.CallbackToken)
 		responseHeaderTimeout = parseChatDuration(dataConf.GatewayInternal.ResponseHeaderTimeout, responseHeaderTimeout)
 		streamFirstEventTimeout = parseChatDuration(dataConf.GatewayInternal.StreamFirstEventTimeout, streamFirstEventTimeout)
 		streamIdleTimeout = parseChatDuration(dataConf.GatewayInternal.StreamIdleTimeout, streamIdleTimeout)
@@ -99,10 +91,8 @@ func NewChatRelay(dataConf *conf.Data, runtime *live.Live, catalog biz.CatalogRe
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = responseHeaderTimeout
 	return &chatRelay{
-		bootstrapBaseURL:        baseURL,
-		trustedRelayToken:       trustedRelayToken,
-		live:                    runtime,
 		catalog:                 catalog,
+		supply:                  supply,
 		http:                    &http.Client{Transport: otelhttp.NewTransport(transport)},
 		streamFirstEventTimeout: streamFirstEventTimeout,
 		streamIdleTimeout:       streamIdleTimeout,
@@ -110,12 +100,6 @@ func NewChatRelay(dataConf *conf.Data, runtime *live.Live, catalog biz.CatalogRe
 		log:                     log.NewHelper(logger),
 	}
 }
-
-const (
-	trustedRelayClientIPHeader  = "X-Tidemind-Relay-Client-IP"
-	trustedRelayTimestampHeader = "X-Tidemind-Relay-Timestamp"
-	trustedRelaySignatureHeader = "X-Tidemind-Relay-Signature"
-)
 
 func parseChatDuration(raw string, fallback time.Duration) time.Duration {
 	value, err := time.ParseDuration(strings.TrimSpace(raw))
@@ -125,43 +109,27 @@ func parseChatDuration(raw string, fallback time.Duration) time.Duration {
 	return value
 }
 
-func (r *chatRelay) settings() string {
-	if r.live != nil {
-		if baseURL := strings.TrimRight(strings.TrimSpace(r.live.Snapshot().GatewayInternalBaseURL), "/"); baseURL != "" {
-			return baseURL
-		}
-	}
-	return r.bootstrapBaseURL
+func (r *chatRelay) Stream(ctx context.Context, model string, history []*biz.Message, prompt, systemPrompt, reasoningEffort string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
+	return r.StreamMessage(ctx, model, history, &biz.Message{Role: "user", Content: prompt}, systemPrompt, reasoningEffort, observer)
 }
 
-func (r *chatRelay) Stream(ctx context.Context, apiKey, model string, history []*biz.Message, prompt, systemPrompt, reasoningEffort string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
-	return r.StreamMessage(ctx, apiKey, model, history, &biz.Message{Role: "user", Content: prompt}, systemPrompt, reasoningEffort, observer)
+func (r *chatRelay) StreamMessage(ctx context.Context, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
+	return r.StreamMessageWithOptions(ctx, model, history, prompt, systemPrompt, reasoningEffort, biz.ChatOptions{}, observer)
 }
 
-func (r *chatRelay) StreamMessage(ctx context.Context, apiKey, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
-	return r.StreamMessageWithOptions(ctx, apiKey, model, history, prompt, systemPrompt, reasoningEffort, biz.ChatOptions{}, observer)
-}
-
-func (r *chatRelay) StreamMessageWithOptions(ctx context.Context, apiKey, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, options biz.ChatOptions, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
-	baseURL := r.settings()
-	// The chat relay requires an upstream gateway and a resolved API key (the
-	// key is validated by the biz layer before we get here). If either is
-	// missing the service is misconfigured — log the specific reason for
-	// operators and return a generic UpstreamError so no internal detail leaks
-	// to the client.
-	if baseURL == "" || apiKey == "" {
-		var reason string
-		switch {
-		case baseURL == "" && apiKey == "":
-			reason = "llm gateway base url and api key are both unconfigured"
-		case baseURL == "":
-			reason = "llm gateway base url is unconfigured"
-		default:
-			reason = "no api key resolved for chat relay"
-		}
-		r.log.Errorw("msg", "chat_relay_unavailable", "reason", reason)
+func (r *chatRelay) StreamMessageWithOptions(ctx context.Context, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, options biz.ChatOptions, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
+	// Chat requires the supply selector that resolves the provider target. A
+	// missing selector means the service is misconfigured — log the specific
+	// reason for operators and return a generic UpstreamError so no internal
+	// detail leaks to the client.
+	if r.supply == nil {
+		r.log.Errorw("msg", "chat_relay_unavailable", "reason", "chat supply selector is not configured")
 		return nil, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").
-			WithCause(fmt.Errorf("chat relay misconfigured: %s", reason))
+			WithCause(errors.New("chat supply selector is not configured"))
+	}
+	if options.ProviderID > 0 {
+		// Playground pin: skip the platform catalog and forward to this supplier.
+		return r.streamUpstreamMessageWithOptions(ctx, nil, model, history, prompt, systemPrompt, reasoningEffort, options, observer)
 	}
 	var catalogModel *biz.CatalogModel
 	if r.catalog != nil {
@@ -170,24 +138,24 @@ func (r *chatRelay) StreamMessageWithOptions(ctx context.Context, apiKey, model 
 		if err != nil {
 			return nil, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").WithCause(err)
 		}
-		if catalogModel == nil ||
-			!strings.EqualFold(strings.TrimSpace(catalogModel.Status), "live") ||
-			!biz.IsChatCapableModel(catalogModel) {
+		if catalogModel != nil &&
+			(!strings.EqualFold(strings.TrimSpace(catalogModel.Status), "live") ||
+				!biz.IsChatCapableModel(catalogModel)) {
 			return nil, apierr.New(apierr.ValidationFailed, "model is not available")
 		}
 	}
-	return r.streamUpstreamMessageWithOptions(ctx, baseURL, apiKey, catalogModel, model, history, prompt, systemPrompt, reasoningEffort, options, observer)
+	return r.streamUpstreamMessageWithOptions(ctx, catalogModel, model, history, prompt, systemPrompt, reasoningEffort, options, observer)
 }
 
-func (r *chatRelay) streamUpstream(ctx context.Context, baseURL, apiKey string, catalogModel *biz.CatalogModel, model string, history []*biz.Message, prompt, systemPrompt, reasoningEffort string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
-	return r.streamUpstreamMessage(ctx, baseURL, apiKey, catalogModel, model, history, &biz.Message{Role: "user", Content: prompt}, systemPrompt, reasoningEffort, observer)
+func (r *chatRelay) streamUpstream(ctx context.Context, catalogModel *biz.CatalogModel, model string, history []*biz.Message, prompt, systemPrompt, reasoningEffort string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
+	return r.streamUpstreamMessage(ctx, catalogModel, model, history, &biz.Message{Role: "user", Content: prompt}, systemPrompt, reasoningEffort, observer)
 }
 
-func (r *chatRelay) streamUpstreamMessage(ctx context.Context, baseURL, apiKey string, catalogModel *biz.CatalogModel, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
-	return r.streamUpstreamMessageWithOptions(ctx, baseURL, apiKey, catalogModel, model, history, prompt, systemPrompt, reasoningEffort, biz.ChatOptions{}, observer)
+func (r *chatRelay) streamUpstreamMessage(ctx context.Context, catalogModel *biz.CatalogModel, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
+	return r.streamUpstreamMessageWithOptions(ctx, catalogModel, model, history, prompt, systemPrompt, reasoningEffort, biz.ChatOptions{}, observer)
 }
 
-func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, baseURL, apiKey string, catalogModel *biz.CatalogModel, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, options biz.ChatOptions, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
+func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, catalogModel *biz.CatalogModel, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, options biz.ChatOptions, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
 	correlationRequestID := middleware.RequestIDFromContext(ctx)
 	if correlationRequestID == "" {
 		correlationRequestID = uuid.NewString()
@@ -210,37 +178,92 @@ func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, baseUR
 	requestCtx, cancelStream := context.WithCancelCause(streamCtx)
 	defer cancelStream(nil)
 
-	upstreamRequests, err := buildChatUpstreamMessageRequestsWithOptions(catalogModel, model, history, prompt, systemPrompt, reasoningEffort, options)
-	if err != nil {
-		if errors.Is(err, errChatWebSearchNeedsOrchestration) {
-			return nil, apierr.New(apierr.ValidationFailed, "web search is not available for this model provider").WithCause(err)
+	var upstreamRequests []*chatUpstreamRequest
+	var pinnedTarget *biz.ChatSupplyTarget
+	if options.ProviderID > 0 {
+		target, err := r.selectChatSupply(ctx, model, "", options.ProviderID)
+		if err != nil {
+			if apierr.From(err).Code != apierr.ModelNotAvailable {
+				r.log.Errorw("msg", "chat_relay_supply_resolution_failed", "model", model, "provider_id", options.ProviderID, "err", err)
+				markTraceError("supply_resolution_failed")
+				return nil, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").WithCause(err)
+			}
+			markTraceError("supply_resolution_failed")
+			return nil, err
 		}
-		return nil, apierr.New(apierr.ValidationFailed, "model reasoning configuration is invalid").WithCause(err)
+		pinnedTarget = target
+		req, err := buildChatUpstreamRequestForWire(
+			chatWireProtocolFromSupply(target.Protocol),
+			catalogModel, model, history, prompt, systemPrompt, reasoningEffort, options,
+		)
+		if err != nil {
+			if errors.Is(err, errChatWebSearchNeedsOrchestration) {
+				return nil, apierr.New(apierr.ValidationFailed, "web search is not available for this model provider").WithCause(err)
+			}
+			return nil, apierr.New(apierr.ValidationFailed, "model reasoning configuration is invalid").WithCause(err)
+		}
+		upstreamRequests = []*chatUpstreamRequest{req}
+	} else {
+		var err error
+		upstreamRequests, err = buildChatUpstreamMessageRequestsWithOptions(catalogModel, model, history, prompt, systemPrompt, reasoningEffort, options)
+		if err != nil {
+			if errors.Is(err, errChatWebSearchNeedsOrchestration) {
+				return nil, apierr.New(apierr.ValidationFailed, "web search is not available for this model provider").WithCause(err)
+			}
+			return nil, apierr.New(apierr.ValidationFailed, "model reasoning configuration is invalid").WithCause(err)
+		}
 	}
 	var resp *http.Response
 	var upstreamRequest *chatUpstreamRequest
+	var supplyErr error
+	var err error
 	httpClient := r.http
 	for requestIndex, candidate := range upstreamRequests {
 		upstreamRequest = candidate
+		target := pinnedTarget
+		if target == nil {
+			resolved, err := r.chatSupplyTarget(ctx, model, candidate.Protocol, options.ProviderID)
+			if err != nil {
+				if apierr.From(err).Code == apierr.ModelNotAvailable && requestIndex+1 < len(upstreamRequests) {
+					r.log.Warnw(
+						"msg", "chat_relay_supply_protocol_unavailable",
+						"model", model,
+						"protocol", candidate.Protocol,
+						"fallback_protocol", upstreamRequests[requestIndex+1].Protocol,
+					)
+					supplyErr = err
+					resp = nil
+					continue
+				}
+				markTraceError("supply_resolution_failed")
+				return nil, err
+			}
+			target = resolved
+		}
+		upstreamRequest, err = retargetChatUpstreamRequest(candidate, target.UpstreamModel)
+		if err != nil {
+			markTraceError("request_retarget_failed")
+			r.log.Errorw("msg", "chat_relay_request_retarget_failed", "request_id", correlationRequestID, "err", err)
+			return nil, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").WithCause(err)
+		}
+		upstreamURL, authHeader, authValue, err := chatProviderEndpoint(target, upstreamRequest)
+		if err != nil {
+			markTraceError("request_build_failed")
+			r.log.Errorw("msg", "chat_relay_request_build_failed", "request_id", correlationRequestID, "err", err)
+			return nil, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").WithCause(err)
+		}
 		for attempt := 1; attempt <= chatUpstreamMaxAttempts; attempt++ {
-			req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, baseURL+upstreamRequest.Path, bytes.NewReader(upstreamRequest.Body))
+			req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, upstreamURL, bytes.NewReader(upstreamRequest.Body))
 			if err != nil {
 				markTraceError("request_build_failed")
 				r.log.Errorw("msg", "chat_relay_request_build_failed", "request_id", correlationRequestID, "err", err)
 				return nil, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").WithCause(err)
 			}
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-			req.Header.Set("X-Request-ID", correlationRequestID)
-			if clientIP := middleware.ClientIPFromContext(ctx); clientIP != "" {
-				req.Header.Set("X-Real-IP", clientIP)
-				if r.trustedRelayToken != "" {
-					timestamp := strconv.FormatInt(time.Now().Unix(), 10)
-					req.Header.Set(trustedRelayClientIPHeader, clientIP)
-					req.Header.Set(trustedRelayTimestampHeader, timestamp)
-					req.Header.Set(trustedRelaySignatureHeader, signChatRelayClientIP(r.trustedRelayToken, apiKey, req.Method, req.URL.Path, clientIP, timestamp))
-				}
+			if authHeader != "" {
+				req.Header.Set(authHeader, authValue)
 			}
+			req.Header.Set("X-Request-ID", correlationRequestID)
 			if upstreamRequest.Protocol == chatProtocolAnthropic {
 				req.Header.Set("Anthropic-Version", chatAnthropicVersion)
 			}
@@ -322,10 +345,10 @@ func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, baseUR
 			if !retryable || attempt == chatUpstreamMaxAttempts {
 				cause := fmt.Errorf("upstream status %d", resp.StatusCode)
 				if publicError != nil {
-					return &biz.RelayResult{RequestID: requestID}, publicError.WithCause(cause)
+					return &biz.RelayResult{RequestID: requestID}, attachChatUpstreamStatus(publicError, resp.StatusCode).WithCause(cause)
 				}
 				return &biz.RelayResult{RequestID: requestID},
-					apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").WithCause(cause)
+					playgroundChatUpstreamFallback(resp.StatusCode).WithCause(cause)
 			}
 			if err := waitForChatRetry(ctx, attempt); err != nil {
 				return &biz.RelayResult{RequestID: requestID}, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").WithCause(err)
@@ -336,6 +359,9 @@ func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, baseUR
 		}
 	}
 	if resp == nil || upstreamRequest == nil {
+		if supplyErr != nil {
+			return nil, supplyErr
+		}
 		return nil, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable")
 	}
 	defer resp.Body.Close()
@@ -476,15 +502,51 @@ func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, baseUR
 	}, nil
 }
 
-// signChatRelayClientIP attests the browser address without sending the shared
-// callback token. The signature is bound to the caller API key hash and route,
-// so it cannot be moved to a different public Gateway request.
-func signChatRelayClientIP(secret, apiKey, method, path, clientIP, timestamp string) string {
-	keyHash := sha256.Sum256([]byte(apiKey))
-	payload := strings.Join([]string{"v1", timestamp, method, path, hex.EncodeToString(keyHash[:]), clientIP}, "\n")
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(payload))
-	return hex.EncodeToString(mac.Sum(nil))
+// chatSupplyTarget resolves the direct provider target for one candidate
+// protocol. ModelNotAvailable passes through unchanged so the caller can fall
+// back to the next candidate protocol or surface the actionable error; any
+// other failure is logged in detail and collapsed to a generic UpstreamError.
+func (r *chatRelay) chatSupplyTarget(ctx context.Context, model string, protocol chatWireProtocol, providerID int64) (*biz.ChatSupplyTarget, error) {
+	target, err := r.selectChatSupply(ctx, model, chatSupplyRequestProtocol(protocol), providerID)
+	if err != nil {
+		if apierr.From(err).Code == apierr.ModelNotAvailable {
+			return nil, err
+		}
+		r.log.Errorw("msg", "chat_relay_supply_resolution_failed", "model", model, "protocol", protocol, "err", err)
+		return nil, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").WithCause(err)
+	}
+	return target, nil
+}
+
+func (r *chatRelay) selectChatSupply(ctx context.Context, model, protocol string, providerID int64) (*biz.ChatSupplyTarget, error) {
+	if providerID > 0 {
+		if pin, ok := r.supply.(biz.ChatSupplyPinSelector); ok {
+			return pin.SelectChatSupplyForProvider(ctx, model, protocol, providerID)
+		}
+	}
+	return r.supply.SelectChatSupply(ctx, model, protocol)
+}
+
+// chatProviderEndpoint builds the provider request URL and the credential
+// header for the protocol family. Gemini authenticates with a key query
+// parameter instead of a header.
+func chatProviderEndpoint(target *biz.ChatSupplyTarget, req *chatUpstreamRequest) (string, string, string, error) {
+	upstreamURL, err := joinChatProviderURL(target.BaseURL, req.Path)
+	if err != nil {
+		return "", "", "", err
+	}
+	if req.Protocol == chatProtocolGemini {
+		upstreamURL, err = withGeminiAPIKey(upstreamURL, target.APIKey)
+		if err != nil {
+			return "", "", "", err
+		}
+		return upstreamURL, "", "", nil
+	}
+	header, value := chatProviderAuthHeader(req.Protocol, target.APIKey)
+	if header == "" {
+		return "", "", "", errors.New("provider api key is empty")
+	}
+	return upstreamURL, header, value, nil
 }
 
 type chatUpstreamLogDetails struct {
@@ -663,9 +725,6 @@ type chatUpstreamErrorEnvelope struct {
 
 func parseChatUpstreamError(status int, body []byte) *apierr.AppError {
 	if (status != 0 && status < http.StatusBadRequest) ||
-		status >= http.StatusInternalServerError ||
-		status == http.StatusUnauthorized ||
-		status == http.StatusForbidden ||
 		len(body) > maxChatUpstreamErrorBodyBytes {
 		return nil
 	}
@@ -678,7 +737,8 @@ func parseChatUpstreamError(status int, body []byte) *apierr.AppError {
 	}
 	knownEnvelope := len(envelope.Code) > 0 ||
 		strings.TrimSpace(envelope.Type) != "" ||
-		strings.TrimSpace(envelope.Status) != ""
+		strings.TrimSpace(envelope.Status) != "" ||
+		strings.TrimSpace(envelope.Message) != ""
 	if len(envelope.Error) > 0 {
 		var nested chatUpstreamErrorFields
 		if json.Unmarshal(envelope.Error, &nested) == nil {
@@ -773,25 +833,34 @@ func classifyPublicChatUpstreamError(status int, code, message string) (apierr.C
 	if isKnownSafeGatewayChatError(code, message) {
 		switch code {
 		case "model_not_allowed", "max_output_tokens_exceeded":
-			return apierr.ValidationFailed, status == 0 || status == http.StatusBadRequest
-		case "quota_exceeded", "day_limit_reached", "d7_limit_reached", "d30_limit_reached":
-			return apierr.LimitExceedsBudget, status == 0 || status == http.StatusPaymentRequired
+			if status == 0 || status == http.StatusBadRequest {
+				return apierr.ValidationFailed, true
+			}
+		case "quota_exceeded", "day_limit_reached", "d7_limit_reached", "d30_limit_reached",
+			"member_spend_limit_reached", "apikey_spend_limit_reached":
+			if status == 0 || status == http.StatusPaymentRequired {
+				return apierr.LimitExceedsBudget, true
+			}
 		case "insufficient_balance":
-			return apierr.InsufficientBalance, status == 0 || status == http.StatusPaymentRequired
+			if status == 0 || status == http.StatusPaymentRequired {
+				return apierr.InsufficientBalance, true
+			}
 		}
 	}
 	switch code {
 	case "invalid_request_error", "model_not_found", "context_length_exceeded", "INVALID_ARGUMENT":
-		return apierr.ValidationFailed,
-			status == 0 ||
-				status == http.StatusBadRequest ||
-				status == http.StatusNotFound ||
-				status == http.StatusUnprocessableEntity
+		if status == 0 ||
+			status == http.StatusBadRequest ||
+			status == http.StatusNotFound ||
+			status == http.StatusUnprocessableEntity {
+			return apierr.ValidationFailed, true
+		}
 	case "RESOURCE_EXHAUSTED", "rate_limit_error", "rate_limit_exceeded":
-		return apierr.RateLimited, status == 0 || status == http.StatusTooManyRequests
-	default:
-		return apierr.UpstreamError, false
+		if status == 0 || status == http.StatusTooManyRequests {
+			return apierr.RateLimited, true
+		}
 	}
+	return apierr.UpstreamError, true
 }
 
 func isKnownSafeGatewayChatError(code, message string) bool {
@@ -817,6 +886,10 @@ func isKnownSafeGatewayChatError(code, message string) bool {
 	case "insufficient_balance":
 		return message == "insufficient balance" ||
 			message == "Account balance is insufficient; add funds before retrying"
+	case "member_spend_limit_reached":
+		return message == "The member USD spending limit has been reached; ask an administrator or wait for the fixed period to reset"
+	case "apikey_spend_limit_reached":
+		return message == "The API key USD spending limit has been reached; ask an administrator or wait for the fixed period to reset"
 	default:
 		return false
 	}
@@ -828,6 +901,23 @@ func chatUpstreamCode(err *apierr.AppError) string {
 	}
 	code, _ := err.Details["upstream_code"].(string)
 	return code
+}
+
+func attachChatUpstreamStatus(err *apierr.AppError, status int) *apierr.AppError {
+	if err == nil || status <= 0 {
+		return err
+	}
+	details := make(map[string]any, len(err.Details)+1)
+	for key, value := range err.Details {
+		details[key] = value
+	}
+	details["upstream_status"] = status
+	return err.WithDetails(details)
+}
+
+func playgroundChatUpstreamFallback(status int) *apierr.AppError {
+	return apierr.New(apierr.UpstreamError, fmt.Sprintf("upstream returned HTTP %d", status)).
+		WithDetails(map[string]any{"upstream_status": status})
 }
 
 func parseChatUpstreamRequestID(body []byte) string {

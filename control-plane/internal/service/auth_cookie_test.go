@@ -202,7 +202,7 @@ func TestBootstrapHTTPContractIsNoStoreAndRequiresLogin(t *testing.T) {
 	repeatReq.Header.Set("Content-Type", "application/json")
 	repeatRes := httptest.NewRecorder()
 	srv.ServeHTTP(repeatRes, repeatReq)
-	if repeatRes.Code != http.StatusOK || !strings.Contains(repeatRes.Body.String(), `"code":40901`) {
+	if repeatRes.Code != http.StatusOK || !strings.Contains(repeatRes.Body.String(), `"code":40910`) {
 		t.Fatalf("repeat response code=%d body=%s", repeatRes.Code, repeatRes.Body.String())
 	}
 }

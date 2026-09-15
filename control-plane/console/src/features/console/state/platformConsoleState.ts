@@ -7,6 +7,7 @@
 import { useCallback, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
+import type { ToastControl } from '@/api/client'
 import * as apis from '@/api/endpoints/console'
 import * as featApis from '@/api/endpoints/features'
 import * as wsApis from '@/api/endpoints/workspace'
@@ -235,10 +236,11 @@ export interface ConsoleStateValue {
     d7LimitUsd?: number | null
     d30LimitUsd?: number | null
     memberId?: string
+    toast?: ToastControl
   }) => Promise<{ key: LegacyApiKey; fullSecret?: string }>
-  setApiKeyStatus: (keyId: string, status: ApiKeyStatus) => Promise<void>
-  deleteApiKey: (keyId: string) => Promise<void>
-  updateApiKeyLimits: (keyId: string, limits: LegacyKeyLimits) => Promise<void>
+  setApiKeyStatus: (keyId: string, status: ApiKeyStatus, toast?: ToastControl) => Promise<void>
+  deleteApiKey: (keyId: string, toast?: ToastControl) => Promise<void>
+  updateApiKeyLimits: (keyId: string, limits: LegacyKeyLimits, toast?: ToastControl) => Promise<void>
   saveRoutingRule: (rule: LegacyRoutingRule) => Promise<LegacyRoutingRule>
   deleteRoutingRule: (ruleId: string) => Promise<void>
   setRoutingRuleStatus: (ruleId: string, status: RoutingStatus) => Promise<void>
@@ -372,12 +374,15 @@ export function useConsoleState(options: UseConsoleStateOptions = {}): ConsoleSt
       if (!input.memberId) {
         throw new Error('Select a member before assigning an API key')
       }
-      const res = await apis.apikeyCreate({
-        name: input.name,
-        use: input.use,
-        user_id: input.memberId,
-        limits
-      })
+      const res = await apis.apikeyCreate(
+        {
+          name: input.name,
+          use: input.use,
+          user_id: input.memberId,
+          limits
+        },
+        input.toast
+      )
       invalidatePlatform()
       return { key: toLegacyKey(res.key), fullSecret: res.full_secret }
     },
@@ -385,40 +390,43 @@ export function useConsoleState(options: UseConsoleStateOptions = {}): ConsoleSt
   )
 
   const setApiKeyStatus = useCallback(
-    async (keyId: string, status: ApiKeyStatus) => {
+    async (keyId: string, status: ApiKeyStatus, toast?: ToastControl) => {
       if (!permissions.canAssignApiKeys) {
         throw new Error('Only platform admins can change API key status')
       }
-      await apis.apikeySetStatus({ key_id: keyId, status })
+      await apis.apikeySetStatus({ key_id: keyId, status }, toast)
       invalidatePlatform()
     },
     [invalidatePlatform, permissions.canAssignApiKeys]
   )
 
   const deleteApiKey = useCallback(
-    async (keyId: string) => {
+    async (keyId: string, toast?: ToastControl) => {
       if (!permissions.canAssignApiKeys) {
         throw new Error('Only platform admins can delete API keys')
       }
-      await apis.apikeyDelete({ key_id: keyId })
+      await apis.apikeyDelete({ key_id: keyId }, toast)
       invalidatePlatform()
     },
     [invalidatePlatform, permissions.canAssignApiKeys]
   )
 
   const updateApiKeyLimits = useCallback(
-    async (keyId: string, limits: LegacyKeyLimits) => {
+    async (keyId: string, limits: LegacyKeyLimits, toast?: ToastControl) => {
       if (!permissions.canAssignApiKeys) {
         throw new Error('Only platform admins can change API key limits')
       }
-      await apis.apikeyUpdateLimits({
-        key_id: keyId,
-        limits: {
-          day_limit_usd: limits.dayLimitUsd ?? null,
-          d7_limit_usd: limits.d7LimitUsd ?? null,
-          d30_limit_usd: limits.d30LimitUsd ?? null
-        }
-      })
+      await apis.apikeyUpdateLimits(
+        {
+          key_id: keyId,
+          limits: {
+            day_limit_usd: limits.dayLimitUsd ?? null,
+            d7_limit_usd: limits.d7LimitUsd ?? null,
+            d30_limit_usd: limits.d30LimitUsd ?? null
+          }
+        },
+        toast
+      )
       invalidatePlatform()
       qc.invalidateQueries({ queryKey: ['apikey/get', sessionKey, keyId] })
     },

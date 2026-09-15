@@ -127,7 +127,13 @@ func (s *PlatformService) ListMembers(ctx transporthttp.Context) error {
 	}
 	query := ctx.Query()
 	page := pagination.Normalize(atoiDefault(query.Get("page"), 1), atoiDefault(query.Get("page_size"), 20))
-	members, total, err := s.platform.ListMembers(ctx, userID, query.Get("q"), query.Get("access_status"), page.Offset(), page.Limit())
+	members, total, err := s.platform.ListMembers(ctx, userID, biz.MemberListFilter{
+		Query:        query.Get("q"),
+		AccessStatus: query.Get("access_status"),
+		Role:         query.Get("role"),
+		Sort:         query.Get("sort"),
+		Order:        query.Get("order"),
+	}, page.Offset(), page.Limit())
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -189,7 +195,7 @@ func (s *PlatformService) CreateMemberAccount(ctx transporthttp.Context) error {
 		DayLimitUsdCents:    day, D7LimitUsdCents: d7, D30LimitUsdCents: d30,
 	})
 	if errors.Is(err, biz.ErrAccountEmailExists) {
-		err = apierr.New(apierr.Conflict, "account email already exists")
+		err = apierr.New(apierr.EmailTaken, "account email already exists")
 	}
 	if err != nil {
 		return fail(ctx, err)
@@ -223,7 +229,7 @@ func (s *PlatformService) UpdateMember(ctx transporthttp.Context) error {
 		Role: req.Role, AccessStatus: req.AccessStatus,
 	})
 	if errors.Is(err, biz.ErrAccountEmailExists) {
-		err = apierr.New(apierr.Conflict, "account email already exists")
+		err = apierr.New(apierr.EmailTaken, "account email already exists")
 	}
 	if err != nil {
 		return fail(ctx, err)

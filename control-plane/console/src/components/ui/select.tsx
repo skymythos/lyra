@@ -12,8 +12,14 @@ const selectTriggerClass =
   'ui-select-trigger inline-flex w-fit items-center justify-between gap-2 rounded-ui-md border border-ui-input bg-transparent px-3 py-2 text-sm whitespace-nowrap shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ui-ring focus-visible:ring-[3px] focus-visible:ring-ui-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-ui-destructive aria-invalid:ring-ui-destructive/20 data-[placeholder]:text-ui-muted-foreground data-[size=medium]:h-9 data-[size=small]:h-8 data-[size=large]:h-10 [&>[data-slot=select-value]]:line-clamp-1 [&>[data-slot=select-value]]:flex [&>[data-slot=select-value]]:items-center [&>[data-slot=select-value]]:gap-2 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ui-muted-foreground'
 const selectContentClass =
   'ui-select-content relative z-50 max-h-[var(--radix-select-content-available-height)] min-w-32 max-w-[calc(100vw-1.5rem)] origin-[var(--radix-select-content-transform-origin)] overflow-x-hidden overflow-y-auto rounded-ui-md border border-ui-border bg-ui-popover text-sm text-ui-popover-foreground shadow-md outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95'
-const selectItemClass =
-  'ui-select-item relative flex w-full cursor-default items-center gap-2 rounded-ui-sm py-1.5 pr-8 pl-2 text-sm outline-none select-none focus:bg-ui-accent focus:text-ui-accent-foreground data-[highlighted]:bg-ui-accent data-[highlighted]:text-ui-accent-foreground data-[selected=true]:bg-ui-accent data-[state=checked]:bg-ui-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ui-muted-foreground'
+// Base item styling shared by Radix Select and cmdk Combobox options. The
+// disabled rules live in selectItemClass only: Radix omits data-disabled
+// entirely when enabled, but cmdk renders data-disabled="false", which the
+// presence selector would wrongly match — command items therefore take the
+// disabled look from the React prop instead (see Option).
+const selectItemBase =
+  'ui-select-item relative flex w-full cursor-default items-center gap-2 rounded-ui-sm py-1.5 pr-8 pl-2 text-sm outline-none select-none focus:bg-ui-accent focus:text-ui-accent-foreground data-[highlighted]:bg-ui-accent data-[highlighted]:text-ui-accent-foreground data-[selected=true]:bg-ui-accent data-[state=checked]:bg-ui-accent [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ui-muted-foreground'
+const selectItemClass = `${selectItemBase} data-[disabled]:pointer-events-none data-[disabled]:opacity-50`
 export interface OptionProps extends React.HTMLAttributes<HTMLDivElement> {
   value?: string
   text?: string
@@ -45,7 +51,7 @@ export function Option({ value, text, className, children, disabled, ...props }:
         value={optionValue || EMPTY_VALUE}
         keywords={[optionText]}
         onSelect={() => selection.choose(optionValue, optionText)}
-        className={cn(selectItemClass, className)}
+        className={cn(selectItemBase, disabled && 'pointer-events-none opacity-50', className)}
         aria-selected={selection.selected.includes(optionValue)}>
         <span
           data-slot="select-item-indicator"

@@ -106,7 +106,6 @@ export function TokenTrendPanel({
         api_key_id: apiKeyId || undefined
       }),
     enabled: Boolean(platformScope),
-    staleTime: 10_000,
     ...pollingOptions,
     retry: shouldRetryMetrics,
     refetchInterval: current =>

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Eye, EyeOff, Power, PowerOff } from 'lucide-react'
 
-import { ApiError, ErrorCode } from '@/api/errors'
+import { ApiError, ErrorCode, requestErrorMessage } from '@/api/errors'
 import {
   apikeyList,
   apikeyModels,
@@ -19,7 +19,7 @@ import { tokens } from '@/components/ui/tokens'
 import type { SpendLimitPeriod } from '@/api/types'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
-import { Toast } from '@/features/console/components/Toast'
+import { toastSuccess } from '@/features/console/components/Toast'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -66,12 +66,7 @@ function SpendPeriod({ period }: { period: SpendLimitPeriod }) {
 }
 
 export default function PersonalKeyView() {
-  const { copy } = useI18n()
-  const [toast, setToast] = useState<{
-    message: string
-    visible: boolean
-    tone?: 'success' | 'danger'
-  }>({ message: '', visible: false })
+  const { copy, locale } = useI18n()
   const [opError, setOpError] = useState('')
   const [secret, setSecret] = useState<string | null>(null)
   const [revealing, setRevealing] = useState(false)
@@ -105,18 +100,11 @@ export default function PersonalKeyView() {
   const projects = (projectKeys.data?.items ?? []).filter(item => item.scope_type === 'project')
   const queryClient = useQueryClient()
   const statusMutation = useMutation({
+    // Success and failure toasts fire inside the endpoint wrapper.
     mutationFn: (status: 'active' | 'disabled') =>
       key ? apikeySetStatus({ key_id: key.id, status }) : Promise.reject(new Error('no key')),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['apikey/personal'] })
-      setToast({
-        message: copy('密钥状态已更新。', 'Key status was updated.'),
-        visible: true,
-        tone: 'success'
-      })
-    },
-    onError: () => {
-      setOpError(copy('更新状态失败，请重试。', 'Could not update the status. Try again.'))
     }
   })
 
@@ -133,11 +121,7 @@ export default function PersonalKeyView() {
       if (copyOnly) {
         const copied = await copyTextToClipboard(result.full_secret)
         if (!copied.ok) throw new Error('clipboard unavailable')
-        setToast({
-          message: copy('完整密钥已复制。', 'The full key was copied.'),
-          visible: true,
-          tone: 'success'
-        })
+        toastSuccess(copy('完整密钥已复制。', 'The full key was copied.'))
       } else {
         setSecret(current => (current ? null : result.full_secret))
       }
@@ -145,7 +129,11 @@ export default function PersonalKeyView() {
       const message =
         error instanceof ApiError && error.code === ErrorCode.PERMISSION_DENIED
           ? copy('只能查看或复制自己的密钥。', 'You can view or copy only your own key.')
-          : copy('读取或复制失败，请重试。', 'Could not read or copy the key. Try again.')
+          : requestErrorMessage(
+              error,
+              locale === 'zh' ? 'zh-CN' : 'en-US',
+              copy('读取或复制失败，请重试。', 'Could not read or copy the key. Try again.')
+            )
       setOpError(message)
     } finally {
       setRevealing(false)
@@ -158,23 +146,23 @@ export default function PersonalKeyView() {
       if (!result.full_secret) throw new Error('secret unavailable')
       const copied = await copyTextToClipboard(result.full_secret)
       if (!copied.ok) throw new Error('clipboard unavailable')
-      setToast({
-        message: copy('项目密钥已复制。', 'The project key was copied.'),
-        visible: true,
-        tone: 'success'
-      })
+      toastSuccess(copy('项目密钥已复制。', 'The project key was copied.'))
     } catch (error) {
       const message =
         error instanceof ApiError && error.code === ErrorCode.PERMISSION_DENIED
           ? copy('仅项目成员可复制该项目密钥。', 'Only project members may copy this key.')
-          : copy('复制失败，请重试。', 'Could not copy the key. Try again.')
+          : requestErrorMessage(
+              error,
+              locale === 'zh' ? 'zh-CN' : 'en-US',
+              copy('复制失败，请重试。', 'Could not copy the key. Try again.')
+            )
       setOpError(message)
     }
   }
 
   return (
     <>
-      <ConsolePageHeader title={copy('API 密钥', 'API Key')} />
+      <ConsolePageHeader title={copy('API 密钥', 'API Keys')} />
       <ConsoleSection>
         {query.isLoading ? (
           <Text>{copy('正在加载密钥…', 'Loading key…')}</Text>
@@ -200,14 +188,6 @@ export default function PersonalKeyView() {
                   {key.status === 'active' ? copy('启用', 'Active') : copy('停用', 'Disabled')}
                 </Badge>
               </div>
-              <Text
-                size={200}
-                style={{ color: tokens.colorNeutralForeground3, display: 'block', marginTop: 16 }}>
-                {copy(
-                  '这是你唯一的固定 API Key。你可以查看或复制明文，并启停这把密钥；不能新建、删除、轮换或修改金额额度。',
-                  'This is your one fixed API key. You may reveal or copy it and toggle its status; creating, deleting, rotating and editing limits are unavailable.'
-                )}
-              </Text>
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button
                   appearance="secondary"
@@ -251,14 +231,6 @@ export default function PersonalKeyView() {
             <ConsolePanel style={{ maxWidth: 900 }}>
               <Text size={300} weight="semibold">
                 {copy('项目 API Key', 'Project API keys')}
-              </Text>
-              <Text
-                size={200}
-                style={{ color: tokens.colorNeutralForeground3, display: 'block', marginTop: 8 }}>
-                {copy(
-                  '你所属项目的共享 Key。仅可复制使用，不能启停或修改；项目额度不占用你的个人额度。',
-                  'Shared keys of the projects you belong to. Copy only — status and limits are administrator-managed. Project spend never draws on your personal budget.'
-                )}
               </Text>
               {projectKeys.isLoading ? (
                 <Text size={200}>{copy('正在读取项目 Key…', 'Loading project keys…')}</Text>
@@ -312,14 +284,6 @@ export default function PersonalKeyView() {
               <Text size={300} weight="semibold">
                 {copy('Key 固定周期额度', 'Key fixed-period spending status')}
               </Text>
-              <Text
-                size={200}
-                style={{ color: tokens.colorNeutralForeground3, display: 'block', marginTop: 8 }}>
-                {copy(
-                  '此处只显示 Key 本身的额度。实际调用还会受下方成员额度限制。',
-                  'This section shows only the key limit. Actual calls are also limited by the member limit below.'
-                )}
-              </Text>
               {limits.isLoading ? (
                 <Text size={200}>{copy('正在读取 Key 额度…', 'Loading key limits…')}</Text>
               ) : limits.isError || !limits.data ? (
@@ -337,14 +301,6 @@ export default function PersonalKeyView() {
             <ConsolePanel style={{ maxWidth: 900 }}>
               <Text size={300} weight="semibold">
                 {copy('成员固定周期额度', 'Member fixed-period spending status')}
-              </Text>
-              <Text
-                size={200}
-                style={{ color: tokens.colorNeutralForeground3, display: 'block', marginTop: 8 }}>
-                {copy(
-                  '实际调用同时受成员额度和 Key 额度限制；Key 显示不限不代表实际不限。',
-                  'Actual calls are subject to both member and key limits. An unlimited key does not mean unlimited effective spend.'
-                )}
               </Text>
               {memberLimits.isLoading ? (
                 <Text size={200}>{copy('正在读取成员额度…', 'Loading member limits…')}</Text>
@@ -423,12 +379,6 @@ export default function PersonalKeyView() {
           </div>
         )}
       </ConsoleSection>
-      <Toast
-        message={toast.message}
-        visible={toast.visible}
-        tone={toast.tone}
-        onDismiss={() => setToast(current => ({ ...current, visible: false }))}
-      />
       <ErrorDialog error={opError || null} onClose={() => setOpError('')} />
     </>
   )

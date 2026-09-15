@@ -9,7 +9,9 @@
 .apigo-features-console-views-auditview-3-headerManagementActions{display:flex;gap:var(--spacingHorizontalS);flex-shrink:0;}
 .apigo-features-console-views-auditview-4-tableCard{display:flex;flex:1 1 auto;flex-direction:column;min-height:280px;overflow:hidden;}
 .apigo-features-console-views-auditview-5-tableViewport{position:relative;flex:1 1 auto;min-height:200px;max-height:none;overflow-x:auto;overflow-y:auto;}
-.apigo-features-console-views-auditview-6-table{min-width:980px;}
+.apigo-features-console-views-auditview-6-table{min-width:800px;}
+.apigo-features-console-views-auditview-6-table th,
+.apigo-features-console-views-auditview-6-table td{min-width:0;}
 .apigo-features-console-views-auditview-7-headerCell{position:sticky;top:0;z-index:3;background-color:var(--colorNeutralBackground2);color:var(--colorNeutralForeground2);font-size:var(--fontSizeBase200);font-weight:var(--fontWeightSemibold);}
 .apigo-features-console-views-auditview-8-row{cursor:pointer;}
 .apigo-features-console-views-auditview-8-row :hover{background-color:var(--colorNeutralBackground1Hover);}

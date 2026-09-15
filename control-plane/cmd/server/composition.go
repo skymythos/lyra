@@ -15,6 +15,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/service"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
+	"os"
 	"time"
 )
 
@@ -77,9 +78,6 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 	logsRepo := data.NewLogsRepo(dataData, logger)
 	logsUsecase := biz.NewLogsUsecase(logsRepo, identityUsecase, logger)
 	logsService := service.NewLogsService(logsUsecase)
-	chatRelay := data.NewChatRelay(confData, liveLive, catalogRepo, logger)
-	chatUsecase := biz.NewChatUsecase(identityUsecase, chatRelay, apiKeyUsecase, modelAccessResolver)
-	chatService := service.NewChatService(chatUsecase, catalogUsecase, liveLive)
 	modelToolBindingUsecase := biz.NewModelToolBindingUsecase(modelToolBindingRepo, catalogRepo, apiKeyCacheWriter)
 	modelToolBindingService := service.NewModelToolBindingService(modelToolBindingUsecase)
 	routingUsecase := biz.NewRoutingUsecase(routingPolicyRepo, identityUsecase, apiKeyCacheWriter, apiKeyRepo, catalogRepo, logger)
@@ -94,12 +92,12 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 	gatewayRepo := data.NewGatewayRepo(dataData, apiKeyCacheWriter, logger)
 	gatewayUsecase := biz.NewGatewayUsecase(gatewayRepo, apiKeyRepo, catalogUsecase, logger)
 	gatewayService := service.NewGatewayService(gatewayUsecase)
-	providerUpstreamRepo, err := data.NewProviderUpstreamRepo(dataData, manager, confData, logger)
+	providerUpstreamRepo, err := data.NewProviderUpstreamRepo(dataData, manager, logger)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
-	providerUpstreamUsecase := biz.NewProviderUpstreamUsecase(providerUpstreamRepo, apiKeyCacheWriter, confData, logger)
+	providerUpstreamUsecase := biz.NewProviderUpstreamUsecase(providerUpstreamRepo, apiKeyCacheWriter, logger)
 	providerUpstreamService := service.NewProviderUpstreamService(providerUpstreamUsecase)
 	apiKeyHydrateService := service.NewAPIKeyHydrateService(apiKeyCacheWriter)
 	systemConfigRepo := data.NewSystemConfigRepo(dataData, logger)
@@ -114,7 +112,15 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 		return nil, nil, fmt.Errorf("workspace supply repository does not implement projection source")
 	}
 	apiKeyCacheWriter.SetSupplyProjectionSource(supplyProjectionSource)
-	supplyUsecase := biz.NewSupplyUsecase(supplyRepo, identityUsecase, apiKeyCacheWriter, confData)
+	chatSupplySelector, ok := supplyRepo.(biz.ChatSupplySelector)
+	if !ok {
+		cleanup()
+		return nil, nil, fmt.Errorf("workspace supply repository does not implement chat supply selector")
+	}
+	chatRelay := data.NewChatRelay(confData, catalogRepo, chatSupplySelector, logger)
+	chatUsecase := biz.NewChatUsecase(identityUsecase, chatRelay, modelAccessResolver)
+	chatService := service.NewChatService(chatUsecase, catalogUsecase, liveLive)
+	supplyUsecase := biz.NewSupplyUsecase(supplyRepo, identityUsecase, apiKeyCacheWriter)
 	supplyService := service.NewSupplyService(supplyUsecase, supplyTemplates)
 	spendBudgetRepo := data.NewSpendBudgetRepo(dataData)
 	spendBudgetUsecase := biz.NewSpendBudgetUsecase(spendBudgetRepo, identityUsecase)
@@ -124,17 +130,36 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 		cleanup()
 		return nil, nil, err
 	}
-	httpServers := server.NewHTTPServers(confServer, liveLive, auth, confData, platformMetrics, authService, platformService, identityUsecase, apiKeyService, projectService, catalogService, billingService, usageService, llmHealthService, logsService, chatService, modelToolBindingService, routingService, auditService, auditUsecase, idempotencyGate, gatewayService, providerUpstreamService, apiKeyHydrateService, systemConfigService, logger,
+	httpServerOptions := []server.HTTPServersOption{
 		server.WithRouteRegistrar(func(public, gateway *gin.RouterGroup) {
 			service.RegisterSupplyRoutes(public, gateway, supplyService)
 		}),
 		server.WithSPA(spaFiles),
-		server.WithSpendBudgetRoutes(spendBudgetService))
+		server.WithSpendBudgetRoutes(spendBudgetService),
+	}
+	// CONSOLE_DEV_PROXY points unmatched browser traffic at a local Vite dev
+	// server so frontend edits hot-reload on the single public port; it is
+	// appended last so its NoRoute fallback replaces the embedded SPA one.
+	if consoleDevProxy := os.Getenv("CONSOLE_DEV_PROXY"); consoleDevProxy != "" {
+		httpServerOptions = append(httpServerOptions, server.WithConsoleDevProxy(consoleDevProxy))
+	}
+	httpServers := server.NewHTTPServers(confServer, liveLive, auth, confData, platformMetrics, authService, platformService, identityUsecase, apiKeyService, projectService, catalogService, billingService, usageService, llmHealthService, logsService, chatService, modelToolBindingService, routingService, auditService, auditUsecase, idempotencyGate, gatewayService, providerUpstreamService, apiKeyHydrateService, systemConfigService, logger,
+		httpServerOptions...)
 	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancelStartup()
 	if err := modelCatalogSource.Refresh(startupCtx); err != nil {
 		cleanup()
 		return nil, nil, fmt.Errorf("initialize model catalog: %w", err)
+	}
+	// Repair project keys whose status predates the transactional sync so the
+	// snapshot hydrate below builds from corrected rows.
+	reconciledKeys, err := projectRepo.ReconcileKeyStatuses(startupCtx, time.Now().UTC())
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("reconcile project key statuses: %w", err)
+	}
+	if len(reconciledKeys) > 0 {
+		log.NewHelper(logger).Infow("msg", "reconciled project key statuses with their projects", "count", len(reconciledKeys))
 	}
 	if _, err := apiKeyCacheWriter.HydrateAll(startupCtx); err != nil {
 		cleanup()

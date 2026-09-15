@@ -15,7 +15,6 @@ const validBootstrapSecretJSON = `{
   "platform-internal-token": "internal-token",
   "gateway-token": "gateway-token",
   "config-encrypt-key": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-  "provider-upstream-allowed-hosts": "api.example.com",
   "admin-jwt-secret": "must-not-be-applied"
 }`
 
@@ -56,9 +55,6 @@ func TestDecodeBootstrapSecretAppliesPlatformFieldsAtomically(t *testing.T) {
 	if bootstrap.Data.GatewayInternal.CallbackToken != "gateway-token" ||
 		bootstrap.Data.GatewayInternal.BaseURL != "http://ai-gateway:8080" {
 		t.Fatalf("GatewayInternal overlay = %+v", bootstrap.Data.GatewayInternal)
-	}
-	if bootstrap.Data.ProviderUpstreamAllowedHosts != "api.example.com" {
-		t.Fatalf("ProviderUpstreamAllowedHosts = %q", bootstrap.Data.ProviderUpstreamAllowedHosts)
 	}
 	if bootstrap.ConfigEncryptKey == "" {
 		t.Fatal("ConfigEncryptKey is empty")

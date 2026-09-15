@@ -107,18 +107,9 @@ export default function PlatformModelsView() {
         <div className="mx-auto w-full max-w-[1600px] px-2 py-4 lg:px-6 lg:py-10">
           <div className="mb-12 flex flex-wrap items-end justify-between gap-6">
             <div>
-              <p className="mb-4 text-[11px] font-semibold uppercase tracking-[0.22em] text-ui-muted-foreground">
-                {copy('模型 · 全部可用', 'Models — Available now')}
-              </p>
               <h1 className="text-4xl font-bold tracking-tight text-ui-foreground lg:text-[44px] lg:leading-[1.1]">
-                {copy('模型目录', 'Model catalog')}
+                {copy('全局模型', 'Global models')}
               </h1>
-              <p className="mt-5 max-w-xl text-[15px] leading-7 text-ui-muted-foreground">
-                {copy(
-                  '比较各模型的能力、协议、上下文窗口与每百万 Token 价格，再为你的业务选择合适的模型。',
-                  'Compare capabilities, protocols, context windows and price per million tokens before choosing a model for your workload.'
-                )}
-              </p>
             </div>
             {isAdmin ? (
               <Button appearance="primary" icon={<Plus />} onClick={() => setEditing('new')}>
@@ -179,7 +170,8 @@ export default function PlatformModelsView() {
               </div>
             </aside>
             <div className="min-w-0">
-              <div className="mb-8 flex flex-wrap items-center gap-6">
+              <div className="workspace-panel mb-8">
+                <div className="flex flex-wrap items-center gap-6">
                 <Input
                   aria-label={copy('搜索模型', 'Search models')}
                   placeholder={copy(
@@ -200,6 +192,7 @@ export default function PlatformModelsView() {
                     `${visible.length} models · USD / million tokens`
                   )}
                 </span>
+                </div>
               </div>
               {query.isError ? (
                 <MessageBar intent="error">
@@ -308,7 +301,7 @@ export default function PlatformModelsView() {
                                 ))}
                               </div>
                             </td>
-                            <td className="whitespace-nowrap px-4 py-5 text-left align-middle font-mono text-xs text-ui-muted-foreground">{model.max_input_tokens ? model.max_input_tokens.toLocaleString() : '—'}</td>
+                            <td className="whitespace-nowrap px-4 py-5 text-left align-middle font-mono text-xs text-ui-muted-foreground">{(model.context_window || model.max_input_tokens) ? (model.context_window || model.max_input_tokens)!.toLocaleString() : '—'}</td>
                             <td className="px-4 py-5 align-middle text-xs text-ui-muted-foreground">{model.providers.length ? model.providers.map(provider => <div key={provider.id} className="mb-1 last:mb-0"><span className="font-medium text-ui-foreground">{provider.name}</span>{!provider.enabled ? <span className="ml-2 text-ui-destructive">{copy('停用', 'Disabled')}</span> : null}</div>) : copy('尚未绑定供应商', 'No provider binding')}</td>
                             {prices.map(price => (
                               <td

@@ -340,7 +340,8 @@ type SupplyModel struct {
 	ID                       int64 `gorm:"primaryKey"`
 	Slug                     string
 	DisplayName              string
-	Modalities               []byte        `gorm:"type:jsonb"`
+	Modalities               []byte `gorm:"type:jsonb"`
+	ContextWindow            int64
 	EmployeeInputPrice       money.Decimal `gorm:"type:numeric(38,18)"`
 	EmployeeOutputPrice      money.Decimal `gorm:"type:numeric(38,18)"`
 	EmployeeCachedInputPrice money.Decimal `gorm:"type:numeric(38,18)"`

@@ -11,6 +11,9 @@ import type { Envelope } from './types'
 import { newIdempotencyKey } from './idempotency'
 import { getDeviceID } from './deviceIdentity'
 import { createRandomUUID } from '../lib/randomUUID'
+import { toastDanger, toastSuccess } from '../features/console/components/Toast'
+import { requestErrorMessage } from './errors'
+import { resolveInitialLocale, toUserLocale } from '../i18n/locale'
 // ─── Config ────────────────────────────────────────────────────────────
 const BASE_URL: string =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ?? ''
@@ -276,6 +279,44 @@ async function refreshIfNeeded(): Promise<void> {
 }
 
 // ─── Request helpers ───────────────────────────────────────────────────
+export interface ToastOptions {
+  /**
+   * Localized message for the success toast; omit to keep the call silent.
+   * Reads stay silent by default so background polling never spams toasts.
+   */
+  success?: string
+  /**
+   * Failure toast: `true` maps the backend error code to its localized copy,
+   * a string overrides it with a caller-supplied localized message.
+   */
+  error?: string | boolean
+}
+
+/**
+ * Endpoint-level toast control. The default (`true`) emits the wrapper's
+ * built-in success copy plus the mapped failure copy; `false` silences both;
+ * the object form silences one side selectively (e.g. inline form errors).
+ */
+export type ToastControl = boolean | { success?: false; error?: false }
+
+/** Resolve a bilingual default through the current UI locale. */
+export function toastText(text: { zh: string; en: string }): string {
+  return currentUserLocale() === 'zh-CN' ? text.zh : text.en
+}
+
+/** Translate an endpoint-level control into client options with built-in copy. */
+export function resolveToast(
+  control: ToastControl | undefined,
+  defaults: { success: { zh: string; en: string } }
+): ToastOptions | undefined {
+  if (control === false) return undefined
+  const override = typeof control === 'object' ? control : undefined
+  const success = override?.success === false ? undefined : toastText(defaults.success)
+  const error = override?.error === false ? undefined : true
+  if (success === undefined && error === undefined) return undefined
+  return { success, error }
+}
+
 export interface RequestOptions {
   /** If true, generate + attach Idempotency-Key header (default: true for POST). */
   idempotent?: boolean
@@ -289,6 +330,26 @@ export interface RequestOptions {
   credentials?: RequestCredentials
   /** Select Platform's HttpOnly-cookie auth contract instead of the legacy token body. */
   authTransport?: 'cookie'
+  /** Opt-in result notifications rendered by the shared toast host. */
+  toast?: ToastOptions
+}
+
+const LOCALE_STORAGE_KEY = 'tidemind.locale'
+
+function currentUserLocale(): 'zh-CN' | 'en-US' {
+  if (typeof window === 'undefined') return 'en-US'
+  try {
+    return toUserLocale(resolveInitialLocale(window.localStorage.getItem(LOCALE_STORAGE_KEY)))
+  } catch {
+    return 'en-US'
+  }
+}
+
+/** Fire the failure toast for a rejected request, then let the error propagate. */
+function notifyFailure(caught: unknown, toast?: ToastOptions): void {
+  if (!toast || toast.error === undefined || toast.error === false) return
+  const override = typeof toast.error === 'string' ? toast.error : undefined
+  toastDanger(override ?? requestErrorMessage(caught, currentUserLocale()))
 }
 
 function buildHeaders(method: 'GET' | 'POST', opts: RequestOptions): Record<string, string> {
@@ -383,19 +444,26 @@ export async function apiGet<T>(
   const qs = serializeQuery(finalParams)
   const fullPath = qs ? `${path}?${qs}` : path
 
-  const resp = await fetchWithAuthRetry(
-    fullPath,
-    {
-      method: 'GET',
-      headers: buildHeaders('GET', opts),
-      signal: opts.signal,
-      cache: opts.cache,
-      credentials: opts.credentials
-    },
-    opts
-  )
-  const env = (await resp.json()) as Envelope<T>
-  return unwrap(env)
+  try {
+    const resp = await fetchWithAuthRetry(
+      fullPath,
+      {
+        method: 'GET',
+        headers: buildHeaders('GET', opts),
+        signal: opts.signal,
+        cache: opts.cache,
+        credentials: opts.credentials
+      },
+      opts
+    )
+    const env = (await resp.json()) as Envelope<T>
+    const result = unwrap(env)
+    if (opts.toast?.success) toastSuccess(opts.toast.success)
+    return result
+  } catch (caught) {
+    notifyFailure(caught, opts.toast)
+    throw caught
+  }
 }
 
 export async function apiDownload(
@@ -470,20 +538,27 @@ export async function apiPost<T>(
   const finalBody: Record<string, unknown> = { ...body }
   const headers = buildHeaders('POST', opts)
 
-  const resp = await fetchWithAuthRetry(
-    path,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(finalBody),
-      signal: opts.signal,
-      cache: opts.cache,
-      credentials: opts.credentials
-    },
-    opts
-  )
-  const env = (await resp.json()) as Envelope<T>
-  return unwrap(env)
+  try {
+    const resp = await fetchWithAuthRetry(
+      path,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(finalBody),
+        signal: opts.signal,
+        cache: opts.cache,
+        credentials: opts.credentials
+      },
+      opts
+    )
+    const env = (await resp.json()) as Envelope<T>
+    const result = unwrap(env)
+    if (opts.toast?.success) toastSuccess(opts.toast.success)
+    return result
+  } catch (caught) {
+    notifyFailure(caught, opts.toast)
+    throw caught
+  }
 }
 
 // ─── SSE (chat/message/send only in MVP) ───────────────────────────────

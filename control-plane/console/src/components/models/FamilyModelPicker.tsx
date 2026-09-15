@@ -222,7 +222,12 @@ export function FamilyModelPicker<T extends FamilyModelOption>({
           disabled={disabled}
           iconPosition="after"
           icon={<ChevronDown size={16} />}>
-          <span className={styles.triggerLabel}>{triggerLabel}</span>
+          <span className={styles.triggerLabel}>
+            {selectedModel ? (
+              <ModelFamilyLogo className="h-4 w-4 shrink-0" family={selectedModel.family} />
+            ) : null}
+            <span className="min-w-0 truncate">{triggerLabel}</span>
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverSurface aria-label={ariaLabel} className={styles.surface}>
@@ -452,6 +457,8 @@ export function FamilyModelPicker<T extends FamilyModelOption>({
                     <span className={styles.modelText}>{model.slug}</span>
                     {modelDisabled && disabledModelLabel ? (
                       <span className={styles.modelMeta}>{disabledModelLabel}</span>
+                    ) : selection.mode === 'single' && isSelected ? (
+                      <Check aria-hidden size={16} />
                     ) : null}
                   </Button>
                 )

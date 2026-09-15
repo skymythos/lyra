@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 )
 
@@ -17,13 +16,14 @@ func (r *providerUpstreamTestRepo) Get(context.Context, string) (*ProviderUpstre
 	return r.current, nil
 }
 
-func TestProviderUpstreamSetRejectsUnsafeBaseURL(t *testing.T) {
-	uc := NewProviderUpstreamUsecase(&providerUpstreamTestRepo{}, nil, &conf.Data{ProviderUpstreamAllowedHosts: "1.1.1.1"}, log.NewStdLogger(nil))
+func TestProviderUpstreamSetRejectsMalformedBaseURL(t *testing.T) {
+	uc := NewProviderUpstreamUsecase(&providerUpstreamTestRepo{}, nil, log.NewStdLogger(nil))
 	for _, raw := range []string{
-		"http://api.example.com",
-		"https://127.0.0.1:8443",
-		"https://169.254.169.254/latest/meta-data",
+		"ftp://api.example.com",
 		"https://user:pass@api.example.com",
+		"https://api.example.com?api_key=secret",
+		"https://api.example.com#fragment",
+		"not a url",
 	} {
 		if err := uc.Set(context.Background(), ProviderUpstream{Family: "openai", BaseURL: raw, APIKey: "secret"}); err == nil {
 			t.Fatalf("Set(%q) expected error", raw)
@@ -31,9 +31,22 @@ func TestProviderUpstreamSetRejectsUnsafeBaseURL(t *testing.T) {
 	}
 }
 
+func TestProviderUpstreamSetAcceptsAnyHTTPBaseURL(t *testing.T) {
+	uc := NewProviderUpstreamUsecase(&providerUpstreamTestRepo{}, nil, log.NewStdLogger(nil))
+	for _, raw := range []string{
+		"http://api.example.com",
+		"http://127.0.0.1:9000/v1",
+		"https://169.254.169.254/latest/meta-data",
+	} {
+		if err := uc.Set(context.Background(), ProviderUpstream{Family: "openai", BaseURL: raw, APIKey: "secret"}); err != nil {
+			t.Fatalf("Set(%q) error = %v", raw, err)
+		}
+	}
+}
+
 func TestProviderUpstreamSetMaskedKeyPreservesStoredSecret(t *testing.T) {
 	repo := &providerUpstreamTestRepo{current: &ProviderUpstream{Family: "openai", APIKey: "stored-secret"}}
-	uc := NewProviderUpstreamUsecase(repo, nil, &conf.Data{ProviderUpstreamAllowedHosts: "1.1.1.1"}, log.NewStdLogger(nil))
+	uc := NewProviderUpstreamUsecase(repo, nil, log.NewStdLogger(nil))
 	if err := uc.Set(context.Background(), ProviderUpstream{
 		Family: "openai", BaseURL: "https://1.1.1.1", PreserveAPIKey: true,
 	}); err != nil {
@@ -72,7 +85,7 @@ func (c *providerUpstreamTestCache) HydrateAll(context.Context) (int, error) {
 func TestProviderUpstreamSetRefreshesGatewaySnapshots(t *testing.T) {
 	repo := &providerUpstreamTestRepo{}
 	cache := &providerUpstreamTestCache{}
-	uc := NewProviderUpstreamUsecase(repo, cache, &conf.Data{ProviderUpstreamAllowedHosts: "1.1.1.1"}, log.NewStdLogger(nil))
+	uc := NewProviderUpstreamUsecase(repo, cache, log.NewStdLogger(nil))
 
 	err := uc.Set(context.Background(), ProviderUpstream{
 		Family:  " anthropic ",

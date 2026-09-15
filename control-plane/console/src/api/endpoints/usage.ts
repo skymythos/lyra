@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from '../client'
+import { apiGet, apiPost, resolveToast, type ToastControl } from '../client'
 import type {
   ModelMetricsResponse,
   TokenTrend,
@@ -81,6 +81,8 @@ export async function usageGuards(): Promise<UsageGuards> {
 export async function usageGuardsUpdate(input: {
   monthly_budget_usd?: number | null
   premium_model_guard_enabled?: boolean
-}): Promise<UsageGuards> {
-  return apiPost('/api/v1/usage/guards/update', input, {})
+}, toast?: ToastControl): Promise<UsageGuards> {
+  return apiPost('/api/v1/usage/guards/update', input, {
+    toast: resolveToast(toast, { success: { zh: '设置已保存', en: 'Settings saved' } })
+  })
 }

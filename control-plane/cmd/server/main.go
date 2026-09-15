@@ -133,16 +133,9 @@ func run(args []string) (configured bool, runErr error) {
 	if err != nil {
 		return true, fmt.Errorf("resolve config file path: %w", err)
 	}
-	allowedHosts := ""
-	if bc.Data != nil {
-		allowedHosts = bc.Data.ProviderUpstreamAllowedHosts
-	}
-	supplyTemplates, templateWarnings, err := conf.LoadSupplyProviderTemplates(filepath.Join(filepath.Dir(configFile), "supply_provider_templates.yaml"), allowedHosts)
+	supplyTemplates, err := conf.LoadSupplyProviderTemplates(filepath.Join(filepath.Dir(configFile), "supply_provider_templates.yaml"))
 	if err != nil {
 		return true, fmt.Errorf("load supply provider templates: %w", err)
-	}
-	for _, w := range templateWarnings {
-		helper.Warnw("msg", "supply_provider_template_warning", "detail", w)
 	}
 
 	// Runtime configuration (LLM Gateway / Model

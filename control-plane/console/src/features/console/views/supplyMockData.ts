@@ -100,9 +100,6 @@ function seedProviders(): WorkspaceSupplyProvider[] {
       base_url: 'https://generativelanguage.googleapis.com/v1beta',
       api_key_configured: false,
       enabled: false,
-      // Disabled on purpose with a mock-only reason so the list can demo the
-      // status tooltip (the real API does not return this field yet).
-      status_reason: 'key_missing',
       available_balance: '320.0000',
       created_at: iso(-30 * 24 * HOUR),
       updated_at: iso(-26 * HOUR)
@@ -546,6 +543,23 @@ export async function workspaceSupplyProviderTemplates(_signal?: AbortSignal) {
   await delay(120)
   const templates: SupplyProviderTemplate[] = [
     {
+      key: 'apigo',
+      name: 'Apigo',
+      icon: 'apigo',
+      description: {
+        'zh-CN': '接入 Apigo 官方渠道，自动同步全部模型与价格。',
+        'en-US': 'Connect to the official Apigo channel and auto-sync all models and prices.'
+      },
+      base_urls: {
+        openai: 'https://api.apigo.ai',
+        anthropic: 'https://api.apigo.ai/anthropic',
+        gemini: 'https://api.apigo.ai'
+      },
+      key_hint: 'sk-apg-...',
+      docs_url: 'https://www.apigo.ai/docs/',
+      catalog_auto_fetch: true
+    },
+    {
       key: 'openai',
       name: 'OpenAI',
       icon: 'openai',
@@ -678,9 +692,9 @@ export async function workspaceSupplyUpsertProvider(input: {
   return clone(created)
 }
 
-// Mock-only: returns the stored plaintext key so the dialog can reveal/copy
-// it. The real API has no such endpoint by design.
-export async function workspaceSupplyProviderKey(input: { provider_id: string }) {
+// Mirrors GET /api/v1/supply/providers/key so the dialog can reveal/copy the
+// stored key in mock mode too.
+export async function workspaceSupplyProviderKey(input: { provider_id: string; signal?: AbortSignal }) {
   await delay(150)
   findProvider(input.provider_id)
   return { api_key: store.apiKeys[input.provider_id] ?? '' }
@@ -745,7 +759,6 @@ export async function workspaceSupplyDuplicateProvider(input: {
     name: input.name,
     slug,
     api_key_configured: false,
-    status_reason: 'key_missing',
     available_balance: '0.0000',
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString()
@@ -853,6 +866,7 @@ export async function workspaceSupplyUpsertModel(input: {
   id?: string
   slug: string
   display_name: string
+  context_window?: number
   employee_input_price: string
   employee_output_price: string
   employee_cached_input_price: string
@@ -862,6 +876,7 @@ export async function workspaceSupplyUpsertModel(input: {
   const existing = input.id ? findModel(input.id) : undefined
   if (existing) {
     existing.display_name = input.display_name
+    existing.context_window = input.context_window ?? 0
     existing.employee_input_price = input.employee_input_price
     existing.employee_output_price = input.employee_output_price
     existing.employee_cached_input_price = input.employee_cached_input_price
@@ -873,6 +888,7 @@ export async function workspaceSupplyUpsertModel(input: {
     id: nextId('mock-m'),
     slug: input.slug,
     display_name: input.display_name,
+    context_window: input.context_window ?? 0,
     employee_input_price: input.employee_input_price,
     employee_output_price: input.employee_output_price,
     employee_cached_input_price: input.employee_cached_input_price,
@@ -897,6 +913,7 @@ export async function workspaceSupplyUpsertOffer(input: {
   max_input_tokens: number
   max_output_tokens: number
   enabled: boolean
+  protocols?: string[]
 }) {
   await delay(300)
   // Weight 999 is a deliberate mock failure so the UI can demonstrate
@@ -907,9 +924,13 @@ export async function workspaceSupplyUpsertOffer(input: {
   }
   const model = findModel(input.model_id)
   const provider = findProvider(input.provider_id)
-  // Protocols derive from the provider's configured Base URLs, never from the
-  // request payload.
-  const protocols = deriveMockOfferProtocols(provider, input.upstream_model)
+  // The full set derives from the provider's configured Base URLs; a
+  // non-empty client selection narrows it, mirroring the real usecase.
+  const derived = deriveMockOfferProtocols(provider, input.upstream_model)
+  const protocols =
+    input.protocols && input.protocols.length > 0
+      ? derived.filter(protocol => input.protocols!.includes(protocol))
+      : derived
   const existing = input.id ? model.offers.find(item => item.id === input.id) : undefined
   if (existing) {
     Object.assign(existing, {
@@ -1054,22 +1075,30 @@ export async function workspaceSupplyImportProviderCatalog(input: {
   const touched = new Map<string, WorkspaceSupplyModel>()
   for (const item of input.models) {
     let model: WorkspaceSupplyModel
-    if (item.model_id.startsWith('new:')) {
-      const slug = item.model_id.slice(4)
-      model = {
-        id: nextId('mock-m'),
-        slug,
-        display_name: slug,
-        employee_input_price: item.input_price || '0.0000',
-        employee_output_price: item.output_price || '0.0000',
-        employee_cached_input_price: item.cached_input_price || '0.0000',
-        offers: [],
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      }
-      store.models.push(model)
-    } else {
+    if (item.model_id) {
       model = findModel(item.model_id)
+    } else if (item.model_slug) {
+      // Create-or-reuse by slug, mirroring the backend import transaction.
+      const slug = item.model_slug
+      const existing = store.models.find(candidate => candidate.slug === slug)
+      if (existing) {
+        model = existing
+      } else {
+        model = {
+          id: nextId('mock-m'),
+          slug,
+          display_name: item.model_display_name || slug,
+          employee_input_price: item.input_price || '0.0000',
+          employee_output_price: item.output_price || '0.0000',
+          employee_cached_input_price: item.cached_input_price || '0.0000',
+          offers: [],
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        }
+        store.models.push(model)
+      }
+    } else {
+      throw new Error('model_id or model_slug is required')
     }
     model.offers.push({
       id: nextId('mock-o'),

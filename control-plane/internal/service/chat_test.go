@@ -82,6 +82,21 @@ func TestChatErrorEventUsesSafeUpstreamCodeAndMessage(t *testing.T) {
 	}
 }
 
+func TestChatErrorEventIncludesUpstreamStatus(t *testing.T) {
+	payload := chatErrorEventPayload(
+		apierr.New(apierr.UpstreamError, "invalid api key").
+			WithDetails(map[string]any{"upstream_code": "invalid_api_key", "upstream_status": 401}),
+		&biz.SendUsage{RequestID: "req-401"},
+	)
+	if payload["code"] != "UPSTREAM_ERROR" ||
+		payload["message"] != "invalid api key" ||
+		payload["reason_code"] != "invalid_api_key" ||
+		payload["upstream_status"] != 401 ||
+		payload["request_id"] != "req-401" {
+		t.Fatalf("payload = %#v", payload)
+	}
+}
+
 func TestChatErrorEventUsesStableProviderRateLimitCode(t *testing.T) {
 	payload := chatErrorEventPayload(
 		apierr.New(apierr.RateLimited, "rate limit exceeded").
@@ -106,6 +121,18 @@ func TestChatErrorEventUsesStableInsufficientBalanceCode(t *testing.T) {
 		payload["reason_code"] != "insufficient_balance" ||
 		payload["request_id"] != "req-insufficient-balance" {
 		t.Fatalf("payload = %#v", payload)
+	}
+}
+
+func TestDecodeChatProviderID(t *testing.T) {
+	if got, err := decodeChatProviderID(""); err != nil || got != 0 {
+		t.Fatalf("decodeChatProviderID(\"\") = %d, %v; want 0, nil", got, err)
+	}
+	if got, err := decodeChatProviderID("91"); err != nil || got != 91 {
+		t.Fatalf("decodeChatProviderID(\"91\") = %d, %v; want 91, nil", got, err)
+	}
+	if _, err := decodeChatProviderID("usr_1"); err == nil || apierr.From(err).Code != apierr.ValidationFailed {
+		t.Fatalf("decodeChatProviderID(\"usr_1\") error = %v, want validation_failed", err)
 	}
 }
 

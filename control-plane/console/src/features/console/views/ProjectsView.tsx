@@ -4,7 +4,8 @@ import { Check, Copy, Plus } from 'lucide-react'
 
 import { apikeyReveal } from '@/api/endpoints/apikey'
 import { projectList, projectSetStatus } from '@/api/endpoints/project'
-import type { Project } from '@/api/types'
+import { requestErrorMessage } from '@/api/errors'
+import type { Project, ProjectStatus } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverSurface, PopoverTrigger } from '@/components/ui/popover'
 import { DataTableViewport } from '@/components/table/DataTable'
@@ -20,11 +21,20 @@ import {
   TableRow,
   Text
 } from '@/components/ui/display'
+import { Field, Input } from '@/components/ui/forms'
+import { SegmentedOption } from '@/components/ui/segmented'
 import { tokens } from '@/components/ui/tokens'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
 import { MemberAvatar } from '@/features/console/components/MemberAvatar'
+import { QueryFilterBar, type QueryFilterTag } from '@/features/console/components/QueryFilterBar'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
+import {
+  readEnumQueryParam,
+  readQueryParam,
+  replaceManagedQueryParams
+} from '@/features/console/state/queryFilterUrl'
+import { useUrlFilterState } from '@/features/console/state/useUrlFilterState'
 import { useI18n } from '@/i18n/I18nProvider'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { formatBrowserDate } from '@/lib/dateTime'
@@ -34,6 +44,22 @@ import ProjectDrawer from './ProjectDrawer'
 const mono: React.CSSProperties = {
   fontFamily: tokens.fontFamilyMonospace,
   fontVariantNumeric: 'tabular-nums'
+}
+
+type ProjectStatusFilter = 'all' | ProjectStatus
+
+interface ProjectFilterState {
+  query: string
+  description: string
+  status: ProjectStatusFilter
+}
+
+function projectFiltersFromSearchParams(params: URLSearchParams): ProjectFilterState {
+  return {
+    query: readQueryParam(params, 'q'),
+    description: readQueryParam(params, 'description'),
+    status: readEnumQueryParam(params, 'status', ['all', 'active', 'disabled'], 'all')
+  }
 }
 
 function ProjectMembersCell({
@@ -112,9 +138,6 @@ function ProjectKeyCell({
       <Text size={200} style={mono}>
         {project.key.request_prefix}
       </Text>
-      <Badge appearance="tint" color={project.key.status === 'active' ? 'success' : 'danger'}>
-        {project.key.status === 'active' ? copy('启用', 'Active') : copy('停用', 'Disabled')}
-      </Badge>
       <Button
         appearance="subtle"
         size="small"
@@ -127,28 +150,102 @@ function ProjectKeyCell({
 }
 
 export default function ProjectsView() {
-  const { copy } = useI18n()
+  const { copy, locale } = useI18n()
   const { isAdmin, loading } = usePlatform()
   const client = useQueryClient()
+  const {
+    applied: appliedFilters,
+    draft: draftFilters,
+    setDraft: setDraftFilters,
+    setSearchParams
+  } = useUrlFilterState(projectFiltersFromSearchParams)
   const [creating, setCreating] = useState(false)
   const [managing, setManaging] = useState<Project | null>(null)
   const [actionError, setActionError] = useState('')
   const [copiedKeyID, setCopiedKeyID] = useState<string | null>(null)
+  const appliedQuery = appliedFilters.query
+  const appliedDescription = appliedFilters.description
+  const appliedStatus = appliedFilters.status
+  const hasFilters =
+    Boolean(appliedQuery.trim()) || Boolean(appliedDescription.trim()) || appliedStatus !== 'all'
   const query = useQuery({
-    queryKey: ['projects'],
-    queryFn: projectList,
+    queryKey: ['projects', appliedQuery, appliedDescription, appliedStatus],
+    queryFn: () =>
+      projectList({
+        q: appliedQuery.trim() || undefined,
+        description: appliedDescription.trim() || undefined,
+        status: appliedStatus === 'all' ? undefined : appliedStatus
+      }),
     enabled: isAdmin
   })
+
+  function applyProjectFilters(next: ProjectFilterState = draftFilters) {
+    const normalized: ProjectFilterState = {
+      query: next.query,
+      description: next.description,
+      status: next.status
+    }
+    setDraftFilters(normalized)
+    setSearchParams(
+      current =>
+        replaceManagedQueryParams(
+          current,
+          {
+            q: normalized.query.trim(),
+            description: normalized.description.trim(),
+            status: normalized.status
+          },
+          ['all']
+        ),
+      { replace: true }
+    )
+  }
+
+  function restoreProjectStructuredDraft() {
+    setDraftFilters(current => ({
+      ...current,
+      description: appliedDescription,
+      status: appliedStatus
+    }))
+  }
+
+  function removeProjectFilter(id: string) {
+    applyProjectFilters({
+      ...appliedFilters,
+      description: id === 'description' ? '' : appliedDescription,
+      status: id === 'status' ? 'all' : appliedStatus
+    })
+  }
+
+  const projectFilterTags: QueryFilterTag[] = [
+    ...(appliedDescription.trim()
+      ? [
+          {
+            id: 'description',
+            label: copy('描述', 'Description'),
+            value: appliedDescription.trim()
+          }
+        ]
+      : []),
+    ...(appliedStatus !== 'all'
+      ? [
+          {
+            id: 'status',
+            label: copy('状态', 'Status'),
+            value: appliedStatus === 'active' ? copy('启用', 'Active') : copy('停用', 'Disabled')
+          }
+        ]
+      : [])
+  ]
   const statusToggle = useMutation({
-    mutationFn: projectSetStatus,
+    // Success and failure toasts fire inside the endpoint wrapper.
+    mutationFn: (input: Parameters<typeof projectSetStatus>[0]) => projectSetStatus(input),
     onSuccess: () => {
-      setActionError('')
       void client.invalidateQueries({ queryKey: ['projects'] })
-    },
-    onError: () => {
-      setActionError(
-        copy('项目状态更新失败，请刷新后重试。', 'Could not update project status. Refresh and try again.')
-      )
+      // The project key flips with its project in the same write; drop the
+      // cached key rows so the drawer badge cannot show the previous status.
+      void client.invalidateQueries({ queryKey: ['apikey/list'] })
+      void client.invalidateQueries({ queryKey: ['platform/apikeys'] })
     }
   })
 
@@ -167,8 +264,16 @@ export default function ProjectsView() {
       if (!copied.ok) throw new Error('clipboard unavailable')
       setCopiedKeyID(project.key.id)
       setTimeout(() => setCopiedKeyID(current => (current === project.key?.id ? null : current)), 2000)
-    } catch {
-      setActionError(copy('复制密钥失败，请重试。', 'Could not copy the key. Try again.'))
+    } catch (caught) {
+      // Only API-returned messages are surfaced; local clipboard/secret
+      // failures fall back to the fixed copy.
+      setActionError(
+        requestErrorMessage(
+          caught,
+          locale === 'zh' ? 'zh-CN' : 'en-US',
+          copy('复制密钥失败，请重试。', 'Could not copy the key. Try again.')
+        )
+      )
     }
   }
 
@@ -194,13 +299,7 @@ export default function ProjectsView() {
         }
       />
       <ConsoleSection fillViewport>
-        <div className="flex min-h-0 flex-col gap-4">
-          <p className="text-sm text-ui-muted-foreground">
-            {copy(
-              '项目是共享 API Key 的分组：每个项目最多一把 Key，绑定成员后成员可在自己的 Key 页复制使用；项目停用后其 Key 同步失效。',
-              'A project groups a shared API key: one key per project at most. Bound members can copy it from their own key page; disabling a project disables its key.'
-            )}
-          </p>
+        <div className="flex min-h-0 flex-1 flex-col gap-6">
           {query.isError ? (
             <MessageBar intent="error">
               <MessageBarBody>
@@ -209,33 +308,107 @@ export default function ProjectsView() {
             </MessageBar>
           ) : null}
           <ErrorDialog error={actionError || null} onClose={() => setActionError('')} />
+          <QueryFilterBar
+              appliedFiltersLabel={copy('已应用', 'Applied')}
+              applyLabel={copy('应用筛选', 'Apply filters')}
+              clearAllLabel={copy('清除全部', 'Clear all')}
+              closeLabel={copy('关闭筛选', 'Close filters')}
+              overflowFiltersLabel={copy('个更多筛选', 'more filters')}
+              filterHeading={copy('高级筛选', 'Advanced filters')}
+              filterLabel={copy('筛选', 'Filters')}
+              loading={query.isFetching}
+              resetLabel={copy('重置', 'Reset')}
+              searchLabel={copy('查询', 'Search')}
+              searchPlaceholder={copy('搜索项目名', 'Search project name')}
+              searchValue={draftFilters.query}
+              tags={projectFilterTags}
+              onApply={() => applyProjectFilters()}
+              onCancelFilters={restoreProjectStructuredDraft}
+              onClearAll={() =>
+                applyProjectFilters({ query: '', description: '', status: 'all' })
+              }
+              onFilterOpen={restoreProjectStructuredDraft}
+              onRemoveFilter={removeProjectFilter}
+              onResetFilters={() =>
+                setDraftFilters(current => ({
+                  ...current,
+                  description: '',
+                  status: 'all'
+                }))
+              }
+              onSearchValueChange={value =>
+                setDraftFilters(current => ({ ...current, query: value }))
+              }
+              filterContent={
+                <>
+                  <Field label={copy('描述', 'Description')}>
+                    <Input
+                      value={draftFilters.description}
+                      placeholder={copy('搜索项目描述', 'Search project description')}
+                      onChange={(_, data) =>
+                        setDraftFilters(current => ({ ...current, description: data.value }))
+                      }
+                    />
+                  </Field>
+                  <Field label={copy('状态', 'Status')}>
+                    <div
+                      role="radiogroup"
+                      aria-label={copy('状态', 'Status')}
+                      className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
+                      <SegmentedOption
+                        value="all"
+                        size="sm"
+                        current={draftFilters.status}
+                        label={copy('全部', 'All')}
+                        onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+                      />
+                      <SegmentedOption
+                        value="active"
+                        size="sm"
+                        current={draftFilters.status}
+                        label={copy('启用', 'Active')}
+                        onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+                      />
+                      <SegmentedOption
+                        value="disabled"
+                        size="sm"
+                        current={draftFilters.status}
+                        label={copy('停用', 'Disabled')}
+                        onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+                      />
+                    </div>
+                  </Field>
+                </>
+              }
+            />
           <ConsolePanel style={{ minHeight: 0, overflow: 'hidden', padding: 0 }}>
             <DataTableViewport aria-label={copy('项目列表', 'Project list')}>
-              <Table className="table-fixed" style={{ minWidth: 1080 }}>
+              <Table className="table-fixed" style={{ minWidth: 920 }}>
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell className="w-[16%]">{copy('项目', 'Project')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[20%]">{copy('描述', 'Description')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[8%]">{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[22%]">
-                      {copy('API Key（脱敏）', 'API Key (masked)')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[12%]">{copy('成员', 'Members')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[10%]">{copy('创建时间', 'Created')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[12%]">{copy('操作', 'Actions')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[22%]">{copy('项目', 'Project')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[16%]">{copy('成员', 'Members')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[26%]">{copy('API Key', 'API Key')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[12%]">{copy('创建时间', 'Created')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[10%]">{copy('状态', 'Status')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[14%]">{copy('操作', 'Actions')}</TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {query.isLoading ? (
                     <TableRow>
-                      <TableCell colSpan={7}>
+                      <TableCell colSpan={6}>
                         <Text>{copy('正在加载…', 'Loading…')}</Text>
                       </TableCell>
                     </TableRow>
                   ) : projects.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7}>
-                        <Text>{copy('还没有项目。', 'No projects yet.')}</Text>
+                      <TableCell colSpan={6}>
+                        <Text>
+                          {hasFilters
+                            ? copy('没有符合筛选条件的项目。', 'No projects match these filters.')
+                            : copy('还没有项目。', 'No projects yet.')}
+                        </Text>
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -245,24 +418,7 @@ export default function ProjectsView() {
                           <Text weight="semibold">{project.name}</Text>
                         </TableCell>
                         <TableCell>
-                          <Text
-                            size={200}
-                            style={{
-                              color: project.description
-                                ? tokens.colorNeutralForeground2
-                                : tokens.colorNeutralForeground3
-                            }}>
-                            {project.description || '—'}
-                          </Text>
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            appearance="tint"
-                            color={project.status === 'active' ? 'success' : 'danger'}>
-                            {project.status === 'active'
-                              ? copy('启用', 'Active')
-                              : copy('停用', 'Disabled')}
-                          </Badge>
+                          <ProjectMembersCell project={project} copy={copy} />
                         </TableCell>
                         <TableCell>
                           <ProjectKeyCell
@@ -272,11 +428,17 @@ export default function ProjectsView() {
                             copy={copy}
                           />
                         </TableCell>
-                        <TableCell>
-                          <ProjectMembersCell project={project} copy={copy} />
-                        </TableCell>
                         <TableCell className="font-mono">
                           {formatBrowserDate(project.created_at)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            appearance="tint"
+                            color={project.status === 'active' ? 'success' : 'danger'}>
+                            {project.status === 'active'
+                              ? copy('启用', 'Active')
+                              : copy('停用', 'Disabled')}
+                          </Badge>
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-3">

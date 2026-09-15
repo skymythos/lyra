@@ -2,13 +2,12 @@ package biz
 
 import (
 	"context"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
-	"github.com/apigo-labs/gateway-control-plane/internal/pkg/outboundurl"
 )
 
 // ProviderUpstream is one upstream provider family's real base URL + API key.
@@ -37,19 +36,14 @@ type ProviderUpstreamLookupPort interface {
 
 // ProviderUpstreamUsecase administers provider upstreams (internal admin API).
 type ProviderUpstreamUsecase struct {
-	repo         ProviderUpstreamRepo
-	cache        APIKeyCacheWriter
-	log          *log.Helper
-	allowedHosts string
+	repo  ProviderUpstreamRepo
+	cache APIKeyCacheWriter
+	log   *log.Helper
 }
 
 // NewProviderUpstreamUsecase constructs the provider-upstream usecase.
-func NewProviderUpstreamUsecase(repo ProviderUpstreamRepo, cache APIKeyCacheWriter, dataConf *conf.Data, logger log.Logger) *ProviderUpstreamUsecase {
-	allowedHosts := ""
-	if dataConf != nil {
-		allowedHosts = dataConf.ProviderUpstreamAllowedHosts
-	}
-	return &ProviderUpstreamUsecase{repo: repo, cache: cache, log: log.NewHelper(logger), allowedHosts: allowedHosts}
+func NewProviderUpstreamUsecase(repo ProviderUpstreamRepo, cache APIKeyCacheWriter, logger log.Logger) *ProviderUpstreamUsecase {
+	return &ProviderUpstreamUsecase{repo: repo, cache: cache, log: log.NewHelper(logger)}
 }
 
 // Set upserts one provider upstream after validation.
@@ -63,7 +57,7 @@ func (uc *ProviderUpstreamUsecase) Set(ctx context.Context, in ProviderUpstream)
 	if in.BaseURL == "" {
 		return apierr.New(apierr.ValidationFailed, "base_url is required")
 	}
-	if err := ValidateProviderUpstreamBaseURL(in.BaseURL, uc.allowedHosts); err != nil {
+	if err := ValidateProviderUpstreamBaseURL(in.BaseURL); err != nil {
 		return err
 	}
 	if in.PreserveAPIKey {
@@ -95,9 +89,13 @@ func (uc *ProviderUpstreamUsecase) Set(ctx context.Context, in ProviderUpstream)
 	return nil
 }
 
-func ValidateProviderUpstreamBaseURL(raw, allowedHosts string) error {
-	if _, err := outboundurl.ValidateAllowedPublicHTTPS(raw, allowedHosts); err != nil {
-		return apierr.New(apierr.ValidationFailed, "base_url is not an allowed public HTTPS origin").WithCause(err)
+// ValidateProviderUpstreamBaseURL accepts any http(s) URL with a host. The
+// admin console manages these endpoints directly, so no deployment allow-list
+// or scheme restriction applies beyond a well-formed URL.
+func ValidateProviderUpstreamBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return apierr.New(apierr.ValidationFailed, "base_url must be an http(s) URL without credentials, query, or fragment")
 	}
 	return nil
 }

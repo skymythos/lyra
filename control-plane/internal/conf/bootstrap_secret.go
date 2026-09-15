@@ -12,16 +12,15 @@ import (
 // BootstrapSecret is the Platform-owned subset of the deployment runtime
 // Secret. Additional properties for Admin or Gateway are intentionally ignored.
 type BootstrapSecret struct {
-	primaryDSN                   string
-	analyticsDSN                 string
-	redisAddr                    string
-	redisPassword                string
-	jwtSecret                    string
-	internalAPIToken             string
-	gatewayCallbackToken         string
-	configEncryptKey             string
-	providerUpstreamAllowedHosts string
-	valid                        bool
+	primaryDSN           string
+	analyticsDSN         string
+	redisAddr            string
+	redisPassword        string
+	jwtSecret            string
+	internalAPIToken     string
+	gatewayCallbackToken string
+	configEncryptKey     string
+	valid                bool
 }
 
 var bootstrapSecretFields = []struct {
@@ -37,7 +36,6 @@ var bootstrapSecretFields = []struct {
 	{name: "platform-internal-token", required: true, target: func(s *BootstrapSecret) *string { return &s.internalAPIToken }},
 	{name: "gateway-token", required: true, target: func(s *BootstrapSecret) *string { return &s.gatewayCallbackToken }},
 	{name: "config-encrypt-key", required: true, target: func(s *BootstrapSecret) *string { return &s.configEncryptKey }},
-	{name: "provider-upstream-allowed-hosts", target: func(s *BootstrapSecret) *string { return &s.providerUpstreamAllowedHosts }},
 }
 
 // DecodeBootstrapSecret parses one JSON object without including values in
@@ -110,7 +108,6 @@ func (s BootstrapSecret) Apply(bootstrap *Bootstrap) error {
 	bootstrap.Data.Redis.Addr = s.redisAddr
 	bootstrap.Data.Redis.Password = s.redisPassword
 	bootstrap.Data.GatewayInternal.CallbackToken = s.gatewayCallbackToken
-	bootstrap.Data.ProviderUpstreamAllowedHosts = s.providerUpstreamAllowedHosts
 	bootstrap.ConfigEncryptKey = s.configEncryptKey
 	return nil
 }

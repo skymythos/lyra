@@ -274,6 +274,7 @@ func isAuditMutation(method, path string) bool {
 		"/api/v1/member/update",
 		"/api/v1/member/remove",
 		"/api/v1/apikey/create",
+		"/api/v1/apikey/reassign",
 		"/api/v1/apikey/update_limits",
 		"/api/v1/apikey/set_status",
 		"/api/v1/apikey/rotate",

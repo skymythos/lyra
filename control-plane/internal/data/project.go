@@ -117,10 +117,21 @@ func (r *projectRepo) Create(ctx context.Context, name, description string, now 
 	return toBizProject(project), nil
 }
 
-func (r *projectRepo) List(ctx context.Context, userID *int64) ([]*biz.Project, error) {
+func (r *projectRepo) List(ctx context.Context, userID *int64, filter biz.ProjectListFilter) ([]*biz.Project, error) {
 	db := r.data.primaryDB().WithContext(ctx).Model(&Project{})
 	if userID != nil {
 		db = db.Joins("JOIN project_members pm ON pm.project_id = projects.id AND pm.user_id = ?", *userID)
+	}
+	if filter.Name != "" {
+		like := "%" + strings.ToLower(filter.Name) + "%"
+		db = db.Where("LOWER(projects.name) LIKE ?", like)
+	}
+	if filter.Description != "" {
+		like := "%" + strings.ToLower(filter.Description) + "%"
+		db = db.Where("LOWER(COALESCE(projects.description, '')) LIKE ?", like)
+	}
+	if filter.Status != "" && filter.Status != "all" {
+		db = db.Where("projects.status = ?", filter.Status)
 	}
 	var rows []Project
 	if err := db.Order("projects.created_at DESC").Find(&rows).Error; err != nil {
@@ -174,10 +185,14 @@ func (r *projectRepo) Update(ctx context.Context, projectID int64, name, descrip
 	return r.Get(ctx, projectID)
 }
 
-// SetStatus flips the project status. Disabling does not touch the key row;
-// the snapshot writer derives the effective disabled state from the project,
-// mirroring the user suspension path.
+// SetStatus flips the project status and writes the owned project API key to
+// the matching status in the same transaction. Gateway usage then reads only
+// api_keys.status.
 func (r *projectRepo) SetStatus(ctx context.Context, projectID int64, status string, now time.Time) (*biz.Project, error) {
+	keyStatus := biz.APIKeyDisabled
+	if status == biz.ProjectActive {
+		keyStatus = biz.APIKeyActive
+	}
 	var keyIDs []int64
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&Project{}).Where("id = ?", projectID).
@@ -187,6 +202,11 @@ func (r *projectRepo) SetStatus(ctx context.Context, projectID int64, status str
 		}
 		if result.RowsAffected == 0 {
 			return gorm.ErrRecordNotFound
+		}
+		if err := tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status <> ?",
+			biz.APIKeyScopeProject, projectID, biz.APIKeyDeleted).
+			Updates(map[string]any{"status": keyStatus, "updated_at": now}).Error; err != nil {
+			return err
 		}
 		return tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status <> ?",
 			biz.APIKeyScopeProject, projectID, biz.APIKeyDeleted).Pluck("id", &keyIDs).Error
@@ -203,6 +223,31 @@ func (r *projectRepo) SetStatus(ctx context.Context, projectID int64, status str
 		}
 	}
 	return r.Get(ctx, projectID)
+}
+
+// ReconcileKeyStatuses aligns every non-deleted project key with its project's
+// status, repairing rows last written before the transactional sync existed.
+// Each repaired key's gateway snapshot is refreshed afterwards. The ::text
+// casts bridge the distinct apikey_status/project_status enum types.
+func (r *projectRepo) ReconcileKeyStatuses(ctx context.Context, now time.Time) ([]int64, error) {
+	var ids []int64
+	err := r.data.primaryDB().WithContext(ctx).Raw(`
+			UPDATE api_keys AS k
+			SET status = p.status::text::apikey_status, updated_at = ?
+			FROM projects AS p
+			WHERE k.scope_type = ? AND k.scope_id = p.id
+				AND k.status <> ? AND k.status::text <> p.status::text
+			RETURNING k.id`,
+		now, biz.APIKeyScopeProject, biz.APIKeyDeleted).Scan(&ids).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if r.cache != nil {
+			r.cache.OnAPIKeyChange(ctx, id)
+		}
+	}
+	return ids, nil
 }
 
 func (r *projectRepo) BindMember(ctx context.Context, projectID, userID int64, now time.Time) error {
@@ -228,7 +273,7 @@ func (r *projectRepo) BindMember(ctx context.Context, projectID, userID int64, n
 		membership := &ProjectMember{ID: idcodec.New(), ProjectID: projectID, UserID: userID, CreatedAt: now}
 		if err := tx.Create(membership).Error; err != nil {
 			if isDuplicateKeyError(err) {
-				return apierr.New(apierr.Conflict, "member is already bound to this project")
+				return apierr.New(apierr.MemberAlreadyJoined, "member is already bound to this project")
 			}
 			return err
 		}
@@ -308,12 +353,16 @@ func (r *projectRepo) ProvisionKey(ctx context.Context, projectID int64, now tim
 			return err
 		}
 		use := "project default"
+		keyStatus := biz.APIKeyDisabled
+		if project.Status == biz.ProjectActive {
+			keyStatus = biz.APIKeyActive
+		}
 		key := &APIKey{
 			ID: idcodec.New(), ScopeType: biz.APIKeyScopeProject, ScopeID: projectID,
 			Name: "default", Use: &use,
 			SecretHash:   crypto.HashAPIKey(secret),
 			SecretPrefix: maskSecret(secret), SecretEncrypted: encrypted,
-			Status: biz.APIKeyActive, AutoCreated: true,
+			Status: keyStatus, AutoCreated: true,
 			DayLimitUsdCents: defaults.DayLimitUsdCents,
 			D7LimitUsdCents:  defaults.D7LimitUsdCents,
 			D30LimitUsdCents: defaults.D30LimitUsdCents,
@@ -321,7 +370,7 @@ func (r *projectRepo) ProvisionKey(ctx context.Context, projectID int64, now tim
 		}
 		if err := tx.Create(key).Error; err != nil {
 			if isDuplicateKeyError(err) {
-				return apierr.New(apierr.Conflict, "project already has an API key")
+				return apierr.New(apierr.ProjectKeyExists, "project already has an API key")
 			}
 			return err
 		}

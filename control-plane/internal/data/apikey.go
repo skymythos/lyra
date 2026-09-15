@@ -9,7 +9,10 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
+	"github.com/apigo-labs/gateway-control-plane/pkg/crypto"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -77,7 +80,7 @@ func apiKeyVisibilityClause(vis *biz.APIKeyVisibility) (string, []any, bool) {
 		[]any{biz.APIKeyScopeUser, vis.UserID, biz.APIKeyScopeProject, projectIDs}, true
 }
 
-func (r *apiKeyRepo) List(ctx context.Context, vis *biz.APIKeyVisibility, query, status string, offset, limit int) ([]*biz.APIKey, int64, error) {
+func (r *apiKeyRepo) List(ctx context.Context, vis *biz.APIKeyVisibility, query, status, scopeType string, ownerUserID int64, offset, limit int) ([]*biz.APIKey, int64, error) {
 	db := r.data.primaryDB().WithContext(ctx).Model(&APIKey{}).
 		Joins(apiKeyOwnerJoins).
 		Where("api_keys.status <> ?", "deleted")
@@ -86,6 +89,14 @@ func (r *apiKeyRepo) List(ctx context.Context, vis *biz.APIKeyVisibility, query,
 	}
 	if status != "" && status != "all" {
 		db = db.Where("api_keys.status = ?", status)
+	}
+	if scopeType == biz.APIKeyScopeUser || scopeType == biz.APIKeyScopeProject {
+		db = db.Where("api_keys.scope_type = ?", scopeType)
+	}
+	if ownerUserID != 0 {
+		// Member filter matches the "成员" column: only that member's personal key.
+		db = db.Where("api_keys.scope_type = ? AND api_keys.scope_id = ?",
+			biz.APIKeyScopeUser, ownerUserID)
 	}
 	if q := strings.TrimSpace(query); q != "" {
 		like := "%" + strings.ToLower(q) + "%"
@@ -186,6 +197,177 @@ func (r *apiKeyRepo) LookupUserDefault(ctx context.Context, userID int64) (*biz.
 		return nil, err
 	}
 	return toBizAPIKey(&m), nil
+}
+
+// CreateForUser provisions one personal API key for an active member. Returns
+// USER_KEY_EXISTS when a non-deleted key already exists for that member.
+func (r *apiKeyRepo) CreateForUser(ctx context.Context, userID int64, name, use string, limits biz.APIKeyLimits) (*biz.APIKey, string, error) {
+	var secret string
+	var keyID int64
+	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", userID).Take(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return apierr.New(apierr.ResourceNotFound, "active user not found")
+			}
+			return err
+		}
+		if user.Status != "active" || user.AccessStatus != biz.AccessActive || user.RemovedAt != nil {
+			return apierr.New(apierr.ResourceNotFound, "active user not found")
+		}
+		var existing APIKey
+		err := tx.Where("scope_type = ? AND scope_id = ? AND status <> ?",
+			biz.APIKeyScopeUser, userID, biz.APIKeyDeleted).Take(&existing).Error
+		if err == nil {
+			return apierr.New(apierr.UserKeyExists, "member already has an API key")
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		raw, err := crypto.GenerateRandomToken(24)
+		if err != nil {
+			return err
+		}
+		secret = "sk-apg-" + raw
+		encrypted, err := biz.EncryptAPIKeySecret(secret, biz.APIKeyScopeUser, userID)
+		if err != nil {
+			return err
+		}
+		defaults, err := loadDefaultSpendingLimits(tx)
+		if err != nil {
+			return err
+		}
+		day, d7, d30 := defaults.DayLimitUsdCents, defaults.D7LimitUsdCents, defaults.D30LimitUsdCents
+		if limits.SetDay {
+			day = limits.DayLimitUsdCents
+		}
+		if limits.SetD7 {
+			d7 = limits.D7LimitUsdCents
+		}
+		if limits.SetD30 {
+			d30 = limits.D30LimitUsdCents
+		}
+		now := time.Now().UTC()
+		var usePtr *string
+		if trimmed := strings.TrimSpace(use); trimmed != "" {
+			usePtr = &trimmed
+		}
+		key := &APIKey{
+			ID: idcodec.New(), ScopeType: biz.APIKeyScopeUser, ScopeID: userID, Name: name, Use: usePtr,
+			SecretHash: crypto.HashAPIKey(secret), SecretPrefix: maskSecret(secret), SecretEncrypted: encrypted,
+			Status: biz.APIKeyActive, AutoCreated: false,
+			DayLimitUsdCents: day, D7LimitUsdCents: d7, D30LimitUsdCents: d30,
+			LimitsAnchor: &now, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := tx.Create(key).Error; err != nil {
+			if isDuplicateKeyError(err) {
+				return apierr.New(apierr.UserKeyExists, "member already has an API key")
+			}
+			return err
+		}
+		keyID = key.ID
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	if r.cache != nil {
+		r.cache.OnAPIKeyChange(ctx, keyID)
+	}
+	key, err := r.Get(ctx, keyID)
+	if err != nil {
+		return nil, "", err
+	}
+	return key, secret, nil
+}
+
+// ReassignForUser soft-deletes the member's current personal key (if any) and
+// provisions a replacement. Limits from the previous key are preserved when
+// present; otherwise platform defaults apply.
+func (r *apiKeyRepo) ReassignForUser(ctx context.Context, userID int64) (*biz.APIKey, string, error) {
+	var secret string
+	var keyID int64
+	var retiredID int64
+	var retiredHash string
+	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", userID).Take(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return apierr.New(apierr.ResourceNotFound, "active user not found")
+			}
+			return err
+		}
+		if user.Status != "active" || user.AccessStatus != biz.AccessActive || user.RemovedAt != nil {
+			return apierr.New(apierr.ResourceNotFound, "active user not found")
+		}
+		now := time.Now().UTC()
+		var previous APIKey
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("scope_type = ? AND scope_id = ? AND status <> ?",
+				biz.APIKeyScopeUser, userID, biz.APIKeyDeleted).Take(&previous).Error
+		limits := biz.APIKeyDefaultLimits{}
+		name := "default"
+		if err == nil {
+			retiredID = previous.ID
+			retiredHash = previous.SecretHash
+			name = previous.Name
+			limits.DayLimitUsdCents = previous.DayLimitUsdCents
+			limits.D7LimitUsdCents = previous.D7LimitUsdCents
+			limits.D30LimitUsdCents = previous.D30LimitUsdCents
+			if err := tx.Model(&APIKey{}).Where("id = ?", previous.ID).Updates(map[string]any{
+				"status": biz.APIKeyDeleted, "deleted_at": now, "updated_at": now,
+			}).Error; err != nil {
+				return err
+			}
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		} else {
+			defaults, derr := loadDefaultSpendingLimits(tx)
+			if derr != nil {
+				return derr
+			}
+			limits = defaults
+		}
+		raw, err := crypto.GenerateRandomToken(24)
+		if err != nil {
+			return err
+		}
+		secret = "sk-apg-" + raw
+		encrypted, err := biz.EncryptAPIKeySecret(secret, biz.APIKeyScopeUser, userID)
+		if err != nil {
+			return err
+		}
+		use := "user default"
+		key := &APIKey{
+			ID: idcodec.New(), ScopeType: biz.APIKeyScopeUser, ScopeID: userID, Name: name, Use: &use,
+			SecretHash: crypto.HashAPIKey(secret), SecretPrefix: maskSecret(secret), SecretEncrypted: encrypted,
+			Status: biz.APIKeyActive, AutoCreated: false,
+			DayLimitUsdCents: limits.DayLimitUsdCents, D7LimitUsdCents: limits.D7LimitUsdCents,
+			D30LimitUsdCents: limits.D30LimitUsdCents, LimitsAnchor: &now, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := tx.Create(key).Error; err != nil {
+			if isDuplicateKeyError(err) {
+				return apierr.New(apierr.UserKeyExists, "member already has an API key")
+			}
+			return err
+		}
+		keyID = key.ID
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	if r.cache != nil {
+		if retiredID != 0 && retiredHash != "" {
+			r.cache.DeleteByHashes(ctx, retiredID, []string{retiredHash})
+		}
+		r.cache.OnAPIKeyChange(ctx, keyID)
+	}
+	key, err := r.Get(ctx, keyID)
+	if err != nil {
+		return nil, "", err
+	}
+	return key, secret, nil
 }
 
 func (r *apiKeyRepo) UpdateLimits(ctx context.Context, keyID int64, limits biz.APIKeyLimits) (*biz.APIKey, error) {
