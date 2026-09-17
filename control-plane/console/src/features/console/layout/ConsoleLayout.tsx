@@ -187,7 +187,15 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
     }
   }
   const groups: NavGroupDefinition[] = [
-    { id: 'access', title: copy('接入', 'Access'), items: isAdmin ? [items.overview, items.models, items.chat, items['api-keys']] : [items.models, items.chat, items['api-keys']] },
+    // Chat stays admin-only: its model picker reads supply (provider) data
+    // that requires the platform administrator role.
+    {
+      id: 'access',
+      title: copy('接入', 'Access'),
+      items: isAdmin
+        ? [items.overview, items.models, items.chat, items['api-keys']]
+        : [items.models, items['api-keys']]
+    },
     {
       id: 'monitoring',
       title: copy('监控', 'Monitoring'),

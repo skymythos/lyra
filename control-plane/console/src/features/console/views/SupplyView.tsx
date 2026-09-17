@@ -1202,6 +1202,20 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         )
         return
       }
+      // Same-position slug guard: reject before the provider row is created,
+      // so a bad slug can never leave a freshly created provider model-less.
+      const invalidSlugs = invalidModelSlugs(
+        pendingOffers.map(pending => ({ model_id: pending.offer.model_id }))
+      )
+      if (invalidSlugs.length > 0) {
+        setProviderError(
+          copy(
+            `模型标识不合法：${invalidSlugs.join('、')}，仅支持小写字母、数字、点、下划线、连字符。`,
+            `Invalid model slugs: ${invalidSlugs.join(', ')} — lowercase letters, digits, dots, underscores or dashes only.`
+          )
+        )
+        return
+      }
     }
 
     setSaving(true)
@@ -4459,9 +4473,20 @@ type CatalogDraft = realSupply.ProviderCatalogImportModel & {
   modalities: string[]
 }
 
+// Mirrors the backend model-slug rule (lowercase, digits, dots, underscores,
+// dashes) so invalid drafts are blocked before submission, with the offending
+// slugs named in the message instead of a backend 422 after the fact.
+const modelSlugPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/
+
 function sanitizeSlug(value: string): string {
-  const slug = value.toLowerCase().replace(/[^a-z0-9.-]+/g, '-')
+  const slug = value.toLowerCase().replace(/[^a-z0-9._-]+/g, '-')
   return slug || 'model'
+}
+
+function invalidModelSlugs(entries: { model_id?: string; model_slug?: string }[]): string[] {
+  return entries
+    .map(item => (item.model_slug !== undefined ? item.model_slug : item.model_id?.startsWith('new:') === true ? item.model_id.slice(4) : undefined))
+    .filter((slug): slug is string => slug !== undefined && !modelSlugPattern.test(slug))
 }
 
 // Model picker label: "slug · display name" collapses to a single copy when
@@ -4685,6 +4710,16 @@ function CatalogImportWizard({
           weight: draft.weight,
           enabled: draft.enabled
         })
+      }
+      const invalidSlugs = invalidModelSlugs(items)
+      if (invalidSlugs.length > 0) {
+        setOpError(
+          copy(
+            `模型标识不合法：${invalidSlugs.join('、')}，仅支持小写字母、数字、点、下划线、连字符。`,
+            `Invalid model slugs: ${invalidSlugs.join(', ')} — lowercase letters, digits, dots, underscores or dashes only.`
+          )
+        )
+        return
       }
       const result = await supply.workspaceSupplyImportProviderCatalog({
         provider_id: providerId,

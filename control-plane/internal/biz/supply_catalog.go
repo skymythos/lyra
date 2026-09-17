@@ -16,6 +16,11 @@ import (
 )
 
 var supplySlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+
+// Model slugs additionally allow dots and underscores because versioned
+// upstream names (glm-5.1, gpt_4o) flow straight into slugs; input is
+// lowercased first so the stored identifier stays canonical.
+var supplyModelSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 var supplyVendorPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 var logicalModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,299}$`)
 var SupplyProtocols = []string{"openai_chat_completions", "openai_responses", "openai_embeddings", "anthropic_messages", "gemini_generate_content"}
@@ -299,7 +304,7 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 		o := &entry.SupplyOffer
 		o.ProviderID = providerID
 		o.UpstreamModel = strings.TrimSpace(o.UpstreamModel)
-		entry.ModelSlug = strings.TrimSpace(entry.ModelSlug)
+		entry.ModelSlug = strings.ToLower(strings.TrimSpace(entry.ModelSlug))
 		key := fmt.Sprintf("id:%d", o.ModelID)
 		if o.ModelID <= 0 {
 			key = "slug:" + entry.ModelSlug
@@ -307,8 +312,8 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 		if o.ModelID <= 0 && entry.ModelSlug == "" {
 			return nil, apierr.New(apierr.ValidationFailed, "each import entry needs model_id or model_slug")
 		}
-		if o.ModelID <= 0 && !supplySlugPattern.MatchString(entry.ModelSlug) {
-			return nil, apierr.New(apierr.ValidationFailed, "model slug must be a stable lowercase identifier")
+		if o.ModelID <= 0 && !supplyModelSlugPattern.MatchString(entry.ModelSlug) {
+			return nil, apierr.New(apierr.ValidationFailed, fmt.Sprintf("model slug %q is invalid: use lowercase letters, digits, dots, underscores or dashes, up to 64 chars", entry.ModelSlug))
 		}
 		if entry.ModelDisplayName = strings.TrimSpace(entry.ModelDisplayName); entry.ModelDisplayName == "" {
 			entry.ModelDisplayName = entry.ModelSlug

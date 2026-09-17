@@ -17,7 +17,7 @@ import { workspaceSupplyModels, workspaceSupplyProviders } from '@/api/endpoints
 import { ProviderModelPicker } from '@/features/console/chat/ProviderModelPicker'
 import { Button } from '@/components/ui/button'
 import { MessageBar, MessageBarBody } from '@/components/ui/display'
-import { ConsoleSection } from '@/features/console/layout/ConsoleLayout'
+import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
 import { usePlatform } from '@/state/PlatformContext'
 import ChatMessageList, { type ChatMessage } from '@/features/console/chat/ChatMessageList'
@@ -57,18 +57,22 @@ function toChatMessage(message: LocalChatMessage): ChatMessage {
 
 export default function ChatView() {
   const { copy } = useI18n()
-  const { userId } = usePlatform()
+  const { userId, isAdmin } = usePlatform()
+  // Supply providers/models are platform-admin endpoints; skip the queries
+  // for regular accounts instead of firing requests that 403.
   const chatModelsQuery = useQuery({
     queryKey: ['chat/model-list'],
     queryFn: ({ signal }) => chatModelList(signal)
   })
   const providersQuery = useQuery({
     queryKey: ['supply/providers'],
-    queryFn: ({ signal }) => workspaceSupplyProviders(signal)
+    queryFn: ({ signal }) => workspaceSupplyProviders(signal),
+    enabled: isAdmin
   })
   const supplyModelsQuery = useQuery({
     queryKey: ['supply/models'],
-    queryFn: ({ signal }) => workspaceSupplyModels(signal)
+    queryFn: ({ signal }) => workspaceSupplyModels(signal),
+    enabled: isAdmin
   })
   const groups = useMemo(
     () =>
@@ -394,6 +398,27 @@ export default function ChatView() {
       disabled={loading || queryError || noModels || !modelSlug}
     />
   )
+
+  // The chat picker is built on supply (provider) data that only platform
+  // administrators may read; regular accounts get an explicit notice instead
+  // of a wall of 403 errors, matching the API Health page gating.
+  if (!isAdmin) {
+    return (
+      <>
+        <ConsolePageHeader title={copy('对话', 'Chat')} />
+        <ConsoleSection>
+          <MessageBar intent="warning">
+            <MessageBarBody>
+              {copy(
+                '对话仅对平台管理员开放。',
+                'Chat is available to platform administrators only.'
+              )}
+            </MessageBarBody>
+          </MessageBar>
+        </ConsoleSection>
+      </>
+    )
+  }
 
   return (
     <ConsoleSection fillViewport className="!p-0">
