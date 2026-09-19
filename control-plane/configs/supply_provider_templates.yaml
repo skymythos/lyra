@@ -8,11 +8,14 @@ templates:
     icon: apigo
     logo: /vendors/apigo.png
     description:
-      zh-CN: 接入 Apigo 官方渠道，自动同步全部模型与价格
-      en-US: Connect to the official Apigo channel and auto-sync all models and prices
+      zh-CN: 接入 Apigo 官方渠道，单一域名同时兼容 OpenAI、Anthropic 与 Gemini 协议，自动同步全部模型与价格
+      en-US: Connect to the official Apigo channel; a single domain serves OpenAI, Anthropic, and Gemini protocols with automatic model and price sync
+    # All protocol families share one origin: /v1/chat/completions,
+    # /v1/responses, /v1/messages, and /v1beta/models/{model}:generateContent
+    # all resolve from the https://api.apigo.ai root.
     base_urls:
       openai: https://api.apigo.ai
-      anthropic: https://api.apigo.ai/anthropic
+      anthropic: https://api.apigo.ai
       gemini: https://api.apigo.ai
     key_hint: sk-apg-...
     docs_url: https://www.apigo.ai/docs/

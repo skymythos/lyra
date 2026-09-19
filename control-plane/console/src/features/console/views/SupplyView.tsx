@@ -1529,6 +1529,22 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     )
       return copy('请选择已有模型，或输入名称以新建模型。', 'Pick an existing model or type a name to create one.')
     if (!draft.provider_id) return copy('请选择供应商。', 'Select a provider.')
+    // The pickers are decoupled, so a duplicate (model, provider) pair can be
+    // assembled; reject it here with a named message instead of letting the
+    // backend hit the UNIQUE (model_id, provider_id) constraint.
+    if (!draft.id && draft.model_id && draft.model_id !== 'new:') {
+      const duplicate = models.find(
+        item =>
+          item.id === draft.model_id &&
+          item.offers?.some(offer => offer.provider_id === draft.provider_id)
+      )
+      if (duplicate) {
+        return copy(
+          `「${duplicate.display_name}」已由该供应商供应，请在列表中编辑现有报价。`,
+          `"${duplicate.display_name}" is already supplied by this provider; edit the existing offer instead.`
+        )
+      }
+    }
     if (!draft.upstream_model.trim()) return copy('请填写上游模型名。', 'Enter the upstream model.')
     if (
       !draft.id &&
@@ -5120,15 +5136,10 @@ function OfferForm({
   // other entry points fix it, so they only see the display name.
   const choosingModel = modelChoice && !editing
   const creatingModel = choosingModel && draft.model_id === 'new:'
-  // When adding an offer, hide models this provider already supplies so the
-  // same model cannot be offered twice by one provider.
-  const offeredModelIds = new Set(
-    models
-      .flatMap(item => item.offers)
-      .filter(offer => offer.provider_id === draft.provider_id)
-      .map(offer => offer.model_id)
-  )
-  const selectableModels = models.filter(item => !offeredModelIds.has(item.id))
+  // Model and provider choices stay independent: both pickers always show the
+  // full lists, and a duplicate (model, provider) pair is rejected at submit
+  // time with a named validation error instead of being silently hidden.
+  const selectableModels = models
   const chosenModel = models.find(item => item.id === draft.model_id)
   // The model combobox doubles as free-text entry: typing detaches from any
   // bound model, so the text itself names the model to be created.
@@ -5146,12 +5157,9 @@ function OfferForm({
         )
       : selectableModels
   ).slice(0, MAX_MODEL_SUGGESTIONS)
-  // When adding an offer, hide providers that already supply this model so
-  // the same provider cannot be picked twice for one model.
-  const takenProviderIds = new Set((model?.offers ?? []).map(offer => offer.provider_id))
-  const selectableProviders = editing
-    ? providers
-    : providers.filter(provider => provider.enabled && !takenProviderIds.has(provider.id))
+  // Providers stay listable regardless of the chosen model; disabled ones are
+  // excluded because they cannot serve traffic at all.
+  const selectableProviders = editing ? providers : providers.filter(provider => provider.enabled)
   // The provider's configured base URLs define which endpoint shapes this
   // offer can serve; the model name may narrow it further (embeddings).
   const offerProvider = providers.find(provider => provider.id === draft.provider_id)
@@ -5241,9 +5249,10 @@ function OfferForm({
         </Field>
         <Field
           className="sm:col-span-2"
-          label={copy('Endpoint Shape（协议）', 'Endpoint shapes (protocols)')}>
+          label={copy('Endpoint Shape（协议）', 'Endpoint shapes (protocols)')}
+          required>
           {availableProtocols.length === 0 ? (
-            <p className="text-sm text-ui-muted">
+            <p className="text-sm text-ui-muted-foreground">
               {copy('请先选择供应商。', 'Select a provider first.')}
             </p>
           ) : (

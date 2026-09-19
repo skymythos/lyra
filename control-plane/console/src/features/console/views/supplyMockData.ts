@@ -60,13 +60,14 @@ function seedProviders(): WorkspaceSupplyProvider[] {
       name: 'APIGO 聚合商',
       protocol: 'openai',
       base_urls: {
-        openai: 'https://api.apigo.ai/v1',
-        anthropic: 'https://api.apigo.ai/anthropic'
+        openai: 'https://api.apigo.ai',
+        anthropic: 'https://api.apigo.ai',
+        gemini: 'https://api.apigo.ai'
       },
       slug: 'apigo',
       vendor: 'apigo',
-      protocols: ['openai_chat_completions', 'anthropic_messages'],
-      base_url: 'https://api.apigo.ai/v1',
+      protocols: ['openai_chat_completions', 'openai_responses', 'anthropic_messages', 'gemini_generate_content'],
+      base_url: 'https://api.apigo.ai',
       api_key_configured: true,
       enabled: true,
       available_balance: '1284.5000',
