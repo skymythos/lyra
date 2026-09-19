@@ -1,10 +1,153 @@
-.auth-page { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--colorNeutralBackground1); }
-.auth-shell { position: relative; z-index: 1; width: min(100%, 440px); }
-.auth-card { padding: 32px; border: 1px solid var(--colorNeutralStroke1); background: var(--colorNeutralBackground1); box-shadow: 0 18px 50px rgb(0 0 0 / 12%); }
-.auth-card h1 { margin: 0; font-size: 2rem; }
-.auth-card > p { color: var(--colorNeutralForeground3); }
-.auth-eyebrow { margin: 0 0 8px; font-weight: 700; color: var(--colorBrandForeground1); }
-.auth-form { display: grid; gap: 16px; margin-top: 24px; }
-.auth-password { display: flex; align-items: center; gap: 4px; }
-.auth-password > :first-child { flex: 1; }
-.auth-error { margin: 0; color: var(--colorPaletteRedForeground1); }
+/*
+ * Auth pages (sign in / first-run setup).
+ *
+ * Desktop: split layout — an always-dark brand panel carrying the particle
+ * sphere on the left, the form on a calm theme surface on the right. Mobile:
+ * single column, brand panel collapses away. Colors resolve through the
+ * theme tokens in globals.css; the brand panel deliberately stays dark in
+ * both themes as the page's single color block.
+ */
+
+.auth-page {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: 1fr;
+  background: var(--bg);
+}
+
+.auth-brand {
+  display: none;
+  position: relative;
+  overflow: hidden;
+  /* Matches the apigo.ai login brand panel: near-black ink with a faint
+     white grid overlay. */
+  background:
+    linear-gradient(rgb(255 255 255 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 0.05) 1px, transparent 1px),
+    rgb(8 8 17);
+  background-size: 48px 48px, 48px 48px, auto;
+}
+
+/* Canvas is a replaced element and does not stretch via inset-0; size it
+   explicitly so the particle sphere fills the panel. */
+.auth-brand > canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.auth-shell {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 40px 24px;
+  box-sizing: border-box;
+}
+
+.auth-card {
+  width: min(100%, 420px);
+  box-sizing: border-box;
+  padding: 36px 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow:
+    0 1px 2px oklch(20% 0.02 285 / 0.06),
+    0 28px 56px -28px oklch(30% 0.08 285 / 0.28);
+}
+
+.auth-card h1 {
+  margin: 0;
+  font-size: 1.625rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+}
+
+.auth-eyebrow {
+  margin: 0 0 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.auth-card > p:not(.auth-eyebrow):not(.auth-error):not(.auth-status) {
+  margin: 10px 0 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.auth-status {
+  margin: 16px 0 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklab, var(--success) 30%, transparent);
+  border-radius: var(--radius-sm);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--success);
+  background: color-mix(in oklab, var(--success) 12%, transparent);
+}
+
+.auth-form {
+  display: grid;
+  gap: 18px;
+  margin-top: 26px;
+}
+
+.auth-form > button {
+  justify-self: stretch;
+}
+
+.auth-form > button:not(:disabled):active {
+  transform: translateY(1px);
+}
+
+.auth-password {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.auth-password > :first-child {
+  flex: 1;
+}
+
+.auth-error {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--danger);
+}
+
+@media (min-width: 960px) {
+  .auth-page {
+    grid-template-columns: minmax(420px, 44fr) 56fr;
+  }
+
+  .auth-brand {
+    display: block;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .auth-card {
+    animation: auth-card-in 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  @keyframes auth-card-in {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}

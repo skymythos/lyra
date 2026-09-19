@@ -21,7 +21,10 @@ export default function LoginPage() {
   const [initialized, setInitialized] = useState(false)
   return (
     <AppThemeSurface className="auth-page">
-      <SphereBackground />
+      {/* Desktop-only brand panel; carries the particle sphere. */}
+      <aside className="auth-brand">
+        <SphereBackground />
+      </aside>
       <main className="auth-shell">
         {required ? (
           <SetupCard onInitialized={() => setInitialized(true)} />
@@ -61,7 +64,7 @@ function LoginCard({ initialized }: { initialized: boolean }) {
       <h1>{copy('登录', 'Sign in')}</h1>
       <p>{copy('使用管理员创建的账户登录。', 'Use the account created by an administrator.')}</p>
       {initialized ? (
-        <p role="status">{copy('管理员初始化成功，请登录。', 'Administrator initialized. Please sign in.')}</p>
+        <p role="status" className="auth-status">{copy('管理员初始化成功，请登录。', 'Administrator initialized. Please sign in.')}</p>
       ) : null}
       <form onSubmit={submit} className="auth-form">
         <Field label={copy('邮箱', 'Email')}><Input autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} type="email" /></Field>
