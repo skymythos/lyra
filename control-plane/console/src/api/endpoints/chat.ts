@@ -27,6 +27,8 @@ export function chatModelList(signal?: AbortSignal) {
 export interface ChatSupplyModel {
   slug: string
   name: string
+  /** Logical model's original manufacturer; empty/missing means unidentified. */
+  manufacturer?: string
 }
 
 export interface ChatProviderGroup {
@@ -53,7 +55,7 @@ export function buildChatSupplyGroups(
       if (!offer.enabled || offer.weight <= 0 || placed.has(offer.provider_id)) continue
       placed.add(offer.provider_id)
       const list = modelsByProvider.get(offer.provider_id) ?? []
-      list.push({ slug: model.slug, name })
+      list.push({ slug: model.slug, name, manufacturer: model.manufacturer ?? '' })
       modelsByProvider.set(offer.provider_id, list)
     }
   }

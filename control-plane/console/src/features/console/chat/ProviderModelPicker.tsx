@@ -37,6 +37,15 @@ function matchesQuery(haystack: string, query: string): boolean {
   return haystack.toLocaleLowerCase().includes(query)
 }
 
+type PickerMode = 'provider' | 'manufacturer'
+
+interface PickerGroup {
+  id: string
+  name: string
+  logoFamily: string
+  models: ChatProviderGroup['models']
+}
+
 export interface ProviderModelPickerProps {
   groups: ChatProviderGroup[]
   value: ChatSelection
@@ -71,37 +80,79 @@ export function ProviderModelPicker({
   const { copy } = useI18n()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [requestedProviderId, setRequestedProviderId] = useState(value.providerId)
+  const [mode, setMode] = useState<PickerMode>('provider')
+  const [requestedGroupId, setRequestedGroupId] = useState(value.providerId)
+
+  // Manufacturer view: one group per original creator, models deduplicated
+  // across providers. The chat request accepts an optional provider_id, so
+  // picking a model here resolves to its first offering provider.
+  const { manufacturerGroups, firstProviderBySlug } = useMemo(() => {
+    const byManufacturer = new Map<string, PickerGroup>()
+    const firstProvider = new Map<string, string>()
+    for (const group of groups) {
+      for (const model of group.models) {
+        if (!firstProvider.has(model.slug)) firstProvider.set(model.slug, group.id)
+        const manufacturer = model.manufacturer?.trim() || ''
+        const existing = byManufacturer.get(manufacturer)
+        if (existing) {
+          if (!existing.models.some(item => item.slug === model.slug)) {
+            existing.models.push(model)
+          }
+        } else {
+          byManufacturer.set(manufacturer, {
+            id: manufacturer,
+            name: manufacturer,
+            logoFamily: manufacturer,
+            models: [model]
+          })
+        }
+      }
+    }
+    const ordered = [...byManufacturer.values()].sort((a, b) => {
+      if (!a.id) return 1
+      if (!b.id) return -1
+      return a.id.localeCompare(b.id)
+    })
+    return { manufacturerGroups: ordered, firstProviderBySlug: firstProvider }
+  }, [groups])
 
   const selectedGroup = groups.find(group => group.id === value.providerId)
   const selectedModel = selectedGroup?.models.find(model => model.slug === value.modelSlug)
   const normalizedQuery = query.trim().toLocaleLowerCase()
-  const visibleGroups = useMemo(() => {
-    if (!normalizedQuery) return groups
-    return groups.flatMap(group => {
-      const providerMatch = matchesQuery(group.name, normalizedQuery)
-      const models = providerMatch
+
+  const visibleGroups = useMemo<PickerGroup[]>(() => {
+    const source: PickerGroup[] =
+      mode === 'provider'
+        ? groups.map(group => ({ ...group, logoFamily: group.name }))
+        : manufacturerGroups
+    if (!normalizedQuery) return source
+    return source.flatMap(group => {
+      const groupMatch = matchesQuery(group.name, normalizedQuery)
+      const models = groupMatch
         ? group.models
         : group.models.filter(
             model => matchesQuery(model.slug, normalizedQuery) || matchesQuery(model.name, normalizedQuery)
           )
       return models.length ? [{ ...group, models }] : []
     })
-  }, [groups, normalizedQuery])
+  }, [groups, manufacturerGroups, mode, normalizedQuery])
 
   const availableIds = new Set(visibleGroups.map(group => group.id))
-  const activeProviderId =
-    (availableIds.has(requestedProviderId) && requestedProviderId) ||
+  const activeGroupId =
+    (availableIds.has(requestedGroupId) && requestedGroupId) ||
     (availableIds.has(value.providerId) ? value.providerId : '') ||
     visibleGroups[0]?.id ||
     ''
-  const activeGroup = visibleGroups.find(group => group.id === activeProviderId)
+  const activeGroup = visibleGroups.find(group => group.id === activeGroupId)
   const triggerLabel = selectedModel?.slug || placeholder || copy('选择模型', 'Choose a model')
 
   const closePicker = () => {
     setOpen(false)
     setQuery('')
   }
+
+  const groupListLabel =
+    mode === 'provider' ? copy('供应商', 'Providers') : copy('生产厂商', 'Manufacturers')
 
   return (
     <Popover
@@ -118,7 +169,7 @@ export function ProviderModelPicker({
         setOpen(data.open)
         if (data.open) {
           setQuery('')
-          setRequestedProviderId(value.providerId)
+          setRequestedGroupId(value.providerId)
         } else {
           setQuery('')
         }
@@ -140,15 +191,53 @@ export function ProviderModelPicker({
         </Button>
       </PopoverTrigger>
       <PopoverSurface aria-label={ariaLabel} className={styles.surface}>
-        <div className={styles.toolbar} style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
+        <div
+          className={styles.toolbar}
+          style={{ gridTemplateColumns: 'minmax(0, 1fr) auto' }}>
           <SearchBox
-            aria-label={searchPlaceholder ?? copy('搜索供应商或模型', 'Search provider or model')}
+            aria-label={
+              searchPlaceholder ??
+              (mode === 'provider'
+                ? copy('搜索供应商或模型', 'Search provider or model')
+                : copy('搜索厂商或模型', 'Search manufacturer or model'))
+            }
             className={styles.toolbarControl}
             contentBefore={<Search size={16} />}
-            placeholder={searchPlaceholder ?? copy('搜索供应商或模型', 'Search provider or model')}
+            placeholder={
+              searchPlaceholder ??
+              (mode === 'provider'
+                ? copy('搜索供应商或模型', 'Search provider or model')
+                : copy('搜索厂商或模型', 'Search manufacturer or model'))
+            }
             value={query}
             onChange={(_, data) => setQuery(data.value)}
           />
+          <div
+            className="flex shrink-0 items-center gap-1"
+            role="group"
+            aria-label={copy('分组方式', 'Group by')}>
+            {(
+              [
+                ['provider', copy('渠道', 'Channel')],
+                ['manufacturer', copy('厂商', 'Maker')]
+              ] as const
+            ).map(([nextMode, label]) => (
+              <button
+                key={nextMode}
+                aria-pressed={mode === nextMode}
+                className={`rounded-md border px-2 py-1 text-xs transition-colors ${
+                  mode === nextMode
+                    ? 'border-ui-primary/50 bg-ui-primary/10 font-medium text-ui-primary'
+                    : 'border-ui-border text-ui-muted-foreground hover:text-ui-foreground'
+                }`}
+                onClick={() => {
+                  setMode(nextMode)
+                  setRequestedGroupId('')
+                }}>
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {loading ? (
@@ -182,22 +271,25 @@ export function ProviderModelPicker({
           </Text>
         ) : (
           <div className={styles.picker}>
-            <div
-              aria-label={copy('供应商', 'Providers')}
-              className={styles.families}
-              role="group">
+            <div aria-label={groupListLabel} className={styles.families} role="group">
               {visibleGroups.map(group => (
-                <div className={styles.familyRow} key={group.id}>
+                <div className={styles.familyRow} key={group.id || 'unidentified'}>
                   <Button
                     appearance="subtle"
-                    aria-pressed={group.id === activeProviderId}
+                    aria-pressed={group.id === activeGroupId}
                     className={mergeClasses(
                       styles.familyButton,
-                      group.id === activeProviderId && styles.activeFamily
+                      group.id === activeGroupId && styles.activeFamily
                     )}
-                    onClick={() => setRequestedProviderId(group.id)}>
-                    <ModelFamilyLogo className="h-4 w-4" family={group.name} />
-                    <span className={styles.familyLabel}>{group.name}</span>
+                    onClick={() => setRequestedGroupId(group.id)}>
+                    {group.logoFamily ? (
+                      <ModelFamilyLogo className="h-4 w-4" family={group.logoFamily} />
+                    ) : (
+                      <span aria-hidden className="h-4 w-4 shrink-0 rounded-full border border-dashed border-ink-200" />
+                    )}
+                    <span className={styles.familyLabel}>
+                      {group.name || copy('未识别', 'Unidentified')}
+                    </span>
                     <span className={styles.familyCount}>{group.models.length}</span>
                   </Button>
                 </div>
@@ -209,7 +301,8 @@ export function ProviderModelPicker({
               role="listbox">
               {activeGroup?.models.map(model => {
                 const isSelected =
-                  value.providerId === activeGroup.id && value.modelSlug === model.slug
+                  value.modelSlug === model.slug &&
+                  (mode === 'manufacturer' || value.providerId === activeGroup.id)
                 return (
                   <Button
                     appearance="subtle"
@@ -222,7 +315,11 @@ export function ProviderModelPicker({
                     role="option"
                     title={model.name && model.name !== model.slug ? `${model.slug} · ${model.name}` : model.slug}
                     onClick={() => {
-                      onChange({ providerId: activeGroup.id, modelSlug: model.slug })
+                      const providerId =
+                        mode === 'manufacturer'
+                          ? (firstProviderBySlug.get(model.slug) ?? activeGroup.id)
+                          : activeGroup.id
+                      onChange({ providerId, modelSlug: model.slug })
                       closePicker()
                     }}>
                     <span className={styles.modelText}>{model.slug}</span>
