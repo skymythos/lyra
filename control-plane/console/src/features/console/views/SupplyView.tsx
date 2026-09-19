@@ -3204,7 +3204,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                             return next
                           })
                         }
-                        label={`${model.name}（${model.id}）`}
+                        label={`${model.name}（${model.id}）${model.manufacturer ? ` · ${model.manufacturer}` : ''}`}
                       />
                     ))}
                   </div>

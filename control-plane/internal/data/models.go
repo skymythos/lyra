@@ -345,6 +345,8 @@ type SupplyModel struct {
 	EmployeeInputPrice       money.Decimal `gorm:"type:numeric(38,18)"`
 	EmployeeOutputPrice      money.Decimal `gorm:"type:numeric(38,18)"`
 	EmployeeCachedInputPrice money.Decimal `gorm:"type:numeric(38,18)"`
+	Manufacturer             string
+	ManufacturerSource       string
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
 }

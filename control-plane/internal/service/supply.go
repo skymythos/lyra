@@ -30,6 +30,7 @@ func NewSupplyService(uc *biz.SupplyUsecase, templates *conf.SupplyProviderTempl
 func RegisterSupplyRoutes(public, inner *gin.RouterGroup, svc *SupplyService) {
 	public.GET("/supply/providers", svc.listProviders)
 	public.GET("/supply/provider-templates", svc.providerTemplates)
+	public.GET("/supply/manufacturers", svc.manufacturers)
 	public.GET("/supply/providers/key", svc.providerKey)
 	public.POST("/supply/providers/upsert", svc.upsertProvider)
 	public.POST("/supply/providers/delete", svc.deleteProvider)
@@ -105,7 +106,7 @@ func supplyModelView(v *biz.SupplyModel) gin.H {
 	for _, o := range v.Offers {
 		offers = append(offers, offerView(o))
 	}
-	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "modalities": v.Modalities, "context_window": v.ContextWindow, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
+	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "modalities": v.Modalities, "context_window": v.ContextWindow, "manufacturer": v.Manufacturer, "manufacturer_source": v.ManufacturerSource, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
 }
 
 func (s *SupplyService) listProviders(c *gin.Context) {
@@ -140,6 +141,16 @@ func (s *SupplyService) providerTemplates(c *gin.Context) {
 		views = append(views, providerTemplateView(t))
 	}
 	supplySuccess(c, gin.H{"templates": views})
+}
+
+// manufacturers serves the built-in manufacturer dictionary for console
+// pickers and grouped catalog views.
+func (s *SupplyService) manufacturers(c *gin.Context) {
+	if _, e := supplyUserID(c); e != nil {
+		supplyFail(c, e)
+		return
+	}
+	supplySuccess(c, gin.H{"manufacturers": biz.Manufacturers()})
 }
 
 type providerRequest struct {
@@ -243,6 +254,7 @@ func (s *SupplyService) creditProvider(c *gin.Context) {
 func ledgerView(v *biz.SupplyLedgerEntry) gin.H {
 	return gin.H{"id": strconv.FormatInt(v.ID, 10), "provider_id": strconv.FormatInt(v.ProviderID, 10), "kind": v.Kind, "amount": v.Amount, "balance_after": v.BalanceAfter, "settled_cost": v.SettledCost, "idempotency_key": v.IdempotencyKey, "reservation_id": v.ReservationID, "created_at": supplyTime(v.CreatedAt)}
 }
+
 // providerKey reveals a provider's stored upstream credential. The route is a
 // GET with a query parameter so it stays unlogged by the mutation audit filter;
 // the response body never enters audit attributes (allowlist only).
@@ -312,6 +324,8 @@ func (s *SupplyService) upsertModel(c *gin.Context) {
 		EmployeeInputPrice       string   `json:"employee_input_price"`
 		EmployeeOutputPrice      string   `json:"employee_output_price"`
 		EmployeeCachedInputPrice string   `json:"employee_cached_input_price"`
+		// Optional manual manufacturer override; empty keeps the stored value.
+		Manufacturer string `json:"manufacturer"`
 	}
 	if e == nil {
 		e = c.ShouldBindJSON(&q)
@@ -332,7 +346,7 @@ func (s *SupplyService) upsertModel(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, Modalities: q.Modalities, ContextWindow: q.ContextWindow, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp})
+	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, Modalities: q.Modalities, ContextWindow: q.ContextWindow, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp, Manufacturer: q.Manufacturer})
 	if e != nil {
 		supplyFail(c, e)
 		return

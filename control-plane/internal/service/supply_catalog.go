@@ -198,6 +198,8 @@ func catalogModelView(model biz.SupplyModel, enabled map[int64]bool) gin.H {
 		"display_name":                model.DisplayName,
 		"modalities":                  model.Modalities,
 		"context_window":              model.ContextWindow,
+		"manufacturer":                model.Manufacturer,
+		"manufacturer_source":         model.ManufacturerSource,
 		"protocols":                   protocols,
 		"providers":                   providers,
 		"provider_count":              len(providers),

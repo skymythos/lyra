@@ -501,9 +501,15 @@ CREATE TABLE IF NOT EXISTS supply_models (
     employee_input_price numeric(38,18) NOT NULL CHECK (employee_input_price >= 0),
     employee_output_price numeric(38,18) NOT NULL CHECK (employee_output_price >= 0),
     employee_cached_input_price numeric(38,18) NOT NULL CHECK (employee_cached_input_price >= 0),
+    manufacturer varchar(64) NOT NULL DEFAULT '',
+    manufacturer_source varchar(16) NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (slug)
+    UNIQUE (slug),
+    CONSTRAINT ck_supply_models_manufacturer CHECK (
+        manufacturer = btrim(manufacturer)
+        AND manufacturer_source IN ('', 'prefix', 'rule', 'manual')
+    )
 );
 CREATE TABLE IF NOT EXISTS supply_model_offers (
     id bigint PRIMARY KEY,

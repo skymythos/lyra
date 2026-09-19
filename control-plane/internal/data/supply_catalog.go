@@ -165,12 +165,18 @@ func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, entries
 				// procurement prices.
 				err := tx.Where("slug=?", entry.ModelSlug).Take(&model).Error
 				if errors.Is(err, gorm.ErrRecordNotFound) {
-					model = SupplyModel{ID: idcodec.New(), Slug: entry.ModelSlug, DisplayName: entry.ModelDisplayName, Modalities: supplyJSON([]string{"text"}), EmployeeInputPrice: offer.InputPrice, EmployeeOutputPrice: offer.OutputPrice, EmployeeCachedInputPrice: offer.CachedInputPrice, CreatedAt: now, UpdatedAt: now}
+					model = SupplyModel{ID: idcodec.New(), Slug: entry.ModelSlug, DisplayName: entry.ModelDisplayName, Modalities: supplyJSON([]string{"text"}), EmployeeInputPrice: offer.InputPrice, EmployeeOutputPrice: offer.OutputPrice, EmployeeCachedInputPrice: offer.CachedInputPrice, Manufacturer: entry.Manufacturer, ManufacturerSource: entry.ManufacturerSource, CreatedAt: now, UpdatedAt: now}
 					if err := tx.Create(&model).Error; err != nil {
 						return err
 					}
 				} else if err != nil {
 					return err
+				} else if entry.Manufacturer != "" && model.ManufacturerSource != biz.ManufacturerSourceManual &&
+					(model.Manufacturer != entry.Manufacturer || model.ManufacturerSource != entry.ManufacturerSource) {
+					// Re-import refreshes inferred labels; manual ones stick.
+					if err := tx.Model(&SupplyModel{}).Where("id=?", model.ID).Updates(map[string]any{"manufacturer": entry.Manufacturer, "manufacturer_source": entry.ManufacturerSource, "updated_at": now}).Error; err != nil {
+						return err
+					}
 				}
 			}
 			row := SupplyModelOffer{ID: idcodec.New(), ModelID: model.ID, ProviderID: providerID, UpstreamModel: offer.UpstreamModel, Protocols: supplyJSON(offer.Protocols), InputPrice: offer.InputPrice, OutputPrice: offer.OutputPrice, CachedInputPrice: offer.CachedInputPrice, Weight: offer.Weight, MaxInputTokens: offer.MaxInputTokens, MaxOutputTokens: offer.MaxOutputTokens, Enabled: offer.Enabled, Version: 1, CreatedAt: now, UpdatedAt: now}

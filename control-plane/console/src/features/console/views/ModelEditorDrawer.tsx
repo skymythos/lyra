@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 
 import * as supply from '@/api/endpoints/workspaceSupply'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/forms'
+import { Dropdown, Option } from '@/components/ui/select'
 import { MessageBar, MessageBarBody } from '@/components/ui/display'
 import { DrawerBody, DrawerFooter, DrawerHeader, DrawerHeaderTitle, OverlayDrawer } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n/I18nProvider'
@@ -13,13 +14,22 @@ import ContextWindowBar from './ContextWindowBar'
 import ModalityCheckboxes from './ModalityCheckboxes'
 import { normalizeModalities } from './modelModalities'
 
-type Draft = Pick<supply.WorkspaceSupplyModel, 'id' | 'slug' | 'display_name' | 'employee_input_price' | 'employee_output_price' | 'employee_cached_input_price'> & { modalities: string[]; context_window: number }
+type Draft = Pick<supply.WorkspaceSupplyModel, 'id' | 'slug' | 'display_name' | 'employee_input_price' | 'employee_output_price' | 'employee_cached_input_price'> & { modalities: string[]; context_window: number; manufacturer: string }
 const validPrice = (value: string) => /^\d+(\.\d+)?$/.test(value)
 
 export default function ModelEditorDrawer({ model, onClose, onSaved }: { model?: supply.PlatformModel; onClose: () => void; onSaved: () => void }) {
   const { copy } = useI18n()
-  const [draft, setDraft] = useState<Draft>(() => ({ id: model?.model_id ?? '', slug: model?.id ?? '', display_name: model?.display_name ?? '', context_window: model?.context_window ?? 0, employee_input_price: model?.employee_input_price ?? '', employee_output_price: model?.employee_output_price ?? '', employee_cached_input_price: model?.employee_cached_input_price ?? '', modalities: model ? normalizeModalities(model.modalities) : ['text'] }))
+  const [draft, setDraft] = useState<Draft>(() => ({ id: model?.model_id ?? '', slug: model?.id ?? '', display_name: model?.display_name ?? '', context_window: model?.context_window ?? 0, employee_input_price: model?.employee_input_price ?? '', employee_output_price: model?.employee_output_price ?? '', employee_cached_input_price: model?.employee_cached_input_price ?? '', modalities: model ? normalizeModalities(model.modalities) : ['text'], manufacturer: model?.manufacturer ?? '' }))
   const [error, setError] = useState('')
+  const manufacturersQuery = useQuery({
+    queryKey: ['supply/manufacturers'],
+    queryFn: ({ signal }) => supply.supplyManufacturers(signal)
+  })
+  // Keep an out-of-dictionary stored value selectable instead of silently
+  // dropping it when the operator saves an unrelated field.
+  const manufacturerOptions = [
+    ...new Set([...(manufacturersQuery.data?.manufacturers ?? []), draft.manufacturer].filter(Boolean))
+  ]
   // Success and failure toasts fire inside the endpoint wrapper.
   const save = useMutation({
     mutationFn: (value: Draft) => supply.workspaceSupplyUpsertModel(value),
@@ -32,7 +42,7 @@ export default function ModelEditorDrawer({ model, onClose, onSaved }: { model?:
       setError(copy('请填写稳定模型 ID、显示名称、至少一种模态和三项非负价格。', 'Enter a stable model ID, display name, at least one modality and three non-negative prices.'))
       return
     }
-    save.mutate({ ...draft, slug: draft.slug.trim(), display_name: draft.display_name.trim() })
+    save.mutate({ ...draft, slug: draft.slug.trim(), display_name: draft.display_name.trim(), manufacturer: draft.manufacturer.trim() })
   }
   return <>
     <OverlayDrawer open onOpenChange={(_, data) => !data.open && !saving && onClose()}>
@@ -41,6 +51,21 @@ export default function ModelEditorDrawer({ model, onClose, onSaved }: { model?:
       {error ? <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar> : null}
       <Field label={copy('模型 ID', 'Model ID')} required hint={copy('不含供应商前缀，创建后不可修改。', 'No provider prefix. It cannot be changed after creation.')}><Input value={draft.slug} disabled={Boolean(model) || saving} placeholder="model-id" onChange={(_, data) => setDraft({ ...draft, slug: data.value })} /></Field>
       <Field label={copy('显示名称', 'Display name')} required><Input value={draft.display_name} disabled={saving} onChange={(_, data) => setDraft({ ...draft, display_name: data.value })} /></Field>
+      <Field label={copy('生产厂商', 'Manufacturer')} hint={copy('模型的原厂；留空表示未识别，手动选择后不会被自动推断覆盖。', "The model's original creator. Empty means unidentified; a manual choice is never overwritten by inference.")}>
+        <Dropdown
+          disabled={saving}
+          value={draft.manufacturer}
+          selectedOptions={draft.manufacturer ? [draft.manufacturer] : []}
+          placeholder={copy('未识别', 'Unidentified')}
+          onOptionSelect={(_, data) =>
+            setDraft({ ...draft, manufacturer: data.optionValue === draft.manufacturer ? '' : data.optionValue ?? '' })
+          }>
+          <Option value="">{copy('未识别', 'Unidentified')}</Option>
+          {manufacturerOptions.map(manufacturer => (
+            <Option key={manufacturer} value={manufacturer}>{manufacturer}</Option>
+          ))}
+        </Dropdown>
+      </Field>
       <Field label={copy('输入模态', 'Input modalities')} required hint={copy('至少选择一种；决定该模型可接收的内容类型。', 'Select at least one; this decides which content types the model accepts.')}><ModalityCheckboxes value={draft.modalities} copy={copy} onChange={modalities => setDraft({ ...draft, modalities })} /></Field>
       <Field label={copy('上下文窗口', 'Context window')}>
         <ContextWindowBar value={draft.context_window} disabled={saving} copy={copy} onChange={context_window => setDraft({ ...draft, context_window })} />

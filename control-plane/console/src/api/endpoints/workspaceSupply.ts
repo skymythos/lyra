@@ -49,6 +49,9 @@ export interface WorkspaceSupplyModel {
   employee_cached_input_price: string
   /** Supported input modalities. Older backends omit this field; treat missing as ['text']. */
   modalities?: string[]
+  /** Original model manufacturer; empty means unidentified. */
+  manufacturer?: string
+  manufacturer_source?: string
   offers: WorkspaceSupplyOffer[]
   created_at: string
   updated_at: string
@@ -163,6 +166,8 @@ export function workspaceSupplyUpsertModel(input: {
   employee_output_price: string
   employee_cached_input_price: string
   modalities?: string[]
+  /** Manual manufacturer override; empty keeps the stored value. */
+  manufacturer?: string
 }, toast?: ToastControl) {
   return apiPost<WorkspaceSupplyModel>('/api/v1/supply/models/upsert', input, {
     toast: resolveToast(toast, { success: { zh: '模型已保存', en: 'Model saved' } })
@@ -231,6 +236,10 @@ export interface PlatformModel {
   context_window?: number | null
   /** Supported input modalities. Older backends omit this field; treat missing as ['text']. */
   modalities?: string[]
+  /** Original model manufacturer ("who made it"); empty means unidentified. */
+  manufacturer?: string
+  /** How the manufacturer was set: prefix/rule (inferred) or manual. */
+  manufacturer_source?: string
   providers: Array<{ id: string; name: string; enabled: boolean }>
   provider_count: number
   max_input_tokens: number
@@ -252,6 +261,18 @@ export function platformModels(signal?: AbortSignal) {
   )
 }
 
+/** Built-in manufacturer dictionary for pickers and grouped views. */
+export function supplyManufacturers(signal?: AbortSignal) {
+  return apiGet<{ manufacturers: string[] }>(
+    '/api/v1/supply/manufacturers',
+    {},
+    {
+      cache: 'no-store',
+      signal
+    }
+  )
+}
+
 export interface ProviderCatalogModel {
   id: string
   name: string
@@ -261,6 +282,9 @@ export interface ProviderCatalogModel {
   output_price?: string | null
   cached_input_price?: string | null
   raw_pricing?: unknown
+  /** Inferred manufacturer so the import drawer can badge rows up front. */
+  manufacturer?: string
+  manufacturer_source?: string
 }
 
 export function workspaceSupplyProviderCatalog(provider_id: string) {

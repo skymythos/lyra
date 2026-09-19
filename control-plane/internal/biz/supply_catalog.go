@@ -76,6 +76,10 @@ type SupplyCatalogModel struct {
 	OutputPrice      *string         `json:"output_price"`
 	CachedInputPrice *string         `json:"cached_input_price"`
 	RawPricing       json.RawMessage `json:"raw_pricing"`
+	// Manufacturer is the inferred original creator so the import drawer can
+	// badge every row before the operator confirms.
+	Manufacturer       string `json:"manufacturer"`
+	ManufacturerSource string `json:"manufacturer_source"`
 }
 
 type SupplyCatalogRepo interface {
@@ -91,6 +95,11 @@ type SupplyImportEntry struct {
 	SupplyOffer
 	ModelSlug        string
 	ModelDisplayName string
+	// Manufacturer is inferred from the slug and upstream model name; the
+	// repository applies it to newly created models and refreshes
+	// non-manual values on re-import.
+	Manufacturer       string
+	ManufacturerSource string
 }
 
 func (uc *SupplyUsecase) ProviderCatalog(ctx context.Context, userID, providerID int64) ([]SupplyCatalogModel, error) {
@@ -156,7 +165,14 @@ func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, a
 	if err != nil || len(raw) > 4*1024*1024 {
 		return nil, apierr.New(apierr.ValidationFailed, "provider catalog response exceeds limit")
 	}
-	return ParseSupplyCatalog(raw, []string{"openai_chat_completions", "openai_responses", "openai_embeddings"})
+	models, err := ParseSupplyCatalog(raw, []string{"openai_chat_completions", "openai_responses", "openai_embeddings"})
+	if err != nil {
+		return nil, err
+	}
+	for i := range models {
+		models[i].Manufacturer, models[i].ManufacturerSource = InferManufacturer(models[i].ID, models[i].ID)
+	}
+	return models, nil
 }
 
 var supplyVersionSegmentPattern = regexp.MustCompile(`^v\d`)
@@ -322,6 +338,7 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate model binding")
 		}
 		seen[key] = true
+		entry.Manufacturer, entry.ManufacturerSource = InferManufacturer(entry.ModelSlug, o.UpstreamModel)
 		o.Protocols = DeriveOfferProtocols(provider.BaseURLs, o.UpstreamModel)
 		if len(o.Protocols) == 0 {
 			return nil, apierr.New(apierr.ValidationFailed, "provider does not configure any upstream base URL")

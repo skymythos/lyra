@@ -35,9 +35,12 @@ type SupplyModel struct {
 	Modalities                                                        []string
 	// ContextWindow is the operator-declared context window in tokens.
 	// Zero means "follow the bound offers' input limits" (legacy behavior).
-	ContextWindow        int64
-	Offers               []SupplyOffer
-	CreatedAt, UpdatedAt time.Time
+	ContextWindow int64
+	// Manufacturer names the model's original creator; empty means
+	// unidentified. Source records how it was set (prefix/rule/manual).
+	Manufacturer, ManufacturerSource string
+	Offers                           []SupplyOffer
+	CreatedAt, UpdatedAt             time.Time
 }
 
 type SupplyOffer struct {
@@ -405,6 +408,17 @@ func (uc *SupplyUsecase) UpsertModel(ctx context.Context, userID int64, in Suppl
 	in.Slug, in.DisplayName = strings.TrimSpace(in.Slug), strings.TrimSpace(in.DisplayName)
 	if !logicalModelPattern.MatchString(in.Slug) || in.DisplayName == "" {
 		return nil, apierr.New(apierr.ValidationFailed, "slug and display_name are required")
+	}
+	// A provided manufacturer is a manual edit; new models without one get
+	// the inferred default so the catalog is labeled without operator work.
+	in.Manufacturer = strings.TrimSpace(in.Manufacturer)
+	if len(in.Manufacturer) > 64 {
+		return nil, apierr.New(apierr.ValidationFailed, "manufacturer must be at most 64 characters")
+	}
+	if in.Manufacturer != "" {
+		in.ManufacturerSource = ManufacturerSourceManual
+	} else if in.ID == 0 {
+		in.Manufacturer, in.ManufacturerSource = InferManufacturer(in.Slug, in.Slug)
 	}
 	for _, price := range []*money.Decimal{in.EmployeeInputPrice, in.EmployeeOutputPrice, in.EmployeeCachedInputPrice} {
 		if price == nil || price.Sign() < 0 {

@@ -277,7 +277,7 @@ func (r *supplyRepo) ListModels(ctx context.Context) ([]biz.SupplyModel, error) 
 	}
 	out := make([]biz.SupplyModel, 0, len(models))
 	for i := range models {
-		out = append(out, biz.SupplyModel{EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Modalities: decodeSupplyModalities(models[i].Modalities), ContextWindow: models[i].ContextWindow, Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
+		out = append(out, biz.SupplyModel{EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Modalities: decodeSupplyModalities(models[i].Modalities), ContextWindow: models[i].ContextWindow, Manufacturer: models[i].Manufacturer, ManufacturerSource: models[i].ManufacturerSource, Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
 	}
 	return out, nil
 }
@@ -290,7 +290,7 @@ func (r *supplyRepo) GetModel(ctx context.Context, id int64) (*biz.SupplyModel, 
 		}
 		return nil, err
 	}
-	return &biz.SupplyModel{EmployeeInputPrice: &row.EmployeeInputPrice, EmployeeOutputPrice: &row.EmployeeOutputPrice, EmployeeCachedInputPrice: &row.EmployeeCachedInputPrice, ID: row.ID, Slug: row.Slug, DisplayName: row.DisplayName, Modalities: decodeSupplyModalities(row.Modalities), ContextWindow: row.ContextWindow, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
+	return &biz.SupplyModel{EmployeeInputPrice: &row.EmployeeInputPrice, EmployeeOutputPrice: &row.EmployeeOutputPrice, EmployeeCachedInputPrice: &row.EmployeeCachedInputPrice, ID: row.ID, Slug: row.Slug, DisplayName: row.DisplayName, Modalities: decodeSupplyModalities(row.Modalities), ContextWindow: row.ContextWindow, Manufacturer: row.Manufacturer, ManufacturerSource: row.ManufacturerSource, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
 }
 
 func (r *supplyRepo) CountProviderOffers(ctx context.Context, providerID int64) (int64, error) {
@@ -371,7 +371,7 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		}
 		return *value
 	}
-	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, Modalities: supplyJSON(in.Modalities), ContextWindow: in.ContextWindow, EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), CreatedAt: now, UpdatedAt: now}
+	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, Modalities: supplyJSON(in.Modalities), ContextWindow: in.ContextWindow, EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), Manufacturer: in.Manufacturer, ManufacturerSource: in.ManufacturerSource, CreatedAt: now, UpdatedAt: now}
 	if len(row.Modalities) == 0 || string(row.Modalities) == "[]" {
 		row.Modalities = supplyJSON([]string{"text"})
 	}
@@ -388,7 +388,14 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		if existing.Slug != row.Slug {
 			return nil, apierr.New(apierr.ValidationFailed, "model id is immutable")
 		}
-		res := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Where("id = ?", row.ID).Updates(map[string]any{"slug": row.Slug, "display_name": row.DisplayName, "modalities": row.Modalities, "context_window": row.ContextWindow, "employee_input_price": row.EmployeeInputPrice, "employee_output_price": row.EmployeeOutputPrice, "employee_cached_input_price": row.EmployeeCachedInputPrice, "updated_at": now})
+		// An empty manufacturer keeps the stored value (untouched field in
+		// the console drawer); a provided one always wins as a manual edit.
+		updates := map[string]any{"slug": row.Slug, "display_name": row.DisplayName, "modalities": row.Modalities, "context_window": row.ContextWindow, "employee_input_price": row.EmployeeInputPrice, "employee_output_price": row.EmployeeOutputPrice, "employee_cached_input_price": row.EmployeeCachedInputPrice, "updated_at": now}
+		if in.Manufacturer != "" {
+			updates["manufacturer"] = in.Manufacturer
+			updates["manufacturer_source"] = biz.ManufacturerSourceManual
+		}
+		res := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Where("id = ?", row.ID).Updates(updates)
 		if res.Error != nil {
 			return nil, res.Error
 		}
