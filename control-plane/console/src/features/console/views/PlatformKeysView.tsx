@@ -93,7 +93,7 @@ function SpendCapCell({
   const overLimit = limit != null && spend >= limit
   const exhausted = remaining != null && remaining <= 0
   return (
-    <div className="text-right">
+    <div>
       <Text
         block
         size={200}
@@ -607,17 +607,17 @@ export default function PlatformKeysView() {
                     <TableHeaderCell className="w-[7%]">{copy('类型', 'Type')}</TableHeaderCell>
                     <TableHeaderCell className="w-[12%]">{copy('归属', 'Owner')}</TableHeaderCell>
                     <TableHeaderCell
-                      className="w-[11%] text-right"
+                      className="w-[11%]"
                       title={copy('已用 / 上限', 'Used / cap')}>
                       {copy('日', 'Day')}
                     </TableHeaderCell>
                     <TableHeaderCell
-                      className="w-[11%] text-right"
+                      className="w-[11%]"
                       title={copy('已用 / 上限', 'Used / cap')}>
                       {copy('7 日', '7 Days')}
                     </TableHeaderCell>
                     <TableHeaderCell
-                      className="w-[12%] text-right"
+                      className="w-[12%]"
                       title={copy('已用 / 上限', 'Used / cap')}>
                       {copy('30 日', '30 Days')}
                     </TableHeaderCell>
