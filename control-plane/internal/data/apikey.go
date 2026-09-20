@@ -119,7 +119,46 @@ func (r *apiKeyRepo) List(ctx context.Context, vis *biz.APIKeyVisibility, query,
 	for i := range rows {
 		out = append(out, toBizAPIKey(&rows[i]))
 	}
+	if err := r.hydrateLastUsedFromUsage(ctx, out); err != nil {
+		r.log.Warnf("apikey list last-used aggregation: %v", err)
+	}
 	return out, total, nil
+}
+
+// hydrateLastUsedFromUsage fills LastUsedAt from usage_records, because the
+// api_keys.last_used_at column has no writer; idx_ur_key_ts serves the per-key
+// MAX(ts) lookup for a single page of ids. Failures degrade to "never used".
+func (r *apiKeyRepo) hydrateLastUsedFromUsage(ctx context.Context, keys []*biz.APIKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(keys))
+	for i, k := range keys {
+		ids[i] = k.ID
+	}
+	var rows []struct {
+		APIKeyID int64     `gorm:"column:api_key_id"`
+		LastUsed time.Time `gorm:"column:last_used"`
+	}
+	if err := r.data.analyticsDB().WithContext(ctx).
+		Table("usage_records").
+		Select("api_key_id, MAX(ts) AS last_used").
+		Where("api_key_id IN ?", ids).
+		Group("api_key_id").
+		Scan(&rows).Error; err != nil {
+		return err
+	}
+	lastBy := make(map[int64]time.Time, len(rows))
+	for _, row := range rows {
+		lastBy[row.APIKeyID] = row.LastUsed
+	}
+	for _, k := range keys {
+		if t, ok := lastBy[k.ID]; ok {
+			lastUsed := t
+			k.LastUsedAt = &lastUsed
+		}
+	}
+	return nil
 }
 
 func (r *apiKeyRepo) Get(ctx context.Context, keyID int64) (*biz.APIKey, error) {

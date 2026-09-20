@@ -26,7 +26,36 @@ type SupplyProviderTemplate struct {
 	// inline prices; the console fetches the catalog as soon as the API key is
 	// filled instead of waiting for the manual fetch button.
 	CatalogAutoFetch bool `json:"catalog_auto_fetch,omitempty" yaml:"catalog_auto_fetch"`
+	// BalanceQuery declares an upstream endpoint that reports the provider-side
+	// account balance; the console shows a refresh affordance on the balance
+	// field for templates that define it.
+	BalanceQuery *SupplyTemplateBalanceQuery `json:"balance_query,omitempty" yaml:"balance_query"`
 }
+
+// SupplyTemplateBalanceQuery is the template-declared upstream balance probe.
+type SupplyTemplateBalanceQuery struct {
+	// Path is appended to the provider base URL, e.g. /user/balance.
+	Path string `json:"path" yaml:"path"`
+	// Style selects the response parser, e.g. deepseek.
+	Style string `json:"style" yaml:"style"`
+	// Currency declares the account currency for endpoints whose response
+	// does not report one (moonshot). Parsers that self-report currency
+	// (deepseek) ignore this field.
+	Currency string `json:"currency,omitempty" yaml:"currency"`
+}
+
+// supplyTemplateBalanceStyles lists the response parsers the control plane
+// knows how to decode; adding a vendor means adding a parser plus an entry
+// here.
+var supplyTemplateBalanceStyles = map[string]bool{
+	"deepseek":    true,
+	"moonshot":    true,
+	"stepfun":     true,
+	"siliconflow": true,
+	"openrouter":  true,
+}
+
+var supplyTemplateBalanceCurrencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 
 // SupplyProviderTemplates is the root of configs/supply_provider_templates.yaml.
 type SupplyProviderTemplates struct {
@@ -95,6 +124,19 @@ func (c *SupplyProviderTemplates) validate() error {
 		if t.DocsURL != "" {
 			if _, err := templateBaseURLHost(t.DocsURL); err != nil {
 				return fmt.Errorf("supply provider template %q: docs_url: %w", t.Key, err)
+			}
+		}
+		if t.BalanceQuery != nil {
+			// Path must stay a plain absolute path so the probe URL is always
+			// base URL + path with no way to redirect to another origin.
+			if !strings.HasPrefix(t.BalanceQuery.Path, "/") || strings.ContainsAny(t.BalanceQuery.Path, "?#") || strings.Contains(t.BalanceQuery.Path, "//") {
+				return fmt.Errorf("supply provider template %q: balance_query.path must be a plain absolute path", t.Key)
+			}
+			if !supplyTemplateBalanceStyles[t.BalanceQuery.Style] {
+				return fmt.Errorf("supply provider template %q: balance_query.style %q is not a known parser", t.Key, t.BalanceQuery.Style)
+			}
+			if t.BalanceQuery.Currency != "" && !supplyTemplateBalanceCurrencyPattern.MatchString(t.BalanceQuery.Currency) {
+				return fmt.Errorf("supply provider template %q: balance_query.currency must be a 3-letter ISO code", t.Key)
 			}
 		}
 	}

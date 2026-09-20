@@ -36,6 +36,9 @@ func (r *supplyRepoProbe) UpsertProvider(_ context.Context, provider SupplyProvi
 func (*supplyRepoProbe) CreditProvider(context.Context, int64, money.Decimal, string) (*SupplyLedgerEntry, error) {
 	return nil, nil
 }
+func (*supplyRepoProbe) AdjustProvider(context.Context, int64, money.Decimal, string) (*SupplyLedgerEntry, error) {
+	return nil, nil
+}
 func (*supplyRepoProbe) ListLedger(context.Context, int64) ([]SupplyLedgerEntry, error) {
 	return nil, nil
 }
@@ -154,7 +157,7 @@ func TestSupplyProviderBaseURLsValidationAndLegacyInput(t *testing.T) {
 func TestProviderCatalogRequiresOpenAIBaseURL(t *testing.T) {
 	identities := NewIdentityUsecase(routingIdentityRepo{RoleAdmin})
 	repo := &supplyRepoProbe{credentials: &SupplyProvider{BaseURLs: map[string]string{"anthropic": "https://anthropic.example.com"}, APIKey: "secret"}}
-	uc := NewSupplyUsecase(repo, identities, nil)
+	uc := NewSupplyUsecase(repo, identities, nil, nil)
 	if _, err := uc.ProviderCatalog(context.Background(), 1, 20); err == nil {
 		t.Fatal("catalog accepted a provider without an OpenAI base URL")
 	}
@@ -169,8 +172,8 @@ func TestListCatalogModelsLimitsMembersToEnabledOffers(t *testing.T) {
 			{ID: 22, Slug: "disabled/model", Offers: []SupplyOffer{{ID: 32, ProviderID: 12, Enabled: true, InputPrice: input}, {ID: 33, ProviderID: 11, Enabled: false, InputPrice: input}}},
 		},
 	}
-	memberUC := NewSupplyUsecase(repo, NewIdentityUsecase(routingIdentityRepo{RoleMember}), nil)
-	adminUC := NewSupplyUsecase(repo, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), nil)
+	memberUC := NewSupplyUsecase(repo, NewIdentityUsecase(routingIdentityRepo{RoleMember}), nil, nil)
+	adminUC := NewSupplyUsecase(repo, NewIdentityUsecase(routingIdentityRepo{RoleAdmin}), nil, nil)
 
 	memberCatalog, err := memberUC.ListCatalogModels(context.Background(), 1)
 	if err != nil {
@@ -190,7 +193,7 @@ func TestListCatalogModelsLimitsMembersToEnabledOffers(t *testing.T) {
 }
 
 func TestListCatalogModelsRequiresIdentity(t *testing.T) {
-	uc := NewSupplyUsecase(&supplyRepoProbe{}, nil, nil)
+	uc := NewSupplyUsecase(&supplyRepoProbe{}, nil, nil, nil)
 	if _, err := uc.ListCatalogModels(context.Background(), 1); err == nil {
 		t.Fatal("expected non-member catalog read to be denied")
 	}
@@ -472,7 +475,8 @@ func TestSupplyKeyModelsScope(t *testing.T) {
 }
 
 // TestSupplyImportDerivesProtocols proves the catalog import path stores the
-// same derived protocol set as a manual offer save.
+// provider's URL-derived full set by default and honors an operator-supplied
+// subset, matching the manual offer save semantics exactly.
 func TestSupplyImportDerivesProtocols(t *testing.T) {
 	repo := &supplyRepoProbe{credentials: &SupplyProvider{BaseURLs: map[string]string{"openai": "https://1.1.1.1"}}}
 	uc := &SupplyUsecase{repo: repo, identities: NewIdentityUsecase(routingIdentityRepo{RoleAdmin})}
@@ -481,7 +485,11 @@ func TestSupplyImportDerivesProtocols(t *testing.T) {
 		return d
 	}
 	entries := []SupplyImportEntry{
-		{SupplyOffer: SupplyOffer{ModelID: 2, UpstreamModel: "gpt-5", Protocols: []string{"anthropic_messages"}, InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}},
+		// An empty selection keeps the full derived set.
+		{SupplyOffer: SupplyOffer{ModelID: 2, UpstreamModel: "gpt-5", InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}},
+		// A valid subset narrows the stored set, and a foreign protocol in
+		// the selection is filtered out rather than stored.
+		{SupplyOffer: SupplyOffer{ModelID: 4, UpstreamModel: "gpt-5-mini", Protocols: []string{"openai_responses", "gemini_generate_content"}, InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}},
 		{SupplyOffer: SupplyOffer{ModelID: 3, UpstreamModel: "text-embedding-3-small", InputPrice: price("0"), OutputPrice: price("0"), MaxInputTokens: 8192, MaxOutputTokens: 512, Weight: 1, Enabled: true}},
 		// Slug entries let the importer create-or-reuse the logical model.
 		{SupplyOffer: SupplyOffer{UpstreamModel: "gpt-5", InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}, ModelSlug: " gpt-5 ", ModelDisplayName: "  "},
@@ -489,26 +497,38 @@ func TestSupplyImportDerivesProtocols(t *testing.T) {
 	if _, err := uc.ImportModels(context.Background(), 1, 7, entries); err != nil {
 		t.Fatal(err)
 	}
-	if len(repo.imported) != 3 {
+	if len(repo.imported) != 4 {
 		t.Fatalf("imported=%v", repo.imported)
 	}
 	want := []string{"openai_chat_completions", "openai_responses", "openai_embeddings"}
 	if strings.Join(repo.imported[0].Protocols, ",") != strings.Join(want, ",") {
 		t.Fatalf("chat derived=%v", repo.imported[0].Protocols)
 	}
-	if len(repo.imported[1].Protocols) != 1 || repo.imported[1].Protocols[0] != "openai_embeddings" {
-		t.Fatalf("embedding derived=%v", repo.imported[1].Protocols)
+	if strings.Join(repo.imported[1].Protocols, ",") != "openai_responses" {
+		t.Fatalf("narrowed=%v", repo.imported[1].Protocols)
+	}
+	if len(repo.imported[2].Protocols) != 1 || repo.imported[2].Protocols[0] != "openai_embeddings" {
+		t.Fatalf("embedding derived=%v", repo.imported[2].Protocols)
 	}
 	if repo.imported[0].ProviderID != 7 {
 		t.Fatalf("provider=%d", repo.imported[0].ProviderID)
 	}
-	if repo.imported[2].ModelSlug != "gpt-5" || repo.imported[2].ModelDisplayName != "gpt-5" {
-		t.Fatalf("slug entry normalized: %q %q", repo.imported[2].ModelSlug, repo.imported[2].ModelDisplayName)
+	if repo.imported[3].ModelSlug != "gpt-5" || repo.imported[3].ModelDisplayName != "gpt-5" {
+		t.Fatalf("slug entry normalized: %q %q", repo.imported[3].ModelSlug, repo.imported[3].ModelDisplayName)
+	}
+	// A selection disjoint from the served set rejects the whole import and
+	// never reaches the repository.
+	repo.imported = nil
+	disjoint := []SupplyImportEntry{{SupplyOffer: SupplyOffer{ModelID: 5, UpstreamModel: "gpt-5", Protocols: []string{"anthropic_messages"}, InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}}}
+	if _, err := uc.ImportModels(context.Background(), 1, 7, disjoint); apierr.From(err).Code != apierr.ValidationFailed {
+		t.Fatalf("err=%v", err)
+	}
+	if repo.imported != nil {
+		t.Fatalf("disjoint selection reached the repository: %v", repo.imported)
 	}
 	// An entry without model_id and model_slug is rejected.
-	repo.imported = nil
-	entries = append(entries, SupplyImportEntry{SupplyOffer: SupplyOffer{UpstreamModel: "gpt-5", InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}})
-	if _, err := uc.ImportModels(context.Background(), 1, 7, entries); apierr.From(err).Code != apierr.ValidationFailed {
+	unbound := []SupplyImportEntry{{SupplyOffer: SupplyOffer{UpstreamModel: "gpt-5", InputPrice: price("1"), OutputPrice: price("2"), MaxInputTokens: 1024, MaxOutputTokens: 512, Weight: 1, Enabled: true}}}
+	if _, err := uc.ImportModels(context.Background(), 1, 7, unbound); apierr.From(err).Code != apierr.ValidationFailed {
 		t.Fatalf("err=%v", err)
 	}
 }

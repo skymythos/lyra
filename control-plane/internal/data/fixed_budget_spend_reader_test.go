@@ -23,12 +23,12 @@ func TestFixedBudgetSpendReaderUsesOnlyActivePeriods(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT scope_id, period_days, spent_amount FROM "spend_budget_buckets" WHERE scope_type = $1 AND scope_id IN ($2,$3) AND period_start <= $4 AND $5 < period_end AND period_days IN ($6,$7,$8)`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT scope_id, period_days, spent_amount, reserved_amount FROM "spend_budget_buckets" WHERE scope_type = $1 AND scope_id IN ($2,$3) AND period_start <= $4 AND $5 < period_end AND period_days IN ($6,$7,$8)`)).
 		WithArgs("apikey", int64(12), int64(13), now, now, 1, 7, 30).
-		WillReturnRows(sqlmock.NewRows([]string{"scope_id", "period_days", "spent_amount"}).
-			AddRow(12, 1, "0.000242").
-			AddRow(12, 7, "1.25").
-			AddRow(13, 30, "2.5"))
+		WillReturnRows(sqlmock.NewRows([]string{"scope_id", "period_days", "spent_amount", "reserved_amount"}).
+			AddRow(12, 1, "0.000242", "0").
+			AddRow(12, 7, "1.25", "0").
+			AddRow(13, 30, "2.5", "0"))
 
 	reader := &fixedBudgetSpendReader{db: db, now: func() time.Time { return now }}
 	spend, err := reader.Spend(context.Background(), []int64{12, 13})

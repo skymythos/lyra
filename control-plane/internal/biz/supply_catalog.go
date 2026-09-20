@@ -170,7 +170,7 @@ func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, a
 		return nil, err
 	}
 	for i := range models {
-		models[i].Manufacturer, models[i].ManufacturerSource = InferManufacturer(models[i].ID, models[i].ID)
+		models[i].Manufacturer, models[i].ManufacturerSource = uc.InferManufacturer(models[i].ID, models[i].ID)
 	}
 	return models, nil
 }
@@ -305,8 +305,10 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 	if !ok {
 		return nil, fmt.Errorf("supply import repository unavailable")
 	}
-	// Protocols come from the provider's configured base URLs, never from the
-	// import payload, so imported offers match a manually saved offer exactly.
+	// The provider's base URLs define the full protocol set the upstream can
+	// serve; an operator-supplied list narrows an entry to the subset that
+	// model actually speaks. An empty list keeps the full derived set so the
+	// import matches the manual offer path exactly.
 	provider, err := repo.ProviderCredentials(ctx, providerID)
 	if err != nil {
 		return nil, err
@@ -338,10 +340,17 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate model binding")
 		}
 		seen[key] = true
-		entry.Manufacturer, entry.ManufacturerSource = InferManufacturer(entry.ModelSlug, o.UpstreamModel)
+		entry.Manufacturer, entry.ManufacturerSource = uc.InferManufacturer(entry.ModelSlug, o.UpstreamModel)
+		selected := o.Protocols
 		o.Protocols = DeriveOfferProtocols(provider.BaseURLs, o.UpstreamModel)
 		if len(o.Protocols) == 0 {
 			return nil, apierr.New(apierr.ValidationFailed, "provider does not configure any upstream base URL")
+		}
+		if len(selected) > 0 {
+			o.Protocols = intersectSupplyProtocols(o.Protocols, selected)
+			if len(o.Protocols) == 0 {
+				return nil, apierr.New(apierr.ValidationFailed, "selected protocols are not served by the provider's configured base URLs")
+			}
 		}
 		if err := validateSupplyOffer(o); err != nil {
 			return nil, err

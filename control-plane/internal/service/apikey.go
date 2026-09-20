@@ -22,40 +22,49 @@ func NewAPIKeyService(uc *biz.APIKeyUsecase) *APIKeyService {
 }
 
 type apiKeyView struct {
-	ID            string   `json:"id"`
-	ScopeType     string   `json:"scope_type"`
-	Name          string   `json:"name"`
-	OwnerName     string   `json:"owner_name,omitempty"`
-	UserID        string   `json:"user_id,omitempty"`
-	ProjectID     string   `json:"project_id,omitempty"`
-	Use           string   `json:"use,omitempty"`
-	DaySpendUsd   float64  `json:"day_spend_usd"`
-	D7SpendUsd    float64  `json:"d7_spend_usd"`
-	D30SpendUsd   float64  `json:"d30_spend_usd"`
-	DayLimitUsd   *float64 `json:"day_limit_usd"`
-	D7LimitUsd    *float64 `json:"d7_limit_usd"`
-	D30LimitUsd   *float64 `json:"d30_limit_usd"`
-	Status        string   `json:"status"`
-	RequestPrefix string   `json:"request_prefix"`
-	CreatedAt     string   `json:"created_at"`
-	LastUsedAt    *string  `json:"last_used_at,omitempty"`
-	AutoCreated   bool     `json:"auto_created"`
-	CanReveal     bool     `json:"can_reveal"`
+	ID              string   `json:"id"`
+	ScopeType       string   `json:"scope_type"`
+	Name            string   `json:"name"`
+	OwnerName       string   `json:"owner_name,omitempty"`
+	UserID          string   `json:"user_id,omitempty"`
+	ProjectID       string   `json:"project_id,omitempty"`
+	Use             string   `json:"use,omitempty"`
+	DaySpendUsd     float64  `json:"day_spend_usd"`
+	D7SpendUsd      float64  `json:"d7_spend_usd"`
+	D30SpendUsd     float64  `json:"d30_spend_usd"`
+	DayLimitUsd     *float64 `json:"day_limit_usd"`
+	D7LimitUsd      *float64 `json:"d7_limit_usd"`
+	D30LimitUsd     *float64 `json:"d30_limit_usd"`
+	DayRemainingUsd *float64 `json:"day_remaining_usd"`
+	D7RemainingUsd  *float64 `json:"d7_remaining_usd"`
+	D30RemainingUsd *float64 `json:"d30_remaining_usd"`
+	Status          string   `json:"status"`
+	RequestPrefix   string   `json:"request_prefix"`
+	CreatedAt       string   `json:"created_at"`
+	LastUsedAt      *string  `json:"last_used_at,omitempty"`
+	AutoCreated     bool     `json:"auto_created"`
+	CanReveal       bool     `json:"can_reveal"`
 }
 
 func toAPIKeyView(k *biz.APIKey) apiKeyView {
 	v := apiKeyView{
-		ID:            idcodec.Encode(idcodec.PrefixAPIKey, k.ID),
-		ScopeType:     k.ScopeType,
-		Name:          k.Name,
-		OwnerName:     k.OwnerName,
-		Use:           k.Use,
-		DaySpendUsd:   apiKeySpendUSD(k.DaySpendUSD, k.DaySpendUsdCents),
-		D7SpendUsd:    apiKeySpendUSD(k.D7SpendUSD, k.D7SpendUsdCents),
-		D30SpendUsd:   apiKeySpendUSD(k.D30SpendUSD, k.D30SpendUsdCents),
-		DayLimitUsd:   centsPtrToUsd(k.DayLimitUsdCents),
-		D7LimitUsd:    centsPtrToUsd(k.D7LimitUsdCents),
-		D30LimitUsd:   centsPtrToUsd(k.D30LimitUsdCents),
+		ID:          idcodec.Encode(idcodec.PrefixAPIKey, k.ID),
+		ScopeType:   k.ScopeType,
+		Name:        k.Name,
+		OwnerName:   k.OwnerName,
+		Use:         k.Use,
+		DaySpendUsd: apiKeySpendUSD(k.DaySpendUSD, k.DaySpendUsdCents),
+		D7SpendUsd:  apiKeySpendUSD(k.D7SpendUSD, k.D7SpendUsdCents),
+		D30SpendUsd: apiKeySpendUSD(k.D30SpendUSD, k.D30SpendUsdCents),
+		DayLimitUsd: centsPtrToUsd(k.DayLimitUsdCents),
+		D7LimitUsd:  centsPtrToUsd(k.D7LimitUsdCents),
+		D30LimitUsd: centsPtrToUsd(k.D30LimitUsdCents),
+		DayRemainingUsd: apiKeyRemainingUSD(k.DayLimitUsdCents,
+			apiKeySpendUSD(k.DaySpendUSD, k.DaySpendUsdCents), apiKeySpendUSD(k.DayReservedUSD, 0)),
+		D7RemainingUsd: apiKeyRemainingUSD(k.D7LimitUsdCents,
+			apiKeySpendUSD(k.D7SpendUSD, k.D7SpendUsdCents), apiKeySpendUSD(k.D7ReservedUSD, 0)),
+		D30RemainingUsd: apiKeyRemainingUSD(k.D30LimitUsdCents,
+			apiKeySpendUSD(k.D30SpendUSD, k.D30SpendUsdCents), apiKeySpendUSD(k.D30ReservedUSD, 0)),
 		Status:        k.Status,
 		RequestPrefix: k.SecretPrefix,
 		CreatedAt:     k.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
@@ -82,6 +91,19 @@ func apiKeySpendUSD(exact string, cents int64) float64 {
 		}
 	}
 	return money.CentsToUSD(cents)
+}
+
+// apiKeyRemainingUSD is nil for uncapped keys; negative values clamp to zero
+// because an exhausted budget has nothing left to display.
+func apiKeyRemainingUSD(limitCents *int64, spentUSD, reservedUSD float64) *float64 {
+	if limitCents == nil {
+		return nil
+	}
+	remaining := money.CentsToUSD(*limitCents) - spentUSD - reservedUSD
+	if remaining < 0 {
+		remaining = 0
+	}
+	return &remaining
 }
 
 // List handles GET /api/v1/apikey/list (§4.1).

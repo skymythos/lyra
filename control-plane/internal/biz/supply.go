@@ -139,6 +139,7 @@ type SupplyRepo interface {
 	ListProviders(context.Context) ([]SupplyProvider, error)
 	UpsertProvider(context.Context, SupplyProvider) (*SupplyProvider, error)
 	CreditProvider(context.Context, int64, money.Decimal, string) (*SupplyLedgerEntry, error)
+	AdjustProvider(context.Context, int64, money.Decimal, string) (*SupplyLedgerEntry, error)
 	ListLedger(context.Context, int64) ([]SupplyLedgerEntry, error)
 	ListModels(context.Context) ([]SupplyModel, error)
 	GetModel(context.Context, int64) (*SupplyModel, error)
@@ -168,10 +169,13 @@ type SupplyUsecase struct {
 	repo       SupplyRepo
 	identities *IdentityUsecase
 	refresher  SupplyCacheRefresher
+	// manufacturerRules comes from configs/manufacturers.yaml; nil disables
+	// inference (empty manufacturer, source stays empty).
+	manufacturerRules []ManufacturerRule
 }
 
-func NewSupplyUsecase(repo SupplyRepo, identities *IdentityUsecase, refresher SupplyCacheRefresher) *SupplyUsecase {
-	return &SupplyUsecase{repo: repo, identities: identities, refresher: refresher}
+func NewSupplyUsecase(repo SupplyRepo, identities *IdentityUsecase, refresher SupplyCacheRefresher, manufacturerRules []ManufacturerRule) *SupplyUsecase {
+	return &SupplyUsecase{repo: repo, identities: identities, refresher: refresher, manufacturerRules: manufacturerRules}
 }
 
 func (uc *SupplyUsecase) authorizeManagement(ctx context.Context, userID int64) error {
@@ -387,6 +391,23 @@ func (uc *SupplyUsecase) CreditProvider(ctx context.Context, userID, providerID 
 	return entry, err
 }
 
+// AdjustProvider sets the recorded balance to an exact target, e.g. the
+// amount reported by the upstream balance probe. The repo computes the
+// signed delta atomically and records it as an audited 'adjustment' entry.
+func (uc *SupplyUsecase) AdjustProvider(ctx context.Context, userID, providerID int64, target money.Decimal, key string) (*SupplyLedgerEntry, error) {
+	if err := uc.authorizeManagement(ctx, userID); err != nil {
+		return nil, err
+	}
+	if target.Sign() < 0 || strings.TrimSpace(key) == "" {
+		return nil, apierr.New(apierr.ValidationFailed, "a non-negative target balance and idempotency_key are required")
+	}
+	entry, err := uc.repo.AdjustProvider(ctx, providerID, target, strings.TrimSpace(key))
+	if err == nil && uc.refresher != nil {
+		err = uc.refresher.RefreshPlatform(ctx)
+	}
+	return entry, err
+}
+
 func (uc *SupplyUsecase) ListLedger(ctx context.Context, userID, providerID int64) ([]SupplyLedgerEntry, error) {
 	if err := uc.authorizeManagement(ctx, userID); err != nil {
 		return nil, err
@@ -418,7 +439,7 @@ func (uc *SupplyUsecase) UpsertModel(ctx context.Context, userID int64, in Suppl
 	if in.Manufacturer != "" {
 		in.ManufacturerSource = ManufacturerSourceManual
 	} else if in.ID == 0 {
-		in.Manufacturer, in.ManufacturerSource = InferManufacturer(in.Slug, in.Slug)
+		in.Manufacturer, in.ManufacturerSource = uc.InferManufacturer(in.Slug, in.Slug)
 	}
 	for _, price := range []*money.Decimal{in.EmployeeInputPrice, in.EmployeeOutputPrice, in.EmployeeCachedInputPrice} {
 		if price == nil || price.Sign() < 0 {

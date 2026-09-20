@@ -59,8 +59,13 @@ type APIKey struct {
 	DaySpendUSD      string
 	D7SpendUSD       string
 	D30SpendUSD      string
-	LastUsedAt       *time.Time
-	CreatedAt        time.Time
+	// ReservedUSD carries in-flight budget reservations for the active fixed
+	// periods; the period remaining is limit - spent - reserved.
+	DayReservedUSD string
+	D7ReservedUSD  string
+	D30ReservedUSD string
+	LastUsedAt     *time.Time
+	CreatedAt      time.Time
 	// CanReveal is an actor-specific presentation capability. It is never
 	// persisted and never implies that ordinary reads include secret material.
 	CanReveal bool
@@ -97,12 +102,15 @@ type APIKeyLimits struct {
 }
 
 type APIKeySpend struct {
-	DayUsdCents int64
-	D7UsdCents  int64
-	D30UsdCents int64
-	DayUSD      string
-	D7USD       string
-	D30USD      string
+	DayUsdCents    int64
+	D7UsdCents     int64
+	D30UsdCents    int64
+	DayUSD         string
+	D7USD          string
+	D30USD         string
+	DayReservedUSD string
+	D7ReservedUSD  string
+	D30ReservedUSD string
 }
 
 type APIKeyContextLookup interface {
@@ -418,6 +426,9 @@ func (uc *APIKeyUsecase) populateSpend(ctx context.Context, keys []*APIKey) erro
 			k.DaySpendUSD = s.DayUSD
 			k.D7SpendUSD = s.D7USD
 			k.D30SpendUSD = s.D30USD
+			k.DayReservedUSD = s.DayReservedUSD
+			k.D7ReservedUSD = s.D7ReservedUSD
+			k.D30ReservedUSD = s.D30ReservedUSD
 		}
 	}
 	return nil

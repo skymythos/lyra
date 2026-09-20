@@ -20,9 +20,6 @@ PostgreSQL belongs to the control plane. The gateway reads identity and routing
 projections from Redis and calls authenticated internal reservation and usage
 APIs. Component boundaries and existing business rules remain intact.
 
-The [platform console guide](docs/platform-console.md#english) describes fixed personal
-keys, logical models and provider bindings, usage records, billing periods, and monitoring.
-
 ## Quick deployment
 
 Install Docker with Compose v2 or newer, Make, and Python 3.11 or newer. From
@@ -38,13 +35,6 @@ the schema on an empty PostgreSQL volume, and waits for all four services to bec
 healthy. Later runs preserve secrets and data. The first image build downloads
 toolchains and dependencies and can take several minutes.
 
-The canonical PostgreSQL schema is for a fresh installation and contains no sample
-accounts or payment, subscription, top-up, refund, or invoice definitions. Legal
-documents, news, announcements, pricing discounts, and invitation workflows are
-excluded. One ordinary `usage_records` table stores usage for the single instance, attributed
-to `user_id` and API key. Password authentication, provider procurement, spending limits, and usage settlement remain. The schema does not
-migrate an existing commercial database.
-
 - Console and management API: <http://127.0.0.1:18888>
 - Inference gateway: <http://127.0.0.1:8080>
 - Status, logs, stop: `make status`, `make logs`, `make down`.
@@ -53,10 +43,51 @@ Ports bind to loopback by default. PostgreSQL, Redis, internal control APIs and
 metrics are not published by the deployment. `make down` preserves named volumes.
 Keep `.env`, especially its encryption keys, together with your backups.
 
-The smoke check covers process health, generated console assets, and authentication
-rejection. To make real model calls, provision accounts, keys and an allowed HTTPS
-provider with procurement funds. Email delivery requires an external dispatcher;
-the console does not ship with default administrator credentials. See the
+## First use
+
+With the stack healthy, open the console at <http://127.0.0.1:18888> and walk
+this path once; the inference gateway then serves traffic on port 8080.
+
+1. **Create the administrator.** While no administrator exists, the sign-in
+   page shows a one-time initialization card that cannot be skipped; sign in
+   right after it completes. The console ships without default credentials.
+2. **Add a provider.** Open Providers and create one from a preset template
+   (OpenAI, Anthropic, Gemini, DeepSeek, Kimi, GLM, StepFun, SiliconFlow,
+   OpenRouter or a custom URL) and paste the provider's API key. Templates
+   whose upstream exposes a balance API show a refresh button that reads the
+   upstream balance and syncs the recorded value after one confirmation.
+   Record procurement funds with Top up: a provider's offers only join
+   routing while its balance is above zero.
+3. **Import models.** From the provider detail, fetch the upstream catalog
+   and import the models to serve; each import binds an offer with
+   procurement prices. Bound models appear under Global models.
+4. **Copy your API key.** Every member receives a fixed personal key
+   (`sk-apg-...`) at creation, including the bootstrap administrator, and the
+   plaintext is visible only to its owner. Open API Keys and copy yours.
+5. **Call the gateway.** Point any OpenAI-compatible client at port 8080, or
+   test directly:
+
+```sh
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer sk-apg-..." \
+  -H "Content-Type: application/json" \
+  -d '{"model":"your-model","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+Anthropic-compatible clients use `/v1/messages` with the same key. The
+[platform console guide](docs/platform-console.md#english) describes members,
+logical models, provider bindings, spending limits, usage records, billing
+periods and monitoring in detail.
+
+The canonical PostgreSQL schema is for a fresh installation and contains no sample
+accounts or payment, subscription, refund, or invoice definitions. Legal
+documents, news, announcements, pricing discounts, and invitation workflows are
+excluded. One ordinary `usage_records` table stores usage for the single instance, attributed
+to `user_id` and API key. Password authentication, provider procurement, spending
+limits, and usage settlement remain. The schema does not
+migrate an existing commercial database.
+
+Email delivery requires an external dispatcher. See the
 [deployment guide](docs/deployment.md) for server, TLS, upgrade and Kubernetes guidance.
 
 ## Native development

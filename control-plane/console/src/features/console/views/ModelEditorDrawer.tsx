@@ -28,7 +28,12 @@ export default function ModelEditorDrawer({ model, onClose, onSaved }: { model?:
   // Keep an out-of-dictionary stored value selectable instead of silently
   // dropping it when the operator saves an unrelated field.
   const manufacturerOptions = [
-    ...new Set([...(manufacturersQuery.data?.manufacturers ?? []), draft.manufacturer].filter(Boolean))
+    ...new Set(
+      [
+        ...(manufacturersQuery.data?.manufacturers ?? []).map(entry => entry.key),
+        draft.manufacturer
+      ].filter(Boolean)
+    )
   ]
   // Success and failure toasts fire inside the endpoint wrapper.
   const save = useMutation({

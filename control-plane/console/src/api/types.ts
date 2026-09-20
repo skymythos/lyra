@@ -112,6 +112,9 @@ export interface ApiKey {
   day_limit_usd: number | null
   d7_limit_usd: number | null
   d30_limit_usd: number | null
+  day_remaining_usd: number | null
+  d7_remaining_usd: number | null
+  d30_remaining_usd: number | null
   status: ApiKeyStatus
   request_prefix: string
   created_at: string

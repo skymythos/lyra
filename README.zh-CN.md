@@ -17,8 +17,6 @@ Makefile                 Product-wide build, test and deployment commands
 
 PostgreSQL 归控制面所有。网关从 Redis 读取身份与路由投影，通过鉴权的内部接口预留额度和回报用量。保留组件边界及现有业务规则。
 
-[平台控制台指南](docs/platform-console.md#中文)介绍固定个人 Key、逻辑模型与供应商绑定、用量记录、日月账单和监控。
-
 ## 快速部署
 
 安装 Docker、Compose v2 或更新版本、Make 和 Python 3.11 或更新版本。在仓库根目录运行：
@@ -30,15 +28,34 @@ make smoke
 
 第一条命令仅在首次运行时生成被 Git 忽略的 `.env`，构建两个镜像，在空 PostgreSQL 卷上初始化 Schema，并等待四个服务健康。后续运行保留密钥和数据。首次镜像构建需要下载工具链与依赖，可能耗时数分钟。
 
-唯一的 PostgreSQL Schema 用于全新安装，不包含示例账号及支付、订阅、充值、退款或发票定义；法律文档、资讯、公告、价格折扣与邀请流程也已排除。单实例的用量统一写入 `usage_records`，按 UTC 日期分区，并归属到 `user_id` 与 API Key。保留密码认证、供应商采购、花费上限与用量结算，不负责迁移已有商业版数据库。
-
 - 控制台与管理 API：<http://127.0.0.1:18888>
 - 推理网关：<http://127.0.0.1:8080>
 - 状态、日志、停止：`make status`、`make logs`、`make down`。
 
 端口默认绑定回环地址。部署不发布 PostgreSQL、Redis、控制面内部接口和指标端口。`make down` 保留命名卷。备份数据时一并妥善保存 `.env`，尤其是其中的加密密钥。
 
-冒烟检查覆盖进程健康、生成的控制台资源与未鉴权请求拒绝。真实模型调用还需要创建账号、Key，配置允许的 HTTPS 供应商并分配采购资金。邮件投递需要外部投递器；控制台不提供默认管理员凭据。服务器部署、TLS、升级与 Kubernetes 方案见[部署指南](docs/deployment.zh-CN.md)。
+## 首次使用
+
+服务全部健康后，打开控制台 <http://127.0.0.1:18888>，按下面路径走一遍；推理网关随后在 8080 端口对外服务。
+
+1. **创建管理员**。系统尚无管理员时，登录页会呈现一次性的初始化卡片，不可跳过；完成后即可登录。控制台不提供默认凭据。
+2. **添加供应商**。打开供应商管理，从预置模板（OpenAI、Anthropic、Gemini、DeepSeek、Kimi、GLM、StepFun、SiliconFlow、OpenRouter 或自定义地址）创建并粘贴供应商的 API Key。上游提供余额查询接口的模板会显示刷新按钮，可读取上游余额并一次确认同步到登记值。通过充值登记采购资金：供应商余额大于零时，其报价才会进入选路。
+3. **导入模型**。在供应商详情里拉取上游目录并导入要对外服务的模型；每次导入都会以采购价绑定一份报价。绑定完成的模型会出现在全局模型中。
+4. **复制你的 API Key**。每位成员（包括初始化管理员）创建时都会自动获得一把固定个人 Key（`sk-apg-...`），明文仅本人可见。打开 API 密钥页复制你的 Key。
+5. **调用网关**。把任意 OpenAI 兼容客户端指向 8080 端口，或直接测试：
+
+```sh
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer sk-apg-..." \
+  -H "Content-Type: application/json" \
+  -d '{"model":"your-model","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+Anthropic 兼容客户端使用同一把 Key 访问 `/v1/messages`。[平台控制台指南](docs/platform-console.md#中文)详细介绍成员、逻辑模型与供应商绑定、花费上限、用量记录、日月账单与监控。
+
+唯一的 PostgreSQL Schema 用于全新安装，不包含示例账号及支付、订阅、退款或发票定义；法律文档、资讯、公告、价格折扣与邀请流程也已排除。单实例的用量统一写入 `usage_records`，并归属到 `user_id` 与 API Key。保留密码认证、供应商采购、花费上限与用量结算，不负责迁移已有商业版数据库。
+
+邮件投递需要外部投递器。服务器部署、TLS、升级与 Kubernetes 方案见[部署指南](docs/deployment.zh-CN.md)。
 
 ## 本地开发
 

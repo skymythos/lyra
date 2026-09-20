@@ -25,7 +25,7 @@ import (
 
 // buildApp explicitly composes repositories, use cases, services, HTTP servers,
 // without a dependency injection framework.
-func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf.Data, auth *conf.Auth, liveLive *live.Live, manager *configcrypt.Manager, logger log.Logger, zapLogger *zap.Logger, supplyTemplates *conf.SupplyProviderTemplates) (*App, func(), error) {
+func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf.Data, auth *conf.Auth, liveLive *live.Live, manager *configcrypt.Manager, logger log.Logger, zapLogger *zap.Logger, supplyTemplates *conf.SupplyProviderTemplates, manufacturers *conf.ManufacturersCatalog) (*App, func(), error) {
 	platformMetrics := observability.NewPlatformMetrics()
 	dataData, cleanup, err := data.NewData(confData, logger, zapLogger)
 	if err != nil {
@@ -120,8 +120,8 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 	chatRelay := data.NewChatRelay(confData, catalogRepo, chatSupplySelector, logger)
 	chatUsecase := biz.NewChatUsecase(identityUsecase, chatRelay, modelAccessResolver)
 	chatService := service.NewChatService(chatUsecase, catalogUsecase, liveLive)
-	supplyUsecase := biz.NewSupplyUsecase(supplyRepo, identityUsecase, apiKeyCacheWriter)
-	supplyService := service.NewSupplyService(supplyUsecase, supplyTemplates)
+	supplyUsecase := biz.NewSupplyUsecase(supplyRepo, identityUsecase, apiKeyCacheWriter, biz.ManufacturerRulesFromConf(manufacturers))
+	supplyService := service.NewSupplyService(supplyUsecase, supplyTemplates, manufacturers)
 	spendBudgetRepo := data.NewSpendBudgetRepo(dataData)
 	spendBudgetUsecase := biz.NewSpendBudgetUsecase(spendBudgetRepo, identityUsecase)
 	spendBudgetService := service.NewSpendBudgetService(spendBudgetUsecase)

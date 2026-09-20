@@ -10,6 +10,7 @@ import {
   Gauge,
   History,
   Plus,
+  RefreshCw,
   Replace,
   Trash2,
   Wallet,
@@ -47,6 +48,7 @@ import {
   OverlayDrawer
 } from '@/components/ui/dialog'
 import { Tooltip } from '@/components/ui/tooltip'
+import { tokens } from '@/components/ui/tokens'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { Menu, MenuItem, MenuList, MenuPopover, MenuTrigger } from '@/components/ui/menu'
 import { Combobox, Dropdown, Option } from '@/components/ui/select'
@@ -58,6 +60,7 @@ import {
   type DateTimeRangeValue
 } from '@/features/console/components/dateTimeRange'
 import { toastDanger, toastInfo, toastSuccess } from '@/features/console/components/Toast'
+import { TablePager } from '@/features/console/components/TablePager'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useConsoleState } from '@/features/console/state/platformConsoleState'
 import { useI18n } from '@/i18n/I18nProvider'
@@ -626,6 +629,19 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   const [creditProvider, setCreditProvider] = useState<Provider | null>(null)
   const [creditAmount, setCreditAmount] = useState('')
   const [creditKey, setCreditKey] = useState('')
+  // Provider id (or 'draft') whose upstream balance probe is in flight.
+  const [probingBalanceId, setProbingBalanceId] = useState('')
+  // Probe result awaiting the "update to the upstream amount" confirmation.
+  const [balanceSync, setBalanceSync] = useState<{
+    provider: Provider
+    upstream: string
+    current: string
+    delta: number
+    note: string
+    key: string
+  } | null>(null)
+  const [syncingBalance, setSyncingBalance] = useState(false)
+  const [syncError, setSyncError] = useState<string | null>(null)
   const [ledgerProviderId, setLedgerProviderId] = useState<string | null>(null)
   // Ledger page provider filter, time range and current page (client-side).
   const [ledgerFilter, setLedgerFilter] = useState<string>('all')
@@ -636,6 +652,12 @@ export default function SupplyView({ mode }: { mode: Mode }) {
 
   // Models tab state.
   const [modelSearch, setModelSearch] = useState('')
+  // Client-side pagination for the providers and models tables, styled after
+  // workspace/api-keys: 20 rows per page by default.
+  const [providerPage, setProviderPage] = useState(1)
+  const [providerPageSize, setProviderPageSize] = useState(20)
+  const [modelPage, setModelPage] = useState(1)
+  const [modelPageSize, setModelPageSize] = useState(20)
   // The provider filter lives in the URL (?provider=xx, or the legacy
   // /workspace/providers/:id/models deep link) so sidebar highlighting and
   // "clear filter" behave correctly.
@@ -813,7 +835,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
 
   // Ledger page: provider + time-range filters and client-side pagination
   // over the merged, time-sorted entries of every provider.
-  const LEDGER_PAGE_SIZE = 20
+  const [ledgerPageSize, setLedgerPageSize] = useState(20)
   const filteredLedger = useMemo(() => {
     const requestRange = resolveDateTimeRangeForRequest(ledgerTimeRange)
     const fromMs = Date.parse(requestRange.from)
@@ -824,11 +846,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       return !Number.isNaN(createdAt) && createdAt >= fromMs && createdAt <= toMs
     })
   }, [ledger, ledgerFilter, ledgerTimeRange])
-  const ledgerPageCount = Math.max(1, Math.ceil(filteredLedger.length / LEDGER_PAGE_SIZE))
+  const ledgerPageCount = Math.max(1, Math.ceil(filteredLedger.length / ledgerPageSize))
   const ledgerPageSafe = Math.min(ledgerPage, ledgerPageCount)
   const pagedLedger = filteredLedger.slice(
-    (ledgerPageSafe - 1) * LEDGER_PAGE_SIZE,
-    ledgerPageSafe * LEDGER_PAGE_SIZE
+    (ledgerPageSafe - 1) * ledgerPageSize,
+    ledgerPageSafe * ledgerPageSize
   )
 
   // Base URL families currently filled in the provider draft.
@@ -1739,6 +1761,176 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     }
   }
 
+  const templateSupportsBalance = useCallback(
+    (vendor?: string) => templates.some(template => template.key === vendor && template.balance_query),
+    [templates]
+  )
+
+  // Probes the template-declared upstream balance; when the upstream reports
+  // more than the recorded balance, the top-up dialog opens prefilled with the
+  // exact gap so confirming completes the sync through the audited ledger.
+  async function probeUpstreamBalance(provider: Provider) {
+    if (probingBalanceId) return
+    setProbingBalanceId(provider.id)
+    try {
+      const probed = await realSupply.workspaceSupplyBalanceProbe({
+        provider_id: provider.id
+      })
+      const total = Number(probed.total)
+      if (!Number.isFinite(total)) throw new Error('invalid amount')
+      if (probed.currency !== 'USD') {
+        showToast(
+          copy(
+            `上游余额为 ${probed.total} ${probed.currency}，请折算成 USD 后充值同步。`,
+            `Upstream balance is ${probed.total} ${probed.currency}; convert it to USD before syncing.`
+          )
+        )
+        return
+      }
+      const current = Number(provider.available_balance)
+      const delta = Math.round((total - current) * 100) / 100
+      // Multi-currency accounts (DeepSeek CNY + USD) surface the other
+      // currencies so a zero chosen entry does not hide live funds.
+      const alternativeNote = probed.alternatives
+        .map(entry => `${entry.total} ${entry.currency}`)
+        .join(' / ')
+      if (delta === 0) {
+        showToast(
+          copy(
+            `上游余额 $${formatPrice(probed.total)}，与登记余额一致，无需更新。`,
+            `Upstream balance $${formatPrice(probed.total)} matches the recorded balance; nothing to update.`
+          )
+        )
+        return
+      }
+      // Any mismatch (either direction) asks before syncing, so the user sees
+      // the exact upstream amount, the recorded one and the signed delta.
+      setBalanceSync({
+        provider,
+        upstream: probed.total,
+        current: provider.available_balance,
+        delta,
+        note: alternativeNote,
+        key: createRandomUUID()
+      })
+    } catch (cause) {
+      setOperationError(copy('余额查询失败：', 'Balance query failed: ') + requestReason(cause, copy))
+    } finally {
+      setProbingBalanceId('')
+    }
+  }
+
+  // Fills the top-up amount with the exact gap to the upstream balance, so a
+  // manual credit only needs one confirm after the query.
+  async function autoFillCreditAmount() {
+    if (!creditProvider || probingBalanceId) return
+    setProbingBalanceId(`credit-${creditProvider.id}`)
+    try {
+      const probed = await realSupply.workspaceSupplyBalanceProbe({
+        provider_id: creditProvider.id
+      })
+      const total = Number(probed.total)
+      if (!Number.isFinite(total)) throw new Error('invalid amount')
+      if (probed.currency !== 'USD') {
+        showToast(
+          copy(
+            `上游余额为 ${probed.total} ${probed.currency}，请折算成 USD 后填写。`,
+            `Upstream balance is ${probed.total} ${probed.currency}; convert it to USD first.`
+          )
+        )
+        return
+      }
+      const delta = Math.round((total - Number(creditProvider.available_balance)) * 100) / 100
+      if (delta <= 0) {
+        showToast(
+          copy(
+            `上游余额 $${formatPrice(probed.total)}，不高于登记余额，无需充值。`,
+            `Upstream balance $${formatPrice(probed.total)} is not above the recorded balance; no top-up needed.`
+          )
+        )
+        return
+      }
+      setCreditAmount(delta.toFixed(2))
+      showToast(
+        copy(
+          `已填入差额 $${delta.toFixed(2)}（上游余额 $${formatPrice(probed.total)}）。`,
+          `Filled the $${delta.toFixed(2)} gap (upstream $${formatPrice(probed.total)}).`
+        )
+      )
+    } catch (cause) {
+      setOperationError(copy('余额查询失败：', 'Balance query failed: ') + requestReason(cause, copy))
+    } finally {
+      setProbingBalanceId('')
+    }
+  }
+
+  // Confirms the balance sync: the signed delta lands as an 'adjustment'
+  // ledger entry, so the recorded balance ends exactly at the upstream amount.
+  async function confirmBalanceSync() {
+    if (!balanceSync || syncingBalance) return
+    setSyncingBalance(true)
+    setSyncError(null)
+    try {
+      await realSupply.workspaceSupplyAdjustProvider(
+        {
+          provider_id: balanceSync.provider.id,
+          // The exact decimal string from the probe; the server derives the
+          // signed delta atomically, so no client-side rounding can overshoot.
+          target_balance: balanceSync.upstream,
+          idempotency_key: balanceSync.key
+        },
+        { success: false, error: false }
+      )
+      await load()
+      setBalanceSync(null)
+      showToast(
+        copy(
+          `余额已同步为 $${formatPrice(balanceSync.upstream)}`,
+          `Balance synced to $${formatPrice(balanceSync.upstream)}`
+        )
+      )
+    } catch (cause) {
+      setSyncError(requestError(cause, copy))
+    } finally {
+      setSyncingBalance(false)
+    }
+  }
+
+  // Draft-mode probe for the create drawer: nothing is persisted yet, so the
+  // draft credentials are sent directly and only reported back as a toast.
+  async function probeDraftBalance(vendor: string, baseURL: string, apiKey: string) {
+    if (probingBalanceId) return
+    setProbingBalanceId('draft')
+    try {
+      const probed = await realSupply.workspaceSupplyBalanceProbe({
+        vendor,
+        base_url: baseURL,
+        api_key: apiKey
+      })
+      const total = Number(probed.total)
+      if (!Number.isFinite(total)) throw new Error('invalid amount')
+      if (probed.currency !== 'USD') {
+        showToast(
+          copy(
+            `上游余额为 ${probed.total} ${probed.currency}，请折算成 USD 后在创建完成时登记。`,
+            `Upstream balance is ${probed.total} ${probed.currency}; convert it to USD after creating.`
+          )
+        )
+        return
+      }
+      showToast(
+        copy(
+          `上游余额 $${formatPrice(probed.total)}（USD）。创建供应商后可通过“充值”把登记余额同步到该值。`,
+          `Upstream balance $${formatPrice(probed.total)} USD. After creating, top up to sync the recorded balance.`
+        )
+      )
+    } catch (cause) {
+      setOperationError(copy('余额查询失败：', 'Balance query failed: ') + requestReason(cause, copy))
+    } finally {
+      setProbingBalanceId('')
+    }
+  }
+
   function onCatalogImported(modelIds: string[], providerId: string) {
     const stayInDialog = catalogWizard.stayInDialog
     setCatalogWizard({ open: false })
@@ -1829,6 +2021,28 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       .map(id => byId.get(id))
       .filter((model): model is Model => Boolean(model))
   }, [models, modelSearch, providerFilter])
+
+  // Filter changes restart both pagers from the first page.
+  useEffect(() => {
+    setProviderPage(1)
+  }, [providerSearch, protocolFilter])
+  useEffect(() => {
+    setModelPage(1)
+  }, [modelSearch, providerFilter])
+
+  // Clamp to the last page when the filtered set shrinks.
+  const providerPageCount = Math.max(1, Math.ceil(filteredProviders.length / providerPageSize))
+  const activeProviderPage = Math.min(providerPage, providerPageCount)
+  const pagedProviders = filteredProviders.slice(
+    (activeProviderPage - 1) * providerPageSize,
+    activeProviderPage * providerPageSize
+  )
+  const modelPageCount = Math.max(1, Math.ceil(filteredModels.length / modelPageSize))
+  const activeModelPage = Math.min(modelPage, modelPageCount)
+  const pagedModels = filteredModels.slice(
+    (activeModelPage - 1) * modelPageSize,
+    activeModelPage * modelPageSize
+  )
 
   // Per-model breakdown of what disabling the provider affects (B#17).
   const disableAffected = disableTarget
@@ -2019,26 +2233,18 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                         )
                   }
                 />
+                <TablePager
+                  page={ledgerPageSafe}
+                  pageSize={ledgerPageSize}
+                  pageSizeOptions={[10, 20]}
+                  total={filteredLedger.length}
+                  unitLabel={{ zh: '条流水', en: 'entries' }}
+                  onPage={setLedgerPage}
+                  onPageSize={setLedgerPageSize}
+                  onRefresh={() => void load()}
+                  isRefreshing={loading}
+                />
               </ConsolePanel>
-              <div className="flex items-center justify-end gap-2">
-                <Button
-                  appearance="subtle"
-                  size="small"
-                  disabled={ledgerPageSafe <= 1}
-                  onClick={() => setLedgerPage(ledgerPageSafe - 1)}>
-                  {copy('上一页', 'Previous')}
-                </Button>
-                <Text size={200} className="text-ui-muted-foreground">
-                  {copy(`第 ${ledgerPageSafe} / ${ledgerPageCount} 页`, `Page ${ledgerPageSafe} / ${ledgerPageCount}`)}
-                </Text>
-                <Button
-                  appearance="subtle"
-                  size="small"
-                  disabled={ledgerPageSafe >= ledgerPageCount}
-                  onClick={() => setLedgerPage(ledgerPageSafe + 1)}>
-                  {copy('下一页', 'Next')}
-                </Button>
-              </div>
             </>
           ) : mode === 'providers' ? (
             <>
@@ -2074,7 +2280,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
               </ConsolePanel>
               <ConsolePanel style={panelStyle}>
                 <ProvidersTable
-                  providers={filteredProviders}
+                  providers={pagedProviders}
                   offerCounts={offerCounts}
                   loading={loading}
                   searching={providerSearch.trim() !== '' || protocolFilter !== 'all'}
@@ -2097,7 +2303,21 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                     setDeleteProviderTarget(provider)
                   }}
                   onRefreshBalance={provider => void refreshBalance(provider)}
+                  onProbeBalance={provider => void probeUpstreamBalance(provider)}
+                  canProbeBalance={provider =>
+                    !USE_SUPPLY_MOCK && templateSupportsBalance(provider.vendor)
+                  }
+                  probingBalanceId={probingBalanceId}
                   onCreate={openCreateProvider}
+                />
+                <TablePager
+                  page={activeProviderPage}
+                  pageSize={providerPageSize}
+                  pageSizeOptions={[10, 20]}
+                  total={filteredProviders.length}
+                  unitLabel={{ zh: '家供应商', en: 'providers' }}
+                  onPage={setProviderPage}
+                  onPageSize={setProviderPageSize}
                 />
               </ConsolePanel>
             </>
@@ -2148,7 +2368,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
               </ConsolePanel>
               <ConsolePanel style={panelStyle}>
                 <ModelsTable
-                  models={filteredModels}
+                  models={pagedModels}
                   providers={providers}
                   loading={loading}
                   searching={modelSearch.trim() !== ''}
@@ -2207,6 +2427,15 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   }
                   onCreateProvider={openCreateProvider}
                 />
+                <TablePager
+                  page={activeModelPage}
+                  pageSize={modelPageSize}
+                  pageSizeOptions={[10, 20]}
+                  total={filteredModels.length}
+                  unitLabel={{ zh: '个模型', en: 'models' }}
+                  onPage={setModelPage}
+                  onPageSize={setModelPageSize}
+                />
               </ConsolePanel>
             </>
           )}
@@ -2262,12 +2491,37 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   ) : null}
                   {providerDraft.id ? (
                     <Field label={copy('余额（USD，只读）', 'Balance (USD, read-only)')}>
-                      <Input
-                        readOnly
-                        value={formatPrice(
-                          providerById.get(providerDraft.id)?.available_balance ?? '0'
-                        )}
-                      />
+                      <div className="flex items-center gap-2">
+                        <Input
+                          readOnly
+                          className="min-w-0 flex-1"
+                          value={formatPrice(
+                            providerById.get(providerDraft.id)?.available_balance ?? '0'
+                          )}
+                        />
+                        {templateSupportsBalance(
+                          providerById.get(providerDraft.id)?.vendor
+                        ) ? (
+                          <Button
+                            appearance="secondary"
+                            disabled={probingBalanceId !== ''}
+                            icon={
+                              <RefreshCw
+                                className={
+                                  probingBalanceId === providerDraft.id ? 'animate-spin' : undefined
+                                }
+                              />
+                            }
+                            onClick={() => {
+                              const provider = providerDraft.id
+                                ? providerById.get(providerDraft.id)
+                                : undefined
+                              if (provider) void probeUpstreamBalance(provider)
+                            }}>
+                            {copy('查询上游余额', 'Query upstream')}
+                          </Button>
+                        ) : null}
+                      </div>
                     </Field>
                   ) : null}
                   <Field label={copy('启用', 'Enabled')}>
@@ -2455,15 +2709,46 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                       required
                       validationState={providerFieldErrors.apiKey ? 'error' : undefined}
                       validationMessage={providerFieldErrors.apiKey}>
-                      <Input
-                        type="password"
-                        autoComplete="new-password"
-                        placeholder={createTemplate?.key_hint ?? undefined}
-                        value={providerDraft.api_key ?? ''}
-                        onChange={(_, data) =>
-                          setProviderDraft({ ...providerDraft, api_key: data.value })
-                        }
-                      />
+                      <div className="flex items-center gap-2">
+                        <Input
+                          type="password"
+                          autoComplete="new-password"
+                          className="min-w-0 flex-1"
+                          placeholder={createTemplate?.key_hint ?? undefined}
+                          value={providerDraft.api_key ?? ''}
+                          onChange={(_, data) =>
+                            setProviderDraft({ ...providerDraft, api_key: data.value })
+                          }
+                        />
+                        {templateSupportsBalance(
+                          providerDraft.vendor ?? createTemplate?.key
+                        ) ? (
+                          <Button
+                            type="button"
+                            appearance="secondary"
+                            disabled={
+                              probingBalanceId !== '' ||
+                              !(providerDraft.api_key ?? '').trim() ||
+                              !createDraftOpenAiUrl.trim()
+                            }
+                            icon={
+                              <RefreshCw
+                                className={
+                                  probingBalanceId === 'draft' ? 'animate-spin' : undefined
+                                }
+                              />
+                            }
+                            onClick={() =>
+                              void probeDraftBalance(
+                                providerDraft.vendor ?? createTemplate?.key ?? '',
+                                createDraftOpenAiUrl,
+                                (providerDraft.api_key ?? '').trim()
+                              )
+                            }>
+                            {copy('查询余额', 'Query balance')}
+                          </Button>
+                        ) : null}
+                      </div>
                     </Field>
                   )}
                   {!providerDraft.id && createTemplate?.docs_url ? (
@@ -3049,11 +3334,32 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                 '仅登记余额，不产生真实付款；充值后该供应商的报价立即恢复选路资格。',
                 'Records balance only — no real payment; the provider’s offers rejoin routing right after top-up.'
               )}>
-              <Input
-                inputMode="decimal"
-                value={creditAmount}
-                onChange={(_, data) => setCreditAmount(data.value)}
-              />
+              <div className="flex items-center gap-2">
+                <Input
+                  inputMode="decimal"
+                  className="min-w-0 flex-1"
+                  value={creditAmount}
+                  onChange={(_, data) => setCreditAmount(data.value)}
+                />
+                {creditProvider && templateSupportsBalance(creditProvider.vendor) ? (
+                  <Button
+                    type="button"
+                    appearance="secondary"
+                    disabled={probingBalanceId !== ''}
+                    icon={
+                      <RefreshCw
+                        className={
+                          probingBalanceId === `credit-${creditProvider.id}`
+                            ? 'animate-spin'
+                            : undefined
+                        }
+                      />
+                    }
+                    onClick={() => void autoFillCreditAmount()}>
+                    {copy('自动获取', 'Auto-fill')}
+                  </Button>
+                ) : null}
+              </div>
             </Field>
           </DialogContent>
           <DialogActions>
@@ -3072,6 +3378,86 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             </Button>
           </DialogActions>
         </form>
+      </SupplyDialog>
+
+      {/* Upstream balance sync confirmation: any mismatch asks before applying
+          the signed delta as an audited adjustment entry. */}
+      <SupplyDialog
+        open={balanceSync !== null}
+        title={copy('同步上游余额', 'Sync upstream balance')}
+        onOpenChange={open => {
+          if (open || syncingBalance) return
+          setBalanceSync(null)
+          setSyncError(null)
+        }}>
+        <DialogContent className="grid gap-3">
+          <DialogError error={syncError} copy={copy} />
+          {balanceSync ? (
+            <>
+              <Text size={300}>
+                {copy(
+                  '查询到的上游余额与当前登记余额不一致：',
+                  'The upstream balance differs from the recorded balance:'
+                )}
+              </Text>
+              <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 font-mono text-sm tabular-nums">
+                <Text size={300} className="text-ui-muted-foreground">
+                  {copy('上游余额', 'Upstream')}
+                </Text>
+                <Text size={300} weight="semibold">
+                  ${formatPrice(balanceSync.upstream)}
+                  {balanceSync.note ? (
+                    <span className="text-ui-muted-foreground">{` （另有 ${balanceSync.note}）`}</span>
+                  ) : null}
+                </Text>
+                <Text size={300} className="text-ui-muted-foreground">
+                  {copy('当前登记', 'Recorded')}
+                </Text>
+                <Text size={300}>${formatPrice(balanceSync.current)}</Text>
+                <Text size={300} className="text-ui-muted-foreground">
+                  {copy('差额', 'Delta')}
+                </Text>
+                <Text
+                  size={300}
+                  weight="semibold"
+                  style={{
+                    color:
+                      balanceSync.delta > 0
+                        ? tokens.colorPaletteGreenForeground2
+                        : undefined
+                  }}
+                  className={balanceSync.delta > 0 ? undefined : 'text-ui-destructive'}>
+                  {balanceSync.delta > 0 ? '+' : '-'}${Math.abs(balanceSync.delta).toFixed(2)}
+                </Text>
+              </div>
+              <Text size={300}>
+                {copy(
+                  '是否将登记余额更新为上游金额？差额会以调账流水记录。',
+                  'Update the recorded balance to the upstream amount? The delta is recorded as an adjustment entry.'
+                )}
+              </Text>
+            </>
+          ) : null}
+        </DialogContent>
+        <DialogActions>
+          <Button
+            appearance="secondary"
+            type="button"
+            disabled={syncingBalance}
+            onClick={() => {
+              setBalanceSync(null)
+              setSyncError(null)
+            }}>
+            {copy('取消', 'Cancel')}
+          </Button>
+          <Button
+            appearance="primary"
+            type="button"
+            disabled={syncingBalance}
+            onClick={() => void confirmBalanceSync()}>
+            {syncingBalance ? copy('同步中…', 'Syncing…') : copy('更新为上游金额', 'Update to upstream')}
+          </Button>
+        </DialogActions>
       </SupplyDialog>
 
       {/* Ledger drawer */}
@@ -3378,6 +3764,9 @@ function ProvidersTable({
   onTest,
   onDuplicate,
   onRefreshBalance,
+  onProbeBalance,
+  canProbeBalance,
+  probingBalanceId,
   onCreate,
   onDelete
 }: {
@@ -3396,6 +3785,9 @@ function ProvidersTable({
   onTest: (provider: Provider) => void
   onDuplicate: (provider: Provider) => void
   onRefreshBalance: (provider: Provider) => void
+  onProbeBalance: (provider: Provider) => void
+  canProbeBalance: (provider: Provider) => boolean
+  probingBalanceId: string
   onCreate: () => void
   onDelete: (provider: Provider) => void
 }) {
@@ -3499,6 +3891,27 @@ function ProvidersTable({
                         </Text>
                       )}
                     </Tooltip>
+                    {canProbeBalance(provider) ? (
+                      <Tooltip
+                        content={copy('查询上游余额并同步差额', 'Query upstream balance and sync the gap')}
+                        relationship="label">
+                        <Button
+                          appearance="subtle"
+                          size="small"
+                          className="h-6 w-6 px-0"
+                          aria-label={copy('查询上游余额', 'Query upstream balance')}
+                          disabled={probingBalanceId !== ''}
+                          icon={
+                            <RefreshCw
+                              className={
+                                probingBalanceId === provider.id ? 'animate-spin' : undefined
+                              }
+                            />
+                          }
+                          onClick={() => onProbeBalance(provider)}
+                        />
+                      </Tooltip>
+                    ) : null}
                     {lowBalance ? (
                       <Tooltip
                         content={copy(
@@ -3908,10 +4321,10 @@ function ModelsTable({
                 </TableCell>
               </TableRow>,
               isOpen ? (
-                <TableRow key={`${model.id}-offers`} appearance="none" className="bg-ui-muted/30 hover:bg-ui-muted/30">
+                <TableRow key={`${model.id}-offers`} appearance="none" className="bg-ui-muted hover:bg-ui-muted">
                   <TableCell colSpan={5}>
                     <div className="flex flex-col gap-1 px-2 py-1">
-                      <div className="grid grid-cols-[14fr_17fr_16fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 px-1 py-1 text-xs text-ui-muted-foreground">
+                      <div className="grid grid-cols-[11fr_14fr_22fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 px-1 py-1 text-xs text-ui-muted-foreground">
                         <span>{copy('供应商', 'Provider')}</span>
                         <span>{copy('上游模型名', 'Upstream model')}</span>
                         <span>{copy('协议', 'Protocols')}</span>
@@ -3929,7 +4342,7 @@ function ModelsTable({
                         model.offers.map(offer => (
                           <div
                             key={offer.id}
-                            className={`grid grid-cols-[14fr_17fr_16fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 border-t border-ui-border/60 px-1 py-1.5 text-left hover:bg-ui-muted/60${offer.enabled ? '' : ' opacity-60'}`}>
+                            className={`grid grid-cols-[11fr_14fr_22fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 border-t border-ui-border/60 px-1 py-1.5 text-left hover:bg-ui-muted/60${offer.enabled ? '' : ' opacity-60'}`}>
                             <Text size={200} className="min-w-0 truncate">
                               {offer.provider_name}
                             </Text>
@@ -4487,6 +4900,9 @@ type CatalogDraft = realSupply.ProviderCatalogImportModel & {
   // Input modalities of the logical model; sent only when the binding
   // creates a new model, and stripped from the offer import payload.
   modalities: string[]
+  // Explicit protocol selection for this offer, prefilled with the set derived
+  // from the provider's base URLs; the operator may narrow it before import.
+  protocols: string[]
 }
 
 // Mirrors the backend model-slug rule (lowercase, digits, dots, underscores,
@@ -4570,7 +4986,8 @@ function CatalogImportWizard({
   const provider = providerId ? (providers.find(item => item.id === providerId) ?? null) : null
 
   // Opening the wizard resets everything and preselects the provider when the
-  // entry point already knows it (provider row action, filtered models page).
+  // entry point already knows it (provider row action, filtered models page);
+  // otherwise the first provider is the sensible default.
   useEffect(() => {
     if (!open) return
     setStep(1)
@@ -4580,12 +4997,18 @@ function CatalogImportWizard({
     setSearch('')
     setError(null)
     setOpError(null)
-    setProviderId(
-      initialProviderId ?? (providers.length === 1 ? (providers[0]?.id ?? null) : null)
-    )
+    setProviderId(initialProviderId ?? (providers[0]?.id ?? null))
     // Runs only on the open transition; providers/initialProviderId are stable by then.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
+
+  // Providers may still be loading when the wizard opens; fall back to the
+  // first provider once the list arrives so the catalog is one click away.
+  useEffect(() => {
+    if (open && !providerId && !initialProviderId && providers.length > 0) {
+      setProviderId(providers[0].id)
+    }
+  }, [open, providerId, initialProviderId, providers])
 
   useEffect(() => {
     if (!open || !providerId) return
@@ -4612,8 +5035,9 @@ function CatalogImportWizard({
                   model_id: sameSlug ? sameSlug.id : `new:${sanitizeSlug(model.id)}`,
                   upstream_model: model.id,
                   // Blank prices stay blank (import falls back to 0) and remain
-                  // editable on this wizard; protocols are derived server-side
-                  // from the provider's configured Base URLs.
+                  // editable on this wizard. Protocols default to the full set
+                  // derived from the provider's configured Base URLs; the
+                  // operator can narrow them per model on the next step.
                   input_price: model.input_price ?? '',
                   output_price: model.output_price ?? '',
                   cached_input_price: model.cached_input_price ?? '',
@@ -4623,6 +5047,9 @@ function CatalogImportWizard({
                     : DEFAULT_MAX_OUTPUT_TOKENS,
                   weight: 100,
                   enabled: true,
+                  protocols: provider
+                    ? derivedOfferProtocols(providerBaseURLs(provider), model.id)
+                    : [],
                   // The upstream catalog does not declare modalities; new
                   // logical models are auto-created as text models.
                   modalities: ['text']
@@ -4659,6 +5086,12 @@ function CatalogImportWizard({
           model.id.toLowerCase().includes(keyword) || model.name.toLowerCase().includes(keyword)
       )
     : catalog
+  // Importable rows surface first so operators do not scroll past already
+  // bound entries to find what they can still import; the catalog order is
+  // preserved within each group (Array#sort is stable).
+  const sortedCatalog = [...visibleCatalog].sort(
+    (a, b) => Number(boundUpstream.has(a.id)) - Number(boundUpstream.has(b.id))
+  )
   // Select-all applies to the visible (search-filtered) rows only, so a
   // filtered view never silently selects hidden models. Models without a
   // protocol declaration stay importable: their drafts carry the default
@@ -4718,6 +5151,9 @@ function CatalogImportWizard({
         items.push({
           model_id: modelId,
           upstream_model: draft.upstream_model,
+          // Explicit (possibly narrowed) protocol selection; the backend
+          // re-derives the provider set and intersects it with this list.
+          protocols: draft.protocols,
           input_price: draft.input_price || '0',
           output_price: draft.output_price || '0',
           cached_input_price: draft.cached_input_price || '0',
@@ -4791,11 +5227,9 @@ function CatalogImportWizard({
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Text size={200} className="text-ui-muted-foreground">
-            {copy('供应商：', 'Provider: ')}
-          </Text>
+          <Text size={200}>{copy('供应商：', 'Provider: ')}</Text>
           <Dropdown
-            className="h-9"
+            className="h-9 w-64"
             disabled={saving || step > 1}
             selectedOptions={[providerId ?? '']}
             value={providerId ? (providers.find(item => item.id === providerId)?.name ?? providerId) : ''}
@@ -4858,7 +5292,7 @@ function CatalogImportWizard({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {visibleCatalog.map(model => {
+                  {sortedCatalog.map(model => {
                     const bound = boundUpstream.has(model.id)
                     // Catalog models without declared protocols stay importable:
                     // their drafts carry the default protocol fallback.
@@ -4972,6 +5406,24 @@ function CatalogImportWizard({
               const bindingLabel = draft?.model_id?.startsWith('new:')
                 ? copy(`新建 ${draft.model_id.slice(4)}`, `New ${draft.model_id.slice(4)}`)
                 : (logicalModels.find(item => item.id === draft?.model_id)?.slug ?? draft?.model_id)
+              // Same derivation as the manual offer form: the provider's base
+              // URLs define the available set, the model name may narrow it.
+              const availableProtocols = provider
+                ? derivedOfferProtocols(providerBaseURLs(provider), model.id)
+                : []
+              const selectedProtocols = (draft?.protocols ?? []).filter(protocol =>
+                availableProtocols.includes(protocol)
+              )
+              // An empty selection falls back to "serve all available" so a
+              // stale draft can never silently drop every protocol.
+              const effectiveProtocols =
+                selectedProtocols.length > 0 ? selectedProtocols : availableProtocols
+              const toggleProtocol = (protocol: string) => {
+                const next = effectiveProtocols.includes(protocol)
+                  ? effectiveProtocols.filter(item => item !== protocol)
+                  : [...effectiveProtocols, protocol]
+                update(model.id, 'protocols', next)
+              }
               return (
                 <ConsolePanel
                   key={model.id}
@@ -5065,6 +5517,40 @@ function CatalogImportWizard({
                       />
                     </Field>
                   </div>
+                  <Field
+                    className="mt-3"
+                    label={copy('Endpoint Shape（协议）', 'Endpoint shapes (protocols)')}
+                    required>
+                    {availableProtocols.length === 0 ? (
+                      <p className="text-sm text-ui-muted-foreground">
+                        {copy(
+                          '供应商未配置任何协议地址，导入将被拒绝。',
+                          'The provider has no protocol base URL configured; import will be rejected.'
+                        )}
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-x-4 gap-y-2">
+                        {availableProtocols.map(protocol => {
+                          const checked = effectiveProtocols.includes(protocol)
+                          return (
+                            <label key={protocol} className="flex items-center gap-2 text-sm">
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4"
+                                checked={checked}
+                                // Keep at least one shape selected: an empty
+                                // list would mean "serve all" again and
+                                // surprise the operator.
+                                disabled={checked && effectiveProtocols.length === 1}
+                                onChange={() => toggleProtocol(protocol)}
+                              />
+                              <span>{ENDPOINT_SHAPE_NAME[protocol]?.zh ?? protocol}</span>
+                            </label>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </Field>
                 </ConsolePanel>
               )
             })}

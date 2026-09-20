@@ -3,11 +3,14 @@ package biz
 import (
 	"path"
 	"strings"
+
+	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 )
 
 // The manufacturer is the model's original creator ("who made it"), a pure
 // catalog/display dimension. It never participates in routing, pricing or
-// authorization — those stay on offers and providers.
+// authorization — those stay on offers and providers. The dictionary itself
+// ships as configs/manufacturers.yaml and is injected here at startup.
 
 // Manufacturer sources recorded next to the value. Inferred values are
 // refreshed on re-import; manual values are never overwritten.
@@ -26,36 +29,30 @@ type ManufacturerRule struct {
 	Patterns     []string // slug globs matched against the whole name
 }
 
-var manufacturerRules = []ManufacturerRule{
-	{Manufacturer: "OpenAI", Prefixes: []string{"openai/"}, Patterns: []string{"gpt-*", "o1*", "o3*", "o4*", "chatgpt-*", "codex*", "text-embedding-*", "dall-e-*", "whisper-*", "sora-*"}},
-	{Manufacturer: "Anthropic", Prefixes: []string{"anthropic/"}, Patterns: []string{"claude-*"}},
-	{Manufacturer: "Google", Prefixes: []string{"google/"}, Patterns: []string{"gemini-*", "gemma-*", "palm-*"}},
-	{Manufacturer: "DeepSeek", Prefixes: []string{"deepseek/"}, Patterns: []string{"deepseek*", "ds-r*"}},
-	{Manufacturer: "Moonshot", Prefixes: []string{"moonshot/"}, Patterns: []string{"kimi*", "k3*", "k1*"}},
-	{Manufacturer: "Alibaba", Prefixes: []string{"alibaba/", "qwen/"}, Patterns: []string{"qwen*", "qwq*", "qvq*"}},
-	{Manufacturer: "Zhipu", Prefixes: []string{"zhipu/", "glm/"}, Patterns: []string{"glm-*"}},
-	{Manufacturer: "xAI", Prefixes: []string{"xai/", "grok/"}, Patterns: []string{"grok-*"}},
-	{Manufacturer: "Meta", Prefixes: []string{"meta/"}, Patterns: []string{"llama-*", "codellama-*"}},
-	{Manufacturer: "Mistral", Prefixes: []string{"mistral/"}, Patterns: []string{"mistral*", "mixtral*", "magistral*", "devstral*", "pixtral*"}},
-	{Manufacturer: "MiniMax", Prefixes: []string{"minimax/"}, Patterns: []string{"minimax-*", "abab*"}},
-	{Manufacturer: "ByteDance", Prefixes: []string{"bytedance/", "doubao/"}, Patterns: []string{"doubao-*"}},
-	{Manufacturer: "Baidu", Prefixes: []string{"baidu/"}, Patterns: []string{"ernie-*"}},
-	{Manufacturer: "Tencent", Prefixes: []string{"tencent/"}, Patterns: []string{"hunyuan-*"}},
-	{Manufacturer: "Microsoft", Prefixes: []string{"microsoft/", "azure/"}, Patterns: []string{"phi-*"}},
-	{Manufacturer: "ApiGo", Prefixes: []string{"apigo/"}},
+// ManufacturerRulesFromConf adapts the parsed YAML dictionary into the
+// inference rule list.
+func ManufacturerRulesFromConf(catalog *conf.ManufacturersCatalog) []ManufacturerRule {
+	if catalog == nil {
+		return nil
+	}
+	rules := make([]ManufacturerRule, 0, len(catalog.Manufacturers))
+	for _, entry := range catalog.Manufacturers {
+		rules = append(rules, ManufacturerRule{Manufacturer: entry.Key, Prefixes: entry.Prefixes, Patterns: entry.Patterns})
+	}
+	return rules
 }
 
-// Manufacturers lists the known manufacturer keys for console pickers.
-func Manufacturers() []string {
-	keys := make([]string, 0, len(manufacturerRules))
-	for _, rule := range manufacturerRules {
+// ManufacturerKeys lists the known manufacturer keys for console pickers.
+func ManufacturerKeys(rules []ManufacturerRule) []string {
+	keys := make([]string, 0, len(rules))
+	for _, rule := range rules {
 		keys = append(keys, rule.Manufacturer)
 	}
 	return keys
 }
 
-func matchManufacturerPatterns(name string) string {
-	for _, rule := range manufacturerRules {
+func matchManufacturerPatterns(rules []ManufacturerRule, name string) string {
+	for _, rule := range rules {
 		for _, pattern := range rule.Patterns {
 			if ok, err := path.Match(pattern, name); err == nil && ok {
 				return rule.Manufacturer
@@ -65,8 +62,8 @@ func matchManufacturerPatterns(name string) string {
 	return ""
 }
 
-func manufacturerForPrefix(prefix string) string {
-	for _, rule := range manufacturerRules {
+func manufacturerForPrefix(rules []ManufacturerRule, prefix string) string {
+	for _, rule := range rules {
 		for _, candidate := range rule.Prefixes {
 			if candidate == prefix {
 				return rule.Manufacturer
@@ -80,33 +77,43 @@ func manufacturerForPrefix(prefix string) string {
 // id first honors the head vendor, unless the tail names a different
 // original manufacturer (an aggregator reselling "apigo/gpt-5" credits
 // OpenAI, not Apigo).
-func inferManufacturerValue(name string) (string, string) {
+func inferManufacturerValue(rules []ManufacturerRule, name string) (string, string) {
 	value := strings.ToLower(strings.TrimSpace(name))
 	if value == "" {
 		return "", ""
 	}
 	if head, tail, found := strings.Cut(value, "/"); found && tail != "" {
-		if manufacturer := matchManufacturerPatterns(tail); manufacturer != "" {
+		if manufacturer := matchManufacturerPatterns(rules, tail); manufacturer != "" {
 			return manufacturer, ManufacturerSourcePrefix
 		}
-		if manufacturer := manufacturerForPrefix(head + "/"); manufacturer != "" {
+		if manufacturer := manufacturerForPrefix(rules, head+"/"); manufacturer != "" {
 			return manufacturer, ManufacturerSourcePrefix
 		}
 	}
-	if manufacturer := matchManufacturerPatterns(value); manufacturer != "" {
+	if manufacturer := matchManufacturerPatterns(rules, value); manufacturer != "" {
 		return manufacturer, ManufacturerSourceRule
 	}
 	return "", ""
 }
 
-// InferManufacturer derives the manufacturer for a logical model from its
-// slug and its upstream model name. Empty manufacturer means "unidentified";
-// the console surfaces those for an operator to fill in.
-func InferManufacturer(slug, upstreamModel string) (string, string) {
+// InferManufacturerWith derives the manufacturer for a logical model from
+// its slug and its upstream model name. Empty manufacturer means
+// "unidentified"; the console surfaces those for an operator to fill in.
+func InferManufacturerWith(rules []ManufacturerRule, slug, upstreamModel string) (string, string) {
 	for _, name := range []string{upstreamModel, slug} {
-		if manufacturer, source := inferManufacturerValue(name); manufacturer != "" {
+		if manufacturer, source := inferManufacturerValue(rules, name); manufacturer != "" {
 			return manufacturer, source
 		}
 	}
 	return "", ""
+}
+
+// InferManufacturer is the usecase entry point with the injected dictionary.
+func (uc *SupplyUsecase) InferManufacturer(slug, upstreamModel string) (string, string) {
+	return InferManufacturerWith(uc.manufacturerRules, slug, upstreamModel)
+}
+
+// ManufacturerKeys lists the injected dictionary keys.
+func (uc *SupplyUsecase) ManufacturerKeys() []string {
+	return ManufacturerKeys(uc.manufacturerRules)
 }

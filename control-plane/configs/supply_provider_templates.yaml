@@ -65,4 +65,128 @@ templates:
       openai: https://api.deepseek.com
       anthropic: https://api.deepseek.com/anthropic
     docs_url: https://api-docs.deepseek.com
+    # GET /user/balance with the provider key reports the upstream account
+    # balance; the console offers a one-click refresh on the balance field.
+    balance_query:
+      path: /user/balance
+      style: deepseek
+  - key: kimi
+    name: Kimi（国内站）
+    icon: kimi
+    logo: /vendors/kimi.svg
+    description:
+      zh-CN: 接入 Moonshot Kimi 开放平台国内站（api.moonshot.cn，兼容 OpenAI 与 Anthropic 协议，人民币计费）
+      en-US: Connect to the Moonshot Kimi open platform for China (api.moonshot.cn, OpenAI- and Anthropic-compatible, CNY billing)
+    base_urls:
+      openai: https://api.moonshot.cn
+      anthropic: https://api.moonshot.cn
+    docs_url: https://platform.kimi.com/docs
+    # GET /v1/users/me/balance reports available_balance in CNY (documented at
+    # platform.kimi.com); the response has no currency field, so the template
+    # declares it. Domestic and international keys are fully independent.
+    balance_query:
+      path: /v1/users/me/balance
+      style: moonshot
+      currency: CNY
+  - key: kimi-intl
+    name: Kimi（国际站）
+    icon: kimi
+    logo: /vendors/kimi.svg
+    description:
+      zh-CN: 接入 Moonshot Kimi 开放平台国际站（api.moonshot.ai，兼容 OpenAI 与 Anthropic 协议）
+      en-US: Connect to the Moonshot Kimi open platform international site (api.moonshot.ai, OpenAI- and Anthropic-compatible)
+    base_urls:
+      openai: https://api.moonshot.ai
+      anthropic: https://api.moonshot.ai
+    docs_url: https://platform.kimi.ai/docs
+    # Same balance path as the domestic site; the international platform bills
+    # in USD. A key issued by one site returns 401 on the other.
+    balance_query:
+      path: /v1/users/me/balance
+      style: moonshot
+      currency: USD
+  - key: glm
+    name: GLM（国内站）
+    icon: zai
+    logo: /vendors/zai.svg
+    description:
+      zh-CN: 接入智谱 GLM 开放平台国内站（open.bigmodel.cn，提供 Anthropic 兼容协议）
+      en-US: Connect to the Zhipu GLM open platform for China (open.bigmodel.cn, Anthropic-compatible)
+    # Only the Anthropic family is declared: GLM's OpenAI-compatible API lives
+    # under /api/paas/v4, which cannot be expressed as a protocol-family root.
+    base_urls:
+      anthropic: https://open.bigmodel.cn/api/anthropic
+    docs_url: https://docs.bigmodel.cn
+  - key: glm-intl
+    name: GLM（国际站 Z.AI）
+    icon: zai
+    logo: /vendors/zai.svg
+    description:
+      zh-CN: 接入智谱 GLM 国际站 Z.AI（api.z.ai，提供 Anthropic 兼容协议）
+      en-US: Connect to the Zhipu GLM international site Z.AI (api.z.ai, Anthropic-compatible)
+    base_urls:
+      anthropic: https://api.z.ai/api/anthropic
+    docs_url: https://docs.z.ai
+  - key: stepfun
+    name: StepFun 阶跃星辰
+    icon: stepfun
+    description:
+      zh-CN: 接入阶跃星辰 StepFun 开放平台（兼容 OpenAI 协议，人民币计费）
+      en-US: Connect to the StepFun open platform (OpenAI-compatible, CNY billing)
+    base_urls:
+      openai: https://api.stepfun.com
+    key_hint: sk-...
+    docs_url: https://platform.stepfun.com/docs
+    # GET /v1/accounts returns the usable prepaid balance (balance field).
+    balance_query:
+      path: /v1/accounts
+      style: stepfun
+      currency: CNY
+  - key: siliconflow
+    name: SiliconFlow 硅基流动
+    icon: siliconflow
+    description:
+      zh-CN: 接入硅基流动国内站（api.siliconflow.cn，兼容 OpenAI 协议，人民币计费）
+      en-US: Connect to SiliconFlow for China (api.siliconflow.cn, OpenAI-compatible, CNY billing)
+    base_urls:
+      openai: https://api.siliconflow.cn
+    key_hint: sk-...
+    docs_url: https://docs.siliconflow.cn
+    # GET /v1/user/info returns totalBalance (charged plus granted credit).
+    balance_query:
+      path: /v1/user/info
+      style: siliconflow
+      currency: CNY
+  - key: siliconflow-intl
+    name: SiliconFlow 国际站
+    icon: siliconflow
+    description:
+      zh-CN: 接入硅基流动国际站（api.siliconflow.com，兼容 OpenAI 协议，美元计费）
+      en-US: Connect to SiliconFlow international (api.siliconflow.com, OpenAI-compatible, USD billing)
+    base_urls:
+      openai: https://api.siliconflow.com
+    key_hint: sk-...
+    docs_url: https://docs.siliconflow.com
+    balance_query:
+      path: /v1/user/info
+      style: siliconflow
+      currency: USD
+  - key: openrouter
+    name: OpenRouter
+    icon: openrouter
+    description:
+      zh-CN: 接入 OpenRouter 聚合平台（兼容 OpenAI 协议，美元计费，余额为 total_credits 减 total_usage）
+      en-US: Connect to the OpenRouter aggregator (OpenAI-compatible, USD billing; balance is total_credits minus total_usage)
+    # The OpenRouter API mounts the OpenAI family under /api: /api plus the
+    # client path yields /api/v1/chat/completions.
+    base_urls:
+      openai: https://openrouter.ai/api
+    key_hint: sk-or-...
+    docs_url: https://openrouter.ai/docs
+    balance_query:
+      path: /v1/credits
+      style: openrouter
+      currency: USD
+
+
 

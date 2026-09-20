@@ -51,8 +51,11 @@ func TestProviderTemplateViewProjectsCatalogFields(t *testing.T) {
 }
 
 func TestNewSupplyServiceDefaultsEmptyTemplates(t *testing.T) {
-	svc := NewSupplyService(nil, nil)
+	svc := NewSupplyService(nil, nil, nil)
 	if svc.templates == nil || len(svc.templates.Templates) != 0 {
 		t.Fatalf("nil templates must default to an empty catalog: %#v", svc.templates)
+	}
+	if svc.manufacturerCatalog == nil || len(svc.manufacturerCatalog.Manufacturers) != 0 {
+		t.Fatalf("nil manufacturers must default to an empty catalog: %#v", svc.manufacturerCatalog)
 	}
 }

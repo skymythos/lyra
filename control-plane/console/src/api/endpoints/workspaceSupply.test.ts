@@ -11,6 +11,10 @@ const viewSource = readFileSync(
   new URL('../../features/console/views/SupplyView.tsx', import.meta.url),
   'utf8'
 )
+const mockSource = readFileSync(
+  new URL('../../features/console/views/supplyMockData.ts', import.meta.url),
+  'utf8'
+)
 
 test('workspace supply endpoints keep externally encoded IDs and money as strings', () => {
   assert.match(source, /id: string/)
@@ -106,7 +110,7 @@ test('supply delete endpoints exist and the dead pricing route is gone', () => {
   assert.match(viewSource, /删除供应商/)
   assert.match(viewSource, /Delete provider/)
   // The ledger page filters by provider and time range, then paginates client-side.
-  assert.match(viewSource, /LEDGER_PAGE_SIZE = 20/)
+  assert.match(viewSource, /LEDGER_PAGE_SIZE = 10/)
   assert.match(viewSource, /setLedgerFilter/)
   assert.match(viewSource, /DateTimeRangePicker/)
   assert.match(viewSource, /ledgerTimeRange/)
@@ -163,9 +167,9 @@ test('catalog import uses the implemented route and binds each row to a logical 
   assert.match(viewSource, /input_price: draft\.input_price \|\| '0'/)
 })
 
-test('offer upsert accepts an optional protocol narrowing; import payloads still derive', () => {
-  // The upsert input carries an optional protocols field: a non-empty list
-  // narrows the URL-derived full set server-side, empty keeps every protocol.
+test('offer upsert and catalog import accept an optional protocol narrowing', () => {
+  // Both inputs carry an optional protocols field: a non-empty list narrows
+  // the URL-derived full set server-side, empty keeps every protocol.
   const upsertInput = source
     .split('export function workspaceSupplyUpsertOffer(input: {')[1]
     .split('}) {')[0]
@@ -173,14 +177,21 @@ test('offer upsert accepts an optional protocol narrowing; import payloads still
   const importModel = source
     .split('export interface ProviderCatalogImportModel {')[1]
     .split('\n}')[0]
-  assert.doesNotMatch(importModel, /protocols/)
+  assert.match(importModel, /protocols\?: string\[\]/)
   assert.doesNotMatch(viewSource, /DEFAULT_OFFER_PROTOCOLS/)
-  // Staged rows still render the derived set read-only via the display mirror
-  // (including the embedding narrowing the backend applies).
+  // Import drafts prefill with the provider-derived set (including the
+  // embedding narrowing the backend applies), the wizard can narrow it per
+  // model, and the payload carries the explicit selection.
   assert.match(viewSource, /function derivedOfferProtocols\(/)
   assert.match(viewSource, /\/embedding\/i\.test\(upstreamModel\)/)
+  assert.match(viewSource, /derivedOfferProtocols\(providerBaseURLs\(provider\), model\.id\)/)
+  assert.match(viewSource, /protocols: draft\.protocols,/)
   assert.match(viewSource, /filter\(model => !boundUpstream\.has\(model\.id\)\)/)
   assert.match(viewSource, /input_price: model\.input_price \?\? '0'/)
+  // The mock import narrows with the same intersection as the mock upsert.
+  assert.match(mockSource, /item\.protocols && item\.protocols\.length > 0/)
+  // The wizard never derives from upstream capability declarations; only the
+  // provider's base URLs define the default selection.
   assert.doesNotMatch(
     viewSource,
     /model\.protocols\.length \? model\.protocols : provider\.protocols/

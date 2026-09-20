@@ -5,7 +5,11 @@ const MONOCHROME_LOGO_SOURCES = new Set([
   '/images/llm/anthropic.svg',
   '/images/llm/grok.svg',
   '/images/llm/kimi.svg',
-  '/images/llm/zai.svg'
+  '/images/llm/zai.svg',
+  '/images/llm/meta.svg',
+  '/images/llm/baidu.svg',
+  '/images/llm/tencent.svg',
+  '/images/llm/microsoft.svg'
 ])
 
 export function getFamilyLogoSource(family: string): string | null {

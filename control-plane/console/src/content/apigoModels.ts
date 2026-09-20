@@ -184,6 +184,7 @@ export const FAMILY_LOGO: Record<ModelFamily, string | null> = {
   Anthropic: '/images/llm/anthropic.svg',
   Google: '/images/llm/gemini-color.svg',
   DeepSeek: '/images/llm/deepseek-color.svg',
+  Qwen: '/images/llm/qwen-color.svg',
   Alibaba: '/images/llm/qwen-color.svg',
   Zhipu: '/images/llm/zai.svg',
   xAI: '/images/llm/grok.svg',

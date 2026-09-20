@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
@@ -12,19 +13,24 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/pagination"
 	"github.com/gin-gonic/gin"
 )
 
 type SupplyService struct {
-	uc        *biz.SupplyUsecase
-	templates *conf.SupplyProviderTemplates
+	uc                  *biz.SupplyUsecase
+	templates           *conf.SupplyProviderTemplates
+	manufacturerCatalog *conf.ManufacturersCatalog
 }
 
-func NewSupplyService(uc *biz.SupplyUsecase, templates *conf.SupplyProviderTemplates) *SupplyService {
+func NewSupplyService(uc *biz.SupplyUsecase, templates *conf.SupplyProviderTemplates, manufacturers *conf.ManufacturersCatalog) *SupplyService {
 	if templates == nil {
 		templates = &conf.SupplyProviderTemplates{}
 	}
-	return &SupplyService{uc: uc, templates: templates}
+	if manufacturers == nil {
+		manufacturers = &conf.ManufacturersCatalog{}
+	}
+	return &SupplyService{uc: uc, templates: templates, manufacturerCatalog: manufacturers}
 }
 
 func RegisterSupplyRoutes(public, inner *gin.RouterGroup, svc *SupplyService) {
@@ -35,11 +41,13 @@ func RegisterSupplyRoutes(public, inner *gin.RouterGroup, svc *SupplyService) {
 	public.POST("/supply/providers/upsert", svc.upsertProvider)
 	public.POST("/supply/providers/delete", svc.deleteProvider)
 	public.POST("/supply/providers/credit", svc.creditProvider)
+	public.POST("/supply/providers/adjust", svc.adjustProvider)
 	public.GET("/supply/providers/ledger", svc.listLedger)
 	public.GET("/supply/models", svc.listModels)
 	public.GET("/platform/models", svc.globalModels)
 	public.GET("/apikey/models", svc.keyModels)
 	public.POST("/supply/providers/catalog", svc.providerCatalog)
+	public.POST("/supply/providers/balance-probe", svc.balanceProbe)
 	public.POST("/supply/providers/catalog-preview", svc.catalogPreview)
 	public.POST("/supply/providers/import", svc.importModels)
 	public.POST("/supply/models/upsert", svc.upsertModel)
@@ -54,6 +62,31 @@ func RegisterSupplyRoutes(public, inner *gin.RouterGroup, svc *SupplyService) {
 
 func supplySuccess(c *gin.Context, data any) {
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "success", "data": data})
+}
+
+// pageSupplyViews applies the optional ?page/&page_size slicing from API
+// Spec v2 §0.4 to an already-built view list. Without page_size the full
+// list is returned (total still included) so embedded consumers such as the
+// chat picker and filter dropdowns keep receiving everything.
+func pageSupplyViews[T any](c *gin.Context, views []T) gin.H {
+	total := len(views)
+	result := gin.H{"items": views, "total": total}
+	if strings.TrimSpace(c.Query("page_size")) == "" {
+		return result
+	}
+	page := pagination.Normalize(atoiDefault(c.Query("page"), 1), atoiDefault(c.Query("page_size"), pagination.DefaultPageSize))
+	start, end := page.Offset(), page.Offset()+page.Limit()
+	if start > total {
+		start = total
+	}
+	if end > total {
+		end = total
+	}
+	result["items"] = views[start:end]
+	result["page"] = page.Page
+	result["page_size"] = page.PageSize
+	result["has_next"] = end < total
+	return result
 }
 func supplyFail(c *gin.Context, err error) {
 	e := apierr.From(err)
@@ -124,11 +157,75 @@ func (s *SupplyService) listProviders(c *gin.Context) {
 	for i := range items {
 		views = append(views, providerView(&items[i]))
 	}
-	supplySuccess(c, gin.H{"items": views})
+	supplySuccess(c, pageSupplyViews(c, views))
 }
 
 func providerTemplateView(t conf.SupplyProviderTemplate) gin.H {
-	return gin.H{"key": t.Key, "name": t.Name, "icon": t.Icon, "logo": t.Logo, "description": t.Description, "base_urls": t.BaseURLs, "key_hint": t.KeyHint, "docs_url": t.DocsURL, "catalog_auto_fetch": t.CatalogAutoFetch}
+	view := gin.H{"key": t.Key, "name": t.Name, "icon": t.Icon, "logo": t.Logo, "description": t.Description, "base_urls": t.BaseURLs, "key_hint": t.KeyHint, "docs_url": t.DocsURL, "catalog_auto_fetch": t.CatalogAutoFetch}
+	if t.BalanceQuery != nil {
+		view["balance_query"] = gin.H{"path": t.BalanceQuery.Path, "style": t.BalanceQuery.Style, "currency": t.BalanceQuery.Currency}
+	}
+	return view
+}
+
+// templateByKey finds the built-in preset written to supply_providers.vendor.
+func (s *SupplyService) templateByKey(key string) *conf.SupplyProviderTemplate {
+	for i := range s.templates.Templates {
+		if s.templates.Templates[i].Key == key {
+			return &s.templates.Templates[i]
+		}
+	}
+	return nil
+}
+
+// balanceProbe queries the upstream balance endpoint declared by the
+// provider's template, either for a saved provider (provider_id) or for
+// draft credentials that are not persisted yet.
+func (s *SupplyService) balanceProbe(c *gin.Context) {
+	u, e := supplyUserID(c)
+	var q struct {
+		ProviderID string `json:"provider_id"`
+		Vendor     string `json:"vendor"`
+		BaseURL    string `json:"base_url"`
+		APIKey     string `json:"api_key"`
+	}
+	if e == nil {
+		e = c.ShouldBindJSON(&q)
+	}
+	if e != nil {
+		supplyFail(c, e)
+		return
+	}
+	vendor, baseURL, apiKey := strings.TrimSpace(q.Vendor), strings.TrimSpace(q.BaseURL), strings.TrimSpace(q.APIKey)
+	if q.ProviderID != "" {
+		p, pe := supplyID(q.ProviderID)
+		if pe != nil {
+			supplyFail(c, pe)
+			return
+		}
+		provider, err := s.uc.ProviderForManagement(c.Request.Context(), u, p)
+		if err != nil {
+			supplyFail(c, err)
+			return
+		}
+		vendor, baseURL, apiKey = provider.Vendor, provider.BaseURL, provider.APIKey
+	}
+	template := s.templateByKey(vendor)
+	if template == nil || template.BalanceQuery == nil {
+		supplyFail(c, apierr.New(apierr.ValidationFailed, "this provider template does not support balance queries"))
+		return
+	}
+	probe, err := s.uc.ProviderBalanceProbeForCredentials(c.Request.Context(), u, template.BalanceQuery.Style, template.BalanceQuery.Path, template.BalanceQuery.Currency, baseURL, apiKey)
+	if err != nil {
+		supplyFail(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	alternatives := make([]gin.H, 0, len(probe.Alternatives))
+	for _, entry := range probe.Alternatives {
+		alternatives = append(alternatives, gin.H{"currency": entry.Currency, "total": entry.Total})
+	}
+	supplySuccess(c, gin.H{"available": probe.Available, "currency": probe.Currency, "total": probe.Total, "alternatives": alternatives})
 }
 
 func (s *SupplyService) providerTemplates(c *gin.Context) {
@@ -143,14 +240,18 @@ func (s *SupplyService) providerTemplates(c *gin.Context) {
 	supplySuccess(c, gin.H{"templates": views})
 }
 
-// manufacturers serves the built-in manufacturer dictionary for console
-// pickers and grouped catalog views.
+// manufacturers serves the manufacturer dictionary (key + logo) for
+// console pickers and grouped catalog views.
 func (s *SupplyService) manufacturers(c *gin.Context) {
 	if _, e := supplyUserID(c); e != nil {
 		supplyFail(c, e)
 		return
 	}
-	supplySuccess(c, gin.H{"manufacturers": biz.Manufacturers()})
+	views := make([]gin.H, 0, len(s.manufacturerCatalog.Manufacturers))
+	for _, entry := range s.manufacturerCatalog.Manufacturers {
+		views = append(views, gin.H{"key": entry.Key, "logo": entry.Logo})
+	}
+	supplySuccess(c, gin.H{"manufacturers": views})
 }
 
 type providerRequest struct {
@@ -251,6 +352,38 @@ func (s *SupplyService) creditProvider(c *gin.Context) {
 	}
 	supplySuccess(c, ledgerView(v))
 }
+
+// adjustProvider sets the recorded balance to the exact target reported by
+// the upstream; the signed delta is computed atomically server-side.
+func (s *SupplyService) adjustProvider(c *gin.Context) {
+	u, e := supplyUserID(c)
+	var q struct {
+		ProviderID     string `json:"provider_id"`
+		TargetBalance  string `json:"target_balance"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if e == nil {
+		e = c.ShouldBindJSON(&q)
+	}
+	p, pe := supplyID(q.ProviderID)
+	a, ae := money.ParseDecimal(q.TargetBalance)
+	if e == nil {
+		e = pe
+	}
+	if e == nil {
+		e = ae
+	}
+	if e != nil {
+		supplyFail(c, e)
+		return
+	}
+	v, e := s.uc.AdjustProvider(c.Request.Context(), u, p, a, q.IdempotencyKey)
+	if e != nil {
+		supplyFail(c, e)
+		return
+	}
+	supplySuccess(c, ledgerView(v))
+}
 func ledgerView(v *biz.SupplyLedgerEntry) gin.H {
 	return gin.H{"id": strconv.FormatInt(v.ID, 10), "provider_id": strconv.FormatInt(v.ProviderID, 10), "kind": v.Kind, "amount": v.Amount, "balance_after": v.BalanceAfter, "settled_cost": v.SettledCost, "idempotency_key": v.IdempotencyKey, "reservation_id": v.ReservationID, "created_at": supplyTime(v.CreatedAt)}
 }
@@ -311,7 +444,7 @@ func (s *SupplyService) listModels(c *gin.Context) {
 	for i := range items {
 		views = append(views, supplyModelView(&items[i]))
 	}
-	supplySuccess(c, gin.H{"items": views})
+	supplySuccess(c, pageSupplyViews(c, views))
 }
 func (s *SupplyService) upsertModel(c *gin.Context) {
 	u, e := supplyUserID(c)

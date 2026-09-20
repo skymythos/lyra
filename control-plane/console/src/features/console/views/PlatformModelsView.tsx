@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowDown,
@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   AudioLines,
   Check,
+  ChevronDown,
   Copy,
   FileText,
   Image,
@@ -16,10 +17,12 @@ import {
   Video
 } from 'lucide-react'
 
-import { platformModels, type PlatformModel } from '@/api/endpoints/workspaceSupply'
+import { platformModels, supplyManufacturers, type PlatformModel } from '@/api/endpoints/workspaceSupply'
 import { ModelFamilyLogo } from '@/components/models/ModelFamilyLogo'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/forms'
+import { SegmentedControl } from '@/components/ui/segmented'
+import { TablePager } from '@/features/console/components/TablePager'
 import { MessageBar, MessageBarBody } from '@/components/ui/display'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -54,12 +57,28 @@ export default function PlatformModelsView() {
   const [sort, setSort] = useState<CatalogSort>('id')
   const [descending, setDescending] = useState(false)
   const [byManufacturer, setByManufacturer] = useState(false)
+  const [collapsedManufacturers, setCollapsedManufacturers] = useState<string[]>([])
+  // Client-side pagination styled after workspace/api-keys; filters restart
+  // at the first page.
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
   const [copied, setCopied] = useState('')
   const [copyError, setCopyError] = useState(false)
   const query = useQuery({
     queryKey: ['platform/models'],
     queryFn: ({ signal }) => platformModels(signal)
   })
+  // Manufacturer logos come from the backend dictionary (manufacturers.yaml);
+  // the built-in family map stays as fallback while it loads.
+  const manufacturersQuery = useQuery({
+    queryKey: ['supply/manufacturers'],
+    queryFn: ({ signal }) => supplyManufacturers(signal)
+  })
+  const logoByManufacturer = new Map(
+    (manufacturersQuery.data?.manufacturers ?? [])
+      .filter(entry => entry.logo)
+      .map(entry => [entry.key, entry.logo])
+  )
   const models = query.data?.items ?? []
   const providerOptions = [
     ...new Map(models.flatMap(model => model.providers.map(provider => [provider.id, provider.name]))).entries()
@@ -74,6 +93,14 @@ export default function PlatformModelsView() {
     sort,
     descending
   })
+  // Pagination applies to the filtered model list; the manufacturer grouping
+  // then builds sections from the current page's slice.
+  const pageCount = Math.max(1, Math.ceil(visible.length / pageSize))
+  const activePage = Math.min(page, pageCount)
+  const paged = visible.slice((activePage - 1) * pageSize, activePage * pageSize)
+  useEffect(() => {
+    setPage(1)
+  }, [search, providers, protocols, modalities, minInput])
   // Grouped rendering inserts a manufacturer section header before each
   // block of rows; unidentified models collect in a trailing group.
   type CatalogRow =
@@ -81,7 +108,7 @@ export default function PlatformModelsView() {
     | { kind: 'model'; model: PlatformModel }
   const rows: CatalogRow[] = byManufacturer
     ? Object.entries(
-        visible.reduce<Record<string, PlatformModel[]>>((groups, model) => {
+        paged.reduce<Record<string, PlatformModel[]>>((groups, model) => {
           const key = model.manufacturer?.trim() || ''
           ;(groups[key] ??= []).push(model)
           return groups
@@ -90,9 +117,12 @@ export default function PlatformModelsView() {
         .sort(([a], [b]) => (!a ? 1 : !b ? -1 : a.localeCompare(b)))
         .flatMap(([manufacturer, groupModels]) => [
           { kind: 'manufacturer' as const, manufacturer, count: groupModels.length },
-          ...groupModels.map(model => ({ kind: 'model' as const, model }))
+          // Collapsed groups keep their header row so they can be expanded again.
+          ...(collapsedManufacturers.includes(manufacturer)
+            ? []
+            : groupModels.map(model => ({ kind: 'model' as const, model })))
         ])
-    : visible.map(model => ({ kind: 'model' as const, model }))
+    : paged.map(model => ({ kind: 'model' as const, model }))
   const toggle = (values: string[], value: string) =>
     values.includes(value) ? values.filter(v => v !== value) : [...values, value]
   const reset = () => {
@@ -101,6 +131,7 @@ export default function PlatformModelsView() {
     setProtocols([])
     setModalities([])
     setMinInput(0)
+    setPage(1)
   }
   const changeSort = (next: CatalogSort) => {
     setDescending(sort === next ? !descending : false)
@@ -208,34 +239,18 @@ export default function PlatformModelsView() {
                 <span
                   className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.18em] text-ui-muted-foreground"
                   role="status">
-                  {copy(
-                    `${visible.length} 个模型 · USD / 百万 Token`,
-                    `${visible.length} models · USD / million tokens`
-                  )}
+                  {copy(`${visible.length} 个模型`, `${visible.length} models`)}
                 </span>
-                <div
-                  className="flex shrink-0 items-center gap-1 rounded-lg border border-ui-border p-1"
-                  role="group"
-                  aria-label={copy('视图切换', 'View switcher')}>
-                  {(
-                    [
-                      [false, copy('平铺', 'Flat')],
-                      [true, copy('按厂商', 'By manufacturer')]
-                    ] as const
-                  ).map(([grouped, label]) => (
-                    <button
-                      key={label}
-                      aria-pressed={byManufacturer === grouped}
-                      onClick={() => setByManufacturer(grouped)}
-                      className={`rounded-md px-3 py-1 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-ring ${
-                        byManufacturer === grouped
-                          ? 'bg-ui-primary/10 font-medium text-ui-primary'
-                          : 'text-ui-muted-foreground hover:text-ui-foreground'
-                      }`}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl
+                  ariaLabel={copy('视图切换', 'View switcher')}
+                  className="w-40 shrink-0"
+                  options={[
+                    { value: 'flat' as const, label: copy('平铺', 'Flat') },
+                    { value: 'manufacturer' as const, label: copy('按厂商', 'By manufacturer') }
+                  ]}
+                  value={byManufacturer ? 'manufacturer' : 'flat'}
+                  onSelect={next => setByManufacturer(next === 'manufacturer')}
+                />
                 </div>
               </div>
               {query.isError ? (
@@ -262,7 +277,7 @@ export default function PlatformModelsView() {
                   <thead className="border-y border-ui-border text-[11px] font-semibold uppercase tracking-[0.14em] text-ui-muted-foreground">
                     <tr>
                       <th
-                        className="w-[24%] px-4 py-4 text-left font-semibold"
+                        className="w-[21%] px-4 py-4 text-left font-semibold"
                         aria-sort={
                           sort === 'id' ? (descending ? 'descending' : 'ascending') : 'none'
                         }>
@@ -273,8 +288,8 @@ export default function PlatformModelsView() {
                           {sortIcon('id')}
                         </button>
                       </th>
-                      <th className="w-[8%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('特性', 'Features')}</th>
-                      <th className="w-[12%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('输入容量', 'Input capacity')}</th>
+                      <th className="w-[14%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('特性', 'Features')}</th>
+                      <th className="w-[9%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('输入容量', 'Input capacity')}</th>
                       <th className="w-[18%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('供应商绑定', 'Provider bindings')}</th>
                       {prices.map(price => (
                         <th
@@ -309,20 +324,37 @@ export default function PlatformModelsView() {
                       : rows.map(row =>
                           row.kind === 'manufacturer' ? (
                             <tr key={`manufacturer-${row.manufacturer}`} className="border-b border-ui-border">
-                              <td colSpan={isAdmin ? 8 : 7} className="bg-ui-muted/30 px-4 py-3">
-                                <div className="flex items-center gap-2.5">
+                              <td colSpan={isAdmin ? 8 : 7} className="bg-ui-muted px-4 py-3">
+                                <button
+                                  type="button"
+                                  className="flex w-full items-center gap-2.5 text-left"
+                                  aria-expanded={!collapsedManufacturers.includes(row.manufacturer)}
+                                  onClick={() =>
+                                    setCollapsedManufacturers(current =>
+                                      toggle(current, row.manufacturer)
+                                    )
+                                  }>
+                                  <ChevronDown
+                                    aria-hidden
+                                    className={`h-3.5 w-3.5 shrink-0 text-ui-muted-foreground transition-transform ${
+                                      collapsedManufacturers.includes(row.manufacturer)
+                                        ? '-rotate-90'
+                                        : ''
+                                    }`}
+                                  />
                                   {row.manufacturer ? (
                                     <ModelFamilyLogo
                                       family={row.manufacturer}
                                       className="h-5 w-5"
                                       alt={row.manufacturer}
+                                      src={logoByManufacturer.get(row.manufacturer) ?? undefined}
                                     />
                                   ) : null}
                                   <span className="text-[13px] font-semibold text-ui-foreground">
                                     {row.manufacturer || copy('未识别厂商', 'Unidentified manufacturer')}
                                   </span>
                                   <span className="text-xs text-ui-muted-foreground">{row.count}</span>
-                                </div>
+                                </button>
                               </td>
                             </tr>
                           ) : (
@@ -338,6 +370,7 @@ export default function PlatformModelsView() {
                                         family={row.model.manufacturer}
                                         className="h-4 w-4"
                                         alt={row.model.manufacturer}
+                                        src={logoByManufacturer.get(row.model.manufacturer) ?? undefined}
                                       />
                                     </span>
                                   </Tooltip>
@@ -375,7 +408,7 @@ export default function PlatformModelsView() {
                                 ))}
                               </div>
                             </td>
-                            <td className="whitespace-nowrap px-4 py-5 text-left align-middle font-mono text-xs text-ui-muted-foreground">{(row.model.context_window || row.model.max_input_tokens) ? (row.model.context_window || row.model.max_input_tokens)!.toLocaleString() : '—'}</td>
+                            <td className="whitespace-nowrap px-4 py-5 text-left align-middle font-mono text-xs text-ui-muted-foreground">{(row.model.context_window || row.model.max_input_tokens) ? formatTokenCapacity((row.model.context_window || row.model.max_input_tokens)!) : '—'}</td>
                             <td className="px-4 py-5 align-middle text-xs text-ui-muted-foreground">{row.model.providers.length ? row.model.providers.map(provider => <div key={provider.id} className="mb-1 last:mb-0"><span className="font-medium text-ui-foreground">{provider.name}</span>{!provider.enabled ? <span className="ml-2 text-ui-destructive">{copy('停用', 'Disabled')}</span> : null}</div>) : copy('尚未绑定供应商', 'No provider binding')}</td>
                             {prices.map(price => (
                               <td
@@ -426,6 +459,17 @@ export default function PlatformModelsView() {
                   </tbody>
                 </table>
               </div>
+              <TablePager
+                page={activePage}
+                pageSize={pageSize}
+                pageSizeOptions={[10, 20]}
+                total={visible.length}
+                unitLabel={{ zh: '个模型', en: 'models' }}
+                onPage={setPage}
+                onPageSize={setPageSize}
+                onRefresh={() => void query.refetch()}
+                isRefreshing={query.isFetching}
+              />
             </div>
           </div>
         </div>
@@ -451,6 +495,18 @@ const MODALITY_ICONS: Record<ModelModality, typeof Type> = {
   file: FileText,
   audio: AudioLines,
   video: Video
+}
+
+// Context windows read better in compact units: 128000 -> 128K, 8192 -> 8.2K,
+// 1000000 -> 1M. One decimal at most, trailing zeros dropped.
+function formatTokenCapacity(value: number): string {
+  const compact = (scaled: number, unit: string) => {
+    const rounded = Math.round(scaled * 10) / 10
+    return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}${unit}`
+  }
+  if (value >= 1_000_000) return compact(value / 1_000_000, 'M')
+  if (value >= 1_000) return compact(value / 1_000, 'K')
+  return value.toString()
 }
 
 function ModalityIcon({ modality }: { modality: string }) {

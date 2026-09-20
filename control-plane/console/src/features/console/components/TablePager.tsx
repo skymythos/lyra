@@ -18,8 +18,9 @@ interface TablePagerProps {
   onPage: (next: number) => void
   pageSizeOptions?: readonly number[]
   onPageSize: (next: number) => void
-  onRefresh: () => void
-  isRefreshing: boolean
+  /** Optional refresh control; omit for purely local pagination. */
+  onRefresh?: () => void
+  isRefreshing?: boolean
   className?: string
   unitLabel?: { zh: string; en: string }
 }
@@ -81,14 +82,16 @@ export function TablePager({
             ))}
           </Dropdown>
         ) : null}
-        <Button
-          appearance="subtle"
-          size="small"
-          aria-label={copy('刷新表格', 'Refresh table')}
-          icon={<ArrowClockwise20Regular />}
-          disabled={isRefreshing}
-          onClick={onRefresh}
-        />
+        {onRefresh ? (
+          <Button
+            appearance="subtle"
+            size="small"
+            aria-label={copy('刷新表格', 'Refresh table')}
+            icon={<ArrowClockwise20Regular />}
+            disabled={isRefreshing}
+            onClick={onRefresh}
+          />
+        ) : null}
         <Button
           appearance="subtle"
           size="small"

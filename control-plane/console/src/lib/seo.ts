@@ -3,10 +3,19 @@ import { useEffect } from 'react'
 const DEFAULT_SITE_URL = 'https://www.apigo.ai'
 const DEFAULT_SOCIAL_IMAGE_PATH = '/apigo-logo.png'
 const DEFAULT_ROBOTS =
-  'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+  'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:large'
+
+/** Open-source project website linked from the console header and drawer. */
+export const OPEN_SOURCE_SITE_URL = 'https://opensource.apigo.ai'
+
+/**
+ * Docs are published on the project domain as a single tree today; switch to a
+ * locale-aware path here once a separate Chinese docs tree exists.
+ */
+export const OPEN_SOURCE_DOCS_URL = `${OPEN_SOURCE_SITE_URL}/docs/`
 
 function getSiteUrl() {
-  return import.meta.env.VITE_SITE_URL || DEFAULT_SITE_URL
+  return (import.meta.env.VITE_SITE_URL || DEFAULT_SITE_URL).replace(/\/+$/, '')
 }
 
 function upsertMeta(selector: string, attributes: Record<string, string>) {
@@ -52,7 +61,7 @@ export function usePageMeta({
   useEffect(() => {
     document.title = title
 
-    const siteUrl = getSiteUrl().replace(/\/$/, '')
+    const siteUrl = getSiteUrl()
     const localizedPath = /^\/zh(?:\/|$)/.test(window.location.pathname)
       ? '/zh' + (path === '/' ? '' : path)
       : path

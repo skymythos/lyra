@@ -48,6 +48,7 @@ import {
 import { useUrlFilterState } from '@/features/console/state/useUrlFilterState'
 import { useI18n } from '@/i18n/I18nProvider'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { formatBrowserDate } from '@/lib/dateTime'
 import { formatUsd } from '@/lib/formatCurrency'
 import { usePlatform } from '@/state/PlatformContext'
 
@@ -77,6 +78,48 @@ function platformKeyFiltersFromSearchParams(params: URLSearchParams): PlatformKe
 
 function limitValue(value: number | null): string {
   return value == null ? '∞' : formatUsd(value)
+}
+
+function SpendCapCell({
+  spend,
+  limit,
+  remaining
+}: {
+  spend: number
+  limit: number | null
+  remaining?: number | null
+}) {
+  const { copy } = useI18n()
+  const overLimit = limit != null && spend >= limit
+  const exhausted = remaining != null && remaining <= 0
+  return (
+    <div className="text-right">
+      <Text
+        block
+        size={200}
+        style={{
+          ...mono,
+          whiteSpace: 'nowrap',
+          color: overLimit ? tokens.colorPaletteRedForeground1 : undefined
+        }}>
+        {formatUsd(spend)} / {limitValue(limit)}
+      </Text>
+      {remaining != null ? (
+        <Text
+          block
+          size={100}
+          style={{
+            ...mono,
+            whiteSpace: 'nowrap',
+            color: exhausted
+              ? tokens.colorPaletteRedForeground1
+              : tokens.colorNeutralForeground3
+          }}>
+          {copy('剩余', 'Left')} {formatUsd(remaining)}
+        </Text>
+      ) : null}
+    </div>
+  )
 }
 
 function DefaultLimitsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
@@ -557,32 +600,44 @@ export default function PlatformKeysView() {
           />
           <ConsolePanel style={{ minHeight: 0, overflow: 'hidden', padding: 0 }}>
             <DataTableViewport aria-label={copy('API 密钥', 'API Keys')}>
-              <Table className="table-fixed" style={{ minWidth: 980 }}>
+              <Table className="table-fixed" style={{ minWidth: 1320 }}>
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell className="w-[14%]">{copy('成员', 'Member')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[10%]">{copy('类型', 'Type')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[22%]">API Key</TableHeaderCell>
-                    <TableHeaderCell className="w-[16%]">
-                      {copy('日 / 7 日 / 30 日', 'Day / 7d / 30d')}
+                    <TableHeaderCell className="w-[17%]">API Key</TableHeaderCell>
+                    <TableHeaderCell className="w-[7%]">{copy('类型', 'Type')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[12%]">{copy('归属', 'Owner')}</TableHeaderCell>
+                    <TableHeaderCell
+                      className="w-[11%] text-right"
+                      title={copy('已用 / 上限', 'Used / cap')}>
+                      {copy('日', 'Day')}
                     </TableHeaderCell>
-                    <TableHeaderCell className="w-[10%]">{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[12%]">
-                      {copy('最近使用', 'Last used')}
+                    <TableHeaderCell
+                      className="w-[11%] text-right"
+                      title={copy('已用 / 上限', 'Used / cap')}>
+                      {copy('7 日', '7 Days')}
                     </TableHeaderCell>
-                    <TableHeaderCell className="w-[16%]">{copy('操作', 'Actions')}</TableHeaderCell>
+                    <TableHeaderCell
+                      className="w-[12%] text-right"
+                      title={copy('已用 / 上限', 'Used / cap')}>
+                      {copy('30 日', '30 Days')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className="w-[7%]">{copy('状态', 'Status')}</TableHeaderCell>
+                    <TableHeaderCell className="w-[10%]">
+                      {copy('活动', 'Activity')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className="w-[13%]">{copy('操作', 'Actions')}</TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {query.isLoading ? (
                     <TableRow>
-                      <TableCell colSpan={7}>
+                      <TableCell colSpan={9}>
                         <Text>{copy('正在加载…', 'Loading…')}</Text>
                       </TableCell>
                     </TableRow>
                   ) : keys.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7}>
+                      <TableCell colSpan={9}>
                         <Text>
                           {hasFilters
                             ? copy(
@@ -599,7 +654,47 @@ export default function PlatformKeysView() {
                       return (
                         <TableRow key={key.id}>
                           <TableCell>
-                            <Text weight="semibold">{key.owner_name ?? '—'}</Text>
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                appearance="transparent"
+                                size="small"
+                                onClick={() => setDetailKeyId(key.id)}
+                                style={{ paddingInline: 0 }}>
+                                <span style={mono}>{key.name}</span>
+                              </Button>
+                              {key.auto_created ? (
+                                <Badge appearance="tint" color="informative">
+                                  {copy('自动', 'auto')}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Text
+                                size={200}
+                                style={{
+                                  ...mono,
+                                  color: tokens.colorNeutralForeground3
+                                }}>
+                                {key.request_prefix}
+                              </Text>
+                              <Button
+                                appearance="subtle"
+                                size="small"
+                                aria-label={copy(
+                                  `复制 ${key.name} 的完整密钥`,
+                                  `Copy the full key for ${key.name}`
+                                )}
+                                icon={
+                                  copiedKeyId === key.id ? (
+                                    <Check className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Copy className="h-3.5 w-3.5" />
+                                  )
+                                }
+                                title={copy('复制完整密钥', 'Copy full key')}
+                                onClick={() => void copyKey(key)}
+                              />
+                            </div>
                           </TableCell>
                           <TableCell>
                             <Badge
@@ -611,47 +706,39 @@ export default function PlatformKeysView() {
                             </Badge>
                           </TableCell>
                           <TableCell>
-                            <Button
-                              appearance="transparent"
-                              size="small"
-                              onClick={() => setDetailKeyId(key.id)}
-                              style={{ paddingInline: 0 }}>
-                              <span style={mono}>{key.name}</span>
-                            </Button>
-                            <div className="flex items-center gap-2">
+                            <Text block truncate weight="semibold">
+                              {key.owner_name ?? '—'}
+                            </Text>
+                            {key.use ? (
                               <Text
+                                block
+                                truncate
                                 size={200}
-                                style={{
-                                  ...mono,
-                                  color: tokens.colorNeutralForeground3
-                                }}>
-                                {key.request_prefix}
+                                style={{ color: tokens.colorNeutralForeground3 }}>
+                                {key.use}
                               </Text>
-                              {key.can_reveal !== false ? (
-                                <Button
-                                  appearance="subtle"
-                                  size="small"
-                                  aria-label={copy(
-                                    `复制 ${key.name} 的完整密钥`,
-                                    `Copy the full key for ${key.name}`
-                                  )}
-                                  disabled={key.status !== 'active'}
-                                  icon={
-                                    copiedKeyId === key.id ? (
-                                      <Check className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <Copy className="h-3.5 w-3.5" />
-                                    )
-                                  }
-                                  title={copy('复制完整密钥', 'Copy full key')}
-                                  onClick={() => void copyKey(key)}
-                                />
-                              ) : null}
-                            </div>
+                            ) : null}
                           </TableCell>
-                          <TableCell style={mono}>
-                            {limitValue(key.day_limit_usd)} / {limitValue(key.d7_limit_usd)} /{' '}
-                            {limitValue(key.d30_limit_usd)}
+                          <TableCell>
+                            <SpendCapCell
+                              spend={key.day_spend_usd}
+                              limit={key.day_limit_usd}
+                              remaining={key.day_remaining_usd}
+                            />
+                          </TableCell>
+                          <TableCell>
+                            <SpendCapCell
+                              spend={key.d7_spend_usd}
+                              limit={key.d7_limit_usd}
+                              remaining={key.d7_remaining_usd}
+                            />
+                          </TableCell>
+                          <TableCell>
+                            <SpendCapCell
+                              spend={key.d30_spend_usd}
+                              limit={key.d30_limit_usd}
+                              remaining={key.d30_remaining_usd}
+                            />
                           </TableCell>
                           <TableCell>
                             <Badge
@@ -662,7 +749,34 @@ export default function PlatformKeysView() {
                                 : copy('停用', 'Disabled')}
                             </Badge>
                           </TableCell>
-                          <TableCell style={mono}>{key.last_used_at ?? '—'}</TableCell>
+                          <TableCell>
+                            <Text
+                              block
+                              size={100}
+                              style={{ color: tokens.colorNeutralForeground4 }}>
+                              {copy('创建', 'Created')}
+                            </Text>
+                            <Text block size={200} style={mono}>
+                              {formatBrowserDate(key.created_at)}
+                            </Text>
+                            <Text
+                              block
+                              size={100}
+                              style={{ color: tokens.colorNeutralForeground4 }}>
+                              {copy('最近使用', 'Last used')}
+                            </Text>
+                            <Text
+                              block
+                              size={200}
+                              style={{
+                                ...mono,
+                                color: key.last_used_at
+                                  ? undefined
+                                  : tokens.colorNeutralForeground4
+                              }}>
+                              {key.last_used_at ? formatBrowserDate(key.last_used_at) : '—'}
+                            </Text>
+                          </TableCell>
                           <TableCell>
                             <div className="flex items-center gap-3 whitespace-nowrap">
                               <Button

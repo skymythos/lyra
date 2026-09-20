@@ -1,20 +1,15 @@
 import './ConsoleLayout.styles.css'
 import '../components/ConsolePanel.css'
 import '@/styles/console-pages.css'
-import { Avatar, Text } from '@/components/ui/display'
+import { Text } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
 import { AppThemeSurface } from '@/components/providers/AppThemeSurface'
 import {
   OverlayDrawer
 } from '@/components/ui/dialog'
-import { Tooltip } from '@/components/ui/tooltip'
 import { mergeClasses } from '@/components/ui/utils'
 import { tokens } from '@/components/ui/tokens'
-import {
-  Dismiss24Regular,
-  Navigation24Regular,
-  SignOut20Regular
-} from '@/components/ui/icons'
+import { Dismiss24Regular } from '@/components/ui/icons'
 import {
   Building2,
   Activity,
@@ -33,16 +28,16 @@ import {
   User
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Outlet, Link as RouterLink, useLocation, useNavigate } from 'react-router-dom'
+import { Outlet, Link as RouterLink, useLocation } from 'react-router-dom'
 
-import { getUserPrimaryIdentifier, useAuth } from '@/state/AuthContext'
 import { useI18n } from '@/i18n/I18nProvider'
 import { usePlatform } from '@/state/PlatformContext'
 import { installTableOverflowTitleSync } from '@/components/table/tableCellOverflow'
 import {
   workspaceNavigationItemIsActive
 } from '@/lib/workspaceNavigation'
-import { ConsoleDisplayPreferences } from '@/components/layout/DisplayPreferencesControl'
+import { OPEN_SOURCE_DOCS_URL, OPEN_SOURCE_SITE_URL } from '@/lib/seo'
+import { ConsoleTopBar } from '@/components/layout/ConsoleTopBar'
 import { ConsolePageSkeleton } from '@/features/console/components/ConsoleLoadingSkeleton'
 
 interface NavItem {
@@ -64,41 +59,30 @@ const useStyles = () =>
     shell: 'apigo-features-console-layout-consolelayout-1-shell',
     aside: 'apigo-features-console-layout-consolelayout-2-aside',
     sidebar: 'apigo-features-console-layout-consolelayout-3-sidebar',
-    brand: 'apigo-features-console-layout-consolelayout-4-brand',
-    navScroll: 'apigo-features-console-layout-consolelayout-5-navScroll',
-    navGroup: 'apigo-features-console-layout-consolelayout-6-navGroup',
-    navGroupTitle: 'apigo-features-console-layout-consolelayout-7-navGroupTitle',
-    navItem: 'apigo-features-console-layout-consolelayout-8-navItem',
-    navItemActive: 'apigo-features-console-layout-consolelayout-9-navItemActive',
-    navIcon: 'apigo-features-console-layout-consolelayout-10-navIcon',
-    footerControls: 'apigo-features-console-layout-consolelayout-11-footerControls',
-    switcher: 'apigo-features-console-layout-consolelayout-12-switcher',
-    switcherText: 'apigo-features-console-layout-consolelayout-13-switcherText',
-    gradChip: 'apigo-features-console-layout-consolelayout-14-gradChip',
-    workspaceGroupHeader: 'apigo-features-console-layout-consolelayout-15-workspaceGroupHeader',
-    userCard: 'apigo-features-console-layout-consolelayout-16-userCard',
-    userMeta: 'apigo-features-console-layout-consolelayout-17-userMeta',
-    truncate: 'apigo-features-console-layout-consolelayout-18-truncate',
-    userAction: 'apigo-features-console-layout-consolelayout-19-userAction',
-    mobileBar: 'apigo-features-console-layout-consolelayout-20-mobileBar',
-    mobileActions: 'apigo-features-console-layout-consolelayout-21-mobileActions',
-    drawerBody: 'apigo-features-console-layout-consolelayout-22-drawerBody',
-    drawerSidebar: 'apigo-features-console-layout-consolelayout-23-drawerSidebar',
-    main: 'apigo-features-console-layout-consolelayout-24-main',
-    mainFillViewport: 'apigo-features-console-layout-consolelayout-25-mainFillViewport',
-    ellipsisBtn: 'apigo-features-console-layout-consolelayout-26-ellipsisBtn',
-    pageHeader: 'apigo-features-console-layout-consolelayout-27-pageHeader',
-    pageHeaderCopy: 'apigo-features-console-layout-consolelayout-28-pageHeaderCopy',
+    navScroll: 'apigo-features-console-layout-consolelayout-4-navScroll',
+    navGroup: 'apigo-features-console-layout-consolelayout-5-navGroup',
+    navGroupTitle: 'apigo-features-console-layout-consolelayout-6-navGroupTitle',
+    navItem: 'apigo-features-console-layout-consolelayout-7-navItem',
+    navItemActive: 'apigo-features-console-layout-consolelayout-8-navItemActive',
+    navIcon: 'apigo-features-console-layout-consolelayout-9-navIcon',
+    drawerBody: 'apigo-features-console-layout-consolelayout-10-drawerBody',
+    drawerSidebar: 'apigo-features-console-layout-consolelayout-11-drawerSidebar',
+    drawerFooter: 'apigo-features-console-layout-consolelayout-12-drawerFooter',
+    drawerExternalLink: 'apigo-features-console-layout-consolelayout-13-drawerExternalLink',
+    main: 'apigo-features-console-layout-consolelayout-14-main',
+    mainFillViewport: 'apigo-features-console-layout-consolelayout-15-mainFillViewport',
+    pageHeader: 'apigo-features-console-layout-consolelayout-16-pageHeader',
+    pageHeaderCopy: 'apigo-features-console-layout-consolelayout-17-pageHeaderCopy',
     pageHeaderCopyInlineActions:
-      'apigo-features-console-layout-consolelayout-29-pageHeaderCopyInlineActions',
-    pageTitleRow: 'apigo-features-console-layout-consolelayout-30-pageTitleRow',
-    pageTitle: 'apigo-features-console-layout-consolelayout-31-pageTitle',
-    pageTitleAdornment: 'apigo-features-console-layout-consolelayout-32-pageTitleAdornment',
-    pageActions: 'apigo-features-console-layout-consolelayout-33-pageActions',
-    pageActionsInline: 'apigo-features-console-layout-consolelayout-34-pageActionsInline',
-    sectionContent: 'apigo-features-console-layout-consolelayout-35-sectionContent',
+      'apigo-features-console-layout-consolelayout-18-pageHeaderCopyInlineActions',
+    pageTitleRow: 'apigo-features-console-layout-consolelayout-19-pageTitleRow',
+    pageTitle: 'apigo-features-console-layout-consolelayout-20-pageTitle',
+    pageTitleAdornment: 'apigo-features-console-layout-consolelayout-21-pageTitleAdornment',
+    pageActions: 'apigo-features-console-layout-consolelayout-22-pageActions',
+    pageActionsInline: 'apigo-features-console-layout-consolelayout-23-pageActionsInline',
+    sectionContent: 'apigo-features-console-layout-consolelayout-24-sectionContent',
     sectionContentFillViewport:
-      'apigo-features-console-layout-consolelayout-36-sectionContentFillViewport'
+      'apigo-features-console-layout-consolelayout-25-sectionContentFillViewport'
   }) as const
 
 function usePlatformNavGroups(): NavGroupDefinition[] {
@@ -186,39 +170,50 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
       icon: <User className="h-4 w-4" />
     }
   }
-  const groups: NavGroupDefinition[] = [
-    // Chat stays admin-only: its model picker reads supply (provider) data
-    // that requires the platform administrator role.
-    {
-      id: 'access',
-      title: copy('接入', 'Access'),
-      items: isAdmin
-        ? [items.overview, items.models, items.chat, items['api-keys']]
-        : [items.models, items['api-keys']]
-    },
-    {
-      id: 'monitoring',
-      title: copy('监控', 'Monitoring'),
-      items: isAdmin
-        ? [items.health, items.logs, items.audit, items.billing]
-        : [items.logs, items.audit, items.billing]
-    },
-    { id: 'personal', title: copy('个人', 'Personal'), items: [items.profile] }
-  ]
-  if (isAdmin) {
-    groups.splice(1, 0, {
-      id: 'platform',
-      title: copy('平台管理', 'Platform management'),
-      items: [
-        items.company,
-        items.projects,
-        items.providers,
-        items['supply-models'],
-        items['provider-ledger']
-      ]
-    })
+  // Chat is open to every member: admins get the supply-backed picker
+  // cascade, regular accounts the member-visible platform catalog.
+  const workspace: NavGroupDefinition = {
+    id: 'workspace',
+    title: copy('工作区', 'Workspace'),
+    items: [items.chat, items.models, items['api-keys']]
   }
-  return groups
+  const monitoring: NavGroupDefinition = {
+    id: 'monitoring',
+    title: copy('监控', 'Monitoring'),
+    items: isAdmin ? [items.health, items.logs, items.audit] : [items.logs, items.audit]
+  }
+  const personal: NavGroupDefinition = {
+    id: 'personal',
+    title: copy('个人', 'Personal'),
+    items: [items.profile]
+  }
+  if (isAdmin) {
+    // Task-domain grouping: overview stands alone on top (no group header),
+    // daily entry points next, then the supply chain and organization/
+    // finance administration, observability second-to-last.
+    return [
+      { id: 'overview', title: '', items: [items.overview] },
+      workspace,
+      {
+        id: 'supply',
+        title: copy('供应', 'Supply'),
+        items: [items.providers, items['supply-models'], items['provider-ledger']]
+      },
+      {
+        id: 'administration',
+        title: copy('管理', 'Administration'),
+        items: [items.company, items.projects, items.billing]
+      },
+      monitoring,
+      personal
+    ]
+  }
+  return [
+    workspace,
+    { id: 'billing', title: copy('账单', 'Billing'), items: [items.billing] },
+    monitoring,
+    personal
+  ]
 }
 
 function NavGroup({
@@ -236,8 +231,8 @@ function NavGroup({
   const location = useLocation()
   return (
     <div className={styles.navGroup}>
-      <div className={styles.navGroupTitle}>{title}</div>
-      <nav aria-label={title} className={styles.navGroup}>
+      {title ? <div className={styles.navGroupTitle}>{title}</div> : null}
+      <nav aria-label={title || undefined} className={styles.navGroup}>
         {children}
         {items.map(item => {
           const isActive = workspaceNavigationItemIsActive(item, location)
@@ -262,24 +257,13 @@ function NavGroup({
 
 function SidebarBody({
   onSelect,
-  className,
-  showFooter = false
+  className
 }: {
   onSelect?: () => void
   className?: string
-  showFooter?: boolean
 }) {
   const styles = useStyles()
-  const { copy } = useI18n()
   const platformNavGroups = usePlatformNavGroups()
-  const { user, logout } = useAuth()
-  const navigate = useNavigate()
-
-  async function handleLogout() {
-    await logout()
-    onSelect?.()
-    navigate('/login', { replace: true })
-  }
 
   return (
     <div className={mergeClasses(styles.sidebar, className)}>
@@ -288,47 +272,6 @@ function SidebarBody({
           <NavGroup key={group.id} items={group.items} title={group.title} onSelect={onSelect} />
         ))}
       </div>
-
-      {showFooter ? (
-        <div className={styles.footerControls}>
-          <ConsoleDisplayPreferences />
-
-          <div className={styles.userCard}>
-            <Avatar
-              name={user?.name ?? 'Me'}
-              color="colorful"
-              size={36}
-              style={{ flexShrink: 0 }}
-            />
-            <div className={styles.userMeta}>
-              <Text
-                size={300}
-                weight="semibold"
-                as="span"
-                className={styles.truncate}
-                title={user?.name ?? undefined}>
-                {user?.name ?? '—'}
-              </Text>
-              <Text
-                size={200}
-                as="span"
-                className={styles.truncate}
-                style={{ color: tokens.colorNeutralForeground3 }}
-                title={user ? getUserPrimaryIdentifier(user) : undefined}>
-                {user ? getUserPrimaryIdentifier(user) : ''}
-              </Text>
-            </div>
-            <Tooltip content={copy('登出', 'Logout')} relationship="label">
-              <Button
-                appearance="subtle"
-                className={styles.userAction}
-                icon={<SignOut20Regular />}
-                onClick={handleLogout}
-              />
-            </Tooltip>
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -371,28 +314,11 @@ export function ConsoleLayout() {
   return (
     <AppThemeSurface className="console-theme-surface" style={{ backgroundColor: 'transparent' }}>
       <div className={styles.root}>
-        <div className={styles.mobileBar}>
-          <RouterLink aria-label="ApiGo" className={styles.brand} to="/workspace/api-keys">
-            <img
-              alt="ApiGo"
-              style={{ height: 20, width: 'auto' }}
-              draggable={false}
-              src="/images/brand/apigo-wordmark.png"
-            />
-          </RouterLink>
-          <div className={styles.mobileActions}>
-            <Button
-              appearance="subtle"
-              icon={<Navigation24Regular />}
-              aria-label={copy('打开菜单', 'Open menu')}
-              onClick={() => setMobileOpen(true)}
-            />
-          </div>
-        </div>
+        <ConsoleTopBar onOpenNavigation={() => setMobileOpen(true)} />
 
         <div className={styles.shell} ref={shellRef}>
           <aside className={styles.aside}>
-            <SidebarBody showFooter />
+            <SidebarBody />
           </aside>
 
           <OverlayDrawer
@@ -411,8 +337,23 @@ export function ConsoleLayout() {
               <SidebarBody
                 className={styles.drawerSidebar}
                 onSelect={() => setMobileOpen(false)}
-                showFooter
               />
+              <div className={styles.drawerFooter}>
+                <a
+                  className={styles.drawerExternalLink}
+                  href={OPEN_SOURCE_SITE_URL}
+                  rel="noreferrer"
+                  target="_blank">
+                  {copy('官网', 'Website')}
+                </a>
+                <a
+                  className={styles.drawerExternalLink}
+                  href={OPEN_SOURCE_DOCS_URL}
+                  rel="noreferrer"
+                  target="_blank">
+                  {copy('文档', 'Docs')}
+                </a>
+              </div>
             </div>
           </OverlayDrawer>
 

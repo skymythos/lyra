@@ -33,6 +33,7 @@ import { KpiCard } from '@/features/console/components/KpiCard'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
+import { TablePager } from '@/features/console/components/TablePager'
 import { isMetricsNotConfigured, shouldRetryMetrics } from '@/lib/metricsQuery'
 import { DEFAULT_MONITORING_TIME_RANGE, monitoringQueryOptions } from '@/lib/monitoringRefresh'
 import { niceTrendMax } from '@/lib/trendPresentation'
@@ -188,6 +189,9 @@ export default function LlmHealthView() {
   )
   const [apiKeyId, setApiKeyId] = useState('')
   const [providerId, setProviderId] = useState('')
+  // Client-side pagination styled after workspace/api-keys.
+  const [healthPage, setHealthPage] = useState(1)
+  const [healthPageSize, setHealthPageSize] = useState(20)
   const [model, setModel] = useState('')
   const [visibleTokenSeries, setVisibleTokenSeries] = useState<TokenSeriesKey[]>(['total_tokens'])
   const range = timeRange
@@ -537,6 +541,7 @@ export default function LlmHealthView() {
                 {copy('供应商健康', 'Provider health')}
               </Text>
               {data.providers.length ? (
+                <>
                 <Table className="mt-3 table-fixed">
                   <TableHeader>
                     <TableRow>
@@ -552,7 +557,14 @@ export default function LlmHealthView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {data.providers.map(row => (
+                    {data.providers
+                      .slice(
+                        (Math.min(healthPage, Math.max(1, Math.ceil(data.providers.length / healthPageSize))) - 1) *
+                          healthPageSize,
+                        Math.min(healthPage, Math.max(1, Math.ceil(data.providers.length / healthPageSize))) *
+                          healthPageSize
+                      )
+                      .map(row => (
                       <TableRow key={row.provider_id}>
                         <TableCell>
                           <Text weight="semibold">
@@ -568,6 +580,16 @@ export default function LlmHealthView() {
                     ))}
                   </TableBody>
                 </Table>
+                <TablePager
+                  page={Math.min(healthPage, Math.max(1, Math.ceil(data.providers.length / healthPageSize)))}
+                  pageSize={healthPageSize}
+                  pageSizeOptions={[10, 20]}
+                  total={data.providers.length}
+                  unitLabel={{ zh: '家供应商', en: 'providers' }}
+                  onPage={setHealthPage}
+                  onPageSize={setHealthPageSize}
+                />
+                </>
               ) : (
                 <Text
                   size={200}

@@ -137,6 +137,12 @@ func run(args []string) (configured bool, runErr error) {
 	if err != nil {
 		return true, fmt.Errorf("load supply provider templates: %w", err)
 	}
+	// The manufacturer dictionary ships beside it; it drives model origin
+	// inference and the console's manufacturer logos.
+	manufacturers, err := conf.LoadManufacturers(filepath.Join(filepath.Dir(configFile), "manufacturers.yaml"))
+	if err != nil {
+		return true, fmt.Errorf("load manufacturers: %w", err)
+	}
 
 	// Runtime configuration (LLM Gateway / Model
 	// Catalog) lives in the `system_configs` PG table. Load it now — before
@@ -151,7 +157,7 @@ func run(args []string) (configured bool, runErr error) {
 		return true, err
 	}
 
-	app, cleanup, err := buildApp(&bc, bc.Server, bc.Data, bc.Auth, liveConfig, cryptMgr, logger, zapLogger, supplyTemplates)
+	app, cleanup, err := buildApp(&bc, bc.Server, bc.Data, bc.Auth, liveConfig, cryptMgr, logger, zapLogger, supplyTemplates, manufacturers)
 	if err != nil {
 		return true, err
 	}

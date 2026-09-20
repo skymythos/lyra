@@ -7,7 +7,8 @@ import { useEffect, useRef } from 'react'
  *  - Fibonacci-distributed particles on a unit sphere (desktop 760 / mobile 380)
  *  - Slow Y-axis rotation + subtle X pitch wobble
  *  - Depth-driven perspective: near = bigger + brighter, far = smaller + dimmer
- *  - Per-particle twinkle (independent phase)
+ *  - Per-particle twinkle (independent phase and speed, deep brightness
+ *    swing so the dots read as blinking stars)
  *  - 8 family logo chips (OpenAI / Anthropic / Gemini / DeepSeek / Qwen /
  *    Z.ai / MiniMax / Grok) placed with fibonacci θ×3 for wider spread;
  *    depth-sorted so near chips overlap far chips; indigo shadow glow
@@ -151,8 +152,13 @@ export function SphereBackground() {
         const r = project(p.x, p.y, p.z, ay, ax)
         const depth = (r.z + 1) / 2
         const persp = 0.74 + depth * 0.48
-        const tw = reduce ? 1 : 0.72 + 0.28 * Math.sin(now * 0.002 + p.tw)
-        const alpha = (0.1 + depth * 0.8) * tw
+        // Starry twinkle: each dot gets its own speed and a deep brightness
+        // swing (pow curve keeps stars dim longer with sharper bright peaks),
+        // so the field reads as blinking stars instead of a uniform pulse.
+        const speed = 0.8 + ((p.tw * 7.13) % 1) * 1.7
+        const blink = 0.5 + 0.5 * Math.sin(now * 0.004 * speed + p.tw)
+        const tw = reduce ? 1 : 0.25 + 0.75 * Math.pow(blink, 1.6)
+        const alpha = (0.08 + depth * 0.85) * tw
         const px = cx + r.x * R * persp
         const py = cy + r.y * R * persp
         const pr = p.s * (0.5 + depth * 0.95)

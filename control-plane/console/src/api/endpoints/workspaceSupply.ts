@@ -130,6 +130,8 @@ export interface SupplyProviderTemplate {
   docs_url?: string
   /** First-party presets whose /models serves inline prices: the create drawer fetches the catalog automatically once the key is filled. */
   catalog_auto_fetch?: boolean
+  /** Declares the upstream balance endpoint; templates without it render no refresh button on the balance field. */
+  balance_query?: { path: string; style: string; currency?: string }
 }
 
 export function workspaceSupplyProviderTemplates(signal?: AbortSignal) {
@@ -137,6 +139,33 @@ export function workspaceSupplyProviderTemplates(signal?: AbortSignal) {
     '/api/v1/supply/provider-templates',
     {},
     { cache: 'no-store', signal }
+  )
+}
+
+/** Upstream balance answered by the template-declared probe endpoint. */
+export interface WorkspaceSupplyBalanceProbe {
+  available: boolean
+  currency: string
+  total: string
+  /** Non-chosen currency entries, e.g. a CNY balance beside a USD one. */
+  alternatives: Array<{ currency: string; total: string }>
+}
+
+/**
+ * Queries the upstream balance for a saved provider (provider_id) or for
+ * draft credentials (vendor + base_url + api_key) before anything persists.
+ * Callers own the result and error presentation.
+ */
+export function workspaceSupplyBalanceProbe(input: {
+  provider_id?: string
+  vendor?: string
+  base_url?: string
+  api_key?: string
+}) {
+  return apiPost<WorkspaceSupplyBalanceProbe>(
+    '/api/v1/supply/providers/balance-probe',
+    input,
+    { idempotent: false }
   )
 }
 
@@ -148,6 +177,22 @@ export function workspaceSupplyCreditProvider(input: {
   return apiPost<WorkspaceSupplyLedgerEntry>('/api/v1/supply/providers/credit', input, {
     idempotent: false,
     toast: resolveToast(toast, { success: { zh: '充值成功', en: 'Balance credited' } })
+  })
+}
+
+/**
+ * Sets the provider's recorded balance to the exact upstream amount. The
+ * server computes the signed delta atomically, so callers pass the exact
+ * decimal string from the probe and never a client-rounded difference.
+ */
+export function workspaceSupplyAdjustProvider(input: {
+  provider_id: string
+  target_balance: string
+  idempotency_key: string
+}, toast?: ToastControl) {
+  return apiPost<WorkspaceSupplyLedgerEntry>('/api/v1/supply/providers/adjust', input, {
+    idempotent: false,
+    toast: resolveToast(toast, { success: { zh: '余额已同步', en: 'Balance synced' } })
   })
 }
 
@@ -261,9 +306,14 @@ export function platformModels(signal?: AbortSignal) {
   )
 }
 
-/** Built-in manufacturer dictionary for pickers and grouped views. */
+/** One manufacturer dictionary entry served by the backend config. */
+export interface ManufacturerInfo {
+  key: string
+  logo: string
+}
+
 export function supplyManufacturers(signal?: AbortSignal) {
-  return apiGet<{ manufacturers: string[] }>(
+  return apiGet<{ manufacturers: ManufacturerInfo[] }>(
     '/api/v1/supply/manufacturers',
     {},
     {
@@ -318,6 +368,12 @@ export interface ProviderCatalogImportModel {
   /** Display name for slug-created models; defaults to the slug. */
   model_display_name?: string
   upstream_model: string
+  /**
+   * Optional operator-narrowed protocol subset for this offer. The backend
+   * intersects it with the set derived from the provider's configured base
+   * URLs; omit or send empty to serve every protocol the endpoints support.
+   */
+  protocols?: string[]
   input_price: string
   output_price: string
   cached_input_price: string

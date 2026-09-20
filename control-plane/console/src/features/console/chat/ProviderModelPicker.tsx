@@ -2,15 +2,18 @@ import '@/components/models/FamilyModelPicker.styles.css'
 
 import { Check, ChevronDown, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 
 import { Text } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
 import { SearchBox } from '@/components/ui/forms'
+import { SegmentedControl } from '@/components/ui/segmented'
 import { Popover, PopoverSurface, PopoverTrigger } from '@/components/ui/popover'
 import { mergeClasses } from '@/components/ui/utils'
 import { SkeletonBlock, SkeletonLine } from '@/components/common/PageSkeleton'
 import { ModelFamilyLogo } from '@/components/models/ModelFamilyLogo'
 import { useI18n } from '@/i18n/I18nProvider'
+import { supplyManufacturers } from '@/api/endpoints/workspaceSupply'
 import type { ChatProviderGroup, ChatSelection } from '@/api/endpoints/chat'
 
 const styles = {
@@ -80,8 +83,20 @@ export function ProviderModelPicker({
   const { copy } = useI18n()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [mode, setMode] = useState<PickerMode>('provider')
+  // Maker dimension is the default view; the channel view stays one toggle away.
+  const [mode, setMode] = useState<PickerMode>('manufacturer')
   const [requestedGroupId, setRequestedGroupId] = useState(value.providerId)
+  // Manufacturer logos come from the backend dictionary (manufacturers.yaml);
+  // the built-in family map stays as fallback while it loads.
+  const manufacturersQuery = useQuery({
+    queryKey: ['supply/manufacturers'],
+    queryFn: ({ signal }) => supplyManufacturers(signal)
+  })
+  const logoByManufacturer = new Map(
+    (manufacturersQuery.data?.manufacturers ?? [])
+      .filter(entry => entry.logo)
+      .map(entry => [entry.key, entry.logo])
+  )
 
   // Manufacturer view: one group per original creator, models deduplicated
   // across providers. The chat request accepts an optional provider_id, so
@@ -212,32 +227,19 @@ export function ProviderModelPicker({
             value={query}
             onChange={(_, data) => setQuery(data.value)}
           />
-          <div
-            className="flex shrink-0 items-center gap-1"
-            role="group"
-            aria-label={copy('分组方式', 'Group by')}>
-            {(
-              [
-                ['provider', copy('渠道', 'Channel')],
-                ['manufacturer', copy('厂商', 'Maker')]
-              ] as const
-            ).map(([nextMode, label]) => (
-              <button
-                key={nextMode}
-                aria-pressed={mode === nextMode}
-                className={`rounded-md border px-2 py-1 text-xs transition-colors ${
-                  mode === nextMode
-                    ? 'border-ui-primary/50 bg-ui-primary/10 font-medium text-ui-primary'
-                    : 'border-ui-border text-ui-muted-foreground hover:text-ui-foreground'
-                }`}
-                onClick={() => {
-                  setMode(nextMode)
-                  setRequestedGroupId('')
-                }}>
-                {label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            ariaLabel={copy('分组方式', 'Group by')}
+            className="w-32 shrink-0"
+            options={[
+              { value: 'manufacturer' as const, label: copy('厂商', 'Maker') },
+              { value: 'provider' as const, label: copy('渠道', 'Channel') }
+            ]}
+            value={mode}
+            onSelect={nextMode => {
+              setMode(nextMode)
+              setRequestedGroupId('')
+            }}
+          />
         </div>
 
         {loading ? (
@@ -283,7 +285,11 @@ export function ProviderModelPicker({
                     )}
                     onClick={() => setRequestedGroupId(group.id)}>
                     {group.logoFamily ? (
-                      <ModelFamilyLogo className="h-4 w-4" family={group.logoFamily} />
+                      <ModelFamilyLogo
+                        className="h-4 w-4"
+                        family={group.logoFamily}
+                        src={logoByManufacturer.get(group.logoFamily) ?? undefined}
+                      />
                     ) : (
                       <span aria-hidden className="h-4 w-4 shrink-0 rounded-full border border-dashed border-ink-200" />
                     )}

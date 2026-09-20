@@ -200,6 +200,67 @@ func toSupplyLedger(row *SupplyLedger) biz.SupplyLedgerEntry {
 }
 
 func (r *supplyRepo) CreditProvider(ctx context.Context, providerID int64, amount money.Decimal, key string) (*biz.SupplyLedgerEntry, error) {
+	return r.applyProviderBalanceChange(ctx, providerID, amount, key, "credit")
+}
+
+// AdjustProvider sets the balance to an exact target (e.g. the amount
+// reported by the upstream probe) and records the computed signed delta as an
+// 'adjustment' ledger entry. Computing the delta inside the locked
+// transaction keeps the audit amount exact instead of trusting a client-side
+// rounded value.
+func (r *supplyRepo) AdjustProvider(ctx context.Context, providerID int64, target money.Decimal, key string) (*biz.SupplyLedgerEntry, error) {
+	var stored SupplyLedger
+	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var provider SupplyProvider
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", providerID).Take(&provider).Error; err != nil {
+			return err
+		}
+		// Idempotency replays match on the recorded target balance: resending
+		// the same key with the same target is a no-op.
+		if err := tx.Where("provider_id = ? AND idempotency_key = ?", providerID, key).Take(&stored).Error; err == nil {
+			if stored.BalanceAfter.String() != target.String() {
+				return apierr.New(apierr.IdempotencyPayloadMismatch, "idempotency key was used for a different target balance")
+			}
+			return nil
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		current, err := decimal.NewFromString(provider.AvailableBalance.String())
+		if err != nil {
+			return err
+		}
+		targetValue, err := decimal.NewFromString(target.String())
+		if err != nil {
+			return err
+		}
+		delta := targetValue.Sub(current)
+		balanceValue, err := supplyDecimal(targetValue)
+		if err != nil {
+			return err
+		}
+		if delta.IsZero() {
+			stored = SupplyLedger{ProviderID: providerID, Kind: "adjustment", BalanceAfter: balanceValue, CreatedAt: time.Now().UTC()}
+			return nil
+		}
+		if err := tx.Model(&provider).Updates(map[string]any{"available_balance": balanceValue, "updated_at": time.Now().UTC()}).Error; err != nil {
+			return err
+		}
+		deltaValue, err := supplyDecimal(delta)
+		if err != nil {
+			return err
+		}
+		idem := key
+		stored = SupplyLedger{ID: idcodec.New(), ProviderID: providerID, Kind: "adjustment", Amount: deltaValue, BalanceAfter: balanceValue, IdempotencyKey: &idem, CreatedAt: time.Now().UTC()}
+		return tx.Create(&stored).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := toSupplyLedger(&stored)
+	return &out, nil
+}
+
+func (r *supplyRepo) applyProviderBalanceChange(ctx context.Context, providerID int64, amount money.Decimal, key, kind string) (*biz.SupplyLedgerEntry, error) {
 	var stored SupplyLedger
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var provider SupplyProvider
@@ -223,6 +284,9 @@ func (r *supplyRepo) CreditProvider(ctx context.Context, providerID int64, amoun
 			return err
 		}
 		balance := current.Add(delta)
+		if balance.IsNegative() {
+			return apierr.New(apierr.ValidationFailed, "adjustment would take the balance below zero")
+		}
 		balanceValue, err := supplyDecimal(balance)
 		if err != nil {
 			return err
@@ -231,7 +295,7 @@ func (r *supplyRepo) CreditProvider(ctx context.Context, providerID int64, amoun
 			return err
 		}
 		idem := key
-		stored = SupplyLedger{ID: idcodec.New(), ProviderID: providerID, Kind: "credit", Amount: amount, BalanceAfter: balanceValue, IdempotencyKey: &idem, CreatedAt: time.Now().UTC()}
+		stored = SupplyLedger{ID: idcodec.New(), ProviderID: providerID, Kind: kind, Amount: amount, BalanceAfter: balanceValue, IdempotencyKey: &idem, CreatedAt: time.Now().UTC()}
 		return tx.Create(&stored).Error
 	})
 	if err != nil {

@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { MessageSquare, MessageSquarePlus, PanelLeft, Trash2, X } from 'lucide-react'
 
 import {
+  buildChatCatalogGroups,
   buildChatSupplyGroups,
   chatMessageSend,
   chatModelList,
@@ -13,11 +14,11 @@ import {
   type ChatHistoryMessage,
   type ChatSelection
 } from '@/api/endpoints/chat'
-import { workspaceSupplyModels, workspaceSupplyProviders } from '@/api/endpoints/workspaceSupply'
+import { platformModels, workspaceSupplyModels, workspaceSupplyProviders } from '@/api/endpoints/workspaceSupply'
 import { ProviderModelPicker } from '@/features/console/chat/ProviderModelPicker'
 import { Button } from '@/components/ui/button'
 import { MessageBar, MessageBarBody } from '@/components/ui/display'
-import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
+import { ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
 import { usePlatform } from '@/state/PlatformContext'
 import ChatMessageList, { type ChatMessage } from '@/features/console/chat/ChatMessageList'
@@ -74,13 +75,22 @@ export default function ChatView() {
     queryFn: ({ signal }) => workspaceSupplyModels(signal),
     enabled: isAdmin
   })
+  // Regular members cannot read the supply endpoints; their picker cascade
+  // comes from the member-visible platform catalog projection instead.
+  const platformModelsQuery = useQuery({
+    queryKey: ['platform/models'],
+    queryFn: ({ signal }) => platformModels(signal),
+    enabled: !isAdmin
+  })
   const groups = useMemo(
     () =>
-      buildChatSupplyGroups(
-        providersQuery.data?.items ?? [],
-        supplyModelsQuery.data?.items ?? []
-      ),
-    [providersQuery.data, supplyModelsQuery.data]
+      isAdmin
+        ? buildChatSupplyGroups(
+            providersQuery.data?.items ?? [],
+            supplyModelsQuery.data?.items ?? []
+          )
+        : buildChatCatalogGroups(platformModelsQuery.data?.items ?? []),
+    [isAdmin, providersQuery.data, supplyModelsQuery.data, platformModelsQuery.data]
   )
 
   const [providerId, setProviderId] = useState('')
@@ -384,8 +394,14 @@ export default function ChatView() {
     [activeConversationId, userId, startNewChat]
   )
 
-  const loading = providersQuery.isLoading || supplyModelsQuery.isLoading
-  const queryError = providersQuery.isError || supplyModelsQuery.isError
+  const loading =
+    providersQuery.isLoading ||
+    supplyModelsQuery.isLoading ||
+    (!isAdmin && platformModelsQuery.isLoading)
+  const queryError =
+    providersQuery.isError ||
+    supplyModelsQuery.isError ||
+    (!isAdmin && platformModelsQuery.isError)
   const noModels = !loading && !queryError && groups.every(group => group.models.length === 0)
 
   const composer = (
@@ -398,27 +414,6 @@ export default function ChatView() {
       disabled={loading || queryError || noModels || !modelSlug}
     />
   )
-
-  // The chat picker is built on supply (provider) data that only platform
-  // administrators may read; regular accounts get an explicit notice instead
-  // of a wall of 403 errors, matching the API Health page gating.
-  if (!isAdmin) {
-    return (
-      <>
-        <ConsolePageHeader title={copy('对话', 'Chat')} />
-        <ConsoleSection>
-          <MessageBar intent="warning">
-            <MessageBarBody>
-              {copy(
-                '对话仅对平台管理员开放。',
-                'Chat is available to platform administrators only.'
-              )}
-            </MessageBarBody>
-          </MessageBar>
-        </ConsoleSection>
-      </>
-    )
-  }
 
   return (
     <ConsoleSection fillViewport className="!p-0">

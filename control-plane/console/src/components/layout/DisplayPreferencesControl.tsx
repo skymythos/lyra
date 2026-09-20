@@ -2,7 +2,7 @@ import './DisplayPreferencesControl.styles.css'
 import { Button } from '@/components/ui/button'
 import { Menu, MenuItemRadio, MenuList, MenuPopover, MenuTrigger } from '@/components/ui/menu'
 import { mergeClasses } from '@/components/ui/utils'
-import { Globe2, Monitor, Moon, Sun } from 'lucide-react'
+import { Monitor, Moon, Sun } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { useI18n, type CopyFn, type Locale } from '@/i18n/I18nProvider'
@@ -158,93 +158,5 @@ export function DisplayPreferencesControl() {
         </MenuPopover>
       </Menu>
     </AppThemeSurface>
-  )
-}
-
-export function ConsoleDisplayPreferences() {
-  const { copy, locale, selectLocale } = useLocaleSelection()
-  const { mode, setMode, effective } = useTheme()
-  const styles = useStyles()
-  const activeLocale = LOCALE_OPTIONS.find(option => option.value === locale) ?? LOCALE_OPTIONS[0]
-  const themeOptions = getThemeOptions(copy)
-  const activeTheme = themeOptions.find(option => option.value === mode) ?? themeOptions[2]
-  const effectiveIcon =
-    effective === 'dark' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />
-  const triggerClassName =
-    '!min-w-0 !flex-1 !justify-start !gap-2 !border !border-ink-200 !bg-[var(--surface)] !text-ink-700 !shadow-none hover:!border-accent-300 hover:!bg-[var(--surface-2)]'
-  const menuClassName = 'w-[220px] max-w-[calc(100vw-24px)]'
-
-  return (
-    <div className="flex w-full gap-2">
-      <Menu
-        checkedValues={{ theme: [mode] }}
-        positioning={{ align: 'start', offset: 8, position: 'above' }}
-        onCheckedValueChange={(_, data) => {
-          const nextMode = data.checkedItems[0]
-          if (nextMode === 'light' || nextMode === 'dark' || nextMode === 'auto') {
-            setMode(nextMode)
-          }
-        }}>
-        <MenuTrigger disableButtonEnhancement>
-          <Button
-            appearance="subtle"
-            aria-label={`${copy('主题', 'Theme')} · ${activeTheme.label}`}
-            className={triggerClassName}
-            icon={effectiveIcon}
-            title={`${copy('主题', 'Theme')} · ${activeTheme.label}`}>
-            <span className="truncate">{activeTheme.label}</span>
-          </Button>
-        </MenuTrigger>
-        <MenuPopover className={mergeClasses(styles.surface, menuClassName)}>
-          <MenuList>
-            {themeOptions.map(option => (
-              <MenuItemRadio
-                icon={<span>{option.icon}</span>}
-                key={option.value}
-                name="theme"
-                secondaryContent={option.caption}
-                value={option.value}>
-                {option.label}
-              </MenuItemRadio>
-            ))}
-          </MenuList>
-        </MenuPopover>
-      </Menu>
-
-      <Menu
-        checkedValues={{ locale: [locale] }}
-        positioning={{ align: 'end', offset: 8, position: 'above' }}
-        onCheckedValueChange={(_, data) => {
-          const nextLocale = data.checkedItems[0]
-          if (LOCALE_OPTIONS.some(option => option.value === nextLocale)) {
-            selectLocale(nextLocale as Locale)
-          }
-        }}>
-        <MenuTrigger disableButtonEnhancement>
-          <Button
-            appearance="subtle"
-            aria-label={`${copy('语言', 'Language')} · ${activeLocale.native}`}
-            className={triggerClassName}
-            icon={<Globe2 className="h-4 w-4" />}
-            title={`${copy('语言', 'Language')} · ${activeLocale.native}`}>
-            <span className="truncate">{activeLocale.native}</span>
-          </Button>
-        </MenuTrigger>
-        <MenuPopover className={mergeClasses(styles.surface, menuClassName)}>
-          <MenuList>
-            {LOCALE_OPTIONS.map(option => (
-              <MenuItemRadio
-                icon={<span className="text-xs font-bold tracking-wide">{option.short}</span>}
-                key={option.value}
-                name="locale"
-                secondaryContent={option.caption}
-                value={option.value}>
-                {option.native}
-              </MenuItemRadio>
-            ))}
-          </MenuList>
-        </MenuPopover>
-      </Menu>
-    </div>
   )
 }

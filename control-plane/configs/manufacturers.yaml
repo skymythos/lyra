@@ -1,0 +1,76 @@
+# Built-in manufacturer dictionary for model origin inference and display.
+# Adding an entry here is all it takes to support a new manufacturer:
+#   - key      display name, also the stored manufacturer value
+#   - logo     site-relative console asset path (must start with /)
+#   - prefixes upstream "vendor/model" id heads (lowercase, trailing slash)
+#   - patterns slug globs matched against the whole model name
+# Inference order per name: vendor/model tail pattern, then head prefix,
+# then whole-name pattern. A head prefix loses to the tail pattern so an
+# aggregator reselling "apigo/gpt-5" credits OpenAI, not Apigo.
+# Empty manufacturer means unidentified; manual console edits are never
+# overwritten by re-import.
+manufacturers:
+  - key: OpenAI
+    logo: /images/llm/openai.svg
+    prefixes: ["openai/"]
+    patterns: ["gpt-*", "o1*", "o3*", "o4*", "chatgpt-*", "codex*", "text-embedding-*", "dall-e-*", "whisper-*", "sora-*"]
+  - key: Anthropic
+    logo: /images/llm/anthropic.svg
+    prefixes: ["anthropic/"]
+    patterns: ["claude-*"]
+  - key: Google
+    logo: /images/llm/gemini-color.svg
+    prefixes: ["google/"]
+    patterns: ["gemini-*", "gemma-*", "palm-*"]
+  - key: DeepSeek
+    logo: /images/llm/deepseek-color.svg
+    prefixes: ["deepseek/"]
+    patterns: ["deepseek*", "ds-r*"]
+  - key: Moonshot
+    logo: /images/llm/kimi.svg
+    prefixes: ["moonshot/"]
+    patterns: ["kimi*", "k3*", "k1*"]
+  - key: Qwen
+    logo: /images/llm/qwen-color.svg
+    prefixes: ["qwen/", "alibaba/"]
+    patterns: ["qwen*", "qwq*", "qvq*"]
+  - key: Zhipu
+    logo: /images/llm/zai.svg
+    prefixes: ["zhipu/", "glm/"]
+    patterns: ["glm-*"]
+  - key: xAI
+    logo: /images/llm/grok.svg
+    prefixes: ["xai/", "grok/"]
+    patterns: ["grok-*"]
+  - key: Meta
+    logo: /images/llm/meta.svg
+    prefixes: ["meta/"]
+    patterns: ["llama-*", "codellama-*"]
+  - key: Mistral
+    logo: /images/llm/mistral.svg
+    prefixes: ["mistral/"]
+    patterns: ["mistral*", "mixtral*", "magistral*", "devstral*", "pixtral*"]
+  - key: MiniMax
+    logo: /images/llm/minimax-color.svg
+    prefixes: ["minimax/"]
+    patterns: ["minimax-*", "abab*"]
+  - key: ByteDance
+    logo: /images/llm/doubao-color.svg
+    prefixes: ["bytedance/", "doubao/"]
+    patterns: ["doubao-*"]
+  - key: Baidu
+    logo: /images/llm/baidu.svg
+    prefixes: ["baidu/"]
+    patterns: ["ernie-*"]
+  - key: Tencent
+    logo: /images/llm/tencent.svg
+    prefixes: ["tencent/"]
+    patterns: ["hunyuan-*"]
+  - key: Microsoft
+    logo: /images/llm/microsoft.svg
+    prefixes: ["microsoft/", "azure/"]
+    patterns: ["phi-*"]
+  - key: ApiGo
+    logo: /images/llm/vohu.png
+    prefixes: ["apigo/"]
+    patterns: []

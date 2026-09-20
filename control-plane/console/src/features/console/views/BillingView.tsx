@@ -180,21 +180,20 @@ export default function BillingView() {
                 </TableBody>
               </Table>
               </DataTableViewport>
+              <TablePager
+                page={page}
+                pageSize={pageSize}
+                total={query.data?.total ?? 0}
+                onPage={setPage}
+                onPageSize={value => {
+                  setPageSize(value)
+                  setPage(1)
+                }}
+                onRefresh={() => void query.refetch()}
+                isRefreshing={query.isFetching}
+                unitLabel={{ zh: '条', en: 'periods' }}
+              />
             </ConsolePanel>
-            <TablePager
-              page={page}
-              pageSize={pageSize}
-              total={query.data?.total ?? 0}
-              onPage={setPage}
-              pageSizeOptions={[20, 50, 100]}
-              onPageSize={value => {
-                setPageSize(value)
-                setPage(1)
-              }}
-              onRefresh={() => void query.refetch()}
-              isRefreshing={query.isFetching}
-              unitLabel={{ zh: '条', en: 'periods' }}
-            />
           </div>
         </div>
       </ConsoleSection>

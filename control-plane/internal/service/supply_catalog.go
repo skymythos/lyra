@@ -139,7 +139,7 @@ func (s *SupplyService) importModels(c *gin.Context) {
 			return
 		}
 		entries = append(entries, biz.SupplyImportEntry{
-			SupplyOffer:      biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, Enabled: m.Enabled},
+			SupplyOffer:      biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, Enabled: m.Enabled, Protocols: m.Protocols},
 			ModelSlug:        m.ModelSlug,
 			ModelDisplayName: m.ModelDisplayName,
 		})
@@ -171,7 +171,7 @@ func (s *SupplyService) globalModels(c *gin.Context) {
 		items = append(items, catalogModelView(m, catalog.ProviderEnabled))
 	}
 	c.Header("Cache-Control", "private, no-store")
-	supplySuccess(c, gin.H{"items": items})
+	supplySuccess(c, pageSupplyViews(c, items))
 }
 
 func catalogModelView(model biz.SupplyModel, enabled map[int64]bool) gin.H {

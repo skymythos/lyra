@@ -1,14 +1,19 @@
 import {
-  BarChart3,
   CreditCard,
   KeyRound,
   LayoutDashboard,
   LogOut,
   ScrollText,
-  Split,
-  Users
+  User
 } from 'lucide-react'
-import { Menu, MenuDivider, MenuGroup, MenuGroupHeader, MenuItem, MenuList, MenuPopover, MenuTrigger } from '@/components/ui/menu'
+import {
+  Menu,
+  MenuDivider,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger
+} from '@/components/ui/menu'
 import { Text } from '@/components/ui/display'
 import { tokens } from '@/components/ui/tokens'
 import { useState } from 'react'
@@ -23,7 +28,6 @@ import { usePlatform } from '@/state/PlatformContext'
 interface UserMenuControlProps {
   className?: string
   trackingLocation?: string
-  variant?: 'site' | 'consoleHeader'
 }
 
 function getAvatarMonogram(name: string) {
@@ -36,9 +40,8 @@ function getAvatarMonogram(name: string) {
 }
 
 export function UserMenuControl({
-  className = 'hidden md:block',
-  trackingLocation = 'header',
-  variant = 'site'
+  className,
+  trackingLocation = 'consoleTopBar'
 }: UserMenuControlProps) {
   const navigate = useNavigate()
   const location = useLocation()
@@ -71,16 +74,21 @@ export function UserMenuControl({
     navigate(path)
   }
 
-  const permissions = { canViewBilling: isAdmin, canManageWorkspace: isAdmin }
-  const consoleShortcuts = [
+  // Labels mirror the sidebar navigation so both surfaces stay in sync.
+  const quickLinks = [
+    ...(isAdmin
+      ? [
+          {
+            to: '/workspace/overview',
+            icon: LayoutDashboard,
+            label: copy('总览', 'Overview')
+          }
+        ]
+      : []),
     { to: '/workspace/api-keys', icon: KeyRound, label: copy('API 密钥', 'API Keys') },
-    { to: '/workspace/usage', icon: BarChart3, label: copy('用量', 'Usage') },
-    { to: '/workspace/billing', icon: CreditCard, label: copy('账单', 'Billing') },
-    { to: '/workspace/routing', icon: Split, label: copy('路由', 'Routing') },
-    { to: '/workspace/logs', icon: ScrollText, label: copy('日志', 'Logs') },
-    ...(permissions.canManageWorkspace
-      ? [{ to: '/workspace/company', icon: Users, label: copy('企业信息', 'Company') }]
-      : [])
+    { to: '/workspace/logs', icon: ScrollText, label: copy('调用日志', 'Call Logs') },
+    { to: '/workspace/billing', icon: CreditCard, label: copy('消费账单', 'Usage billing') },
+    { to: '/workspace/profile', icon: User, label: copy('个人信息', 'Profile') }
   ]
 
   return (
@@ -92,19 +100,11 @@ export function UserMenuControl({
         <MenuTrigger disableButtonEnhancement>
           <button
             aria-label={copy('打开账户菜单', 'Open account menu')}
-            className={`inline-flex h-9 w-9 items-center justify-center transition ${
-              variant === 'consoleHeader'
-                ? 'rounded-full border-0 bg-accent-100 hover:bg-accent-200'
-                : 'border border-ink-200 bg-[var(--surface)] hover:border-accent-500'
-            }`}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-ink-200 bg-[var(--surface)] transition-colors hover:border-accent-500"
             type="button">
             <span
-              className={`inline-flex items-center justify-center text-[11px] font-bold tracking-wide ${
-                variant === 'consoleHeader'
-                  ? 'h-9 w-9 rounded-full text-accent-700'
-                  : 'h-7 w-7 text-white'
-              }`}
-              style={variant === 'consoleHeader' ? undefined : { background: 'var(--grad)' }}>
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-bold tracking-wide text-white"
+              style={{ background: 'var(--grad)' }}>
               {getAvatarMonogram(user.name)}
             </span>
           </button>
@@ -122,25 +122,14 @@ export function UserMenuControl({
 
           <MenuDivider />
           <MenuList>
-            <MenuItem
-              icon={<LayoutDashboard className="h-4 w-4" />}
-              onClick={() => openConsolePath('/workspace/overview')}>
-              {copy('工作空间', 'Workspace')}
-            </MenuItem>
-
-            <MenuDivider />
-            <MenuGroup>
-              <MenuGroupHeader>{copy('快捷跳转', 'Quick links')}</MenuGroupHeader>
-              {consoleShortcuts.map(item => (
-                <MenuItem
-                  icon={<item.icon className="h-4 w-4" />}
-                  key={item.to}
-                  onClick={() => openConsolePath(item.to)}>
-                  {item.label}
-                </MenuItem>
-              ))}
-            </MenuGroup>
-
+            {quickLinks.map(item => (
+              <MenuItem
+                icon={<item.icon className="h-4 w-4" />}
+                key={item.to}
+                onClick={() => openConsolePath(item.to)}>
+                {item.label}
+              </MenuItem>
+            ))}
             <MenuDivider />
             <MenuItem icon={<LogOut className="h-4 w-4" />} onClick={handleLogout}>
               {copy('登出', 'Logout')}

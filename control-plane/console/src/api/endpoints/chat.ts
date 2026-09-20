@@ -1,6 +1,6 @@
 import { apiGet, apiSse } from '../client'
 import { ApiError, ErrorCode, errorCopy, errorCopyByName, type BilingualCopy } from '../errors'
-import type { WorkspaceSupplyModel, WorkspaceSupplyProvider } from './workspaceSupply'
+import type { PlatformModel, WorkspaceSupplyModel, WorkspaceSupplyProvider } from './workspaceSupply'
 
 /** Model the signed-in user is authorized to chat with (GET /api/v1/chat/model/list). */
 export interface ChatModel {
@@ -67,6 +67,39 @@ export function buildChatSupplyGroups(
         ? (modelsByProvider.get(provider.id) ?? [])
         : []
   }))
+}
+
+/**
+ * Member-visible cascade built from /platform/models: the supply endpoints
+ * behind buildChatSupplyGroups require the administrator role, so regular
+ * accounts group the same picker from the public catalog projection. The
+ * manufacturer field keeps the maker view working for members too.
+ */
+export function buildChatCatalogGroups(models: PlatformModel[]): ChatProviderGroup[] {
+  const modelsByProvider = new Map<string, ChatSupplyModel[]>()
+  for (const model of models) {
+    const name = (model.display_name ?? '').trim() || model.id
+    const entry = { slug: model.id, name, manufacturer: model.manufacturer ?? '' }
+    for (const provider of model.providers) {
+      if (!provider.enabled) continue
+      const list = modelsByProvider.get(provider.id) ?? []
+      if (!list.some(item => item.slug === entry.slug)) list.push(entry)
+      modelsByProvider.set(provider.id, list)
+    }
+  }
+  return [...modelsByProvider.entries()].map(([id, groupModels]) => ({
+    id,
+    name: groupModels.length ? providerNameOf(models, id) || id : id,
+    models: groupModels
+  }))
+}
+
+function providerNameOf(models: PlatformModel[], providerId: string): string | null {
+  for (const model of models) {
+    const provider = model.providers.find(item => item.id === providerId && item.enabled)
+    if (provider) return provider.name
+  }
+  return null
 }
 
 export interface ChatSelection {

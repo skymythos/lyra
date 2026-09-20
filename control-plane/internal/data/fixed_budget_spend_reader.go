@@ -32,12 +32,13 @@ func (r *fixedBudgetSpendReader) Spend(ctx context.Context, keyIDs []int64) (map
 		out[id] = biz.APIKeySpend{}
 	}
 	var rows []struct {
-		ScopeID     int64
-		PeriodDays  int
-		SpentAmount string
+		ScopeID        int64
+		PeriodDays     int
+		SpentAmount    string
+		ReservedAmount string
 	}
 	if err := r.db.WithContext(ctx).Table("spend_budget_buckets").
-		Select("scope_id, period_days, spent_amount").
+		Select("scope_id, period_days, spent_amount, reserved_amount").
 		Where("scope_type = ? AND scope_id IN ? AND period_start <= ? AND ? < period_end AND period_days IN ?", "apikey", keyIDs, now, now, []int{1, 7, 30}).
 		Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("read fixed API key spend buckets: %w", err)
@@ -47,15 +48,23 @@ func (r *fixedBudgetSpendReader) Spend(ctx context.Context, keyIDs []int64) (map
 		if err != nil || spent.Sign() < 0 {
 			return nil, fmt.Errorf("invalid API key %d fixed spend amount %q", row.ScopeID, row.SpentAmount)
 		}
+		reserved, err := money.ParseDecimal(row.ReservedAmount)
+		if err != nil || reserved.Sign() < 0 {
+			return nil, fmt.Errorf("invalid API key %d fixed reserved amount %q", row.ScopeID, row.ReservedAmount)
+		}
 		value := spent.String()
+		reservedValue := reserved.String()
 		current := out[row.ScopeID]
 		switch row.PeriodDays {
 		case 1:
 			current.DayUSD = value
+			current.DayReservedUSD = reservedValue
 		case 7:
 			current.D7USD = value
+			current.D7ReservedUSD = reservedValue
 		case 30:
 			current.D30USD = value
+			current.D30ReservedUSD = reservedValue
 		}
 		out[row.ScopeID] = current
 	}

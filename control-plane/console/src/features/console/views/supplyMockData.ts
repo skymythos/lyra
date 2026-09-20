@@ -1101,12 +1101,18 @@ export async function workspaceSupplyImportProviderCatalog(input: {
     } else {
       throw new Error('model_id or model_slug is required')
     }
+    // The full set derives from the provider's configured Base URLs; a
+    // non-empty per-entry selection narrows it, mirroring the real usecase.
+    const derived = deriveMockOfferProtocols(provider, item.upstream_model)
     model.offers.push({
       id: nextId('mock-o'),
       model_id: model.id,
       provider_id: provider.id,
       provider_name: provider.name,
-      protocols: deriveMockOfferProtocols(provider, item.upstream_model),
+      protocols:
+        item.protocols && item.protocols.length > 0
+          ? derived.filter(protocol => item.protocols!.includes(protocol))
+          : derived,
       upstream_model: item.upstream_model,
       input_price: item.input_price,
       output_price: item.output_price,
