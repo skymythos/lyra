@@ -111,7 +111,7 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
     },
     models: {
       to: '/workspace/models',
-      label: copy('全局模型', 'Global models'),
+      label: copy('模型列表', 'Model list'),
       icon: <Boxes className="h-4 w-4" />
     },
     chat: {
@@ -180,7 +180,7 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
   const monitoring: NavGroupDefinition = {
     id: 'monitoring',
     title: copy('监控', 'Monitoring'),
-    items: isAdmin ? [items.health, items.logs, items.audit] : [items.logs, items.audit]
+    items: [items.health, items.logs, items.audit]
   }
   const personal: NavGroupDefinition = {
     id: 'personal',
@@ -189,11 +189,12 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
   }
   if (isAdmin) {
     // Task-domain grouping: overview stands alone on top (no group header),
-    // daily entry points next, then the supply chain and organization/
-    // finance administration, observability second-to-last.
+    // daily entry points next, observability directly underneath, then the
+    // supply chain and organization/finance administration.
     return [
       { id: 'overview', title: '', items: [items.overview] },
       workspace,
+      monitoring,
       {
         id: 'supply',
         title: copy('供应', 'Supply'),
@@ -204,14 +205,13 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
         title: copy('管理', 'Administration'),
         items: [items.company, items.projects, items.billing]
       },
-      monitoring,
       personal
     ]
   }
   return [
     workspace,
-    { id: 'billing', title: copy('账单', 'Billing'), items: [items.billing] },
     monitoring,
+    { id: 'billing', title: copy('账单', 'Billing'), items: [items.billing] },
     personal
   ]
 }

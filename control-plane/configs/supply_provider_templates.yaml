@@ -17,7 +17,7 @@ templates:
       openai: https://api.apigo.ai
       anthropic: https://api.apigo.ai
       gemini: https://api.apigo.ai
-    key_hint: sk-apg-...
+    key_hint: sk-apigo-...
     docs_url: https://www.apigo.ai/docs/
     # First-party channel: /v1/models returns inline prices, so the create
     # drawer fetches the catalog automatically once the API key is filled.
@@ -32,18 +32,18 @@ templates:
     base_urls:
       openai: https://api.openai.com
     key_hint: sk-...
-    docs_url: https://platform.openai.com/docs
+    docs_url: https://developers.openai.com/api/docs/overview
   - key: anthropic
     name: Anthropic
     icon: anthropic
     logo: /vendors/anthropic.svg
     description:
-      zh-CN: 接入 Anthropic Claude 系列模型（同时兼容 OpenAI 协议）
-      en-US: Connect to Anthropic Claude models (also OpenAI-compatible)
+      zh-CN: 接入 Anthropic Claude 系列模型（OpenAI 兼容仅限 Chat Completions，不支持 Responses 与 Embeddings）
+      en-US: Connect to Anthropic Claude models (OpenAI compatibility covers Chat Completions only; Responses and Embeddings are not served)
     base_urls:
       openai: https://api.anthropic.com
       anthropic: https://api.anthropic.com
-    docs_url: https://docs.anthropic.com
+    docs_url: https://platform.claude.com/docs/
   - key: gemini
     name: Gemini
     icon: gemini
@@ -53,7 +53,7 @@ templates:
       en-US: Connect via the Google Gemini API
     base_urls:
       gemini: https://generativelanguage.googleapis.com
-    docs_url: https://ai.google.dev/docs
+    docs_url: https://ai.google.dev/gemini-api/docs
   - key: deepseek
     name: DeepSeek
     icon: deepseek
@@ -67,6 +67,9 @@ templates:
     docs_url: https://api-docs.deepseek.com
     # GET /user/balance with the provider key reports the upstream account
     # balance; the console offers a one-click refresh on the balance field.
+    # Responses is officially supported (api-docs.deepseek.com/guides/
+    # responses_api); Embeddings has no official doc page. Note: upstream
+    # authenticates before routing, so bogus paths also return 401 there.
     balance_query:
       path: /user/balance
       style: deepseek
@@ -77,9 +80,11 @@ templates:
     description:
       zh-CN: 接入 Moonshot Kimi 开放平台国内站（api.moonshot.cn，兼容 OpenAI 与 Anthropic 协议，人民币计费）
       en-US: Connect to the Moonshot Kimi open platform for China (api.moonshot.cn, OpenAI- and Anthropic-compatible, CNY billing)
+    # The Anthropic-compatible API is mounted under /anthropic per
+    # platform.kimi.com/docs (Claude Code guide); the bare origin 404s.
     base_urls:
       openai: https://api.moonshot.cn
-      anthropic: https://api.moonshot.cn
+      anthropic: https://api.moonshot.cn/anthropic
     docs_url: https://platform.kimi.com/docs
     # GET /v1/users/me/balance reports available_balance in CNY (documented at
     # platform.kimi.com); the response has no currency field, so the template
@@ -95,9 +100,10 @@ templates:
     description:
       zh-CN: 接入 Moonshot Kimi 开放平台国际站（api.moonshot.ai，兼容 OpenAI 与 Anthropic 协议）
       en-US: Connect to the Moonshot Kimi open platform international site (api.moonshot.ai, OpenAI- and Anthropic-compatible)
+    # Same /anthropic mount as the domestic site; the bare origin 404s.
     base_urls:
       openai: https://api.moonshot.ai
-      anthropic: https://api.moonshot.ai
+      anthropic: https://api.moonshot.ai/anthropic
     docs_url: https://platform.kimi.ai/docs
     # Same balance path as the domestic site; the international platform bills
     # in USD. A key issued by one site returns 401 on the other.
@@ -110,10 +116,11 @@ templates:
     icon: zai
     logo: /vendors/zai.svg
     description:
-      zh-CN: 接入智谱 GLM 开放平台国内站（open.bigmodel.cn，提供 Anthropic 兼容协议）
+      zh-CN: 接入智谱 GLM 开放平台国内站（open.bigmodel.cn，Anthropic 兼容协议）
       en-US: Connect to the Zhipu GLM open platform for China (open.bigmodel.cn, Anthropic-compatible)
-    # Only the Anthropic family is declared: GLM's OpenAI-compatible API lives
-    # under /api/paas/v4, which cannot be expressed as a protocol-family root.
+    # /api/anthropic serves pay-as-you-go keys for every model (verified
+    # live). The /api/v1 OpenAI mount is coding-plan only: regular keys get
+    # 403 at inference time, so it is not pre-filled here.
     base_urls:
       anthropic: https://open.bigmodel.cn/api/anthropic
     docs_url: https://docs.bigmodel.cn
@@ -122,22 +129,29 @@ templates:
     icon: zai
     logo: /vendors/zai.svg
     description:
-      zh-CN: 接入智谱 GLM 国际站 Z.AI（api.z.ai，提供 Anthropic 兼容协议）
+      zh-CN: 接入智谱 GLM 国际站 Z.AI（api.z.ai，Anthropic 兼容协议）
       en-US: Connect to the Zhipu GLM international site Z.AI (api.z.ai, Anthropic-compatible)
+    # Same mount split as the domestic site (verified domestically).
     base_urls:
       anthropic: https://api.z.ai/api/anthropic
     docs_url: https://docs.z.ai
   - key: stepfun
     name: StepFun 阶跃星辰
     icon: stepfun
+    logo: /vendors/stepfun.svg
     description:
-      zh-CN: 接入阶跃星辰 StepFun 开放平台（兼容 OpenAI 协议，人民币计费）
-      en-US: Connect to the StepFun open platform (OpenAI-compatible, CNY billing)
+      zh-CN: 接入阶跃星辰 StepFun 开放平台（兼容 OpenAI 与 Anthropic 协议，人民币计费）
+      en-US: Connect to the StepFun open platform (OpenAI- and Anthropic-compatible, CNY billing)
     base_urls:
       openai: https://api.stepfun.com
+      # Anthropic Messages compatible per
+      # platform.stepfun.com/docs/zh/api-reference/chat/messages-create
+      # (POST https://api.stepfun.com/v1/messages, plain API not coding-plan).
+      anthropic: https://api.stepfun.com
     key_hint: sk-...
     docs_url: https://platform.stepfun.com/docs
-    # GET /v1/accounts returns the usable prepaid balance (balance field).
+    # GET /v1/accounts returns the usable balance (balance field); the account
+    # type may be prepaid or postpaid.
     balance_query:
       path: /v1/accounts
       style: stepfun
@@ -145,14 +159,21 @@ templates:
   - key: siliconflow
     name: SiliconFlow 硅基流动
     icon: siliconflow
+    logo: /vendors/siliconflow.png
     description:
-      zh-CN: 接入硅基流动国内站（api.siliconflow.cn，兼容 OpenAI 协议，人民币计费）
-      en-US: Connect to SiliconFlow for China (api.siliconflow.cn, OpenAI-compatible, CNY billing)
+      zh-CN: 接入硅基流动国内站（api.siliconflow.cn，兼容 OpenAI（不含 Responses）与 Anthropic 协议，人民币计费）
+      en-US: Connect to SiliconFlow for China (api.siliconflow.cn, OpenAI- (except Responses) and Anthropic-compatible, CNY billing)
     base_urls:
       openai: https://api.siliconflow.cn
+      # Anthropic Messages compatible per the official OpenAPI (post
+      # /v1/messages, x-api-key auth) — matches the gateway's anthropic
+      # credential header.
+      anthropic: https://api.siliconflow.cn
     key_hint: sk-...
     docs_url: https://docs.siliconflow.cn
     # GET /v1/user/info returns totalBalance (charged plus granted credit).
+    # Probed live: /v1/responses is 404 upstream; chat, embeddings, models and
+    # user/info all answer (401 with an invalid key).
     balance_query:
       path: /v1/user/info
       style: siliconflow
@@ -160,13 +181,20 @@ templates:
   - key: siliconflow-intl
     name: SiliconFlow 国际站
     icon: siliconflow
+    logo: /vendors/siliconflow.png
     description:
-      zh-CN: 接入硅基流动国际站（api.siliconflow.com，兼容 OpenAI 协议，美元计费）
-      en-US: Connect to SiliconFlow international (api.siliconflow.com, OpenAI-compatible, USD billing)
+      zh-CN: 接入硅基流动国际站（api.siliconflow.com，兼容 OpenAI（不含 Responses）与 Anthropic 协议，美元计费）
+      en-US: Connect to SiliconFlow international (api.siliconflow.com, OpenAI- (except Responses) and Anthropic-compatible, USD billing)
     base_urls:
       openai: https://api.siliconflow.com
+      # Same Anthropic-compatible /v1/messages mount as the domestic site.
+      anthropic: https://api.siliconflow.com
     key_hint: sk-...
     docs_url: https://docs.siliconflow.com
+    # Same API shape as the domestic site; /v1/responses is 404 there too.
+    # USD billing and key isolation are inferred from the separate
+    # international console; the public docs pages state neither, so re-verify
+    # before changing the declared currency.
     balance_query:
       path: /v1/user/info
       style: siliconflow
@@ -174,6 +202,7 @@ templates:
   - key: openrouter
     name: OpenRouter
     icon: openrouter
+    logo: /vendors/openrouter.svg
     description:
       zh-CN: 接入 OpenRouter 聚合平台（兼容 OpenAI 协议，美元计费，余额为 total_credits 减 total_usage）
       en-US: Connect to the OpenRouter aggregator (OpenAI-compatible, USD billing; balance is total_credits minus total_usage)
@@ -182,7 +211,10 @@ templates:
     base_urls:
       openai: https://openrouter.ai/api
     key_hint: sk-or-...
-    docs_url: https://openrouter.ai/docs
+    docs_url: https://openrouter.ai/docs/quickstart
+    # Balance note: GET /api/v1/credits is an admin-only route that requires a
+    # Management API key; regular sk-or-... keys are rejected with 403, so the
+    # one-click balance probe only works with a management key configured.
     balance_query:
       path: /v1/credits
       style: openrouter

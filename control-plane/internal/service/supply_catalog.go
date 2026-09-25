@@ -7,6 +7,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/gin-gonic/gin"
 	"strconv"
+	"strings"
 )
 
 type supplyOfferRequest struct {
@@ -74,8 +75,9 @@ func (s *SupplyService) providerCatalog(c *gin.Context) {
 func (s *SupplyService) catalogPreview(c *gin.Context) {
 	u, e := supplyUserID(c)
 	var q struct {
-		BaseURL string `json:"base_url"`
-		APIKey  string `json:"api_key"`
+		BaseURL  string            `json:"base_url"`
+		BaseURLs map[string]string `json:"base_urls"`
+		APIKey   string            `json:"api_key"`
 	}
 	if e == nil {
 		e = c.ShouldBindJSON(&q)
@@ -84,7 +86,12 @@ func (s *SupplyService) catalogPreview(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	models, e := s.uc.ProviderCatalogPreview(c.Request.Context(), u, q.BaseURL, q.APIKey)
+	baseURLs := q.BaseURLs
+	if len(baseURLs) == 0 && strings.TrimSpace(q.BaseURL) != "" {
+		// Legacy single-URL callers send the OpenAI family base only.
+		baseURLs = map[string]string{"openai": q.BaseURL}
+	}
+	models, e := s.uc.ProviderCatalogPreview(c.Request.Context(), u, baseURLs, q.APIKey)
 	if e != nil {
 		supplyFail(c, e)
 		return

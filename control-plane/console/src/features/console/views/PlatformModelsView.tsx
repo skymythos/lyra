@@ -160,7 +160,7 @@ export default function PlatformModelsView() {
           <div className="mb-12 flex flex-wrap items-end justify-between gap-6">
             <div>
               <h1 className="text-4xl font-bold tracking-tight text-ui-foreground lg:text-[44px] lg:leading-[1.1]">
-                {copy('全局模型', 'Global models')}
+                {copy('模型列表', 'Model list')}
               </h1>
             </div>
             {isAdmin ? (

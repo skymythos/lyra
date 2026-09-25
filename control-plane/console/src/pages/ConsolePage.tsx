@@ -55,7 +55,7 @@ export default function ConsolePage() {
     <Route path="members" element={view(<MembersView />, true)} />
     <Route path="projects" element={view(<ProjectsView />, true)} />
     <Route path="company" element={<Navigate replace to="/workspace/members" />} />
-    <Route path="health" element={view(<LlmHealthView />, true)} />
+    <Route path="health" element={view(<LlmHealthView />)} />
     <Route path="logs" element={view(<LogsView />)} />
     <Route path="audit" element={view(<AuditView />)} />
     <Route path="billing" element={view(<BillingView />)} />

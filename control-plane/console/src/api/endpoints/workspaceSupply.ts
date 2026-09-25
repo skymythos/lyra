@@ -348,12 +348,13 @@ export function workspaceSupplyProviderCatalog(provider_id: string) {
 }
 
 // Catalog preview for the create-provider drawer: the provider does not exist
-// yet, so the backend probes the given OpenAI base URL directly (api_key is
-// optional; when blank the probe goes out without Authorization).
-export function workspaceSupplyCatalogPreview(baseUrl: string, apiKey: string) {
+// yet, so the backend probes the first filled base-URL family directly with
+// that family's native contract (api_key is optional; when blank the probe
+// goes out without Authorization).
+export function workspaceSupplyCatalogPreview(baseUrls: Record<string, string>, apiKey: string) {
   return apiPost<{ models: ProviderCatalogModel[] }>(
     '/api/v1/supply/providers/catalog-preview',
-    { base_url: baseUrl, api_key: apiKey },
+    { base_urls: baseUrls, api_key: apiKey },
     {
       cache: 'no-store'
     }

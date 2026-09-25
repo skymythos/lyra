@@ -1,6 +1,7 @@
 package biz
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -114,37 +115,83 @@ func (uc *SupplyUsecase) ProviderCatalog(ctx context.Context, userID, providerID
 	if err != nil {
 		return nil, err
 	}
-	openAIBaseURL := strings.TrimSpace(provider.BaseURLs["openai"])
-	if openAIBaseURL == "" {
-		return nil, apierr.New(apierr.ValidationFailed, "provider does not configure an OpenAI base URL for the model catalog")
-	}
-	return uc.fetchOpenAIModelCatalog(ctx, openAIBaseURL, provider.APIKey)
+	return uc.fetchFamilyModelCatalog(ctx, provider.BaseURLs, provider.APIKey)
 }
 
 // ProviderCatalogPreview fetches the upstream model catalog from credentials that
 // are not persisted yet, so the console can list models before creating a provider.
-func (uc *SupplyUsecase) ProviderCatalogPreview(ctx context.Context, userID int64, baseURL, apiKey string) ([]SupplyCatalogModel, error) {
+func (uc *SupplyUsecase) ProviderCatalogPreview(ctx context.Context, userID int64, baseURLs map[string]string, apiKey string) ([]SupplyCatalogModel, error) {
 	if err := uc.authorizeManagement(ctx, userID); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(baseURL) == "" {
-		return nil, apierr.New(apierr.ValidationFailed, "an OpenAI base URL is required to fetch the model catalog")
-	}
-	return uc.fetchOpenAIModelCatalog(ctx, baseURL, apiKey)
+	return uc.fetchFamilyModelCatalog(ctx, baseURLs, apiKey)
 }
 
-func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, apiKey string) ([]SupplyCatalogModel, error) {
-	if err := ValidateProviderUpstreamBaseURL(baseURL); err != nil {
-		return nil, err
+// fetchFamilyModelCatalog fetches the upstream model list through every
+// configured protocol family, using each family's native auth and response
+// contract, and merges the result by model id (first family's metadata wins
+// on conflicts: OpenAI has the richest pricing payload, then Anthropic, then
+// Gemini). Families that fail — unreachable, rejected key, unknown envelope —
+// are skipped; the first error surfaces only when every configured family
+// fails. Mounts on one provider can expose different sets (Zhipu's /api/v1
+// lists three coding models while its /api/anthropic mount lists eleven), so
+// the union is the honest catalog.
+func (uc *SupplyUsecase) fetchFamilyModelCatalog(ctx context.Context, baseURLs map[string]string, apiKey string) ([]SupplyCatalogModel, error) {
+	candidates := []struct {
+		family string
+		fetch  func(context.Context, string, string) ([]SupplyCatalogModel, error)
+	}{
+		{"openai", uc.fetchOpenAIModelCatalog},
+		{"anthropic", uc.fetchAnthropicModelCatalog},
+		{"gemini", uc.fetchGeminiModelCatalog},
 	}
-	base := supplyOpenAICatalogBase(baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
-	if err != nil {
-		return nil, err
+	var merged []SupplyCatalogModel
+	seen := map[string]bool{}
+	var firstErr error
+	for _, candidate := range candidates {
+		base := strings.TrimSpace(baseURLs[candidate.family])
+		if base == "" {
+			continue
+		}
+		models, err := candidate.fetch(ctx, base, apiKey)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, model := range models {
+			if seen[model.ID] {
+				continue
+			}
+			seen[model.ID] = true
+			merged = append(merged, model)
+		}
 	}
-	if key := strings.TrimSpace(apiKey); key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
+	if merged != nil {
+		return merged, nil
 	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return nil, apierr.New(apierr.ValidationFailed, "configure at least one base URL to fetch the model catalog")
+}
+
+// parseCatalogOrExplain parses a 200 catalog body and, when parsing fails,
+// prefers the upstream's own reason: some vendors (e.g. Zhipu) wrap auth and
+// other errors in HTTP 200 envelopes, so a bare "invalid catalog" would hide
+// an invalid-key report from the operator.
+func parseCatalogOrExplain(raw []byte, parse func([]byte) ([]SupplyCatalogModel, error)) ([]SupplyCatalogModel, error) {
+	models, err := parse(raw)
+	if err == nil {
+		return models, nil
+	}
+	if snippet := upstreamErrorSnippet(bytes.NewReader(raw)); snippet != "" {
+		return nil, apierr.New(apierr.ValidationFailed, "provider catalog: "+snippet)
+	}
+	return nil, err
+}
+func supplyCatalogGet(ctx context.Context, req *http.Request) ([]byte, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	defer transport.CloseIdleConnections()
@@ -165,7 +212,32 @@ func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, a
 	if err != nil || len(raw) > 4*1024*1024 {
 		return nil, apierr.New(apierr.ValidationFailed, "provider catalog response exceeds limit")
 	}
-	models, err := ParseSupplyCatalog(raw, []string{"openai_chat_completions", "openai_responses", "openai_embeddings"})
+	return raw, nil
+}
+
+func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, apiKey string) ([]SupplyCatalogModel, error) {
+	if err := ValidateProviderUpstreamBaseURL(baseURL); err != nil {
+		return nil, err
+	}
+	base := supplyOpenAICatalogBase(baseURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	if key := strings.TrimSpace(apiKey); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	raw, err := supplyCatalogGet(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	models, err := parseCatalogOrExplain(raw, func(body []byte) ([]SupplyCatalogModel, error) {
+		strict, strictErr := ParseSupplyCatalog(body, []string{"openai_chat_completions", "openai_responses", "openai_embeddings"})
+		if strictErr == nil {
+			return strict, nil
+		}
+		return parseOpenAIModelsLenient(body)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +245,213 @@ func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, a
 		models[i].Manufacturer, models[i].ManufacturerSource = uc.InferManufacturer(models[i].ID, models[i].ID)
 	}
 	return models, nil
+}
+
+// fetchAnthropicModelCatalog reads the Anthropic GET /v1/models contract with
+// the x-api-key credential header the gateway injects for this family. Only
+// the first page is followed: providers that paginate still return their
+// flagship models first, and a generous limit keeps one page sufficient in
+// practice.
+func (uc *SupplyUsecase) fetchAnthropicModelCatalog(ctx context.Context, baseURL, apiKey string) ([]SupplyCatalogModel, error) {
+	if err := ValidateProviderUpstreamBaseURL(baseURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(baseURL), "/")+"/v1/models?limit=1000", nil)
+	if err != nil {
+		return nil, err
+	}
+	if key := strings.TrimSpace(apiKey); key != "" {
+		req.Header.Set("x-api-key", key)
+	}
+	req.Header.Set("anthropic-version", "2023-06-01")
+	raw, err := supplyCatalogGet(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	models, err := parseCatalogOrExplain(raw, parseAnthropicModelCatalog)
+	if err != nil {
+		return nil, err
+	}
+	for i := range models {
+		models[i].Manufacturer, models[i].ManufacturerSource = uc.InferManufacturer(models[i].ID, models[i].ID)
+	}
+	return models, nil
+}
+
+// parseAnthropicModelCatalog reads the Anthropic model-list envelope
+// ({data: [{id, display_name, ...}], has_more, ...}).
+func parseAnthropicModelCatalog(raw []byte) ([]SupplyCatalogModel, error) {
+	var envelope struct {
+		Data []struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Data == nil {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid provider model catalog")
+	}
+	if len(envelope.Data) > 2000 {
+		return nil, apierr.New(apierr.ValidationFailed, "too many catalog models")
+	}
+	out := make([]SupplyCatalogModel, 0, len(envelope.Data))
+	seen := map[string]bool{}
+	for _, m := range envelope.Data {
+		if strings.TrimSpace(m.ID) == "" || len(m.ID) > 200 || seen[m.ID] {
+			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate catalog model id")
+		}
+		seen[m.ID] = true
+		name := strings.TrimSpace(m.DisplayName)
+		if name == "" {
+			name = m.ID
+		}
+		out = append(out, SupplyCatalogModel{ID: m.ID, Name: name, Protocols: []string{"anthropic_messages"}})
+	}
+	return out, nil
+}
+
+// fetchGeminiModelCatalog reads the Gemini GET /v1beta/models contract with
+// the x-goog-api-key header form of the API key.
+func (uc *SupplyUsecase) fetchGeminiModelCatalog(ctx context.Context, baseURL, apiKey string) ([]SupplyCatalogModel, error) {
+	if err := ValidateProviderUpstreamBaseURL(baseURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(baseURL), "/")+"/v1beta/models?pageSize=1000", nil)
+	if err != nil {
+		return nil, err
+	}
+	if key := strings.TrimSpace(apiKey); key != "" {
+		req.Header.Set("x-goog-api-key", key)
+	}
+	raw, err := supplyCatalogGet(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	models, err := parseCatalogOrExplain(raw, parseGeminiModelCatalog)
+	if err != nil {
+		return nil, err
+	}
+	for i := range models {
+		models[i].Manufacturer, models[i].ManufacturerSource = uc.InferManufacturer(models[i].ID, models[i].ID)
+	}
+	return models, nil
+}
+
+// parseGeminiModelCatalog reads the Gemini model-list envelope
+// ({models: [{name: "models/gemini-...", displayName, ...}]}).
+func parseGeminiModelCatalog(raw []byte) ([]SupplyCatalogModel, error) {
+	var envelope struct {
+		Models []struct {
+			Name        string `json:"name"`
+			DisplayName string `json:"displayName"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Models == nil {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid provider model catalog")
+	}
+	if len(envelope.Models) > 2000 {
+		return nil, apierr.New(apierr.ValidationFailed, "too many catalog models")
+	}
+	out := make([]SupplyCatalogModel, 0, len(envelope.Models))
+	seen := map[string]bool{}
+	for _, m := range envelope.Models {
+		id := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
+		if id == "" || len(id) > 200 || seen[id] {
+			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate catalog model id")
+		}
+		seen[id] = true
+		name := strings.TrimSpace(m.DisplayName)
+		if name == "" {
+			name = id
+		}
+		out = append(out, SupplyCatalogModel{ID: id, Name: name, Protocols: []string{"gemini_generate_content"}})
+	}
+	return out, nil
+}
+
+// parseOpenAIModelsLenient reads vendor model lists that deviate from the
+// strict OpenAI contract: a {data: [...]} envelope without the object marker
+// (OpenRouter, whose entries carry per-token USD pricing that is scaled to
+// per-1M here) and a {models: [...]} envelope keyed by slug (Zhipu's coding
+// endpoint). Protocols stay empty so callers derive them from the provider's
+// configured families.
+func parseOpenAIModelsLenient(raw []byte) ([]SupplyCatalogModel, error) {
+	type entry struct {
+		ID               string `json:"id"`
+		Slug             string `json:"slug"`
+		Name             string `json:"name"`
+		DisplayName      string `json:"display_name"`
+		DisplayNameCamel string `json:"displayName"`
+		ContextWindow    *int64 `json:"context_window"`
+		MaxContextWindow *int64 `json:"max_context_window"`
+		Pricing          *struct {
+			Prompt         string `json:"prompt"`
+			Completion     string `json:"completion"`
+			InputCacheRead string `json:"input_cache_read"`
+		} `json:"pricing"`
+	}
+	var envelope struct {
+		Data   []entry `json:"data"`
+		Models []entry `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid provider model catalog")
+	}
+	entries := envelope.Data
+	if len(entries) == 0 {
+		entries = envelope.Models
+	}
+	if len(entries) == 0 {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid provider model catalog")
+	}
+	if len(entries) > 2000 {
+		return nil, apierr.New(apierr.ValidationFailed, "too many catalog models")
+	}
+	perTokenToPer1M := func(value string) *string {
+		if strings.TrimSpace(value) == "" {
+			return nil
+		}
+		d, err := money.ParseDecimal(value)
+		if err != nil || d.Sign() < 0 {
+			return nil
+		}
+		scaled := d.MulInt64(1_000_000).String()
+		return &scaled
+	}
+	out := make([]SupplyCatalogModel, 0, len(entries))
+	seen := map[string]bool{}
+	for _, m := range entries {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			id = strings.TrimSpace(m.Slug)
+		}
+		if id == "" || len(id) > 200 || seen[id] {
+			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate catalog model id")
+		}
+		seen[id] = true
+		name := strings.TrimSpace(m.Name)
+		if name == "" {
+			name = strings.TrimSpace(m.DisplayName)
+		}
+		if name == "" {
+			name = strings.TrimSpace(m.DisplayNameCamel)
+		}
+		if name == "" {
+			name = id
+		}
+		item := SupplyCatalogModel{ID: id, Name: name, Protocols: []string{}}
+		if m.ContextWindow != nil {
+			item.ContextWindow = m.ContextWindow
+		} else if m.MaxContextWindow != nil {
+			item.ContextWindow = m.MaxContextWindow
+		}
+		if m.Pricing != nil {
+			item.InputPrice = perTokenToPer1M(m.Pricing.Prompt)
+			item.OutputPrice = perTokenToPer1M(m.Pricing.Completion)
+			item.CachedInputPrice = perTokenToPer1M(m.Pricing.InputCacheRead)
+		}
+		out = append(out, item)
+	}
+	return out, nil
 }
 
 var supplyVersionSegmentPattern = regexp.MustCompile(`^v\d`)

@@ -97,3 +97,77 @@ func TestSupplyOpenAICatalogBaseAppendsV1OnlyWithoutVersionSegment(t *testing.T)
 		}
 	}
 }
+
+func TestParseAnthropicModelCatalog(t *testing.T) {
+	raw := []byte(`{"data":[{"type":"model","id":"glm-5","display_name":"GLM 5","created_at":"2026-01-01T00:00:00Z"},{"type":"model","id":"glm-5-turbo","display_name":""}],"first_id":"glm-5","last_id":"glm-5-turbo","has_more":false}`)
+	models, err := parseAnthropicModelCatalog(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].ID != "glm-5" || models[0].Name != "GLM 5" || models[1].Name != "glm-5-turbo" {
+		t.Fatalf("anthropic projection: %+v", models)
+	}
+	for _, model := range models {
+		if len(model.Protocols) != 1 || model.Protocols[0] != "anthropic_messages" {
+			t.Fatalf("anthropic catalog must bind anthropic_messages: %+v", model)
+		}
+	}
+	for _, bad := range []string{`{}`, `{"data":null}`, `{"data":[{"id":"a"},{"id":"a"}]}`, `{"data":[{"id":""}]}`} {
+		if _, err := parseAnthropicModelCatalog([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+func TestParseGeminiModelCatalog(t *testing.T) {
+	raw := []byte(`{"models":[{"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash"},{"name":"models/gemini-2.5-pro","displayName":""}],"nextPageToken":"abc"}`)
+	models, err := parseGeminiModelCatalog(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].ID != "gemini-2.5-flash" || models[0].Name != "Gemini 2.5 Flash" || models[1].Name != "gemini-2.5-pro" {
+		t.Fatalf("gemini projection: %+v", models)
+	}
+	for _, model := range models {
+		if len(model.Protocols) != 1 || model.Protocols[0] != "gemini_generate_content" {
+			t.Fatalf("gemini catalog must bind gemini_generate_content: %+v", model)
+		}
+	}
+	for _, bad := range []string{`{}`, `{"models":null}`, `{"models":[{"name":"models/a"},{"name":"models/a"}]}`, `{"models":[{"name":"models/"}]}`} {
+		if _, err := parseGeminiModelCatalog([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+func TestParseOpenAIModelsLenient(t *testing.T) {
+	// OpenRouter shape: data envelope without object, per-token USD pricing.
+	openrouter := []byte(`{"data":[{"id":"deepseek/deepseek-v3","name":"DeepSeek V3","context_window":65536,"pricing":{"prompt":"0.00000027","completion":"0.0000011","input_cache_read":"0.0000000215"}},{"id":"openai/gpt-5","pricing":{"prompt":"0.00000125","completion":"0.00001"}}]}`)
+	models, err := parseOpenAIModelsLenient(openrouter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].ID != "deepseek/deepseek-v3" || models[0].Name != "DeepSeek V3" {
+		t.Fatalf("openrouter projection: %+v", models)
+	}
+	if models[0].InputPrice == nil || *models[0].InputPrice != "0.27" || models[0].OutputPrice == nil || *models[0].OutputPrice != "1.1" || models[0].CachedInputPrice == nil || *models[0].CachedInputPrice != "0.0215" {
+		t.Fatalf("per-token pricing must scale to per-1M: %+v", models[0])
+	}
+	if models[1].CachedInputPrice != nil {
+		t.Fatalf("absent cache price must stay null: %+v", models[1])
+	}
+	// Zhipu coding shape: models envelope keyed by slug with display_name.
+	zhipu := []byte(`{"models":[{"slug":"glm-5.3","display_name":"glm-5.3","context_window":1048576,"max_context_window":1048576},{"slug":"glm-5.3-turbo","display_name":"GLM 5.3 Turbo"}]}`)
+	models, err = parseOpenAIModelsLenient(zhipu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].ID != "glm-5.3" || models[1].Name != "GLM 5.3 Turbo" || models[0].ContextWindow == nil || *models[0].ContextWindow != 1048576 {
+		t.Fatalf("zhipu projection: %+v", models)
+	}
+	for _, bad := range []string{`{}`, `{"data":[]}`, `{"models":[]}`, `{"data":[{"id":"a"},{"id":"a"}]}`, `{"models":[{"slug":""}]}`} {
+		if _, err := parseOpenAIModelsLenient([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}

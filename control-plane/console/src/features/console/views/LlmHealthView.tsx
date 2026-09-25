@@ -22,7 +22,7 @@ import {
   Text
 } from '@/components/ui/display'
 import { Checkbox, Field } from '@/components/ui/forms'
-import { Dropdown, Option } from '@/components/ui/select'
+import FilterCombobox from '@/features/console/components/FilterCombobox'
 import { tokens } from '@/components/ui/tokens'
 import { DateTimeRangePicker } from '@/features/console/components/DateTimeRangePicker'
 import {
@@ -201,9 +201,10 @@ export default function LlmHealthView() {
       : 'custom'
   const keys = useQuery({
     queryKey: ['apikey/list', 'observability-options'],
-    queryFn: () => apikeyList({ page: 1, page_size: 100 }),
-    enabled: isAdmin
+    queryFn: () => apikeyList({ page: 1, page_size: 100 })
   })
+  // The provider directory is admin-only, so members neither query it nor see
+  // the provider filter; their metrics stay scoped to their own keys.
   const providers = useQuery({
     queryKey: ['workspace/providers', 'observability-options'],
     queryFn: () => workspaceSupplyProviders(),
@@ -211,8 +212,7 @@ export default function LlmHealthView() {
   })
   const models = useQuery({
     queryKey: ['platform/models', 'observability-options'],
-    queryFn: () => platformModels(),
-    enabled: isAdmin
+    queryFn: () => platformModels()
   })
   const modelOptions = useMemo(() => {
     return (models.data?.items ?? []).filter(
@@ -241,7 +241,6 @@ export default function LlmHealthView() {
         signal
       })
     },
-    enabled: isAdmin,
     ...monitoringQueryOptions(timeRange.preset !== 'custom'),
     retry: shouldRetryMetrics,
     // Stop polling when monitoring is not configured: isMetricsNotConfigured(state.state.error) ? false
@@ -251,9 +250,23 @@ export default function LlmHealthView() {
         : monitoringQueryOptions(true).refetchInterval
   })
   const data = query.data
-  const selectedKey = keys.data?.items.find(key => key.id === apiKeyId)
-  const selectedProvider = providers.data?.items.find(provider => provider.id === providerId)
-  const selectedModel = modelOptions.find(item => item.id === model)
+  const keyOptions = useMemo(
+    () =>
+      (keys.data?.items ?? []).map(key => ({
+        id: key.id,
+        label: `${key.owner_name ?? key.name} · ${key.request_prefix}`,
+        keywords: `${key.name} ${key.owner_name ?? ''} ${key.request_prefix}`
+      })),
+    [keys.data?.items]
+  )
+  const providerOptions = useMemo(
+    () => (providers.data?.items ?? []).map(provider => ({ id: provider.id, label: provider.name })),
+    [providers.data?.items]
+  )
+  const modelFilterOptions = useMemo(
+    () => modelOptions.map(item => ({ id: item.id, label: item.id })),
+    [modelOptions]
+  )
   const activeTokenSeries: TrendChartSeries[] = TOKEN_SERIES.filter(item =>
     visibleTokenSeries.includes(item.key)
   ).map(item => ({
@@ -323,89 +336,49 @@ export default function LlmHealthView() {
     )
   }
 
-  if (!isAdmin)
-    return (
-      <>
-        <ConsolePageHeader title={copy('接口健康', 'API Health')} />
-        <ConsoleSection>
-          <MessageBar intent="warning">
-            <MessageBarBody>
-              {copy(
-                '接口健康仅对平台管理员开放。',
-                'API health is available to platform administrators only.'
-              )}
-            </MessageBarBody>
-          </MessageBar>
-        </ConsoleSection>
-      </>
-    )
-
   return (
     <>
       <ConsolePageHeader title={copy('接口健康', 'API Health')} />
       <ConsoleSection>
         <ConsolePanel>
-          <div className="grid items-end gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <div
+            className={`grid items-end gap-3 md:grid-cols-2 ${
+              isAdmin
+                ? 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]'
+                : 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]'
+            }`}>
             <Field label="API Key">
-              <Dropdown
-                className="w-full"
-                selectedOptions={[apiKeyId || 'all']}
-                value={
-                  selectedKey
-                    ? `${selectedKey.owner_name ?? selectedKey.name} · ${selectedKey.request_prefix}`
-                    : copy('全部 API Key', 'All API keys')
-                }
-                onOptionSelect={(_, detail) =>
-                  setApiKeyId(detail.optionValue === 'all' ? '' : String(detail.optionValue ?? ''))
-                }>
-                <Option value="all">{copy('全部 API Key', 'All API keys')}</Option>
-                {(keys.data?.items ?? []).map(key => (
-                  <Option
-                    key={key.id}
-                    value={key.id}
-                    text={`${key.owner_name ?? key.name} · ${key.request_prefix}`}>
-                    {key.owner_name ?? key.name} · {key.request_prefix}
-                  </Option>
-                ))}
-              </Dropdown>
+              <FilterCombobox
+                options={keyOptions}
+                value={apiKeyId}
+                onChange={setApiKeyId}
+                allLabel={copy('全部 API Key', 'All API keys')}
+                searchPlaceholder={copy('输入以筛选 API Key', 'Type to filter API keys')}
+                noMatchLabel={copy('未找到匹配的 API Key', 'No matching API key')}
+              />
             </Field>
-            <Field label={copy('供应商', 'Provider')}>
-              <Dropdown
-                className="w-full"
-                selectedOptions={[providerId || 'all']}
-                value={selectedProvider?.name ?? copy('全部供应商', 'All providers')}
-                onOptionSelect={(_, detail) =>
-                  changeProvider(
-                    detail.optionValue === 'all' ? '' : String(detail.optionValue ?? '')
-                  )
-                }>
-                <Option value="all">{copy('全部供应商', 'All providers')}</Option>
-                {(providers.data?.items ?? []).map(provider => (
-                  <Option key={provider.id} value={provider.id} text={provider.name}>
-                    {provider.name}
-                  </Option>
-                ))}
-              </Dropdown>
-            </Field>
+            {isAdmin ? (
+              <Field label={copy('供应商', 'Provider')}>
+                <FilterCombobox
+                  options={providerOptions}
+                  value={providerId}
+                  onChange={changeProvider}
+                  allLabel={copy('全部供应商', 'All providers')}
+                  searchPlaceholder={copy('输入以筛选供应商', 'Type to filter providers')}
+                  noMatchLabel={copy('未找到匹配的供应商', 'No matching provider')}
+                />
+              </Field>
+            ) : null}
             <Field label={copy('模型', 'Model')}>
-              <Dropdown
-                className="w-full"
+              <FilterCombobox
+                options={modelFilterOptions}
+                value={model}
+                onChange={setModel}
                 disabled={models.isLoading}
-                selectedOptions={[model || 'all']}
-                value={selectedModel?.id ?? copy('全部模型', 'All models')}
-                onOptionSelect={(_, detail) =>
-                  setModel(detail.optionValue === 'all' ? '' : String(detail.optionValue ?? ''))
-                }>
-                <Option value="all">{copy('全部模型', 'All models')}</Option>
-                {modelOptions.map(item => (
-                  <Option
-                    key={item.id}
-                    value={item.id}
-                    text={item.id}>
-                    {item.id}
-                  </Option>
-                ))}
-              </Dropdown>
+                allLabel={copy('全部模型', 'All models')}
+                searchPlaceholder={copy('输入以筛选模型', 'Type to filter models')}
+                noMatchLabel={copy('未找到匹配的模型', 'No matching model')}
+              />
             </Field>
             <Field label={copy('时间范围', 'Time range')}>
               <DateTimeRangePicker maxDurationDays={7} value={timeRange} onChange={setTimeRange} />

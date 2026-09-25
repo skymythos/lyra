@@ -857,18 +857,15 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   const createDraftFamilies = providerDraft
     ? Object.keys(normalizeProviderBaseURLs(providerDraft.base_urls))
     : []
-  // The fetch button accepts any filled Base URL in mock mode (the mock
-  // derives its catalog from every family); the real catalog-preview endpoint
-  // only probes an OpenAI Base URL.
+  // The catalog preview fetches through the first filled Base URL family,
+  // using that family's native contract (OpenAI → Anthropic → Gemini).
   const createDraftOpenAiUrl = providerDraft
     ? (normalizeProviderBaseURLs(providerDraft.base_urls).openai ?? '')
     : ''
   // Fetching without an API key only earns an upstream 401, so the button
   // stays disabled until both are filled; the hint names what is missing and
   // doubles as the disabled-button tooltip and the guard message.
-  const createCatalogMissingUrl = USE_SUPPLY_MOCK
-    ? createDraftFamilies.length === 0
-    : !createDraftOpenAiUrl
+  const createCatalogMissingUrl = createDraftFamilies.length === 0
   const createCatalogMissingKey = !(providerDraft?.api_key ?? '').trim()
   const createCatalogHint =
     createCatalogMissingUrl && createCatalogMissingKey
@@ -877,9 +874,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           'Fill in the API address and API key first.'
         )
       : createCatalogMissingUrl
-        ? USE_SUPPLY_MOCK
-          ? copy('先在上方填写至少一个 API 地址。', 'Fill in at least one API address above first.')
-          : copy('先在上方填写 OpenAI Base URL。', 'Fill in the OpenAI Base URL above first.')
+        ? copy('先在上方填写至少一个 API 地址。', 'Fill in at least one API address above first.')
         : createCatalogMissingKey
           ? copy('请先填写 API Key。', 'Fill in the API key first.')
           : null
@@ -894,7 +889,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     if (!providerDraft || providerDraft.id) return
     if (createCatalogDisabled || createCatalogLoading) return
     if (createCatalog !== null || pendingOffers.length > 0) return
-    const attemptKey = `${createDraftOpenAiUrl}|${(providerDraft.api_key ?? '').trim()}`
+    const attemptKey = `${JSON.stringify(normalizeProviderBaseURLs(providerDraft.base_urls))}|${(providerDraft.api_key ?? '').trim()}`
     if (autoFetchedCatalogKeyRef.current === attemptKey) return
     autoFetchedCatalogKeyRef.current = attemptKey
     void fetchCreateCatalog()
@@ -904,8 +899,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     createCatalogDisabled,
     createCatalogLoading,
     createCatalog,
-    pendingOffers.length,
-    createDraftOpenAiUrl
+    pendingOffers.length
   ])
 
   // Offers of the provider currently open in the edit dialog, with their
@@ -1132,7 +1126,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       const result = USE_SUPPLY_MOCK
         ? await mockSupply.workspaceSupplyCatalogByProtocols(createDraftFamilies)
         : await realSupply.workspaceSupplyCatalogPreview(
-            createDraftOpenAiUrl,
+            normalizeProviderBaseURLs(providerDraft.base_urls),
             providerDraft.api_key?.trim() ?? ''
           )
       setCreateCatalog(result.models)
@@ -4267,8 +4261,8 @@ function ModelsTable({
                 </TableCell>
                 <TableCell>
                   <Text size={200} className="font-mono whitespace-nowrap">
-                    {copy('入', 'in')} ${formatPrice(model.employee_input_price)} /{' '}
-                    {copy('出', 'out')} ${formatPrice(model.employee_output_price)} /{' '}
+                    {copy('输入', 'in')} ${formatPrice(model.employee_input_price)} /{' '}
+                    {copy('输出', 'out')} ${formatPrice(model.employee_output_price)} /{' '}
                     {copy('缓存', 'cache')} ${formatPrice(model.employee_cached_input_price)}
                   </Text>
                 </TableCell>

@@ -141,7 +141,10 @@ func (uc *ObservabilityUsecase) Get(
 	userID int64,
 	query ObservabilityQuery,
 ) (*ObservabilityResult, error) {
-	if _, err := uc.identity.RequireAdmin(ctx, userID); err != nil {
+	// Members may query observability too, but always scoped to their own keys
+	// (personal plus project memberships), mirroring the token trend usecase.
+	scopedUserID, err := uc.identity.ResolveAnalyticsUserScope(ctx, userID, AnalyticsScopeInput{})
+	if err != nil {
 		return nil, err
 	}
 
@@ -168,7 +171,32 @@ func (uc *ObservabilityUsecase) Get(
 		if key == nil {
 			return nil, apierr.New(apierr.KeyNotFound, "key not found")
 		}
+		if scopedUserID != nil {
+			visible := false
+			switch key.ScopeType {
+			case APIKeyScopeUser:
+				visible = key.ScopeID == *scopedUserID
+			case APIKeyScopeProject:
+				visible, err = uc.keys.IsProjectMember(ctx, key.ScopeID, *scopedUserID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !visible {
+				return nil, apierr.New(apierr.PermissionDenied, "not allowed to view this key")
+			}
+		}
 		window.APIKeyIDs = []int64{key.ID}
+	} else if scopedUserID != nil {
+		window.APIKeyIDs, err = uc.keys.ListTokenTrendAPIKeyIDs(ctx, *scopedUserID)
+		if err != nil {
+			return nil, err
+		}
+		// Never fall through to an unscoped query for members: without key
+		// selectors the metrics read would span the whole platform.
+		if len(window.APIKeyIDs) == 0 {
+			return buildObservabilityResult(window, query.APIKeyID, query.ProviderID, modelID, emptyObservabilityRaw()), nil
+		}
 	}
 
 	mappings, err := uc.scope.ListProviderModels(ctx)
@@ -305,6 +333,17 @@ func normalizeProviderMappings(mappings []ObservabilityProviderModels) []Observa
 func containsString(values []string, target string) bool {
 	index := sort.SearchStrings(values, target)
 	return index < len(values) && values[index] == target
+}
+
+// emptyObservabilityRaw reports a scoped query that matched no API keys, so
+// the console renders empty charts instead of an error banner.
+func emptyObservabilityRaw() *ObservabilityRaw {
+	return &ObservabilityRaw{
+		TokenStatus:   TokenTrendDataEmpty,
+		RuntimeStatus: TokenTrendDataEmpty,
+		LatencyStatus: TokenTrendDataEmpty,
+		CacheStatus:   TokenTrendDataEmpty,
+	}
 }
 
 func buildObservabilityResult(
