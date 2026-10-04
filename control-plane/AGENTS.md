@@ -4,7 +4,7 @@
 
 ## English
 
-- Use `luky116 <luky116@skymythos.ai>` for author and committer, configured through repository-local `user.name` and `user.email`; verify both identities with `git var` before every commit.
+- Configure author and committer identity through repository-local `user.name` and `user.email`; do not rely on global defaults. Verify `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` before every commit.
 - Write all source, configuration and script comments in English. Write complete commit messages in English.
 - Maintain equivalent English and Simplified Chinese documentation with explicit language links or sections.
 - Preserve `AGPL-3.0-only` and the unmodified `LICENSE`. Do not publish secrets, private endpoints, production identifiers or historical deployment data.
@@ -16,7 +16,7 @@
 
 ## 中文
 
-- Author 和 Committer 使用 `luky116 <luky116@skymythos.ai>`，通过仓库本地 `user.name` 与 `user.email` 配置；每次提交前用 `git var` 验证两个身份。
+- 通过仓库本地 `user.name` 与 `user.email` 配置 Author 和 Committer 身份，不要沿用全局默认身份。每次提交前使用 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 核验。
 - 源码、配置和脚本中的所有注释使用英文；完整提交信息使用英文。
 - 维护语义等价的英文与简体中文文档，提供明确的语言链接或章节。
 - 保持 `AGPL-3.0-only` 与未修改的 `LICENSE`。不得发布密钥、私有端点、生产标识或历史部署数据。

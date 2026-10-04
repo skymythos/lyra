@@ -6,7 +6,7 @@
 
 - Product commands run from the repository root. Rust code belongs in `gateway/`; Go code and its embedded console belong in `control-plane/` and `control-plane/console/`. Keep the root Cargo lockfile and release profile. Use `make build`, `make verify`, and `make up` for the complete product.
 
-- Use `luky116 <luky116@skymythos.ai>` as both author and committer, configured through repository-local `user.name` and `user.email`. Verify `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` before every commit.
+- Configure author and committer identity through repository-local `user.name` and `user.email`; do not rely on global defaults. Verify `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` before every commit.
 - Confirm the intended repository before configuring `origin`.
 
 - Write all code comments in English, including comments in scripts,
@@ -29,7 +29,7 @@
 
 - 产品命令在仓库根目录执行。Rust 代码归属 `gateway/`，Go 代码及其内嵌控制台归属 `control-plane/` 和 `control-plane/console/`。保留根 Cargo 锁文件和 release profile；通过 `make build`、`make verify` 和 `make up` 操作完整产品。
 
-- Author 和 Committer 均使用 `luky116 <luky116@skymythos.ai>`，通过仓库本地 `user.name` 与 `user.email` 配置。每次提交前使用 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 核验。
+- 通过仓库本地 `user.name` 与 `user.email` 配置 Author 和 Committer 身份，不要沿用全局默认身份。每次提交前使用 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 核验。
 - 配置 `origin` 前须明确目标仓库。
 
 - 所有代码注释必须使用英文，包括脚本、配置、模板和文档示例中的注释。
