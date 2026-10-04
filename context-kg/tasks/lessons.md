@@ -11,8 +11,8 @@
 - A single-Workspace open-source product should be modeled as one instance with multiple users. Do not retain tenant membership joins, Workspace selection adapters, or historical multi-Workspace adoption merely to reuse enterprise code. Preserve user and API key authorization, monetary budgets, and accounting relations explicitly.
 - Keep tables only for the approved open-source product capabilities. Existing references in inherited code are deletion dependencies, not proof that a feature belongs in the product. Remove excluded content, discount and segmentation features across source, schema and tests; use one usage table when account tiers are not a product concept.
 - After local acceptance, remove task-created test databases, accounts, Redis keys, credentials and background processes unless the user asks to keep the environment. Record cleanup evidence. Open-source schema review must check actual runtime dependencies and remove unused commercial definitions, not only UI entries.
-- Verify commit identity and SSH authentication independently. This project routes GitHub access through `github-enterprises`; an absent remote is not permission to infer an owner or create a repository.
-- This project uses `avatr-ai <avatr@skymythos.ai>` for Git author and committer identity. Load the project `.gitconfig` through the repository-local include and verify both effective identities before committing; global defaults are not authoritative for this project.
+- Verify commit identity and GitHub authentication independently. An absent remote is not permission to infer an owner or create a repository.
+- Configure Git author and committer identity through repository-local `user.name` and `user.email`, and verify both effective identities before committing; global defaults are not authoritative for this project.
 - Verify inherited rules individually: English comments, English commit subjects and bodies, bilingual documents and language links, local checks and CI. A check that omits commits does not cover the complete contract.
 - Preserve the approved AGPL-3.0-only choice in package metadata, container notices and documents. Explain corresponding-source obligations without claiming that all independent customer software must be disclosed.
 
@@ -55,7 +55,7 @@
 - 2026-09-11 用户明确供应商平等，使用权重均衡分配，不采用默认主备；故障兜底在剩余可用供应绑定中按权重从高到低尝试。权重建议归属逻辑模型与供应商的绑定。保留 API Key 与模型亲和性时，必须说明权重控制新绑定分配，不能承诺请求数严格按比例；不把供应商切换扩展为未经授权的模型降级。
 
 - 当用户要求参照现有产品体验时，先登录指定页面核对实际导航、布局与详情交互，再结合新需求修改原型；源码分析和通用管理台设计不能替代真实页面体验。
-- 分别验证提交身份和 SSH 认证账号。本项目通过 `github-enterprises` 连接 GitHub；远端为空时不能推断 owner 或擅自创建仓库。
-- 本项目 Git Author 与 Committer 固定使用 `avatr-ai <avatr@skymythos.ai>`。通过仓库本地 include 加载项目 `.gitconfig`，提交前核验两项实际身份；不能直接沿用全局默认身份。
+- 分别验证提交身份和 GitHub 认证账号。远端为空时不能推断 owner 或擅自创建仓库。
+- 通过仓库本地 `user.name` 与 `user.email` 配置 Git Author 与 Committer，提交前核验两项实际身份；不能直接沿用全局默认身份。
 - 逐项验证继承规则：英文注释、英文 commit 标题与正文、双语文档及语言入口、本地检查和 CI；遗漏 commit 的检查器不能代表约束完整覆盖。
 - 将已确认的 AGPL-3.0-only 同步到包声明、容器许可声明和文档；准确说明对应源码义务，不宣称客户所有独立软件都必须公开。

@@ -9,22 +9,18 @@ Thank you for contributing to AI Gateway. Before opening a pull request, read
 
 ### Project Git configuration
 
-This project uses `avatr-ai <avatr@skymythos.ai>` for both author and committer.
-Git does not automatically load a project `.gitconfig`. In a new checkout, load
-it explicitly before committing:
+The repository does not ship Git configuration. Access GitHub over HTTPS or
+`git@github.com:` SSH URLs, and configure your author and committer identity
+with repository-local `user.name` and `user.email`. Verify both before
+publishing:
 
 ```bash
-git config --local include.path "$(git rev-parse --show-toplevel)/.gitconfig"
 git var GIT_AUTHOR_IDENT
 git var GIT_COMMITTER_IDENT
+git ls-remote origin  # or, for SSH: ssh -T git@github.com
 ```
 
-The project config rewrites GitHub SSH and HTTPS URLs to the local SSH alias
-`github-enterprises`. Configure that alias in your SSH config with
-`HostName ssh.github.com`, `Port 443`, `User git`,
-`PreferredAuthentications publickey`, `IdentitiesOnly yes`, and the appropriate
-identity file. Verify account authentication with `ssh -T github-enterprises`.
-Commit identity and the account authenticated by SSH are separate settings;
+Commit identity and the account authenticated with GitHub are separate settings;
 verify both before publishing. Set `origin` only to the confirmed target repository.
 
 ### Development requirements
@@ -66,20 +62,18 @@ Character checks supplement manual English and translation review.
 
 ### 项目 Git 配置
 
-本项目 Author 和 Committer 均使用 `avatr-ai <avatr@skymythos.ai>`。
-Git 不会自动加载项目 `.gitconfig`；新 checkout 提交前须显式加载：
+仓库不附带 Git 配置。通过 HTTPS 或 `git@github.com:` SSH 地址访问 GitHub，
+并用仓库本地 `user.name` 与 `user.email` 配置 Author 和 Committer 身份。
+发布前分别核验：
 
 ```bash
-git config --local include.path "$(git rev-parse --show-toplevel)/.gitconfig"
 git var GIT_AUTHOR_IDENT
 git var GIT_COMMITTER_IDENT
+git ls-remote origin  # or, for SSH: ssh -T git@github.com
 ```
 
-项目配置会将 GitHub SSH 和 HTTPS 地址改写到本机 SSH 别名 `github-enterprises`。
-在 SSH 配置中为此别名设置 `HostName ssh.github.com`、`Port 443`、`User git`、
-`PreferredAuthentications publickey`、`IdentitiesOnly yes`，并配置对应密钥文件。
-使用 `ssh -T github-enterprises` 验证账号认证。提交身份与 SSH 认证账号属于两项独立配置，
-发布前须分别核验。`origin` 仅指向已确认的目标仓库。
+提交身份与 GitHub 认证账号属于两项独立配置，发布前须分别核验。
+`origin` 仅指向已确认的目标仓库。
 
 ### 开发要求
 
