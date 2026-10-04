@@ -25,13 +25,13 @@ jobs:
       deployment: ${{ github.event_name != 'pull_request' || steps.filter.outputs.deployment == 'true' }}
     steps:
       # On pull_request the action lists changed files through the GitHub API, so no checkout is needed.
+      # Workflow-only changes no longer run every job; pushes to main run all jobs, which surfaces CI configuration problems there.
       - if: github.event_name == 'pull_request'
         id: filter
         uses: dorny/paths-filter@v3
         with:
           filters: |
             gateway: &gateway
-              - '.github/workflows/**'
               - 'Makefile'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -40,7 +40,6 @@ jobs:
               - 'gateway/**'
               - 'tools/mock-llm-provider/**'
             control-plane: &control-plane
-              - '.github/workflows/**'
               - 'Makefile'
               - 'control-plane/**'
             deployment:
