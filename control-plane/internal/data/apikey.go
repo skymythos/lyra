@@ -94,7 +94,7 @@ func (r *apiKeyRepo) List(ctx context.Context, vis *biz.APIKeyVisibility, query,
 		db = db.Where("api_keys.scope_type = ?", scopeType)
 	}
 	if ownerUserID != 0 {
-		// Member filter matches the "成员" column: only that member's personal key.
+		// Member filter matches the member column: only that member's personal key.
 		db = db.Where("api_keys.scope_type = ? AND api_keys.scope_id = ?",
 			biz.APIKeyScopeUser, ownerUserID)
 	}
@@ -120,7 +120,7 @@ func (r *apiKeyRepo) List(ctx context.Context, vis *biz.APIKeyVisibility, query,
 		out = append(out, toBizAPIKey(&rows[i]))
 	}
 	if err := r.hydrateLastUsedFromUsage(ctx, out); err != nil {
-		r.log.Warnf("apikey list last-used aggregation: %v", err)
+		r.log.Warnw("msg", "apikey list last-used aggregation failed", "err", err)
 	}
 	return out, total, nil
 }

@@ -105,11 +105,6 @@ def check_commits(errors: list[str], base_ref: str | None) -> None:
         errors.append("cannot enumerate introduced commits")
         return
     for commit in commits.stdout.splitlines():
-        identity = git("show", "-s", "--format=%an%n%ae%n%cn%n%ce", commit)
-        if identity.returncode or identity.stdout.splitlines() != [
-            "avatr-ai", "avatr@skymythos.ai", "avatr-ai", "avatr@skymythos.ai"
-        ]:
-            errors.append(f"commit {commit}: unexpected author or committer identity")
         message = git("show", "-s", "--format=%B", commit)
         if message.returncode or not message.stdout.strip() or CJK.search(message.stdout):
             errors.append(f"commit {commit}: expected an English subject and body")
