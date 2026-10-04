@@ -26,30 +26,24 @@ jobs:
     steps:
       # On pull_request the action lists changed files through the GitHub API, so no checkout is needed.
       # Workflow-only changes no longer run every job; pushes to main run all jobs, which surfaces CI configuration problems there.
+      # Each filter is one positive brace glob plus exclusions, so 'every' means "inside the inputs and not excluded".
+      # Deployment watches only packaging inputs; source changes are covered by the gateway and control-plane jobs
+      # and by the full run on main.
       - if: github.event_name == 'pull_request'
         id: filter
         uses: dorny/paths-filter@v3
         with:
+          predicate-quantifier: 'every'
           filters: |
-            gateway: &gateway
-              - 'Makefile'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'rust-toolchain.toml'
-              - '.cargo/**'
-              - 'gateway/**'
-              - 'tools/mock-llm-provider/**'
-            control-plane: &control-plane
-              - 'Makefile'
-              - 'control-plane/**'
+            gateway:
+              - '{Makefile,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Cargo.toml,gateway/{src,tests}/**,tools/mock-llm-provider/Cargo.toml,tools/mock-llm-provider/src/**}'
+              - '!**/*.md'
+            control-plane:
+              - '{Makefile,control-plane/{Makefile,go.mod,go.sum,compose.yaml},control-plane/{cmd,internal,pkg,configs,migrations}/**,control-plane/console/{package.json,package-lock.json,assets.go,vite.config.ts,react-router.config.ts,tsconfig.app.json,tsconfig.node.json},control-plane/console/{src,public}/**,control-plane/tools/{check_open_source.py,run_local_smoke.py,smoke_test.py}}'
+              - '!**/*.md'
             deployment:
-              - *gateway
-              - *control-plane
-              - 'deploy/**'
-              - 'scripts/init_env.py'
-              - 'scripts/smoke.py'
-              - '.dockerignore'
-              - 'LICENSE'
+              - '{Makefile,deploy/**,scripts/{init_env.py,smoke.py},.dockerignore,LICENSE,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Dockerfile,control-plane/{Dockerfile,.dockerignore,LICENSE,go.mod,go.sum},control-plane/configs/**,control-plane/migrations/**,control-plane/console/{package.json,package-lock.json}}'
+              - '!**/*.md'
 
   repo:
     runs-on: ubuntu-latest
