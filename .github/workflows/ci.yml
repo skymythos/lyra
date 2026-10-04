@@ -8,19 +8,90 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  gateway:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      # Pushes to main always run every job so main keeps complete verification.
+      gateway: ${{ github.event_name != 'pull_request' || steps.filter.outputs.gateway == 'true' }}
+      control-plane: ${{ github.event_name != 'pull_request' || steps.filter.outputs.control-plane == 'true' }}
+      deployment: ${{ github.event_name != 'pull_request' || steps.filter.outputs.deployment == 'true' }}
+    steps:
+      # On pull_request the action lists changed files through the GitHub API, so no checkout is needed.
+      - if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            gateway: &gateway
+              - '.github/workflows/**'
+              - 'Makefile'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - 'gateway/**'
+              - 'tools/mock-llm-provider/**'
+            control-plane: &control-plane
+              - '.github/workflows/**'
+              - 'Makefile'
+              - 'control-plane/**'
+            deployment:
+              - *gateway
+              - *control-plane
+              - 'deploy/**'
+              - 'scripts/init_env.py'
+              - 'scripts/smoke.py'
+              - '.dockerignore'
+              - 'LICENSE'
+
+  repo:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: make check
+        env:
+          CHECK_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+
+  gateway:
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
+          df -h /
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.94.0
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo apt-get update && sudo apt-get install --yes libclang-dev cmake build-essential
       - run: docker pull redis:7-alpine
       - run: make build-gateway verify-gateway
 
   control-plane:
+    needs: changes
+    if: needs.changes.outputs.control-plane == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -48,8 +119,15 @@ jobs:
         run: docker compose -f control-plane/compose.yaml down -v
 
   deployment:
+    needs: changes
+    if: needs.changes.outputs.deployment == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
+          df -h /
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
@@ -60,11 +138,21 @@ jobs:
 
   check:
     if: always()
-    needs: [gateway, control-plane, deployment]
+    needs: [changes, repo, gateway, control-plane, deployment]
     runs-on: ubuntu-latest
     steps:
-      - run: test "$GATEWAY" = success && test "$CONTROL_PLANE" = success && test "$DEPLOYMENT" = success
+      - run: |
+          test "$CHANGES" = success
+          test "$REPO" = success
+          for result in "$GATEWAY" "$CONTROL_PLANE" "$DEPLOYMENT"; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "Dependent job finished with result: $result"; exit 1 ;;
+            esac
+          done
         env:
+          CHANGES: ${{ needs.changes.result }}
+          REPO: ${{ needs.repo.result }}
           GATEWAY: ${{ needs.gateway.result }}
           CONTROL_PLANE: ${{ needs.control-plane.result }}
           DEPLOYMENT: ${{ needs.deployment.result }}
