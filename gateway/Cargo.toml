@@ -6,6 +6,10 @@ rust-version = "1.94"
 license = "AGPL-3.0-only"
 publish = false
 
+[features]
+default = ["aws-runtime-secret"]
+aws-runtime-secret = ["dep:aws-config", "dep:aws-sdk-secretsmanager"]
+
 [[bin]]
 name = "tclaw-gateway"
 path = "src/main.rs"
@@ -45,8 +49,8 @@ url = "2.5.8"
 zeroize = "1.8.2"
 
 # Rust 1.94.0 cannot compile the latest AWS SDK releases (MSRV 1.94.1).
-aws-config = { version = "=1.8.10", default-features = false, features = ["default-https-client", "rt-tokio"] }
-aws-sdk-secretsmanager = { version = "=1.108.0", default-features = false, features = ["default-https-client", "rt-tokio", "rustls"] }
+aws-config = { version = "=1.8.10", optional = true, default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-secretsmanager = { version = "=1.108.0", optional = true, default-features = false, features = ["default-https-client", "rt-tokio", "rustls"] }
 opentelemetry = { version = "0.31", features = ["trace"] }
 opentelemetry_sdk = { version = "0.31", features = ["trace", "rt-tokio"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
@@ -54,11 +58,7 @@ tracing-opentelemetry = "0.32"
 tracing-futures = "0.2"
 
 
-[target.'cfg(not(target_env = "musl"))'.dependencies]
-rocksdb = { version = "=0.25.0", default-features = false, features = ["bindgen-runtime", "lz4"] }
-
-[target.'cfg(target_env = "musl")'.dependencies]
-rocksdb = { version = "=0.25.0", default-features = false, features = ["bindgen-static", "lz4"] }
+redb = "=4.4.0"
 
 [dev-dependencies]
 mock-llm-provider = { path = "../tools/mock-llm-provider" }

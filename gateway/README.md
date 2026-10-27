@@ -30,7 +30,8 @@ Use the root Makefile and deployment guide to run both components together.
 ## Requirements
 
 - Rust 1.94.0, as pinned by `rust-toolchain.toml`.
-- A C++20 build toolchain, CMake, and Clang/libclang when compiling on Linux.
+- A native C toolchain and CMake for the TLS dependency. Only the standalone
+  legacy outbox converter requires C++20 and Clang/libclang.
 - A reachable Redis instance.
 - A compatible usage-report endpoint.
 - A stable gateway instance ID.
@@ -71,6 +72,11 @@ Requests use `Authorization: Bearer <key>` or `X-API-Key: <key>`. A request can
 only succeed after its credential and provider route have been projected into
 Redis. The repository's tests show the expected projection shape, but test
 fixtures are not a production provisioning API.
+
+## Build modes and storage upgrades
+
+See [gateway builds and durable storage](../docs/gateway-build-storage.md#english)
+for the quick profile, optional AWS build, and offline RocksDB-to-redb conversion.
 
 ## Container image
 

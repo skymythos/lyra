@@ -16,8 +16,8 @@ from init_env import ROOT, load_env
 def doctor() -> None:
     commands = [
         ["go", "version"], ["rustc", "--version"], ["cargo", "--version"],
-        ["node", "--version"], ["npm", "--version"], ["cmake", "--version"],
-        ["clang", "--version"], ["docker", "compose", "version"],
+        ["node", "--version"], ["npm", "--version"], ["cc", "--version"], ["cmake", "--version"],
+        ["docker", "compose", "version"],
         ["docker", "version", "--format", "{{.Server.Version}}"],
     ]
     for command in commands:
@@ -27,7 +27,7 @@ def doctor() -> None:
         print(f"{command[0]}: {result.stdout.splitlines()[0]}", flush=True)
         if command[0] == "node" and int(result.stdout.strip().lstrip("v").split(".")[0]) < 24:
             raise RuntimeError("Node.js 24 or newer is required")
-    print("Tool checks passed. Rust native dependencies also require libclang and a C++20 toolchain.")
+    print("Tool checks passed. The legacy usage outbox migration tool requires libclang and a C++20 toolchain.")
 
 
 def runtime_env(values: dict[str, str]) -> dict[str, str]:

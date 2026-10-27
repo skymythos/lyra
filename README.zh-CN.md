@@ -59,7 +59,7 @@ Anthropic 兼容客户端使用同一把 Key 访问 `/v1/messages`。[平台控�
 
 ## 本地开发
 
-使用 Go 1.26.5（模块最低版本记录在 `control-plane/go.mod`）、Rust 1.94.0、Node.js 24+、Python 3.11+、Make，以及包含 CMake 和 Clang/libclang 的 C++20 工具链。Rust 工具链固定在根目录。依赖服务和容器测试需要 Docker，`make build` 本身无需 Docker。
+使用 Go 1.26.5（模块最低版本记录在 `control-plane/go.mod`）、Rust 1.94.0、Node.js 24+、Python 3.11+、Make，以及原生 C 工具链与 CMake。仅独立的旧 outbox 转换工具需要 C++20 和 Clang/libclang。Rust 工具链固定在根目录。依赖服务和容器测试需要 Docker，`make build` 本身无需 Docker。
 
 ```sh
 make doctor
@@ -67,7 +67,7 @@ make build
 make dev
 ```
 
-`make build` 先编译控制台，再将其嵌入 `control-plane/bin/server`，并构建 `target/debug/tclaw-gateway` 及 Rust 测试工具。`make release` 构建优化后的网关。各语言保留原生锁文件；仓库只有一个 Go module、一个 npm package 和一个 Rust workspace。
+`make build` 先编译控制台，再将其嵌入 `control-plane/bin/server`，并构建 `target/debug/tclaw-gateway` 及 Rust 测试工具。`make release` 构建优化后的网关。各语言保留原生锁文件；仓库包含一个 Go module、一个 npm package 和主 Rust workspace。旧 outbox 转换工具使用隔离的 Rust workspace 和锁文件，因此普通构建不编译 RocksDB。参见[网关构建与存储](docs/gateway-build-storage.md#中文)。
 
 `make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 网关和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器和网关本地用量送达队列继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
 

@@ -486,7 +486,12 @@ async fn different_api_keys_keep_independent_rpm_ledgers_across_two_instances() 
     wait_for_provider_requests(provider_port, 2).await;
 
     let rejected = post_chat_response(port_two, first_seed.credential, 1).await;
-    assert_eq!(response_status(&rejected), Some(429));
+    assert_eq!(
+        response_status(&rejected),
+        Some(429),
+        "{}",
+        String::from_utf8_lossy(&rejected)
+    );
     assert_eq!(
         response_json(&rejected)["error"]["code"],
         "api_key_rpm_exceeded"

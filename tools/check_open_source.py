@@ -25,6 +25,7 @@ BILINGUAL_DOCS = (
     "AGENTS.md",
     "LICENSING.md",
     "context-kg/tasks/lessons.md",
+    "docs/gateway-build-storage.md",
     "tools/mock-llm-provider/README.md",
 )
 
@@ -134,7 +135,11 @@ def check_license(errors: list[str]) -> None:
     license_path = ROOT / "LICENSE"
     if not license_path.is_file() or hashlib.sha256(license_path.read_bytes()).hexdigest() != LICENSE_SHA256:
         errors.append("LICENSE must be the unmodified official AGPL v3 text")
-    for manifest in ("gateway/Cargo.toml", "tools/mock-llm-provider/Cargo.toml"):
+    for manifest in (
+        "gateway/Cargo.toml",
+        "tools/mock-llm-provider/Cargo.toml",
+        "tools/usage-outbox-migrate/Cargo.toml",
+    ):
         content = (ROOT / manifest).read_text().split("[package]", 1)[1]
         package = content.split("\n[", 1)[0]
         if not re.search(r'^license\s*=\s*"AGPL-3.0-only"\s*$', package, re.MULTILINE):

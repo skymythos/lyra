@@ -1,3 +1,67 @@
+## AMD64 image validation and main publication / AMD64 镜像验证与 main 发布
+
+### English
+
+Scope: complete Linux AMD64 Gateway image, runtime smoke and independent-runner OCI cache transfer validation using the current source; publish only this task's redb/build changes to main after all checks pass. AMD64 execution uses emulation on the ARM64 Docker host. Preserve unrelated local resources; do not deploy or migrate live data.
+
+- [x] Build the complete AMD64 release image and run non-root, HTTP, library and persistent-volume restart smoke checks.
+- [x] Transfer mode=max cache to an empty independent BuildKit runner and verify offline source-edit recompilation with binary and behavior controls.
+- [x] Review the complete patch, bilingual documentation and required checks; verify repository-local identity and prepare the task-only patch for a normal main push.
+
+### 中文
+
+范围：以当前源码补齐 Linux AMD64 Gateway 镜像、运行时冒烟及独立 runner OCI 缓存传递验证；全部检查通过后，仅将本任务 redb/构建改动发布到 main。AMD64 在 ARM64 Docker 主机上模拟执行。保留无关本地资源，不部署或迁移运行数据。
+
+- [x] 构建完整 AMD64 release 镜像，验证非 root、HTTP、运行库和持久卷重启。
+- [x] 将 mode=max 缓存传入独立空 BuildKit runner，通过二进制和行为对照验证离线源码增量编译。
+- [x] 复核全部补丁、双语文档与必需检查，核验仓库本地身份并准备仅含本任务改动的普通 main 推送。
+
+Review / 复核：AMD64 image/runtime checks and independent OCI cache restoration pass: full build 718.967s, restored build 9.266s, source-edit build 98.791s (Cargo 60s). Only the application recompiles offline; binary hashes and behavior controls pass. Independent code review found no blockers. Ready for authorized main publication. Hosted GHA and native AMD64 hosts remain unverified. This authorization supersedes the earlier no-push boundary for the current task only. / AMD64 镜像、运行时和独立 OCI 缓存恢复均通过：完整构建 718.967 秒，恢复构建 9.266 秒，源码修改后构建 98.791 秒（Cargo 60 秒）。仅应用离线重编译，哈希与行为对照通过；独立代码复核未发现阻断项，已准备按授权发布 main。GitHub 托管缓存与 AMD64 原生主机尚未验证；本次授权仅对当前任务覆盖前文不推送的阶段边界。
+
+## Docker image and exported cache validation / Docker 镜像与导出缓存验证
+
+### English
+
+Scope: complete the pending Gateway Docker validation from the frozen current source. Preserve all existing edits. Use task-owned builders, cache artifacts, images, containers, and volumes. Do not commit, push, or change global Docker settings.
+
+- [x] Build the complete release image and verify startup, runtime libraries, non-root ownership, and redb reopen using temporary services and storage.
+- [x] Export mode=max cache from builder A, restore it in empty builder B with independent state, and prove dependency reuse after a source-only edit.
+- [x] Record commands, timings, image/source digests, and validation boundaries; clean up only temporary task resources.
+
+### 中文
+
+范围：以当前冻结源码补齐 Gateway Docker 验证，保留全部已有改动；仅使用本任务的 builder、缓存、镜像、容器和卷。不提交、推送或修改全局 Docker 设置。
+
+- [x] 构建完整 release 镜像，使用临时服务与存储验证启动、运行库、非 root 权限和 redb 重开。
+- [x] 从 builder A 导出 mode=max 缓存，在状态独立且为空的 builder B 恢复，并验证仅修改源码后依赖复用。
+- [x] 保存命令、耗时、镜像/源码摘要与验收边界，只清理任务临时资源。
+
+Review / 复核：Linux ARM64 image and runtime smoke pass. Independent empty BuildKit consumer restores OCI mode=max cache in 7.215s; a source edit rebuilds only the application offline in 65.192s including image load (Cargo: 32.46s). Binary hashes and a behavior probe verify both reuse and recompilation. Temporary resources removed; no commit/push. Hosted GitHub Actions cache and different physical hosts remain unverified. / Linux ARM64 镜像与运行时冒烟通过；独立空 BuildKit 消费方通过 OCI mode=max 缓存 7.215 秒恢复。源码修改后仅离线重编译应用，含镜像加载 65.192 秒（Cargo 32.46 秒），哈希及行为探针确认缓存复用与真实重编译。临时资源已清理，未提交推送；GitHub 托管缓存与另一物理主机尚未验证。
+
+## Gateway redb and build optimization / 网关 redb 与构建优化
+
+### English
+
+Scope: replace the gateway usage outbox engine and optimize its builds; preserve synchronous durability, payloads, release behavior, and default AWS support. The required feature matrix exposed an existing quota ACK race; a bounded contract repair and deterministic regressions were included. No commit, push, deployment, or live data migration is authorized.
+
+- [x] Replace RocksDB with redb and test atomic commits, failed writes, concurrency, and process-crash recovery.
+- [x] Add an isolated offline migration tool with source locking, byte-preserving conversion, atomic publication, and interruption tests.
+- [x] Add a quick profile, optional AWS integration, and reusable Docker dependency layers without weakening existing checks.
+- [x] Fix the in-flight quota-demand race exposed by the feature matrix; retain authoritative 429, failure 503, and the original deadline.
+- [x] Measure comparable builds, run repository/Rust/migration checks, review bilingual documentation and final diff.
+
+### 中文
+
+范围：替换网关用量 outbox 引擎并优化其构建，保留同步持久性、原始载荷、正式 release 行为和默认 AWS 支持。必需 feature 矩阵暴露既有配额 ACK 竞态，因此纳入有界的合同修复及确定性回归。未授权提交、推送、部署或迁移实际运行数据。
+
+- [x] 替换 RocksDB 为 redb，验证原子提交、写入失败、并发和进程崩溃恢复。
+- [x] 增加隔离的离线迁移工具，验证源库锁定、字节等价转换、原子发布与中断恢复。
+- [x] 增加 quick profile、可选 AWS 集成和可复用 Docker 依赖层，保留现有门禁。
+- [x] 修复 feature 矩阵暴露的配额在途需求竞态，保留权威拒绝 429、故障 503 和原等待期限。
+- [x] 对比构建效果，执行仓库/Rust/迁移检查，复核双语文档和最终 diff。
+
+Review / 复核：Both feature matrices (260 tests each), migration tests (9), Clippy, formatting, and current-change checks pass. The previously failing E2E passes 12 consecutive runs. Final release cold build: 143.74s → 83.80s (41.7% reduction); quick source rebuild: 15.67s versus release 50.98s. The Docker follow-up above now verifies the complete ARM64 image and isolated-runner local cache transfer. / 两种 feature 配置各 260 项测试、9 项迁移测试、Clippy、格式及当前改动检查通过；原失败 E2E 连续 12 次通过。最终正式 release 冷构建 143.74s → 83.80s，缩短 41.7%；quick 源码重编译 15.67s，正式 release 为 50.98s。上方 Docker 后续任务已补齐完整 ARM64 镜像与隔离 runner 本地缓存传递验证。
+
 ## 供应商目录预览与创建闭环真实化 · 2026-09-13
 
 - [x] 新增 `POST /supply/providers/catalog-preview`：供应商未保存时凭 base_url + api_key 拉取上游 `/v1/models` 目录，复用 SSRF 校验与安全抓取链。

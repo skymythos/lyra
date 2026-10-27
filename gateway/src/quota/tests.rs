@@ -221,6 +221,145 @@ async fn waits_once_for_demand_sized_grant_without_double_counting_demand() {
 }
 
 #[tokio::test]
+async fn unrelated_ack_keeps_target_demand_waiting_until_its_own_batch_ack() {
+    let clock = ManualClock::new(1_000_000);
+    let manager = waiting_manager(&clock, Duration::from_secs(1));
+    manager.set_sync_actor_started(true);
+    let unrelated = [layer(Scope::ApiKey, "apikey:unrelated", 1, 1, 0, 0)];
+    let target = [layer(Scope::ApiKey, "apikey:target", 1, 1, 0, 0)];
+
+    assert!(manager.admit(admission(0, &unrelated)).1.rejected());
+    let old_pending = manager.prepare_sync_request().unwrap();
+    let waiter = manager.admit_with_wait(admission(0, &target));
+    tokio::pin!(waiter);
+    assert!(futures_util::poll!(&mut waiter).is_pending());
+
+    // An unrelated acknowledgement wakes the global watch. The actor can
+    // collect target demand before the waiter resumes, but has not received
+    // target's authoritative result yet.
+    acknowledge(&manager, &old_pending, clock.now(), Vec::new());
+    let target_pending = manager.prepare_sync_request().unwrap();
+    assert_eq!(target_pending.entries.len(), 1);
+    assert_eq!(target_pending.entries[0].identity, target[0].identity);
+    assert_eq!(target_pending.entries[0].demand_requests, 1);
+    assert!(
+        futures_util::poll!(&mut waiter).is_pending(),
+        "an unrelated ack must not reject demand still awaiting its own batch ack"
+    );
+
+    let mut exhausted = grant(&target[0], 0, 0, 0, clock.now() + 10_000);
+    exhausted.usage = Some(crate::quota::CoordinatorUsageSnapshot {
+        snapshot_at_ms: clock.now(),
+        rpm: crate::quota::ResourceUsageSnapshot {
+            total_limit: 1,
+            current_usage: 1,
+            observed_usage: Some(1),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    acknowledge(&manager, &target_pending, clock.now(), vec![exhausted]);
+    let (_, decision, outcome) = waiter.await;
+    assert!(decision.rejected());
+    assert_eq!(decision.dimension, Some(Dimension::Rpm));
+    assert_eq!(decision.usage.unwrap().current_usage, 1);
+    assert_eq!(outcome, Some(AdmissionWaitOutcome::Rejected));
+}
+
+#[tokio::test]
+async fn failed_inflight_demand_rejects_without_an_authoritative_usage_snapshot() {
+    let clock = ManualClock::new(1_000_000);
+    let manager = waiting_manager(&clock, Duration::from_secs(1));
+    manager.set_sync_actor_started(true);
+    let layers = [layer(Scope::ApiKey, "apikey:transport-failure", 1, 1, 0, 0)];
+    let waiter = manager.admit_with_wait(admission(0, &layers));
+    tokio::pin!(waiter);
+    assert!(futures_util::poll!(&mut waiter).is_pending());
+    let pending = manager.prepare_sync_request().unwrap();
+
+    manager.note_sync_failure();
+    let (_, decision, outcome) = waiter.await;
+    assert!(decision.rejected());
+    assert!(
+        decision.usage.is_none(),
+        "transport failure must remain a 503"
+    );
+    assert_eq!(outcome, Some(AdmissionWaitOutcome::Rejected));
+    assert_eq!(manager.prepare_sync_request().unwrap(), pending);
+}
+
+#[test]
+fn failure_after_admission_recheck_invalidates_the_prior_authoritative_snapshot() {
+    let clock = ManualClock::new(1_000_000);
+    let manager = waiting_manager(&clock, Duration::from_secs(1));
+    let layers = [layer(
+        Scope::ApiKey,
+        "apikey:failure-after-recheck",
+        1,
+        1,
+        0,
+        0,
+    )];
+    manager.admit(admission(0, &layers));
+    let pending = manager.prepare_sync_request().unwrap();
+    let mut exhausted = grant(&layers[0], 0, 0, 0, clock.now() + 10_000);
+    exhausted.usage = Some(crate::quota::CoordinatorUsageSnapshot {
+        snapshot_at_ms: clock.now(),
+        rpm: crate::quota::ResourceUsageSnapshot {
+            total_limit: 1,
+            current_usage: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    acknowledge(&manager, &pending, clock.now(), vec![exhausted]);
+
+    manager.admit(admission(0, &layers));
+    let (_, mut decision, demand_pending) =
+        manager.retry_admission_after_sync(&admission(0, &layers));
+    assert!(decision.rejected());
+    assert!(decision.usage.is_some());
+    assert!(demand_pending);
+
+    // Another thread can record a coordinator failure after the recheck but
+    // before the waiter decides to return. Its prior 429 snapshot is now stale.
+    manager.note_sync_failure();
+    assert!(manager.should_finish_admission_wait(&mut decision, demand_pending));
+    assert!(
+        decision.usage.is_none(),
+        "a failure observed after recheck must produce a 503, not the prior 429"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_ack_does_not_extend_the_inflight_demand_wait_budget() {
+    let clock = ManualClock::new(1_000_000);
+    let budget = Duration::from_secs(1);
+    let manager = waiting_manager(&clock, budget);
+    manager.set_sync_actor_started(true);
+    let unrelated = [layer(Scope::ApiKey, "apikey:unrelated-timeout", 1, 1, 0, 0)];
+    let target = [layer(Scope::ApiKey, "apikey:target-timeout", 1, 1, 0, 0)];
+    manager.admit(admission(0, &unrelated));
+    let old_pending = manager.prepare_sync_request().unwrap();
+    let started = tokio::time::Instant::now();
+    let waiter = manager.admit_with_wait(admission(0, &target));
+    tokio::pin!(waiter);
+    assert!(futures_util::poll!(&mut waiter).is_pending());
+
+    acknowledge(&manager, &old_pending, clock.now(), Vec::new());
+    let pending = manager.prepare_sync_request().unwrap();
+    tokio::time::advance(Duration::from_millis(900)).await;
+    assert!(futures_util::poll!(&mut waiter).is_pending());
+    tokio::time::advance(Duration::from_millis(100)).await;
+    let (_, decision, outcome) = waiter.await;
+    assert!(decision.rejected());
+    assert!(decision.usage.is_none());
+    assert_eq!(outcome, Some(AdmissionWaitOutcome::TimedOut));
+    assert_eq!(started.elapsed(), budget);
+    assert_eq!(manager.prepare_sync_request().unwrap(), pending);
+}
+
+#[tokio::test]
 async fn insufficient_demand_grant_is_rejected_promptly_after_ack() {
     let clock = ManualClock::new(1_000_000);
     let manager = Arc::new(waiting_manager(&clock, Duration::from_secs(1)));

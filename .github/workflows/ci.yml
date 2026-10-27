@@ -23,9 +23,10 @@ jobs:
       gateway: ${{ github.event_name != 'pull_request' || steps.filter.outputs.gateway == 'true' }}
       control-plane: ${{ github.event_name != 'pull_request' || steps.filter.outputs.control-plane == 'true' }}
       deployment: ${{ github.event_name != 'pull_request' || steps.filter.outputs.deployment == 'true' }}
+      migration: ${{ github.event_name != 'pull_request' || steps.filter.outputs.migration == 'true' }}
     steps:
       # On pull_request the action lists changed files through the GitHub API, so no checkout is needed.
-      # Workflow-only changes no longer run every job; pushes to main run all jobs, which surfaces CI configuration problems there.
+      # Changes to the workflow run the affected build and deployment jobs; pushes to main run every job.
       # Each filter is one positive brace glob plus exclusions, so 'every' means "inside the inputs and not excluded".
       # Deployment watches only packaging inputs; source changes are covered by the gateway and control-plane jobs
       # and by the full run on main.
@@ -36,13 +37,16 @@ jobs:
           predicate-quantifier: 'every'
           filters: |
             gateway:
-              - '{Makefile,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Cargo.toml,gateway/{src,tests}/**,tools/mock-llm-provider/Cargo.toml,tools/mock-llm-provider/src/**}'
+              - '{.github/workflows/ci.yml,Makefile,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Cargo.toml,gateway/{src,tests}/**,tools/mock-llm-provider/Cargo.toml,tools/mock-llm-provider/src/**}'
               - '!**/*.md'
             control-plane:
               - '{Makefile,control-plane/{Makefile,go.mod,go.sum,compose.yaml},control-plane/{cmd,internal,pkg,configs,migrations}/**,control-plane/console/{package.json,package-lock.json,assets.go,vite.config.ts,react-router.config.ts,tsconfig.app.json,tsconfig.node.json},control-plane/console/{src,public}/**,control-plane/tools/{check_open_source.py,run_local_smoke.py,smoke_test.py}}'
               - '!**/*.md'
             deployment:
-              - '{Makefile,deploy/**,scripts/{init_env.py,smoke.py},.dockerignore,LICENSE,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Dockerfile,control-plane/{Dockerfile,.dockerignore,LICENSE,go.mod,go.sum},control-plane/configs/**,control-plane/migrations/**,control-plane/console/{package.json,package-lock.json}}'
+              - '{.github/workflows/ci.yml,Makefile,deploy/**,scripts/{init_env.py,smoke.py},.dockerignore,LICENSE,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Dockerfile,control-plane/{Dockerfile,.dockerignore,LICENSE,go.mod,go.sum},control-plane/configs/**,control-plane/migrations/**,control-plane/console/{package.json,package-lock.json}}'
+              - '!**/*.md'
+            migration:
+              - '{.github/workflows/ci.yml,Makefile,Cargo.lock,gateway/src/usage/outbox.rs,gateway/src/usage/outbox/**,gateway/src/usage/outbox_schema.rs,gateway/src/usage/report.rs,tools/usage-outbox-migrate/**}'
               - '!**/*.md'
 
   repo:
@@ -82,9 +86,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: sudo apt-get update && sudo apt-get install --yes libclang-dev cmake build-essential
+      - run: sudo apt-get update && sudo apt-get install --yes cmake build-essential
       - run: docker pull redis:7-alpine
       - run: make build-gateway verify-gateway
+
+  outbox-migration:
+    needs: changes
+    if: needs.changes.outputs.migration == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/usage-outbox-migrate -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: sudo apt-get update && sudo apt-get install --yes libclang-dev cmake build-essential
+      - run: make verify-outbox-migration
 
   control-plane:
     needs: changes
@@ -129,19 +152,31 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - run: make up smoke
+      - uses: docker/setup-buildx-action@v3
+      - run: make init
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: gateway/Dockerfile
+          push: false
+          load: true
+          tags: ai-gateway/gateway:local
+          cache-from: type=gha,scope=gateway-${{ runner.os }}-${{ runner.arch }}
+          cache-to: type=gha,mode=max,scope=gateway-${{ runner.os }}-${{ runner.arch }}
+      - run: docker compose --env-file .env -f deploy/compose.yaml build control-plane
+      - run: make up-prebuilt smoke
       - if: always()
         run: docker compose --env-file .env -f deploy/compose.yaml down -v
 
   check:
     if: always()
-    needs: [changes, repo, gateway, control-plane, deployment]
+    needs: [changes, repo, gateway, control-plane, deployment, outbox-migration]
     runs-on: ubuntu-latest
     steps:
       - run: |
           test "$CHANGES" = success
           test "$REPO" = success
-          for result in "$GATEWAY" "$CONTROL_PLANE" "$DEPLOYMENT"; do
+          for result in "$GATEWAY" "$CONTROL_PLANE" "$DEPLOYMENT" "$MIGRATION"; do
             case "$result" in
               success|skipped) ;;
               *) echo "Dependent job finished with result: $result"; exit 1 ;;
@@ -153,3 +188,4 @@ jobs:
           GATEWAY: ${{ needs.gateway.result }}
           CONTROL_PLANE: ${{ needs.control-plane.result }}
           DEPLOYMENT: ${{ needs.deployment.result }}
+          MIGRATION: ${{ needs.outbox-migration.result }}

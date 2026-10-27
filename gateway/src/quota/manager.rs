@@ -237,12 +237,12 @@ impl Manager {
         &self,
         admission: Admission,
     ) -> (Permit, Decision, Option<AdmissionWaitOutcome>) {
+        let mut changes = self.sync_changes.subscribe();
         let (mut permit, mut decision) = self.admit_inner(admission.clone(), true);
         if !self.should_wait_for_grant(&admission, &decision) {
             return (permit, decision, None);
         }
 
-        let mut changes = self.sync_changes.subscribe();
         self.request_sync();
         let deadline = tokio::time::Instant::now() + self.admission_wait_timeout;
         loop {
@@ -251,14 +251,16 @@ impl Manager {
                     if changed.is_err() {
                         return (permit, decision, Some(AdmissionWaitOutcome::Rejected));
                     }
-                    (permit, decision) = self.admit_inner(admission.clone(), false);
+                    let (next_permit, next_decision, demand_pending) =
+                        self.retry_admission_after_sync(&admission);
+                    (permit, decision) = (next_permit, next_decision);
                     if !decision.rejected() {
                         return (permit, decision, Some(AdmissionWaitOutcome::Recovered));
                     }
                     if !self.should_wait_for_grant(&admission, &decision) {
                         return (permit, decision, Some(AdmissionWaitOutcome::Rejected));
                     }
-                    if !self.has_unsent_demand(&admission) {
+                    if self.should_finish_admission_wait(&mut decision, demand_pending) {
                         return (permit, decision, Some(AdmissionWaitOutcome::Rejected));
                     }
                     self.request_sync();
@@ -554,24 +556,47 @@ impl Manager {
         self.sync_wake.notify_one();
     }
 
-    /// Mirrors the Go manager's `demandPending` result. Demand counters are
-    /// cleared only when they enter an immutable sync batch, so a rejection
-    /// after that batch is acknowledged is authoritative and must not wait for
-    /// another periodic sync window.
-    fn has_unsent_demand(&self, admission: &Admission) -> bool {
-        admission.layers.iter().any(|layer| {
+    /// A failure can arrive after the admission snapshot was captured. Clear
+    /// that older authority before returning so transport uncertainty stays 503.
+    fn should_finish_admission_wait(&self, decision: &mut Decision, demand_pending: bool) -> bool {
+        if self.sync_failure_active(self.now_ms()) {
+            decision.usage = None;
+            return true;
+        }
+        !demand_pending
+    }
+
+    /// Check the decision and outstanding demand under the sync-to-shard lock
+    /// order used by collection and acknowledgement. Moving demand into a frozen
+    /// batch does not make a rejection authoritative: that batch must be acked.
+    fn retry_admission_after_sync(&self, admission: &Admission) -> (Permit, Decision, bool) {
+        let sync = self.sync.lock();
+        let (permit, decision) = self.admit_inner(admission.clone(), false);
+        let demand_pending = admission.layers.iter().any(|layer| {
             let key = StateKey {
                 scope: layer.scope,
                 identity: layer.identity.trim().to_owned(),
                 generation: layer.generation,
             };
             let shard = self.shards[self.shard_index(&key)].lock();
-            shard.states.get(&key).is_some_and(|state| {
+            let unsent = shard.states.get(&key).is_some_and(|state| {
                 state.demand_requests > 0
                     || state.demand_tokens > 0
                     || state.demand_input_tokens > 0
-            })
-        })
+            });
+            unsent
+                || sync.pending.as_ref().is_some_and(|pending| {
+                    pending.entries.iter().any(|entry| {
+                        entry.scope == key.scope
+                            && entry.identity.trim() == key.identity
+                            && entry.generation == key.generation
+                            && (entry.demand_requests > 0
+                                || entry.demand_tokens > 0
+                                || entry.demand_input_tokens > 0)
+                    })
+                })
+        });
+        (permit, decision, demand_pending)
     }
 
     fn notify_sync_change(&self) {

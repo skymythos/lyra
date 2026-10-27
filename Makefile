@@ -2,10 +2,10 @@
 PYTHON ?= python3
 COMPOSE = docker compose --env-file .env -f deploy/compose.yaml
 
-.PHONY: help doctor init build build-gateway build-control-plane build-console release verify verify-gateway verify-control-plane check images up down logs status smoke deps dev dev-control-plane dev-gateway dev-console
+.PHONY: help doctor init build build-gateway build-gateway-quick build-control-plane build-console release verify verify-gateway verify-outbox-migration verify-control-plane check images up up-prebuilt down logs status smoke deps dev dev-control-plane dev-gateway dev-console
 
 help:
-	@printf '%s\n' 'make doctor       Check native build tools and Docker' 'make build        Build console, Go server and Rust gateway locally' 'make verify       Run frontend, Go, Rust and repository checks (requires Docker)' 'make dev          Run native services and Vite with containerized dependencies' 'make up           Build images and start the complete Compose deployment' 'make smoke        Verify the running deployment and embedded console' 'make down         Stop Compose services; retain persistent volumes'
+	@printf '%s\n' 'make doctor       Check native build tools and Docker' 'make build        Build console, Go server and Rust gateway locally' 'make build-gateway-quick Build the Rust gateway with the quick profile' 'make verify       Run frontend, Go, Rust and repository checks (requires Docker)' 'make verify-outbox-migration Check the standalone usage outbox migration tool' 'make dev          Run native services and Vite with containerized dependencies' 'make up           Build images and start the complete Compose deployment' 'make smoke        Verify the running deployment and embedded console' 'make down         Stop Compose services; retain persistent volumes'
 
 doctor:
 	$(PYTHON) scripts/dev.py doctor
@@ -24,6 +24,9 @@ build-control-plane:
 build-gateway:
 	cargo build --workspace --bins --locked
 
+build-gateway-quick:
+	cargo build --profile quick --locked -p ai-gateway --bin tclaw-gateway
+
 release: build-control-plane
 	cargo build --release --locked -p ai-gateway --bin tclaw-gateway
 
@@ -41,12 +44,23 @@ verify-gateway:
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 	cargo test --workspace --all-features --locked
+	cargo build --locked -p ai-gateway --bin tclaw-gateway --no-default-features
+	cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+	cargo test --workspace --no-default-features --locked
+
+verify-outbox-migration:
+	cargo fmt --manifest-path tools/usage-outbox-migrate/Cargo.toml -- --check
+	cargo clippy --manifest-path tools/usage-outbox-migrate/Cargo.toml --all-targets --locked -- -D warnings
+	cargo test --manifest-path tools/usage-outbox-migrate/Cargo.toml --locked
 
 images: init
 	$(COMPOSE) build
 
 up: init
 	$(COMPOSE) up -d --build --wait --wait-timeout 180
+
+up-prebuilt: init
+	$(COMPOSE) up -d --no-build --wait --wait-timeout 180
 
 down:
 	$(COMPOSE) down

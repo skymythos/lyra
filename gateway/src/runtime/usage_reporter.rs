@@ -1,7 +1,7 @@
-//! Crash-durable usage-report delivery backed by RocksDB.
+//! Crash-durable usage-report delivery backed by redb.
 //!
 //! `submit` synchronously crosses the durability barrier. A single scheduler
-//! periodically leases ordered records from RocksDB and bounds concurrent batch
+//! periodically leases ordered records from redb and bounds concurrent batch
 //! delivery. Records are acknowledged only after Platform records them.
 //! Volatile leases intentionally disappear on restart, giving at-least-once
 //! delivery fenced by Platform's `request_id` idempotency key.
@@ -68,7 +68,7 @@ pub(crate) struct UsageReporterConfig {
     /// outbox itself is disk bounded rather than memory-channel bounded.
     pub(crate) capacity: usize,
     /// Maximum number of batch uploads scheduled concurrently by the single
-    /// RocksDB drainer.
+    /// redb drainer.
     pub(crate) workers: usize,
     /// Whether startup capability discovery selected the batch endpoint.
     pub(crate) batch_enabled: bool,

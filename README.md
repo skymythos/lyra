@@ -93,8 +93,8 @@ Email delivery requires an external dispatcher. See the
 ## Native development
 
 Use Go 1.26.5 (the module minimum is recorded in `control-plane/go.mod`), Rust
-1.94.0, Node.js 24+, Python 3.11+, Make, and a C++20 toolchain with CMake and
-Clang/libclang. The Rust toolchain is pinned at the root. Docker is needed for
+1.94.0, Node.js 24+, Python 3.11+, Make, and a native C toolchain with CMake.
+Only the standalone legacy outbox converter requires C++20 and Clang/libclang. The Rust toolchain is pinned at the root. Docker is needed for
 dependencies and container-backed tests, but not for `make build` itself.
 
 ```sh
@@ -106,7 +106,9 @@ make dev
 `make build` compiles the console before embedding it into
 `control-plane/bin/server`, and builds `target/debug/tclaw-gateway` and the Rust
 test tools. `make release` builds the optimized gateway. Each language retains
-its native lockfile; there is one Go module, one npm package and one Rust workspace.
+its native lockfile; there is one Go module, one npm package and the main Rust workspace.
+The legacy outbox converter has an isolated Rust workspace and lockfile so normal
+builds do not compile RocksDB. See [gateway build and storage](docs/gateway-build-storage.md#english).
 
 `make dev` starts PostgreSQL and Redis in containers and runs the Go server,
 Rust gateway and Vite on the host. Vite serves <http://127.0.0.1:5173> and proxies

@@ -56,11 +56,16 @@ make smoke
 
 升级前备份 PostgreSQL，并保留密钥及 outbox 数据。独立执行经过审查的数据库升级；权威初始化 Schema 不承担增量迁移。替换实例期间保持新旧协议兼容，迁移网关持久队列前先排空请求。回滚镜像 digest 不会回滚数据库 Schema。停止或升级 TLS 部署时使用相同的 Compose 文件组合。[Compose 单机部署](https://docs.docker.com/compose/how-tos/production/)
 
+## 网关 outbox 格式升级
+
+网关 outbox 使用 redb。旧 RocksDB 卷启动新版前，先执行
+[离线迁移流程](gateway-build-storage.md#中文)。保留旧源库和备份；镜像回滚不会反向转换存储格式。
+
 ## Kubernetes 路径
 
 后续部署层可以复用这两个镜像。控制面使用 Deployment 与 ClusterIP Service，为 `18889` 设置独立内部 Service，通过 Ingress 或 Gateway API HTTPRoute 暴露控制台和网关。密钥由 Secret 或现有密钥控制器注入；PostgreSQL 与 Redis 使用托管服务或独立运维。
 
-网关拥有每实例独立的持久 outbox。初期可采用 StatefulSet，为每个副本配置独立持久卷和稳定实例 ID；多个副本不能共用同一 RocksDB 目录。配置健康和就绪探针、优雅退出及回调 API 的私有访问。通过受控的全新安装 Job 初始化 Schema，数据库升级由单独审查的 Job 执行。存储、入口和可用性策略依赖具体集群；本仓库交付可执行的 Compose 配置及这份 Kubernetes 设计，不包含已验证的 Helm Chart。
+网关拥有每实例独立的持久 outbox。初期可采用 StatefulSet，为每个副本配置独立持久卷和稳定实例 ID；多个副本不能共用同一 redb outbox 目录。配置健康和就绪探针、优雅退出及回调 API 的私有访问。通过受控的全新安装 Job 初始化 Schema，数据库升级由单独审查的 Job 执行。存储、入口和可用性策略依赖具体集群；本仓库交付可执行的 Compose 配置及这份 Kubernetes 设计，不包含已验证的 Helm Chart。
 
 ## 检查覆盖范围
 

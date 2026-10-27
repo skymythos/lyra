@@ -20,7 +20,7 @@ Responses、Anthropic Messages 以及 Gemini 的上游流量。它从 Redis 解�
 ## 运行要求
 
 - `rust-toolchain.toml` 固定的 Rust 1.94.0。
-- 在 Linux 上编译时需要 C++20 构建工具链、CMake 以及 Clang/libclang。
+- TLS 依赖需要原生 C 构建工具链和 CMake；仅独立的旧 outbox 转换工具需要 C++20 和 Clang/libclang。
 - 可访问的 Redis 实例。
 - 兼容的用量上报端点。
 - 稳定的网关实例 ID。
@@ -51,6 +51,11 @@ cargo run --release --bin tclaw-gateway -- \
 `http://<metrics-address>/metrics` 提供；代理监听器上不会暴露指标。
 
 请求使用 `Authorization: Bearer <key>` 或 `X-API-Key: <key>`。只有当凭证及其 Provider 路由已投影到 Redis 后，请求才会成功。仓库测试展示了预期投影形状，但测试 fixture 不是生产预配 API。
+
+## 构建模式与存储升级
+
+quick profile、可选 AWS 构建及 RocksDB 到 redb 的离线转换见
+[网关构建与持久存储](../docs/gateway-build-storage.md#中文)。
 
 ## 容器镜像
 

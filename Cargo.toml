@@ -1,6 +1,7 @@
 [workspace]
 members = ["gateway", "tools/mock-llm-provider"]
 default-members = ["gateway"]
+exclude = ["tools/usage-outbox-migrate"]
 resolver = "3"
 
 [profile.release]
@@ -8,3 +9,8 @@ codegen-units = 1
 lto = "thin"
 panic = "unwind"
 strip = "symbols"
+
+[profile.quick]
+inherits = "release"
+codegen-units = 16
+lto = "off"

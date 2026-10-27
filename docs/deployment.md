@@ -98,6 +98,12 @@ Rolling back image digests does not roll back database schema. Use the same
 Compose file set when stopping or upgrading the TLS deployment.
 [Single-server Compose deployments](https://docs.docker.com/compose/how-tos/production/)
 
+## Gateway outbox format upgrade
+
+The Gateway outbox uses redb. Follow the [offline migration procedure](gateway-build-storage.md#english)
+before starting this version on a legacy RocksDB volume. Preserve the old source
+and backup; image rollback does not reverse the storage conversion.
+
 ## Kubernetes path
 
 The next deployment layer can reuse these images. Use a Deployment and ClusterIP
@@ -108,7 +114,7 @@ separately operated PostgreSQL and Redis.
 
 The gateway has a durable per-instance outbox. A StatefulSet with one persistent
 volume and stable instance ID per replica is a straightforward initial choice;
-never share one RocksDB directory between replicas. Configure health/readiness
+never share one redb outbox directory between replicas. Configure health/readiness
 probes, graceful termination and private access to callback APIs. Run schema
 initialization as a controlled fresh-install Job and database upgrades as
 separate reviewed jobs. Cluster storage, ingress and availability choices are
