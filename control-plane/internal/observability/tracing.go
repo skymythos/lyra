@@ -3,6 +3,7 @@ package observability
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"strings"
 
@@ -22,6 +23,11 @@ func Init(ctx context.Context, serviceName string) (func(context.Context) error,
 	endpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
 	if endpoint == "" {
 		return func(context.Context) error { return nil }, nil
+	}
+	// Preserve the default signal path used before the exporter upgrade.
+	if parsed, err := url.Parse(endpoint); err == nil && parsed.Path == "" {
+		parsed.Path = "/v1/traces"
+		endpoint = parsed.String()
 	}
 	exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint))
 	if err != nil {

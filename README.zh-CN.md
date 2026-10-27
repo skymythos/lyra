@@ -59,7 +59,7 @@ Anthropic 兼容客户端使用同一把 Key 访问 `/v1/messages`。[平台控�
 
 ## 本地开发
 
-使用 Go 1.26.5（模块最低版本记录在 `control-plane/go.mod`）、Rust 1.94.0、Node.js 24+、Python 3.11+、Make，以及原生 C 工具链与 CMake。仅独立的旧 outbox 转换工具需要 C++20 和 Clang/libclang。Rust 工具链固定在根目录。依赖服务和容器测试需要 Docker，`make build` 本身无需 Docker。
+使用 Go 1.26.10（模块最低版本记录在 `control-plane/go.mod`）、Rust 1.94.0、Node.js 24+、Python 3.11+、Make，以及原生 C 工具链与 CMake。仅独立的旧 outbox 转换工具需要 C++20 和 Clang/libclang。Rust 工具链固定在根目录。依赖服务和容器测试需要 Docker，`make build` 本身无需 Docker。
 
 ```sh
 make doctor

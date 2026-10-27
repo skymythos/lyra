@@ -92,7 +92,7 @@ Email delivery requires an external dispatcher. See the
 
 ## Native development
 
-Use Go 1.26.5 (the module minimum is recorded in `control-plane/go.mod`), Rust
+Use Go 1.26.10 (the module minimum is recorded in `control-plane/go.mod`), Rust
 1.94.0, Node.js 24+, Python 3.11+, Make, and a native C toolchain with CMake.
 Only the standalone legacy outbox converter requires C++20 and Clang/libclang. The Rust toolchain is pinned at the root. Docker is needed for
 dependencies and container-backed tests, but not for `make build` itself.

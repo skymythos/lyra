@@ -1,3 +1,25 @@
+## Dependency security remediation / 依赖安全修复
+
+### English
+
+Scope: remediate the current dependency alerts without changing product boundaries, release profiles or default AWS support. The current GitHub snapshot contains 75 open alerts, including three critical alerts. Trace both Rust TLS branches, nested npm instances and the Go exporter graph; do not dismiss alerts or suppress audit findings. Publish the verified task changes to main using the existing authorization; do not deploy.
+
+- [x] Retrieve the complete alert set and independently inspect entry points, dependency ownership, compatibility and existing tests.
+- [x] Update affected npm, Go and Rust dependencies; retain compatible branches and pin the Go security patch consistently in the module, CI, image and paired instructions.
+- [x] Verify resolved advisory ranges, audits, tracing/export compatibility and required product checks; review the candidate independently.
+- [x] Prepare the task-only patch and publication checks; confirm GitHub's refreshed alert state after publication and report evidence gaps explicitly.
+
+### 中文
+
+范围：修复当前依赖告警，不改变产品边界、release profile 或默认 AWS 支持。当前 GitHub 快照包含 75 条未关闭告警，其中三条 critical。追踪 Rust 双 TLS 分支、npm 嵌套实例和 Go exporter 依赖图；不 dismiss 告警或忽略审计发现。沿用已有授权，将验证后的任务改动发布 main，不部署。
+
+- [x] 获取完整告警，独立调查入口、依赖归属、兼容约束及现有测试。
+- [x] 更新受影响 npm、Go 和 Rust 依赖，保留兼容分支，并同步模块、CI、镜像及成对说明中的 Go 安全补丁版本。
+- [x] 验证解析后的告警版本范围、审计、遥测/导出兼容性与必需产品门禁，独立复核候选补丁。
+- [x] 准备任务补丁及发布检查，发布后确认 GitHub 告警刷新状态，并明确报告证据缺口。
+
+Review / 复核：All 75 GitHub ranges resolve safely: 74 patched and one dependency absent. npm audit and cargo audit report zero vulnerabilities; govulncheck reports zero called/imported vulnerabilities and one unimported OpenPGP module-only advisory without an upstream fix. Both Rust feature matrices pass 260 tests each; frontend 65 tests, full Go checks and product builds pass. Independent review found an OTLP default-path regression, reproduced before repair and covered by default/custom/root path controls after repair. Ready for authorized main publication; refreshed remote alert state is verified separately. / 75 条 GitHub 告警对应范围均已处理：74 条达到修复版本，1 条依赖不存在。npm audit 和 cargo audit 漏洞为零；govulncheck 可调用/已导入包漏洞为零，保留未导入且上游无修复的 OpenPGP 模块级提示。Rust 两种 feature 各 260 项测试、前端 65 项测试、完整 Go 检查及产品构建通过。独立审查发现 OTLP 默认路径兼容回归，先复现再修复，并覆盖默认、自定义及根路径对照。已准备按授权发布 main；远端告警刷新状态另行核验。
+
 ## AMD64 image validation and main publication / AMD64 镜像验证与 main 发布
 
 ### English
