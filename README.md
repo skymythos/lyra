@@ -79,6 +79,18 @@ Anthropic-compatible clients use `/v1/messages` with the same key. The
 logical models, provider bindings, spending limits, usage records, billing
 periods and monitoring in detail.
 
+Use `GET /v1/models` with the same key to discover authorized models. Each
+entry includes protocol capabilities and enabled gateway tools. Catalog metadata,
+when available, adds capacity, input/output modalities, billing units, exact price
+JSON and time-based prices. `owned_by` identifies the configured model
+manufacturer (the imported model manufacturer takes precedence over the catalog
+family), or `unknown` when unavailable; it does not identify
+the procurement provider selected for a request. Capacity fields with unknown or
+zero values are omitted. Metadata is projected through Redis API-key snapshots
+and never expands model authorization. Older snapshots without metadata still
+return the authorized list; refresh the control-plane snapshots to populate the
+additional details.
+
 The canonical PostgreSQL schema is for a fresh installation and contains no sample
 accounts or payment, subscription, refund, or invoice definitions. Legal
 documents, news, announcements, pricing discounts, and invitation workflows are

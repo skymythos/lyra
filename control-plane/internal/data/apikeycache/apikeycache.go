@@ -139,6 +139,8 @@ type CfgHash struct {
 	RoutingPolicyID      string
 	RoutingPolicyName    string
 	RoutingPolicyVersion int
+	// ModelMetadata contains display metadata for catalog models in the inventory.
+	ModelMetadata map[string]ModelMetadata
 	// ModelProtocols maps every directly allowed and fallback-only model slug to
 	// its supported canonical API protocols. Gateway filters both modes against
 	// the incoming request protocol.
@@ -278,6 +280,12 @@ func (c *Client) WriteCfgReplacingHashes(ctx context.Context, apikeyID int64, cf
 func (c *Client) writeCfg(ctx context.Context, apikeyID int64, cfg CfgHash, currentHash string, graceHashes, retiredHashes []string) (int64, error) {
 	if c == nil || c.rdb == nil {
 		return 0, nil
+	}
+	if cfg.ModelMetadata == nil {
+		cfg.ModelMetadata = map[string]ModelMetadata{}
+	}
+	if _, err := json.Marshal(cfg.ModelMetadata); err != nil {
+		return 0, fmt.Errorf("marshal model metadata: %w", err)
 	}
 	if c.isCluster {
 		return c.writeCfgCluster(ctx, apikeyID, cfg, currentHash, graceHashes, retiredHashes)
@@ -760,6 +768,10 @@ func (c *Client) publish(ctx context.Context, apikeyID, generation int64) error 
 // cfgToHashFields flattens CfgHash into the map HSET expects. generation is
 // excluded — WriteCfg bumps it separately.
 func cfgToHashFields(c CfgHash) map[string]any {
+	modelMetadata, _ := json.Marshal(c.ModelMetadata)
+	if c.ModelMetadata == nil {
+		modelMetadata = []byte("{}")
+	}
 	modelProtocols, _ := json.Marshal(c.ModelProtocols)
 	modelWebSearchAdapters, _ := json.Marshal(c.ModelWebSearchAdapters)
 	if c.ModelWebSearchAdapters == nil {
@@ -787,6 +799,7 @@ func cfgToHashFields(c CfgHash) map[string]any {
 		"routing_policy_name":       c.RoutingPolicyName,
 		"routing_policy_version":    strconv.Itoa(c.RoutingPolicyVersion),
 		"model_protocols":           string(modelProtocols),
+		"model_metadata":            string(modelMetadata),
 		"max_output_tokens":         strconv.Itoa(c.MaxOutputTokens),
 		// The open-source product has no configurable runtime quota. Gateway's
 		// snapshot contract still requires the complete v2 field set; zero means

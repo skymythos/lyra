@@ -1,3 +1,23 @@
+## Model discovery metadata parity / 模型发现元数据对齐
+
+### English
+
+Scope: align `/v1/models` metadata fields with the commercial response while preserving open-source authorization. Project catalog metadata through API-key Redis snapshots. `owned_by` prefers the imported model manufacturer over the catalog family, or `unknown` when unavailable. Do not introduce commercial geography or orchestration rules. The user subsequently authorized a task-only commit and push to main; do not deploy.
+
+- [x] Add the control-plane metadata projection with exact JSON prices and refresh/clear coverage.
+- [x] Consume the additive snapshot field and extend model discovery without changing authorization.
+- [x] Verify shared Go/Rust fixtures, regression tests and product checks; review the complete diff.
+
+### 中文
+
+范围：对齐 `/v1/models` 元数据字段并保留开源版授权规则，通过 API Key Redis 快照投影目录元数据。`owned_by` 优先使用导入模型的厂商信息，再使用目录厂商分类，缺失时为 `unknown`。不引入商业版地域或编排规则。用户随后授权仅将本任务内容提交并推送 main，不部署。
+
+- [x] 补充控制面元数据投影，覆盖价格原文、刷新与清空。
+- [x] 消费新增快照字段并扩展模型发现响应，不改变授权。
+- [x] 验证 Go/Rust 共享样例、回归测试与产品门禁，复核完整 diff。
+
+Review / 复核：Catalog and supply metadata now flow through Redis snapshots to Gateway. Shared fixtures preserve exact prices; tests cover authorization, legacy snapshots, refresh, clearing, failure retention and authenticated model discovery without provider calls. Independent review found no blockers. `CHECK_BASE_REF=HEAD make verify`, final all-feature Clippy, formatting and route regression pass. The default history check rejects pre-existing commit `fa6b38bd2948568f4baee418eba0f2938ca068a9` for its non-English message; history was preserved. No commit, push, deployment or live business acceptance. / 目录与供给元数据已通过 Redis 快照传至 Gateway。共享样例保留价格精度，测试覆盖授权、旧快照、刷新、清空、失败保留旧值以及不调用供应商的鉴权模型发现。独立复核未发现阻断项。`CHECK_BASE_REF=HEAD make verify`、最终全功能 Clippy、格式检查和路由回归通过。默认历史检查因已有提交 `fa6b38bd2948568f4baee418eba0f2938ca068a9` 的非英文提交信息失败，保留历史。未提交、推送、部署或进行线上业务验收。
+
 ## Dependency security remediation / 依赖安全修复
 
 ### English

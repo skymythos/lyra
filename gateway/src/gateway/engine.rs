@@ -1,5 +1,4 @@
 use std::{
-    convert::Infallible,
     error::Error,
     panic::AssertUnwindSafe,
     sync::Arc,
@@ -8,13 +7,12 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::FutureExt;
-use http_body_util::{BodyExt, Full};
+use http_body_util::BodyExt;
 use hyper::{
-    Method, Request, Response, StatusCode,
+    Request, Response, StatusCode,
     body::Body,
-    header::{CONTENT_TYPE, HOST, HeaderValue},
+    header::{HOST, HeaderValue},
 };
-use serde::Serialize;
 use serde_json::{Value, json};
 use tracing::Instrument;
 
@@ -25,7 +23,9 @@ use super::{
         decision_mode, decision_reason, funding_error, non_funding_policy_error, quota_code,
         quota_detail, quota_layers,
     },
-    delivery, execution, json_error, protocol_error,
+    delivery, execution, json_error,
+    models::models_response,
+    protocol_error,
     proxy_headers::{apply_forwarded_headers, resolve_client_ip, trusted_managed_retry},
     request_protocol, with_request_id,
 };
@@ -670,105 +670,6 @@ fn resolve_error(error: ResolveError, request_id: &str) -> Response<GatewayBody>
         ),
     };
     with_request_id(json_error(status, message, code), request_id)
-}
-
-#[derive(Serialize)]
-struct ModelList {
-    object: &'static str,
-    data: Vec<ModelItem>,
-}
-
-#[derive(Serialize)]
-struct ModelItem {
-    id: String,
-    object: &'static str,
-    created: i64,
-    owned_by: &'static str,
-}
-
-fn models_response(
-    method: &Method,
-    snapshot: &ApiKeySnapshot,
-    request_id: &str,
-) -> Response<GatewayBody> {
-    if matches!(
-        snapshot.config.status,
-        crate::identity::ApiKeyStatus::Disabled | crate::identity::ApiKeyStatus::Rotating
-    ) {
-        return with_request_id(
-            json_error(StatusCode::FORBIDDEN, "apikey inactive", "apikey_inactive"),
-            request_id,
-        );
-    }
-    if method != Method::GET {
-        let mut response = with_request_id(
-            json_error(
-                StatusCode::METHOD_NOT_ALLOWED,
-                "method not allowed",
-                "method_not_allowed",
-            ),
-            request_id,
-        );
-        response
-            .headers_mut()
-            .insert("allow", HeaderValue::from_static("GET"));
-        return response;
-    }
-    let supported = [
-        "openai_chat_completions",
-        "openai_responses",
-        "openai_embeddings",
-        "anthropic_messages",
-        "gemini_generate_content",
-    ];
-    let mut models: Vec<String> = snapshot
-        .config
-        .model_protocols
-        .iter()
-        .filter(|(_, protocols)| {
-            protocols
-                .iter()
-                .any(|protocol| supported.contains(&protocol.trim()))
-        })
-        .filter(|(model, _)| {
-            snapshot.config.allows_authorized_model(model)
-                && (snapshot.config.allowed_models.is_empty()
-                    || snapshot
-                        .config
-                        .allowed_models
-                        .iter()
-                        .any(|allowed| allowed.eq_ignore_ascii_case(model)))
-        })
-        .map(|(model, _)| model.clone())
-        .collect();
-    models.sort_by_key(|model| model.to_ascii_lowercase());
-    models.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let mut payload = serde_json::to_vec(&ModelList {
-        object: "list",
-        data: models
-            .into_iter()
-            .map(|id| ModelItem {
-                id,
-                object: "model",
-                created: 0,
-                owned_by: "tidemind",
-            })
-            .collect(),
-    })
-    .expect("model list serialization cannot fail");
-    payload.push(b'\n');
-    let mut response = Response::new(
-        Full::new(Bytes::from(payload))
-            .map_err(|never: Infallible| match never {})
-            .boxed_unsync(),
-    );
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if let Ok(value) = HeaderValue::from_str(request_id) {
-        response.headers_mut().insert("x-request-id", value);
-    }
-    response
 }
 
 fn managed_web_search_unavailable_reason(

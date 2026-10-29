@@ -479,6 +479,12 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 		modelProtocols = filterModelProtocols(authorizedProtocols, allowed)
 	}
 	modelWebSearchAdapters := webSearchAdapters(authorizedModels, modelProtocols)
+	metadata := modelMetadata(authorizedModels, modelProtocols)
+	if supplyEnabled {
+		if err := w.supplyModelMetadata(ctx, modelProtocols, metadata); err != nil {
+			return 0, err
+		}
+	}
 
 	spendProjection := apikeycache.SpendProjection{Timezone: biz.PlatformTimezoneOrDefault(ws.Timezone)}
 	if active, ok, err := w.cache.LoadSpendProjection(ctx); err != nil {
@@ -514,6 +520,7 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 		RoutingPolicyName:      routingPolicyName,
 		RoutingPolicyVersion:   routingPolicyVersion,
 		ModelProtocols:         modelProtocols,
+		ModelMetadata:          metadata,
 		MaxOutputTokens:        0, // intentionally unlimited — capping output tokens is left to each model's own limits, not enforced here
 		DayLimitCents:          ptrInt64Or(ak.DayLimitUsdCents, 0),
 		D7LimitCents:           ptrInt64Or(ak.D7LimitUsdCents, 0),

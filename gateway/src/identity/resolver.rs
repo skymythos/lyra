@@ -630,6 +630,7 @@ mod tests {
                 routing_policy_name: String::new(),
                 routing_policy_version: 0,
                 model_protocols: Default::default(),
+                model_metadata: Default::default(),
                 model_web_search_adapters: Default::default(),
                 max_output_tokens: 0,
                 rate_limit_contract_version: 2,

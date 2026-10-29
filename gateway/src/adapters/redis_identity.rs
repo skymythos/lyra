@@ -408,6 +408,7 @@ fn parse_config(raw: &HashMap<String, String>) -> Result<ApiKeyConfigWire, Decod
         routing_policy_name: optional_text(raw, "routing_policy_name"),
         routing_policy_version: optional_i64(raw, "routing_policy_version")?,
         model_protocols: optional_json(raw, "model_protocols")?,
+        model_metadata: optional_json(raw, "model_metadata")?,
         model_web_search_adapters: optional_json(raw, "model_web_search_adapters")?,
         max_output_tokens: optional_i64(raw, "max_output_tokens")?,
         rate_limit_contract_version: required_number(raw, "rate_limit_contract_version")?,
@@ -649,6 +650,45 @@ mod tests {
     use chrono::TimeZone as _;
 
     use super::*;
+
+    #[test]
+    fn model_metadata_projection_is_additive_and_preserves_price_json() {
+        let mut raw = valid_config();
+        assert!(
+            parse_config(&raw)
+                .expect("legacy cfg")
+                .model_metadata
+                .is_empty()
+        );
+        raw.insert(
+            "model_metadata".into(),
+            include_str!("../../../testdata/models_metadata.json").into(),
+        );
+        let wire = parse_config(&raw).expect("projected metadata");
+        let config = crate::identity::ApiKeyConfig::try_from(wire).expect("validated snapshot");
+        assert_eq!(config.model_metadata["model-a"].owned_by, "OpenAI");
+        assert_eq!(config.model_metadata["model-a"].context_window, 1050000);
+        let encoded = serde_json::to_string(&config.model_metadata).expect("metadata JSON");
+        assert!(encoded.contains("123456789012345678.123456"));
+        assert!(encoded.contains("0.100000"));
+        for invalid in [
+            "not-json",
+            "null",
+            "[]",
+            r#"{"model-a":{"created":-1}}"#,
+            r#"{"model-a":{"max_output_tokens":"oops"}}"#,
+        ] {
+            raw.insert("model_metadata".into(), invalid.into());
+            assert_eq!(parse_config(&raw).err(), Some(DecodeError::Invalid));
+        }
+        raw.insert("model_metadata".into(), "{}".into());
+        assert!(
+            parse_config(&raw)
+                .expect("cleared metadata")
+                .model_metadata
+                .is_empty()
+        );
+    }
 
     #[test]
     fn parses_complete_cfg_and_preserves_canonical_fallback_presence() {

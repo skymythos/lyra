@@ -4,6 +4,7 @@
 //! the boundary.  Request code only receives the validated domain types below;
 //! a partial Redis hash must therefore never become a usable identity.
 
+use super::ModelMetadata;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -63,6 +64,8 @@ pub(crate) struct ApiKeyConfigWire {
     pub routing_policy_version: i64,
     #[serde(default)]
     pub model_protocols: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub model_metadata: BTreeMap<String, ModelMetadata>,
     #[serde(default)]
     pub model_web_search_adapters: BTreeMap<String, String>,
     #[serde(default)]
@@ -152,6 +155,7 @@ pub(crate) struct ApiKeyConfig {
     pub routing_policy_name: String,
     pub routing_policy_version: i64,
     pub model_protocols: BTreeMap<String, Vec<String>>,
+    pub model_metadata: BTreeMap<String, ModelMetadata>,
     pub model_web_search_adapters: BTreeMap<String, String>,
     pub max_output_tokens: i64,
     pub rate_limit_version: Generation,
@@ -450,6 +454,7 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
             routing_policy_name: normalize(wire.routing_policy_name),
             routing_policy_version: wire.routing_policy_version,
             model_protocols: normalize_protocols(wire.model_protocols),
+            model_metadata: wire.model_metadata,
             model_web_search_adapters: wire
                 .model_web_search_adapters
                 .into_iter()
@@ -586,6 +591,7 @@ pub(crate) fn valid_snapshot(
             routing_policy_name: String::new(),
             routing_policy_version: 0,
             model_protocols: BTreeMap::new(),
+            model_metadata: BTreeMap::new(),
             model_web_search_adapters: BTreeMap::new(),
             max_output_tokens: 0,
             rate_limit_contract_version: REDIS_RATE_LIMIT_CONTRACT_VERSION,
@@ -670,6 +676,7 @@ mod tests {
                 routing_policy_name: String::new(),
                 routing_policy_version: 0,
                 model_protocols: BTreeMap::new(),
+                model_metadata: BTreeMap::new(),
                 model_web_search_adapters: BTreeMap::new(),
                 max_output_tokens: 0,
                 rate_limit_contract_version: REDIS_RATE_LIMIT_CONTRACT_VERSION,

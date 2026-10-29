@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"reflect"
@@ -232,5 +233,119 @@ func TestResolveRoutingPolicyProtocolsReturnsCatalogErrorForUnrestrictedAutoMode
 	}
 	if got != nil {
 		t.Fatalf("model protocols = %#v, want nil on catalog failure", got)
+	}
+}
+
+type metadataInventoryStub struct{ models []*biz.CatalogModel }
+
+func (s *metadataInventoryStub) AuthorizedModels(context.Context) ([]*biz.CatalogModel, error) {
+	return s.models, nil
+}
+
+func TestHydrateProjectsAndRefreshesModelMetadata(t *testing.T) {
+	db, mock := newGatewaySettlementMock(t)
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	inventory := &metadataInventoryStub{models: []*biz.CatalogModel{
+		{Slug: "model-a", Family: "OpenAI", APIProtocols: []string{"openai_responses"}},
+		{Slug: "model-b", Family: "Other", APIProtocols: []string{"openai_responses"}},
+	}}
+	writer := &APIKeyCacheWriter{
+		data:   &Data{primary: db},
+		cache:  apikeycache.NewClient(rdb, log.NewStdLogger(io.Discard)),
+		models: inventory,
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
+	}
+	expect := func() {
+		mock.ExpectQuery(`SELECT \* FROM "api_keys"`).WillReturnRows(sqlmock.NewRows([]string{"id", "scope_type", "scope_id", "status", "secret_hash"}).AddRow(42, "project", 9, "active", "hash"))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "projects"`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery(`SELECT \* FROM "platform_settings"`).WillReturnRows(sqlmock.NewRows([]string{"id", "settings", "timezone"}).AddRow(1, `{"premium_model_guard_enabled":true,"premium_models":["model-a"]}`, "UTC"))
+		mock.ExpectQuery(`SELECT \* FROM "api_key_secret_history"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	}
+	ctx := context.Background()
+	expect()
+	if _, err := writer.hydrateReplacingHashesForTimezoneUnlocked(ctx, 42, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := rdb.HGet(ctx, "rl:apikey:42:cfg", "model_metadata").Val()
+	var got map[string]apikeycache.ModelMetadata
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("metadata %q: %v", raw, err)
+	}
+	if len(got) != 1 || got["model-a"].OwnedBy != "OpenAI" {
+		t.Fatalf("metadata = %s", raw)
+	}
+	inventory.models[0].Family = "Updated"
+	expect()
+	if _, err := writer.hydrateReplacingHashesForTimezoneUnlocked(ctx, 42, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw = rdb.HGet(ctx, "rl:apikey:42:cfg", "model_metadata").Val()
+	if err := json.Unmarshal([]byte(raw), &got); err != nil || got["model-a"].OwnedBy != "Updated" {
+		t.Fatalf("refreshed metadata = %s, %v", raw, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type metadataSupplyStub struct{}
+
+func (metadataSupplyStub) SupplyProjection(context.Context) (bool, []string, map[string][]string, error) {
+	return true, []string{"catalog", "supply", "filtered"}, map[string][]string{"catalog": {"openai_responses"}, "supply": {"openai_responses"}, "filtered": {"openai_responses"}}, nil
+}
+
+func TestHydrateSupplyMetadataAndReadFailure(t *testing.T) {
+	db, mock := newGatewaySettlementMock(t)
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	inventory := &metadataInventoryStub{models: []*biz.CatalogModel{{Slug: "catalog", Family: "Catalog owner", ContextWindow: 100, PublishTimestamp: 123, APIProtocols: []string{"openai_responses"}}}}
+	writer := &APIKeyCacheWriter{
+		data:   &Data{primary: db},
+		cache:  apikeycache.NewClient(rdb, log.NewStdLogger(io.Discard)),
+		models: inventory,
+		supply: metadataSupplyStub{},
+		log:    log.NewHelper(log.NewStdLogger(io.Discard)),
+	}
+	expectBase := func() {
+		mock.ExpectQuery(`SELECT \* FROM "api_keys"`).WillReturnRows(sqlmock.NewRows([]string{"id", "scope_type", "scope_id", "status", "secret_hash"}).AddRow(42, "project", 9, "active", "hash"))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "projects"`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery(`SELECT \* FROM "platform_settings"`).WillReturnRows(sqlmock.NewRows([]string{"id", "settings", "timezone"}).AddRow(1, `{"premium_model_guard_enabled":true,"premium_models":["catalog","supply"]}`, "UTC"))
+	}
+	ctx := context.Background()
+	expectBase()
+	created := time.Unix(1700000000, 0).UTC()
+	mock.ExpectQuery(`SELECT "slug","manufacturer","context_window","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"slug", "manufacturer", "context_window", "created_at"}).AddRow("catalog", " Supply owner ", 200, created).AddRow("supply", "Maker", 300, created))
+	mock.ExpectQuery(`SELECT \* FROM "api_key_secret_history"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	if _, err := writer.hydrateReplacingHashesForTimezoneUnlocked(ctx, 42, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := rdb.HGetAll(ctx, "rl:apikey:42:cfg").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]apikeycache.ModelMetadata
+	if err := json.Unmarshal([]byte(before["model_metadata"]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["catalog"].OwnedBy != "Supply owner" || got["catalog"].ContextWindow != 200 || got["catalog"].Created != 123 || got["supply"].OwnedBy != "Maker" || got["supply"].ContextWindow != 300 || got["supply"].Created != 1700000000 || got["supply"].Capabilities == nil || got["supply"].TimeRangePrices == nil {
+		t.Fatalf("metadata = %s", before["model_metadata"])
+	}
+	expectBase()
+	mock.ExpectQuery(`SELECT "slug","manufacturer","context_window","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnError(errors.New("database unavailable"))
+	if _, err := writer.hydrateReplacingHashesForTimezoneUnlocked(ctx, 42, nil, nil); err == nil {
+		t.Fatal("expected metadata read failure")
+	}
+	after, err := rdb.HGetAll(ctx, "rl:apikey:42:cfg").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("snapshot changed after failed read")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

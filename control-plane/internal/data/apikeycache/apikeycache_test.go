@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -400,5 +401,56 @@ func TestSetSpendCentsAtLeastNeverRegressesConcurrentSnapshot(t *testing.T) {
 	}
 	if got := rdb.HGet(ctx, KeySpendDay(81, now), SpendFieldVersion).Val(); got != SpendVersionExact {
 		t.Fatalf("spend version=%q, want %q", got, SpendVersionExact)
+	}
+}
+
+func TestWriteCfgModelMetadataReplacementAndInvalidSnapshot(t *testing.T) {
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	client := NewClient(rdb, log.NewStdLogger(io.Discard))
+	ctx := context.Background()
+	cfg := CfgHash{
+		Status: "active",
+		ModelMetadata: map[string]ModelMetadata{
+			"first": {OwnedBy: "OpenAI", PricingHeadline: json.RawMessage(`{"amount":123456789012345678.123456}`)},
+		},
+	}
+	if _, err := client.WriteCfg(ctx, 90, cfg, "hash", nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := rdb.HGet(ctx, keyCfg(90), "model_metadata").Val()
+	if !strings.Contains(raw, `123456789012345678.123456`) {
+		t.Fatalf("metadata = %s", raw)
+	}
+	cfg.ModelMetadata = map[string]ModelMetadata{"second": {OwnedBy: "other"}}
+	if _, err := client.WriteCfg(ctx, 90, cfg, "hash", nil); err != nil {
+		t.Fatal(err)
+	}
+	raw = rdb.HGet(ctx, keyCfg(90), "model_metadata").Val()
+	if strings.Contains(raw, "first") || !strings.Contains(raw, "second") {
+		t.Fatalf("replacement = %s", raw)
+	}
+	before, err := rdb.HGetAll(ctx, keyCfg(90)).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ModelMetadata["second"] = ModelMetadata{PricingHeadline: json.RawMessage(`{invalid`)}
+	if _, err := client.WriteCfg(ctx, 90, cfg, "hash", nil); err == nil {
+		t.Fatal("invalid JSON accepted")
+	}
+	after, err := rdb.HGetAll(ctx, keyCfg(90)).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("snapshot changed: before=%v after=%v", before, after)
+	}
+	cfg.ModelMetadata = nil
+	if _, err := client.WriteCfg(ctx, 90, cfg, "hash", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := rdb.HGet(ctx, keyCfg(90), "model_metadata").Val(); got != "{}" {
+		t.Fatalf("cleared metadata = %s", got)
 	}
 }

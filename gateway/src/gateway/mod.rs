@@ -14,6 +14,7 @@ mod admission;
 mod delivery;
 mod engine;
 mod execution;
+mod models;
 mod proxy_headers;
 pub(crate) mod supply;
 mod web_search;

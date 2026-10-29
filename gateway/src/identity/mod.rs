@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 mod l1;
+mod model_metadata;
+pub(crate) use model_metadata::ModelMetadata;
 mod resolver;
 mod snapshot;
 

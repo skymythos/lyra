@@ -321,6 +321,7 @@ mod tests {
                 routing_policy_name: String::new(),
                 routing_policy_version: 0,
                 model_protocols: BTreeMap::new(),
+                model_metadata: BTreeMap::new(),
                 model_web_search_adapters: BTreeMap::new(),
                 max_output_tokens: 0,
                 rate_limit_contract_version: REDIS_RATE_LIMIT_CONTRACT_VERSION,

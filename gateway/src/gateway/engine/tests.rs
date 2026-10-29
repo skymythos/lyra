@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use http_body_util::{BodyExt, Full};
 use hyper::{
-    HeaderMap, Request, Response,
+    HeaderMap, Method, Request, Response,
     body::{Frame, Incoming},
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue},
     server::conn::http1,
@@ -1715,8 +1715,91 @@ fn models_response_lists_only_authorized_gateway_models() {
     let payload: Value = serde_json::from_slice(&body).expect("model list JSON");
     assert_eq!(
         payload["data"],
-        json!([{"id": "permitted-model", "object": "model", "created": 0, "owned_by": "tidemind"}])
+        json!([{"id": "permitted-model", "object": "model", "created": 0, "owned_by": "unknown",
+            "capabilities": {"chat_completions":true,"responses":false,"embeddings":false,"anthropic_messages":false,"gemini_generate_content":false}, "tools":[]}])
     );
+}
+
+#[tokio::test]
+async fn models_route_returns_projected_metadata_after_authentication_without_provider_calls() {
+    let mut snapshot = valid_snapshot(1, "user-models", 1, 0);
+    snapshot.config.upstream_base_url = "http://127.0.0.1:1".into();
+    snapshot.config.authorized_models_present = true;
+    snapshot.config.authorized_models = vec!["model-a".into()];
+    snapshot
+        .config
+        .model_protocols
+        .insert("model-a".into(), vec!["openai_responses".into()]);
+    snapshot.config.model_metadata =
+        serde_json::from_str(include_str!("../../../../testdata/models_metadata.json"))
+            .expect("projection fixture");
+    let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(60))));
+    assert!(cache.set_snapshot(snapshot));
+    let directory = tempdir().expect("usage directory");
+    let uploader = CaptureUploader::default();
+    let reporter = UsageReporter::start(
+        uploader.clone(),
+        DurableUsageOutbox::open(directory.path()).expect("usage outbox"),
+        2,
+    );
+    let mut registry = Registry::default();
+    let engine = GatewayEngine::new(
+        Arc::new(Resolver::new(
+            Arc::new(FixedIdentityStore),
+            cache,
+            Duration::from_secs(1),
+        )),
+        Arc::new(Manager::new(ManagerConfig::new("instance-models"))),
+        SharedTransport::new().expect("provider transport"),
+        reporter.clone(),
+        GatewayEngineConfig {
+            stream_idle_timeout: Duration::from_secs(1),
+            trusted_xff_hops: 0,
+            platform_callback_token: Arc::from(""),
+            web_search: None,
+        },
+        Arc::new(GatewayMetrics::register(&mut registry)),
+        Arc::new(TokenMetricsPool::register(
+            &mut registry,
+            TokenMetricsConfig::default(),
+        )),
+    );
+    let unauthenticated = engine
+        .handle(
+            Request::builder()
+                .uri("/v1/models")
+                .body(Full::new(Bytes::new()))
+                .expect("request"),
+        )
+        .await;
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+    let response = engine
+        .handle(
+            Request::builder()
+                .uri("/v1/models")
+                .header(AUTHORIZATION, "Bearer test-key")
+                .header("x-request-id", "models-route")
+                .body(Full::new(Bytes::new()))
+                .expect("request"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-request-id"], "models-route");
+    let raw = response
+        .into_body()
+        .collect()
+        .await
+        .expect("response body")
+        .to_bytes();
+    let body: Value = serde_json::from_slice(&raw).expect("JSON");
+    assert_eq!(body["data"][0]["owned_by"], "OpenAI");
+    assert_eq!(body["data"][0]["context_window"], 1050000);
+    assert!(String::from_utf8_lossy(&raw).contains("123456789012345678.123456"));
+    reporter
+        .shutdown(Duration::from_secs(1))
+        .await
+        .expect("usage shutdown");
+    assert!(uploader.0.lock().expect("usage reports").is_empty());
 }
 
 #[tokio::test]
