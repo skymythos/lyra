@@ -112,13 +112,17 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 		return nil, nil, fmt.Errorf("workspace supply repository does not implement projection source")
 	}
 	apiKeyCacheWriter.SetSupplyProjectionSource(supplyProjectionSource)
+	lyraRepo := data.NewLyraRepo(dataData)
+	apiKeyCacheWriter.SetLyraRepository(lyraRepo)
+	lyraUsecase := biz.NewLyraUsecase(lyraRepo, identityUsecase, apiKeyCacheWriter)
+	lyraService := service.NewLyraService(lyraUsecase)
 	chatSupplySelector, ok := supplyRepo.(biz.ChatSupplySelector)
 	if !ok {
 		cleanup()
 		return nil, nil, fmt.Errorf("workspace supply repository does not implement chat supply selector")
 	}
-	chatRelay := data.NewChatRelay(confData, catalogRepo, chatSupplySelector, logger)
-	chatUsecase := biz.NewChatUsecase(identityUsecase, chatRelay, modelAccessResolver)
+	chatRelay := data.NewChatRelay(confData, catalogRepo, chatSupplySelector, logger, data.ChatGatewayConfig{Lyra: lyraRepo, Runtime: liveLive})
+	chatUsecase := biz.NewChatUsecase(identityUsecase, chatRelay, modelAccessResolver, apiKeyUsecase)
 	chatService := service.NewChatService(chatUsecase, catalogUsecase, liveLive)
 	supplyUsecase := biz.NewSupplyUsecase(supplyRepo, identityUsecase, apiKeyCacheWriter, biz.ManufacturerRulesFromConf(manufacturers))
 	supplyService := service.NewSupplyService(supplyUsecase, supplyTemplates, manufacturers)
@@ -133,7 +137,10 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 	httpServerOptions := []server.HTTPServersOption{
 		server.WithRouteRegistrar(func(public, gateway *gin.RouterGroup) {
 			service.RegisterSupplyRoutes(public, gateway, supplyService)
+			service.RegisterLyraRoutes(public, lyraService)
+			service.RegisterLyraGatewayRoutes(gateway, lyraService)
 		}),
+		server.WithLyraVersionRoute(lyraService, auth.InternalAPIToken),
 		server.WithSPA(spaFiles),
 		server.WithSpendBudgetRoutes(spendBudgetService),
 	}

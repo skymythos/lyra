@@ -5,6 +5,8 @@ import { useQuery } from '@tanstack/react-query'
 import { MessageSquare, MessageSquarePlus, PanelLeft, Trash2, X } from 'lucide-react'
 
 import {
+  addLyraChatGroup,
+  LYRA_CHAT_GROUP,
   buildChatCatalogGroups,
   buildChatSupplyGroups,
   chatMessageSend,
@@ -84,13 +86,13 @@ export default function ChatView() {
   })
   const groups = useMemo(
     () =>
-      isAdmin
+      addLyraChatGroup(isAdmin
         ? buildChatSupplyGroups(
             providersQuery.data?.items ?? [],
             supplyModelsQuery.data?.items ?? []
           )
-        : buildChatCatalogGroups(platformModelsQuery.data?.items ?? []),
-    [isAdmin, providersQuery.data, supplyModelsQuery.data, platformModelsQuery.data]
+        : buildChatCatalogGroups(platformModelsQuery.data?.items ?? []), chatModelsQuery.data?.items ?? []),
+    [isAdmin, providersQuery.data, supplyModelsQuery.data, platformModelsQuery.data, chatModelsQuery.data]
   )
 
   const [providerId, setProviderId] = useState('')
@@ -284,7 +286,7 @@ export default function ChatView() {
     let finished = false
     let failed = false
     await chatMessageSend(
-      { content, model_slug: modelSlug, provider_id: providerId || undefined, history },
+      { content, model_slug: modelSlug, provider_id: providerId === LYRA_CHAT_GROUP ? undefined : providerId || undefined, history },
       {
         onMeta: data => {
           assistantDraft.model = data.model ?? assistantDraft.model
@@ -395,10 +397,12 @@ export default function ChatView() {
   )
 
   const loading =
+    chatModelsQuery.isLoading ||
     providersQuery.isLoading ||
     supplyModelsQuery.isLoading ||
     (!isAdmin && platformModelsQuery.isLoading)
   const queryError =
+    chatModelsQuery.isError ||
     providersQuery.isError ||
     supplyModelsQuery.isError ||
     (!isAdmin && platformModelsQuery.isError)

@@ -178,13 +178,13 @@ func (s *chatModelAuthorizerStub) SupportsTool(context.Context, string, string) 
 
 func newChatUC(relay ChatRelay) *ChatUsecase {
 	identity := NewIdentityUsecase(&keyIdentityRepo{roles: map[int64]string{7: RoleMember}})
-	return NewChatUsecase(identity, relay, &chatModelAuthorizerStub{allowed: true})
+	return NewChatUsecase(identity, relay, &chatModelAuthorizerStub{allowed: true}, nil)
 }
 
 func TestChatSendForwardsWithoutPlatformCatalogCheck(t *testing.T) {
 	relay := &chatFakeRelay{}
 	identity := NewIdentityUsecase(&keyIdentityRepo{roles: map[int64]string{7: RoleMember}})
-	uc := NewChatUsecase(identity, relay, &chatModelAuthorizerStub{allowed: false})
+	uc := NewChatUsecase(identity, relay, &chatModelAuthorizerStub{allowed: false}, nil)
 
 	_, err := uc.Send(context.Background(), 7, nil, "hi", "minimax-m3", "", "", nil, ChatStreamObserver{})
 	if err != nil {
@@ -198,7 +198,7 @@ func TestChatSendForwardsWithoutPlatformCatalogCheck(t *testing.T) {
 func TestChatSendPinnedProviderAllowsSupplyOnlyModel(t *testing.T) {
 	relay := &chatOptionsAttachmentRelay{}
 	identity := NewIdentityUsecase(&keyIdentityRepo{roles: map[int64]string{7: RoleMember}})
-	uc := NewChatUsecase(identity, relay, &chatModelAuthorizerStub{allowed: false})
+	uc := NewChatUsecase(identity, relay, &chatModelAuthorizerStub{allowed: false}, nil)
 
 	_, err := uc.SendMessageWithOptions(
 		context.Background(), 7, nil, &Message{Role: "user", Content: "hi"},

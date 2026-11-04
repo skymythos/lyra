@@ -6,6 +6,7 @@ AI Gateway 将 Rust 推理网关、Go 控制面和内嵌 React 控制台放在�
 
 ```text
 gateway/                 Rust traffic handling, protocols and synchronous usage reporting
+crates/lyra-engine/       Complete Rust Lyra orchestration engine library
 control-plane/           Go identity, configuration, supply and settlement
   console/               React console embedded in the Go server
 deploy/                  Compose deployment and local dependency overrides
@@ -26,7 +27,7 @@ make up
 make smoke
 ```
 
-第一条命令仅在首次运行时生成被 Git 忽略的 `.env`，构建两个镜像，在空 PostgreSQL 卷上初始化 Schema，并等待四个服务健康。后续运行保留密钥和数据。首次镜像构建需要下载工具链与依赖，可能耗时数分钟。
+第一条命令创建被 Git 忽略的 `.env`，或为已有文件补充缺失的 Lyra 配置而不轮换原有值；随后构建两个镜像，在空 PostgreSQL 卷上初始化 Schema，并等待五个服务健康。后续运行保留密钥和数据。首次镜像构建需要下载工具链与依赖，可能耗时数分钟。
 
 - 控制台与管理 API：<http://127.0.0.1:18888>
 - 推理网关：<http://127.0.0.1:8080>
@@ -71,9 +72,15 @@ make dev
 
 `make build` 先编译控制台，再将其嵌入 `control-plane/bin/server`，并构建 `target/debug/tclaw-gateway` 及 Rust 测试工具。`make release` 构建优化后的网关。各语言保留原生锁文件；仓库包含一个 Go module、一个 npm package 和主 Rust workspace。旧 outbox 转换工具使用隔离的 Rust workspace 和锁文件，因此普通构建不编译 RocksDB。参见[网关构建与存储](docs/gateway-build-storage.md#中文)。
 
-`make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 网关和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
+`make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 网关、Lyra Engine 和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
 
-使用 `make dev-control-plane`、`make dev-gateway` 或 `make dev-console` 单独开发组件。Go 和 Rust 改动后需要重启进程，Vite 自动刷新前端。通过生成的 `.env` 调整端口；多个独立工作副本需要使用不同的 Compose 项目名、端口和网关实例 ID。
+使用 `make dev-control-plane`、`make dev-gateway`、`python3 scripts/dev.py lyra-engine` 或 `make dev-console` 单独开发组件。Go 和 Rust 改动后需要重启进程，Vite 自动刷新前端。通过生成的 `.env` 调整端口；多个独立工作副本需要使用不同的 Compose 项目名、端口和网关实例 ID。
+
+## Lyra 模型
+
+Compose 默认使用共享 Rust 镜像启动独立 Lyra Engine。管理员可在控制台基于已有供给创建组合及 Auto 模型；获授权成员可在 Chat 选择模型，或通过 OpenAI Chat Completions、Responses 和 Anthropic Messages 调用 `lyra/<slug>`。每次底层模型调用均走网关正常的预留与用量结算；Engine 报告仅汇总执行，不重复收费。本版本不开放 `AI_GATEWAY_MODE=combined`。
+
+设置、授权、报告与升级见 [Lyra 指南](docs/lyra.zh-CN.md)，配置与测试见 [Engine 参考](crates/lyra-engine/README.zh-CN.md)。这些能力本身不代表真实供应商调用或部署验收已经完成。
 
 ## 验证
 

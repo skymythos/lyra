@@ -121,6 +121,16 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
 }
 
 pub(super) fn strip_internal_headers(headers: &mut HeaderMap) {
+    let sensitive: Vec<_> = headers
+        .keys()
+        .filter(|name| {
+            name.as_str().starts_with("x-gateway-") || name.as_str().starts_with("x-lyra-")
+        })
+        .cloned()
+        .collect();
+    for name in sensitive {
+        headers.remove(name);
+    }
     for name in [
         "x-apigo-request-id",
         "x-backend-request-id",

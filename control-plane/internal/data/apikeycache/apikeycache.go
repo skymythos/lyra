@@ -111,7 +111,11 @@ func KeySpendDateInTimezone(id int64, day, timezone string) (string, error) {
 // CfgHash mirrors the rl:apikey:{id}:cfg HASH fields (Discussion #36 §3.3).
 // generation is written by the WriteCfg call, not by the caller.
 type CfgHash struct {
-	Status string // active | disabled | rotating
+	Status        string // active | disabled | rotating
+	WorkspaceID   string
+	LyraEnabled   bool
+	LyraModelsRaw string
+	LyraPolicyRaw string
 	// ScopeType is the owning subject kind: 'user' or 'project'. The gateway
 	// ignores unknown cfg fields, so this is a self-describing additive field.
 	ScopeType string
@@ -783,6 +787,10 @@ func cfgToHashFields(c CfgHash) map[string]any {
 	}
 	return map[string]any{
 		"status":                    c.Status,
+		"workspace_id":              c.WorkspaceID,
+		"lyra_enabled":              strconv.FormatBool(c.LyraEnabled),
+		"lyra_models_raw":           c.LyraModelsRaw,
+		"lyra_policy_raw":           c.LyraPolicyRaw,
 		"scope_type":                c.ScopeType,
 		"user_id":                   c.UserID,
 		"api_key_id":                c.APIKeyID,

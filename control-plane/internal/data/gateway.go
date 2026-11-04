@@ -229,6 +229,7 @@ func requireExistingUsageMatches(tx *gorm.DB, table string, in *biz.GatewayRepor
 
 func sameTerminalUsageFacts(a, b *UsageRecord) bool {
 	return sameOptionalInt(a.UsageReportSchemaVersion, b.UsageReportSchemaVersion) &&
+		sameOptionalString(a.LyraExecutionID, b.LyraExecutionID) && sameOptionalString(a.LyraParentRequestID, b.LyraParentRequestID) &&
 		sameOptionalString(a.ResourceStatus, b.ResourceStatus) && sameOptionalString(a.DeliveryStatus, b.DeliveryStatus) &&
 		sameOptionalString(a.UpstreamRequestID, b.UpstreamRequestID) && sameOptionalString(a.ClientIP, b.ClientIP) &&
 		sameOptionalBool(a.IsStream, b.IsStream) && sameOptionalString(a.RequestPath, b.RequestPath) &&
@@ -453,6 +454,13 @@ func usageRecordUser(userID int64) *int64 {
 	return &userID
 }
 
+func optionalString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
 func usageRecordFromReport(in *biz.GatewayReportInput) (*UsageRecord, error) {
 	costUSD, err := canonicalUsageAmount(exactUsageCost(in))
 	if err != nil {
@@ -460,6 +468,8 @@ func usageRecordFromReport(in *biz.GatewayReportInput) (*UsageRecord, error) {
 	}
 	rec := &UsageRecord{
 		RequestID:            in.RequestID,
+		LyraExecutionID:      optionalString(in.LyraExecutionID),
+		LyraParentRequestID:  optionalString(in.LyraParentRequestID),
 		IsStream:             in.IsStream,
 		APIKeyID:             in.APIKeyID,
 		UserID:               usageRecordUser(in.UserID),

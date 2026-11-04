@@ -11,7 +11,7 @@
     "typecheck": "react-router typegen && tsc --noEmit -p tsconfig.app.json",
     "build": "npm run typecheck && react-router build",
     "lint": "oxlint --threads 2 src",
-    "test": "tsx --tsconfig tsconfig.app.json --test src/api/normalizeAuthUser.test.ts src/state/authRequestGate.test.ts src/framework/bootstrap-mode.test.ts src/api/endpoints/workspaceSupply.test.ts src/api/endpoints/llmHealth.test.ts src/api/endpoints/chat.test.ts src/api/endpoints/contractBoundary.test.ts src/features/console/state/*.test.ts src/features/console/views/llmHealthViewModel.test.ts src/features/console/views/llmHealthChartContract.test.ts src/features/console/views/keyMembersViewModel.test.ts src/features/console/views/platformModelCatalog.test.ts src/lib/metricsQuery.test.ts src/features/console/components/TokenTrendPanel.test.ts src/components/ui/forms.test.ts"
+    "test": "tsx --tsconfig tsconfig.app.json --test src/api/normalizeAuthUser.test.ts src/state/authRequestGate.test.ts src/framework/bootstrap-mode.test.ts src/api/endpoints/workspaceSupply.test.ts src/api/endpoints/llmHealth.test.ts src/api/endpoints/chat.test.ts src/api/endpoints/lyra.test.ts src/api/endpoints/contractBoundary.test.ts src/features/console/state/*.test.ts src/features/console/views/lyraModelAvailability.test.ts src/features/console/views/llmHealthViewModel.test.ts src/features/console/views/llmHealthChartContract.test.ts src/features/console/views/keyMembersViewModel.test.ts src/features/console/views/platformModelCatalog.test.ts src/lib/metricsQuery.test.ts src/features/console/components/TokenTrendPanel.test.ts src/components/ui/forms.test.ts"
   },
   "dependencies": {
     "@assistant-ui/react": "^0.12.17",

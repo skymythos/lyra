@@ -243,6 +243,51 @@ CREATE TABLE IF NOT EXISTS virtual_models (
   created_at          timestamptz NOT NULL DEFAULT now(),
   updated_at          timestamptz NOT NULL DEFAULT now()
 );
+-- Lyra model definitions are versioned separately from the public catalog.
+CREATE TABLE IF NOT EXISTS lyra_models (
+  slug varchar(128) PRIMARY KEY,
+  name varchar(128) NOT NULL,
+  description text NOT NULL DEFAULT '',
+  mode varchar(16) NOT NULL CHECK (mode IN ('composition','auto')),
+  enabled boolean NOT NULL DEFAULT false,
+  version integer NOT NULL CHECK (version > 0),
+  api_protocols jsonb NOT NULL DEFAULT '[]',
+  candidate_models jsonb NOT NULL DEFAULT '[]',
+  synthesizer_model text NOT NULL DEFAULT '',
+  protocol_compositions jsonb NOT NULL DEFAULT '{}',
+  router_models jsonb NOT NULL DEFAULT '{}',
+  definition jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS lyra_model_versions (
+  slug varchar(128) NOT NULL,
+  version integer NOT NULL CHECK (version > 0),
+  definition jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (slug, version)
+);
+CREATE TABLE IF NOT EXISTS lyra_execution_reports (
+  execution_id varchar(128) PRIMARY KEY,
+  api_key_id bigint NOT NULL,
+  actor_user_id bigint,
+  parent_request_id uuid NOT NULL,
+  model varchar(128) NOT NULL,
+  model_version integer NOT NULL,
+  mode varchar(32) NOT NULL,
+  status varchar(32) NOT NULL,
+  input_tokens bigint NOT NULL DEFAULT 0,
+  output_tokens bigint NOT NULL DEFAULT 0,
+  total_tokens bigint NOT NULL DEFAULT 0,
+  attempt_count bigint NOT NULL DEFAULT 0,
+  duration_ms bigint NOT NULL DEFAULT 0,
+  payload_hash char(64) NOT NULL,
+  report_json jsonb NOT NULL,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_lyra_execution_reports_actor_started ON lyra_execution_reports (actor_user_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_lyra_execution_reports_key_started ON lyra_execution_reports (api_key_id, started_at DESC);
 CREATE TABLE IF NOT EXISTS model_entitlements (
   id            bigint PRIMARY KEY,
   model_slug    varchar(128) NOT NULL,
@@ -302,6 +347,8 @@ CREATE INDEX IF NOT EXISTS idx_rpb_apikey ON routing_policy_bindings (api_key_id
 -- to the current UTC date.
 CREATE TABLE IF NOT EXISTS usage_records (
   request_id           uuid NOT NULL,
+  lyra_execution_id    varchar(128),
+  lyra_parent_request_id uuid,
   usage_report_schema_version smallint,
   resource_status      varchar(64),
   delivery_status      varchar(32),
@@ -385,6 +432,7 @@ CREATE INDEX IF NOT EXISTS idx_ur_user_ts ON usage_records (user_id, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_ur_ts ON usage_records (ts DESC);
 CREATE INDEX IF NOT EXISTS idx_ur_key_request ON usage_records (api_key_id, request_id);
 CREATE INDEX IF NOT EXISTS idx_ur_upstream_request ON usage_records (upstream_request_id);
+CREATE INDEX IF NOT EXISTS idx_ur_lyra_execution ON usage_records (lyra_execution_id, api_key_id) WHERE lyra_execution_id IS NOT NULL;
 -- Global settlement idempotency is deliberately outside the time-partitioned
 -- usage parents: PostgreSQL partition uniqueness must otherwise include ts.
 CREATE TABLE IF NOT EXISTS usage_settlement_keys (

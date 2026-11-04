@@ -31,6 +31,8 @@ type logRow struct {
 	ClientIP             *string
 	IsStream             *bool
 	RequestPath          *string
+	LyraExecutionID      *string
+	LyraParentRequestID  *string
 	RouteTrace           []byte
 	UserName             string
 	UserID               *int64
@@ -82,6 +84,8 @@ const logProjection = `
 	ur.client_ip,
 	ur.is_stream,
 	ur.request_path,
+	ur.lyra_execution_id,
+	ur.lyra_parent_request_id::text AS lyra_parent_request_id,
 	ur.route_trace,
 	COALESCE(u.name, '') AS user_name,
 	ur.user_id,
@@ -149,6 +153,8 @@ func toLogItem(m *logRow) (*biz.LogItem, error) {
 		ClientIP:             m.ClientIP,
 		IsStream:             m.IsStream,
 		RequestPath:          m.RequestPath,
+		LyraExecutionID:      m.LyraExecutionID,
+		LyraParentRequestID:  m.LyraParentRequestID,
 		UserName:             m.UserName,
 		UserID:               derefInt64OrZero(m.UserID),
 		APIKeyName:           m.APIKeyName,

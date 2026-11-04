@@ -1,5 +1,5 @@
 [workspace]
-members = ["gateway", "tools/mock-llm-provider"]
+members = ["gateway", "crates/lyra-engine", "tools/mock-llm-provider"]
 default-members = ["gateway"]
 exclude = ["tools/usage-outbox-migrate"]
 resolver = "3"

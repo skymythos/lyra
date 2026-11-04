@@ -14,11 +14,11 @@ make smoke
 make status
 ```
 
-`make up` 仅在 `.env` 不存在时创建它，构建镜像，启动 PostgreSQL 与 Redis，然后等待控制面和网关就绪。Compose 使用健康状态约束启动顺序；PostgreSQL 仅在数据卷为空时执行 `control-plane/migrations/001_schema.sql`。该初始化钩子不会自动升级已有数据库。[Compose 启动顺序](https://docs.docker.com/compose/how-tos/startup-order/)
+`make up` 在 `.env` 不存在时创建它，或补充缺失的 Lyra 配置而不轮换已有值；随后构建镜像，启动 PostgreSQL 与 Redis，并等待控制面、Lyra Engine 和网关就绪。Compose 使用健康状态约束启动顺序；PostgreSQL 仅在数据卷为空时执行 `control-plane/migrations/001_schema.sql`。该初始化钩子不会自动升级已有数据库。[Compose 启动顺序](https://docs.docker.com/compose/how-tos/startup-order/)
 
 控制面的公开入口是 `127.0.0.1:18888`，网关入口是 `127.0.0.1:8080`。只有开发覆盖配置发布数据库端口，且仅绑定回环地址。内部 HTTP `18889` 与网关指标 `9090` 留在部署网络内。鉴权的用量回报 URL 包含完整 `/inner/api/v1/gateway/usage/report` 路径；网关通过这个后缀推导预留接口地址。
 
-PostgreSQL 和 Redis AOF 使用持久命名卷。网关用量报告采用同步方式，不使用本地持久队列或送达目录。`make down` 停止容器并保留数据。备份时妥善保存 `.env`：替换加密密钥可能导致已保存的凭据无法解密。需要保留数据时不要执行 `docker compose down -v`。不同工作副本需要不同的 Compose 项目名、宿主机端口和网关实例 ID。
+PostgreSQL、Redis AOF 和 Lyra Engine 报告 outbox 使用持久命名卷。网关用量报告采用同步方式，不使用本地持久队列或送达目录。`make down` 停止容器并保留数据。备份时妥善保存 `.env`：替换加密密钥可能导致已保存的凭据无法解密。需要保留数据时不要执行 `docker compose down -v`。不同工作副本需要不同的 Compose 项目名、宿主机端口和网关实例 ID。
 
 ## 单机 HTTPS 部署
 
@@ -54,7 +54,7 @@ docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.tls.yaml
 make smoke
 ```
 
-升级前备份 PostgreSQL 与 Redis 数据并保留密钥。独立执行经过审查的数据库升级；权威初始化 Schema 不承担增量迁移。替换旧版网关前，先用旧版本排空待上报用量或人工核对。新版不会读取旧队列，也不会自动迁移和补报其中的数据。替换实例期间保持新旧协议兼容。回滚镜像 digest 不会回滚数据库 Schema。停止或升级 TLS 部署时使用相同的 Compose 文件组合。[Compose 单机部署](https://docs.docker.com/compose/how-tos/production/)
+升级前备份 PostgreSQL、Redis 数据和 Lyra 报告卷并保留密钥。运行 `make init` 补充缺失的 Lyra 设置，不轮换已有值；参见 [Lyra 升级指南](lyra.zh-CN.md#升级已有安装)。独立执行经过审查的数据库升级；权威初始化 Schema 不承担增量迁移。替换旧版网关前，先用旧版本排空待上报用量或人工核对。新版不会读取旧队列，也不会自动迁移和补报其中的数据。替换实例期间保持新旧协议兼容。回滚镜像 digest 不会回滚数据库 Schema。停止或升级 TLS 部署时使用相同的 Compose 文件组合。[Compose 单机部署](https://docs.docker.com/compose/how-tos/production/)
 
 ## 旧版网关 outbox 维护
 
@@ -65,7 +65,7 @@ make smoke
 
 后续部署层可以复用这两个镜像。控制面使用 Deployment 与 ClusterIP Service，为 `18889` 设置独立内部 Service，通过 Ingress 或 Gateway API HTTPRoute 暴露控制台和网关。密钥由 Secret 或现有密钥控制器注入；PostgreSQL 与 Redis 使用托管服务或独立运维。
 
-网关用量送达不需要每实例持久卷。配置健康和就绪探针、优雅退出及内部 API 的私有访问。报告采用进程内有界重试；进程崩溃后没有本地队列可恢复。通过受控的全新安装 Job 初始化 Schema，数据库升级由单独审查的 Job 执行。存储、入口和可用性策略依赖具体集群；本仓库交付可执行的 Compose 配置及这份 Kubernetes 设计，不包含已验证的 Helm Chart。
+Lyra Engine 作为独立内部服务运行，其报告 outbox 需要持久存储；参见 [Lyra 指南](lyra.zh-CN.md)。网关用量送达不需要每实例持久卷。配置健康和就绪探针、优雅退出及内部 API 的私有访问。报告采用进程内有界重试；进程崩溃后没有本地队列可恢复。通过受控的全新安装 Job 初始化 Schema，数据库升级由单独审查的 Job 执行。存储、入口和可用性策略依赖具体集群；本仓库交付可执行的 Compose 配置及这份 Kubernetes 设计，不包含已验证的 Helm Chart。
 
 ## 检查覆盖范围
 

@@ -36,7 +36,7 @@ const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_millis(500);
 /// same parsing and generation-fence code.
 #[derive(Clone)]
 pub(crate) struct RedisIdentityStore {
-    pub(super) backend: Backend,
+    pub(crate) backend: Backend,
 }
 
 impl fmt::Debug for RedisIdentityStore {
@@ -49,7 +49,7 @@ impl fmt::Debug for RedisIdentityStore {
 }
 
 #[derive(Clone)]
-pub(super) enum Backend {
+pub(crate) enum Backend {
     Standalone(redis::aio::ConnectionManager),
     Cluster(redis::cluster_async::ClusterConnection),
 }
@@ -62,7 +62,7 @@ impl Backend {
         }
     }
 
-    pub(super) async fn command<T: FromRedisValue>(
+    pub(crate) async fn command<T: FromRedisValue>(
         &self,
         command: &mut redis::Cmd,
     ) -> redis::RedisResult<T> {
@@ -385,6 +385,14 @@ fn parse_config(raw: &HashMap<String, String>) -> Result<ApiKeyConfigWire, Decod
     };
     Ok(ApiKeyConfigWire {
         supply_enabled: supply,
+        workspace_id: optional_text(raw, "workspace_id"),
+        lyra_enabled: if raw.contains_key("lyra_enabled") {
+            required_bool(raw, "lyra_enabled")?
+        } else {
+            false
+        },
+        lyra_models_raw: optional_text(raw, "lyra_models_raw"),
+        lyra_policy_raw: optional_text(raw, "lyra_policy_raw"),
         status: required_text(raw, "status")?,
         user_id: required_text(raw, "user_id")?,
         api_key_id: optional_text(raw, "api_key_id"),

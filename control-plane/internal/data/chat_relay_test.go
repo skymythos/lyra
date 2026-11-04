@@ -731,6 +731,30 @@ func TestChatRelayDoesNotRetryNonTransientStatus(t *testing.T) {
 	}
 }
 
+func TestChatGatewayDoesNotReplayTransientFailure(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		if r.Header.Get("Authorization") != "Bearer user-key" {
+			t.Error("gateway request did not use the user key")
+		}
+		w.Header().Set("X-Request-Id", "req-gateway-123")
+		http.Error(w, "gateway failure", http.StatusBadGateway)
+	}))
+	defer server.Close()
+	relay := &chatRelay{http: server.Client(), log: log.NewHelper(log.NewStdLogger(io.Discard))}
+	model := &biz.CatalogModel{Slug: "lyra/test", APIProtocols: []string{biz.APIProtocolOpenAIChatCompletions, biz.APIProtocolOpenAIResponses}}
+	result, err := relay.streamChatMessage(context.Background(), model, model.Slug, nil,
+		&biz.Message{Role: "user", Content: "hello"}, "", "", biz.ChatOptions{}, biz.ChatStreamObserver{},
+		&chatGatewayTarget{baseURL: server.URL, secret: "user-key"})
+	if err == nil || result == nil || result.RequestID != "req-gateway-123" {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("gateway attempts = %d, want 1", got)
+	}
+}
+
 func TestChatRelayForwardsManagedWebSearchAcrossResponsesAndMessages(t *testing.T) {
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

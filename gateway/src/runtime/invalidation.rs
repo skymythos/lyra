@@ -306,6 +306,10 @@ mod tests {
             apikey_id,
             config: ApiKeyConfigWire {
                 supply_enabled: false,
+                workspace_id: String::new(),
+                lyra_enabled: false,
+                lyra_models_raw: String::new(),
+                lyra_policy_raw: String::new(),
                 status: "active".into(),
                 user_id: user_id.into(),
                 api_key_id: String::new(),

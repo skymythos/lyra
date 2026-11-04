@@ -32,10 +32,7 @@ type Attachment struct {
 	SizeBytes      int
 }
 
-// ChatRelay streams an assistant completion directly from the configured
-// supply provider. Console chat is an unmetered playground: the relay resolves
-// the provider's own upstream credential and base URL per request and never
-// touches member API keys, budget reservations, or usage settlement.
+// ChatRelay streams ordinary playground completions directly from supply.
 type ChatRelay interface {
 	Stream(ctx context.Context, model string, history []*Message, prompt, systemPrompt, reasoningEffort string, observer ChatStreamObserver) (*RelayResult, error)
 }
@@ -67,6 +64,12 @@ type ChatOptions struct {
 // relay when any explicit option was supplied.
 type ChatOptionsRelay interface {
 	StreamMessageWithOptions(ctx context.Context, model string, history []*Message, prompt *Message, systemPrompt, reasoningEffort string, options ChatOptions, observer ChatStreamObserver) (*RelayResult, error)
+}
+
+// ChatGatewayRelay sends Lyra calls through the normal Gateway entry point
+// with a real, authorized member credential. The secret stays server-side.
+type ChatGatewayRelay interface {
+	StreamGatewayMessageWithOptions(ctx context.Context, model string, history []*Message, prompt *Message, systemPrompt, reasoningEffort string, options ChatOptions, secret string, observer ChatStreamObserver) (*RelayResult, error)
 }
 
 // ChatToolRelay is kept as a compatibility alias for callers that adopted the
@@ -111,6 +114,7 @@ type ChatUsecase struct {
 	identity    *IdentityUsecase
 	relay       ChatRelay
 	modelAccess ModelAuthorizer
+	keys        *APIKeyUsecase
 }
 
 // ModelAuthorizer is the Platform model-access seam Chat uses for the model
@@ -123,8 +127,8 @@ type ModelAuthorizer interface {
 }
 
 // NewChatUsecase constructs the stateless chat usecase.
-func NewChatUsecase(identity *IdentityUsecase, relay ChatRelay, modelAccess ModelAuthorizer) *ChatUsecase {
-	return &ChatUsecase{identity: identity, relay: relay, modelAccess: modelAccess}
+func NewChatUsecase(identity *IdentityUsecase, relay ChatRelay, modelAccess ModelAuthorizer, keys *APIKeyUsecase) *ChatUsecase {
+	return &ChatUsecase{identity: identity, relay: relay, modelAccess: modelAccess, keys: keys}
 }
 
 // ListModels returns the caller's Platform-scoped Chat inventory. Membership
@@ -168,8 +172,7 @@ type SendUsage struct {
 
 // Send validates caller-owned context and streams one stateless model call.
 // It does not create threads, persist messages, or retain prompt/response text.
-// apiKeyID is accepted for wire compatibility and ignored: console chat calls
-// the configured supply provider directly with the provider credential.
+// apiKeyID selects a member credential for Lyra; ordinary supply chat ignores it.
 func (uc *ChatUsecase) Send(ctx context.Context, userID int64, apiKeyID *int64, content, modelSlug,
 	systemPrompt, reasoningEffort string, history []*Message, observer ChatStreamObserver) (*SendUsage, error) {
 	return uc.SendMessage(ctx, userID, apiKeyID, &Message{Role: "user", Content: content}, modelSlug,
@@ -177,8 +180,7 @@ func (uc *ChatUsecase) Send(ctx context.Context, userID int64, apiKeyID *int64, 
 }
 
 // SendMessage validates and relays a canonical user message with optional
-// attachments. Attachments-only messages are valid. apiKeyID is accepted for
-// wire compatibility and ignored (see Send).
+// attachments. Attachments-only messages are valid.
 func (uc *ChatUsecase) SendMessage(ctx context.Context, userID int64, apiKeyID *int64, prompt *Message, modelSlug,
 	systemPrompt, reasoningEffort string, history []*Message, observer ChatStreamObserver) (*SendUsage, error) {
 	return uc.SendMessageWithOptions(ctx, userID, apiKeyID, prompt, modelSlug, systemPrompt, reasoningEffort, history, ChatOptions{}, observer)
@@ -247,14 +249,37 @@ func (uc *ChatUsecase) sendMessageWithOptions(ctx context.Context, userID int64,
 			return nil, apierr.New(apierr.ValidationFailed, "WebSearch is not enabled for this model")
 		}
 	}
-	// apiKeyID is intentionally unused: chat is an unmetered playground that
-	// calls the supply provider directly, so no member credential is resolved.
-	_ = apiKeyID
 	if uc.relay == nil {
 		return nil, apierr.New(apierr.InternalError, "chat relay not configured")
 	}
 	var relayResult *RelayResult
-	if optionsRelay, ok := uc.relay.(ChatOptionsRelay); ok {
+	if strings.HasPrefix(model, "lyra/") {
+		if options.ProviderID != 0 {
+			return nil, apierr.New(apierr.ValidationFailed, "provider_id is not valid for a Lyra model")
+		}
+		if uc.keys == nil {
+			return nil, apierr.New(apierr.InternalError, "Lyra API key access is not configured")
+		}
+		keyID := int64(0)
+		if apiKeyID == nil {
+			key, keyErr := uc.keys.Personal(ctx, userID)
+			if keyErr != nil {
+				return nil, keyErr
+			}
+			keyID = key.ID
+		} else {
+			keyID = *apiKeyID
+		}
+		secret, keyErr := uc.keys.Reveal(ctx, userID, keyID)
+		if keyErr != nil {
+			return nil, keyErr
+		}
+		gatewayRelay, ok := uc.relay.(ChatGatewayRelay)
+		if !ok {
+			return nil, apierr.New(apierr.InternalError, "Lyra chat relay not configured")
+		}
+		relayResult, err = gatewayRelay.StreamGatewayMessageWithOptions(ctx, model, normalizedHistory, prompt, systemPrompt, reasoningEffort, options, secret, observer)
+	} else if optionsRelay, ok := uc.relay.(ChatOptionsRelay); ok {
 		relayResult, err = optionsRelay.StreamMessageWithOptions(ctx, model, normalizedHistory, prompt, systemPrompt, reasoningEffort, options, observer)
 	} else if options.APIProtocol != "" || len(options.Tools) > 0 {
 		return nil, apierr.New(apierr.InternalError, "chat options relay not configured")

@@ -102,6 +102,14 @@ function providerNameOf(models: PlatformModel[], providerId: string): string | n
   return null
 }
 
+export const LYRA_CHAT_GROUP = '__lyra__'
+
+/** Add authorized Lyra models without inventing a supply provider. */
+export function addLyraChatGroup(groups: ChatProviderGroup[], models: ChatModel[]): ChatProviderGroup[] {
+  const lyra = models.filter(model => model.slug.startsWith('lyra/'))
+  return lyra.length ? [...groups, { id: LYRA_CHAT_GROUP, name: 'Lyra', models: lyra.map(model => ({ slug: model.slug, name: model.slug, manufacturer: 'Lyra' })) }] : groups
+}
+
 export interface ChatSelection {
   providerId: string
   modelSlug: string

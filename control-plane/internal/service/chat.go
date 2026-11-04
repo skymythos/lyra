@@ -125,9 +125,8 @@ func writeChatModels(ctx transporthttp.Context, models []*biz.CatalogModel, defa
 }
 
 type sendMessageRequest struct {
-	// APIKeyID is accepted for wire compatibility and ignored: console chat is
-	// an unmetered playground that calls the configured supply provider
-	// directly, never a member API key.
+	// APIKeyID selects the caller's personal or project credential for Lyra.
+	// Ordinary supply playground requests retain their existing behavior.
 	APIKeyID        string `json:"api_key_id"`
 	ProviderID      string `json:"provider_id"`
 	Content         string `json:"content"`

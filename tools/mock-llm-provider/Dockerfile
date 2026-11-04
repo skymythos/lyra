@@ -7,6 +7,7 @@ RUN apk add --no-cache musl-dev
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY .cargo .cargo
 COPY gateway gateway
+COPY crates/lyra-engine crates/lyra-engine
 COPY tools/mock-llm-provider/Cargo.toml tools/mock-llm-provider/Cargo.toml
 COPY tools/mock-llm-provider/src tools/mock-llm-provider/src
 

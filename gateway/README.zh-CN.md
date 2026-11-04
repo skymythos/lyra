@@ -27,6 +27,8 @@ Responses、Anthropic Messages 以及 Gemini 的上游流量。它从 Redis 解�
 - 兼容的用量上报端点。
 - 稳定的网关实例 ID。
 
+Lyra 模型通过独立 Engine 处理 OpenAI Chat Completions、Responses 和 Anthropic Messages。每次底层调用均使用正常的供给预留及同步用量结算，Engine 报告不重复收费。详见 [Lyra 指南](../docs/lyra.zh-CN.md)。
+
 ## 构建和本地启动
 
 在仓库根目录构建网关：

@@ -119,6 +119,10 @@ pub struct UsageReport {
     pub schema_version: i64,
     pub apikey_id: i64,
     pub request_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lyra_execution_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lyra_parent_request_id: String,
     /// UTC request-start instant. Empty is retained only when replaying legacy
     /// durable records created before this field existed.
     #[serde(default, skip_serializing_if = "String::is_empty")]

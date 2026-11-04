@@ -152,6 +152,10 @@ impl ReplayableRequest {
         &self.body
     }
 
+    pub(crate) fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+
     /// Replaces the captured payload before the first attempt and keeps its
     /// framing headers consistent (used for OpenAI stream usage hints).
     pub(crate) fn replace_body(&mut self, body: Bytes) {
@@ -262,7 +266,9 @@ fn strip_client_credentials(headers: &mut HeaderMap) {
     let internal_headers: Vec<_> = headers
         .keys()
         .filter(|name| {
-            name.as_str().starts_with("x-upstream-")
+            name.as_str().starts_with("x-gateway-")
+                || name.as_str().starts_with("x-lyra-")
+                || name.as_str().starts_with("x-upstream-")
                 || name.as_str().starts_with("x-tidemind-relay-")
         })
         .cloned()
@@ -743,6 +749,20 @@ fn trim_ascii_bytes(value: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn strips_untrusted_delegation_headers_before_provider_forwarding() {
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert("x-gateway-delegation", "forged".parse().unwrap());
+        headers.insert("x-gateway-provider-context", "forged".parse().unwrap());
+        headers.insert("x-lyra-delegation", "forged".parse().unwrap());
+        headers.insert("accept", "application/json".parse().unwrap());
+        super::strip_client_credentials(&mut headers);
+        assert!(!headers.contains_key("x-gateway-delegation"));
+        assert!(!headers.contains_key("x-gateway-provider-context"));
+        assert!(!headers.contains_key("x-lyra-delegation"));
+        assert!(headers.contains_key("accept"));
+    }
     use std::convert::Infallible;
 
     use super::*;

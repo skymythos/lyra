@@ -13,6 +13,8 @@ const PersonalKeyView = lazy(() => import('@/features/console/views/PersonalKeyV
 const PlatformKeysView = lazy(() => import('@/features/console/views/PlatformKeysView'))
 const SupplyView = lazy(() => import('@/features/console/views/SupplyView'))
 const PlatformModelsView = lazy(() => import('@/features/console/views/PlatformModelsView'))
+const LyraExecutionsView = lazy(() => import('@/features/console/views/LyraExecutionsView'))
+const LyraModelsView = lazy(() => import('@/features/console/views/LyraModelsView'))
 const ChatView = lazy(() => import('@/features/console/views/ChatView'))
 const MembersView = lazy(() => import('@/features/console/views/MembersView'))
 const ProjectsView = lazy(() => import('@/features/console/views/ProjectsView'))
@@ -48,6 +50,8 @@ export default function ConsolePage() {
     <Route path="overview" element={view(<OverviewView />, true)} />
     <Route path="providers" element={view(<SupplyView mode="providers" />, true)} />
     <Route path="providers/:providerId/models" element={view(<SupplyView mode="models" />, true)} />
+    <Route path="lyra-executions" element={view(<LyraExecutionsView />)} />
+    <Route path="lyra-models" element={view(<LyraModelsView />, true)} />
     <Route path="supply-models" element={view(<SupplyView mode="models" />, true)} />
     <Route path="models" element={view(<PlatformModelsView />)} />
     <Route path="chat" element={view(<ChatView />)} />

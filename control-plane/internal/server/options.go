@@ -12,6 +12,10 @@ import (
 	"path"
 	"strings"
 
+	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
+	"github.com/apigo-labs/gateway-control-plane/internal/service"
+	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
+
 	"github.com/gin-gonic/gin"
 	"golang.org/x/net/html"
 )
@@ -25,6 +29,18 @@ func WithRouteRegistrar(register func(public, gateway *gin.RouterGroup)) HTTPSer
 		if register != nil && servers.publicAPI != nil && servers.internalGateway != nil {
 			register(servers.publicAPI, servers.internalGateway)
 		}
+	}
+}
+
+// WithLyraVersionRoute exposes immutable version snapshots to the internal
+// platform token, independent of the Gateway callback credential.
+func WithLyraVersionRoute(svc *service.LyraService, token string) HTTPServersOption {
+	return func(servers *HTTPServers) {
+		if svc == nil || servers == nil || servers.Internal == nil {
+			return
+		}
+		admin := servers.Internal.Engine.Group("/inner/api/v1/admin", transporthttp.GinMiddleware(mw.InternalAPITokenFilter(token)))
+		admin.POST("/lyra_modes/version/get", svc.Version)
 	}
 }
 

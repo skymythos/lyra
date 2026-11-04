@@ -9,6 +9,10 @@ license is the unmodified English [LICENSE](LICENSE), reproduced from the
 [GNU official text](https://www.gnu.org/licenses/agpl-3.0.html). This bilingual
 explanation does not amend its terms. Third-party dependencies retain their own licenses.
 
+The included complete Rust Lyra Engine library, its adapters and tests are part of
+this AGPL-3.0-only source distribution. See the [Lyra guide](docs/lyra.md)
+for execution setup and service boundaries.
+
 Commercial use and charging fees are permitted. When conveying a covered
 modified work, comply with AGPL requirements for notices, licensing and complete
 Corresponding Source (sections 4–6). When a modified version supports remote
@@ -32,6 +36,9 @@ a license label or a link to an unrelated upstream revision is insufficient.
 AI Gateway 与内置 mock provider 采用 **AGPL-3.0-only**。权威许可正文是从
 [GNU 官方文本](https://www.gnu.org/licenses/agpl-3.0.html) 复制的、未修改的英文
 [LICENSE](LICENSE)。本双语说明不修改其条款；第三方依赖保留各自许可证。
+
+仓库内完整的 Rust Lyra Engine 库、适配器与测试也属于本次 AGPL-3.0-only 源码分发范围。
+执行设置与服务边界见 [Lyra 指南](docs/lyra.zh-CN.md)。
 
 允许商业使用和收费。分发受许可覆盖的修改作品时，应遵守 AGPL 关于声明、
 授权及完整对应源码的要求（第 4–6 条）。修改版支持远程网络交互时，必须向所有

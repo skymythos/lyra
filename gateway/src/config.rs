@@ -10,6 +10,18 @@ use thiserror::Error;
     disable_version_flag = true
 )]
 pub(crate) struct Config {
+    #[arg(long, env = "LYRA_ENGINE_URL", default_value = "")]
+    pub lyra_engine_url: String,
+    #[arg(long, env = "LYRA_ENGINE_TOKEN", default_value = "")]
+    pub lyra_engine_token: String,
+    #[arg(long, env = "LYRA_GATEWAY_TOKEN", default_value = "")]
+    pub lyra_gateway_token: String,
+    #[arg(long, env = "LYRA_DELEGATION_KEY", default_value = "")]
+    pub lyra_delegation_key: String,
+    #[arg(long, env = "LYRA_INTERNAL_ADDR", default_value = ":8081")]
+    pub lyra_internal_addr: String,
+    #[arg(long, env = "LYRA_MAX_EXECUTIONS", default_value_t = 64)]
+    pub lyra_max_executions: usize,
     #[arg(long, env = "ADDR", default_value = ":8080")]
     pub addr: String,
     #[arg(long = "metrics.addr", env = "METRICS_ADDR", default_value = ":9090")]
@@ -82,6 +94,10 @@ pub(crate) struct Config {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub(crate) enum ConfigError {
+    #[error(
+        "Lyra requires engine token, gateway token, delegation key, internal address and a positive execution limit"
+    )]
+    LyraConfigurationInvalid,
     #[error("redis.addr / REDIS_ADDR is required")]
     RedisAddressRequired,
     #[error("platform.usage-report-url / PLATFORM_USAGE_REPORT_URL is required")]
@@ -115,6 +131,15 @@ impl Config {
     }
 
     pub(crate) fn validate(&self) -> Result<(), ConfigError> {
+        if !self.lyra_engine_url.trim().is_empty()
+            && (self.lyra_engine_token.trim().is_empty()
+                || self.lyra_gateway_token.trim().is_empty()
+                || self.lyra_delegation_key.trim().is_empty()
+                || self.lyra_internal_addr.trim().is_empty()
+                || self.lyra_max_executions == 0)
+        {
+            return Err(ConfigError::LyraConfigurationInvalid);
+        }
         if nonempty(self.redis_addr.clone()).is_none()
             && nonempty(self.runtime_secret_id.clone()).is_none()
         {

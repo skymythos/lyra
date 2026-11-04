@@ -26,3 +26,17 @@ func TestUnknownSupplyUsageIsNotReportedAsSettled(t *testing.T) {
 		t.Fatal("unknown supply outcome was reported as a confirmed charge")
 	}
 }
+
+func TestLyraTaggedSupplyOverrunKeepsUnknownOutcomeUnsettled(t *testing.T) {
+	record, err := usageRecordFromReport(&biz.GatewayReportInput{
+		SupplyReservationID: "reservation", LyraExecutionID: "execution-overrun",
+		CostUSD: "0.02", OriginalCostUSD: "0.02", OK: false,
+		DeliveryStatus: "unknown", ResourceStatus: "upstream_error", ReportSchemaVersion: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Settled || record.BillingStatus != "unavailable" || record.BillingFailureReason == nil || *record.BillingFailureReason != "supply_outcome_unconfirmed" {
+		t.Fatalf("Lyra-tagged overrun was reported as settled: %+v", record)
+	}
+}

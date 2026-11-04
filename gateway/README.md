@@ -17,6 +17,7 @@ confirming request success.
 - Managed web search for all three protocols when the requested model's Redis
   projection enables it and the referenced provider is present in the Redis
   provider registry.
+- Lyra model dispatch to a separate Engine for OpenAI Chat Completions, Responses, and Anthropic Messages. Each underlying call uses normal supply reservation and synchronous usage settlement; Engine reports do not charge again. See the [Lyra guide](../docs/lyra.md).
 - Provider fallback, request metrics, OpenTelemetry integration, and Prometheus
   metrics on a separate listener.
 - Synchronous single-report delivery with bounded retries; no local outbox or

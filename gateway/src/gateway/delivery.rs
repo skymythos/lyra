@@ -382,6 +382,8 @@ impl Finalizer {
             schema_version: USAGE_REPORT_SCHEMA_VERSION,
             apikey_id: self.snapshot.apikey_id,
             request_id: std::mem::take(&mut self.metadata.request_id),
+            lyra_execution_id: std::mem::take(&mut self.metadata.lyra_execution_id),
+            lyra_parent_request_id: std::mem::take(&mut self.metadata.lyra_parent_request_id),
             ts: self.started.usage_timestamp(),
             upstream_request_id: std::mem::take(&mut self.upstream_request_id),
             model: std::mem::take(&mut self.model),

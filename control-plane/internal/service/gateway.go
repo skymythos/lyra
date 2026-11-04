@@ -32,6 +32,8 @@ func NewGatewayService(uc *biz.GatewayUsecase) *GatewayService {
 // it as request metadata while APIGO finalizes the authoritative bill.
 type reportV1 struct {
 	SchemaVersion       int             `json:"schema_version,omitempty"`
+	LyraExecutionID     string          `json:"lyra_execution_id,omitempty"`
+	LyraParentRequestID string          `json:"lyra_parent_request_id,omitempty"`
 	APIKeyID            int64           `json:"apikey_id"`
 	RequestID           string          `json:"request_id"`
 	SupplyReservationID string          `json:"supply_reservation_id,omitempty"`
@@ -170,6 +172,7 @@ func gatewayRawReport(req reportV1) (biz.GatewayRawReport, error) {
 	}
 	return biz.GatewayRawReport{
 		APIKeyID: req.APIKeyID, RequestID: req.RequestID,
+		LyraExecutionID: req.LyraExecutionID, LyraParentRequestID: req.LyraParentRequestID,
 		SupplyReservationID: req.SupplyReservationID,
 		UpstreamRequestID:   req.UpstreamRequestID, Model: req.Model,
 		ClientIP: req.ClientIP, IsStream: req.IsStream, RequestPath: req.RequestPath,

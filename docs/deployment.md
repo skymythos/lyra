@@ -16,8 +16,8 @@ make smoke
 make status
 ```
 
-`make up` creates `.env` only if absent, builds the images, starts PostgreSQL and
-Redis, then waits for the control plane and gateway. Compose uses health-based
+`make up` creates `.env` if absent or adds missing Lyra settings without rotating existing values, builds the images, starts PostgreSQL and
+Redis, then waits for the control plane, Lyra Engine and gateway. Compose uses health-based
 dependencies; PostgreSQL initializes `control-plane/migrations/001_schema.sql`
 only when its data volume is empty. Existing databases are never automatically
 upgraded by this initialization hook. [Compose startup order](https://docs.docker.com/compose/how-tos/startup-order/)
@@ -29,7 +29,7 @@ the deployment network. The authenticated usage URL includes the full
 `/inner/api/v1/gateway/usage/report` path; the gateway derives the reservation
 URL from that suffix.
 
-The deployment persists PostgreSQL and Redis AOF in named volumes. Gateway usage
+The deployment persists PostgreSQL, Redis AOF and the Lyra Engine report outbox in named volumes. Gateway usage
 reports are synchronous and have no local persistent queue or delivery directory.
 `make down` stops containers without deleting data.
 Keep `.env` with your backups: replacing encryption keys can make stored
@@ -91,7 +91,7 @@ docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.tls.yaml
 make smoke
 ```
 
-Back up PostgreSQL and Redis data and preserve secrets before upgrading. Apply any reviewed
+Back up PostgreSQL, Redis data and the Lyra report volume and preserve secrets before upgrading. Run `make init` to add missing Lyra settings without rotating existing values; see the [Lyra upgrade guide](lyra.md#upgrading-an-existing-installation). Apply any reviewed
 database upgrade separately; the canonical initial schema is not an incremental
 migration runner. Before replacing an older Gateway, drain or manually reconcile
 its pending usage reports using the old version. The new version does not read
@@ -118,7 +118,7 @@ Ingress or Gateway API HTTPRoute for the public console and gateway. Inject
 secrets with a Secret or your existing secret controller. Use managed or
 separately operated PostgreSQL and Redis.
 
-The gateway needs no per-instance persistent volume for usage delivery. Configure
+Run Lyra Engine as a separate internal service with durable storage for its report outbox; see the [Lyra guide](lyra.md). The gateway needs no per-instance persistent volume for usage delivery. Configure
 health/readiness probes, graceful termination and private access to internal
 APIs. Reports use bounded in-process retries; process crashes do not leave a local
 queue for recovery. Run schema initialization as a controlled fresh-install Job

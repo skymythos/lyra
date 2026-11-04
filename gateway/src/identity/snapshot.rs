@@ -42,6 +42,14 @@ pub(crate) struct ApiKeyConfigWire {
     pub api_key_id: String,
     #[serde(default)]
     pub supply_enabled: bool,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
+    pub lyra_enabled: bool,
+    #[serde(default)]
+    pub lyra_models_raw: String,
+    #[serde(default)]
+    pub lyra_policy_raw: String,
     pub upstream_base_url: String,
     pub upstream_api_key: String,
     #[serde(default)]
@@ -134,6 +142,10 @@ pub(crate) struct ApiKeyConfig {
     pub user_id: String,
     pub api_key_id: String,
     pub supply_enabled: bool,
+    pub workspace_id: String,
+    pub lyra_enabled: bool,
+    pub lyra_models_raw: String,
+    pub lyra_policy_raw: String,
     pub supply_reservation_id: String,
     pub supply_upstream_model: String,
     pub supply_provider_id: String,
@@ -436,6 +448,10 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
             user_id,
             api_key_id: normalize(wire.api_key_id),
             supply_enabled: wire.supply_enabled,
+            workspace_id: normalize(wire.workspace_id),
+            lyra_enabled: wire.lyra_enabled,
+            lyra_models_raw: wire.lyra_models_raw,
+            lyra_policy_raw: wire.lyra_policy_raw,
             supply_reservation_id: String::new(),
             supply_upstream_model: String::new(),
             supply_provider_id: String::new(),
@@ -576,6 +592,10 @@ pub(crate) fn valid_snapshot(
         apikey_id: id,
         config: ApiKeyConfigWire {
             supply_enabled: false,
+            workspace_id: String::new(),
+            lyra_enabled: false,
+            lyra_models_raw: String::new(),
+            lyra_policy_raw: String::new(),
             status: "active".into(),
             user_id: user_id.into(),
             api_key_id: String::new(),
@@ -661,6 +681,10 @@ mod tests {
             apikey_id: 42,
             config: ApiKeyConfigWire {
                 supply_enabled: false,
+                workspace_id: String::new(),
+                lyra_enabled: false,
+                lyra_models_raw: String::new(),
+                lyra_policy_raw: String::new(),
                 status: "active".into(),
                 user_id: "user-7".into(),
                 api_key_id: String::new(),

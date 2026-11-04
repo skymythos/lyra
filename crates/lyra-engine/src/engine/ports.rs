@@ -1,0 +1,151 @@
+//! Replaceable side-effect ports; failed calls still return usage, and cancellation must not discard cleanup of started attempts.
+use super::*;
+use async_trait::async_trait;
+use std::{sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone)]
+pub struct RunContext {
+    pub cancel: CancellationToken,
+    pub deadline: Option<tokio::time::Instant>,
+    pub observer: Option<EventObserver>,
+}
+impl Default for RunContext {
+    fn default() -> Self {
+        Self {
+            cancel: CancellationToken::new(),
+            deadline: None,
+            observer: None,
+        }
+    }
+}
+impl RunContext {
+    pub fn child(&self) -> Self {
+        Self {
+            cancel: self.cancel.child_token(),
+            ..self.clone()
+        }
+    }
+    /// Terminal-state auditing is independent of request cancellation; the Journal bounds its own I/O budget.
+    pub fn detached(&self) -> Self {
+        Self::default()
+    }
+    pub fn with_timeout(&self, duration: Duration) -> Self {
+        let mut c = self.clone();
+        let end = tokio::time::Instant::now() + duration;
+        c.deadline = Some(self.deadline.map_or(end, |v| v.min(end)));
+        c
+    }
+    pub fn error(&self) -> Option<EngineError> {
+        if self.cancel.is_cancelled() {
+            Some(EngineError::Cancelled)
+        } else if self
+            .deadline
+            .is_some_and(|d| tokio::time::Instant::now() >= d)
+        {
+            Some(EngineError::DeadlineExceeded)
+        } else {
+            None
+        }
+    }
+    pub async fn cancelled(&self) -> EngineError {
+        match self.deadline {
+            Some(deadline) => {
+                tokio::select! {_ = self.cancel.cancelled()=>EngineError::Cancelled,_ = tokio::time::sleep_until(deadline)=>EngineError::DeadlineExceeded}
+            }
+            None => {
+                self.cancel.cancelled().await;
+                EngineError::Cancelled
+            }
+        }
+    }
+}
+#[async_trait]
+pub trait ModelInvoker: Send + Sync {
+    async fn invoke(&self, ctx: RunContext, invocation: Invocation) -> InvocationOutcome;
+}
+#[async_trait]
+pub trait Journal: Send + Sync {
+    async fn record(
+        &self,
+        ctx: RunContext,
+        execution: Execution,
+        event: Event,
+    ) -> Result<(), EngineError>;
+}
+#[async_trait]
+pub trait SnapshotResolver: Send + Sync {
+    async fn resolve(&self, ctx: RunContext, reference: SnapshotRef) -> Result<Plan, EngineError>;
+}
+#[async_trait]
+pub trait SessionStore: Send + Sync {
+    async fn claim(
+        &self,
+        ctx: RunContext,
+        reference: SessionRef,
+    ) -> Result<SessionRecord, EngineError>;
+    async fn finish(
+        &self,
+        ctx: RunContext,
+        reference: SessionRef,
+        record: SessionRecord,
+    ) -> Result<(), EngineError>;
+}
+#[async_trait]
+pub trait ClientSessionStore: Send + Sync {
+    async fn claim_client(
+        &self,
+        ctx: RunContext,
+        reference: ClientSessionRef,
+        owner: String,
+        lease: Duration,
+    ) -> Result<ClientSessionRecord, EngineError>;
+    async fn finish_client(
+        &self,
+        ctx: RunContext,
+        reference: ClientSessionRef,
+        owner: String,
+        record: ClientSessionRecord,
+    ) -> Result<(), EngineError>;
+}
+/// A runtime instance holds only ports and stateless policies; each run owns its execution state independently.
+#[derive(Clone)]
+pub struct Engine {
+    pub(crate) invoker: Arc<dyn ModelInvoker>,
+    pub(crate) journal: Arc<dyn Journal>,
+    pub(crate) ids: IDGenerator,
+    pub(crate) clock: Clock,
+    pub(crate) sessions: Option<Arc<dyn SessionStore>>,
+    pub(crate) client_sessions: Option<Arc<dyn ClientSessionStore>>,
+    pub(crate) snapshots: Option<Arc<dyn SnapshotResolver>>,
+}
+impl Engine {
+    pub fn new(
+        invoker: Arc<dyn ModelInvoker>,
+        journal: Arc<dyn Journal>,
+        ids: IDGenerator,
+        clock: Clock,
+    ) -> Self {
+        Self {
+            invoker,
+            journal,
+            ids,
+            clock,
+            sessions: None,
+            client_sessions: None,
+            snapshots: None,
+        }
+    }
+    pub fn with_session_store(mut self, store: Arc<dyn SessionStore>) -> Self {
+        self.sessions = Some(store);
+        self
+    }
+    pub fn with_client_session_store(mut self, store: Arc<dyn ClientSessionStore>) -> Self {
+        self.client_sessions = Some(store);
+        self
+    }
+    pub fn with_snapshot_resolver(mut self, resolver: Arc<dyn SnapshotResolver>) -> Self {
+        self.snapshots = Some(resolver);
+        self
+    }
+}

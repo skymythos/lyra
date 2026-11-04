@@ -186,8 +186,10 @@ func (UsageGuards) TableName() string { return "usage_guards" }
 
 // UsageRecord is written to the unified usage parent with user and API key attribution.
 type UsageRecord struct {
-	RequestID                string `gorm:"column:request_id;type:uuid"`
-	UsageReportSchemaVersion *int   `gorm:"column:usage_report_schema_version"`
+	RequestID                string  `gorm:"column:request_id;type:uuid"`
+	LyraExecutionID          *string `gorm:"column:lyra_execution_id"`
+	LyraParentRequestID      *string `gorm:"column:lyra_parent_request_id;type:uuid"`
+	UsageReportSchemaVersion *int    `gorm:"column:usage_report_schema_version"`
 	ResourceStatus           *string
 	DeliveryStatus           *string
 	UpstreamRequestID        *string

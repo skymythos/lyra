@@ -57,7 +57,7 @@ class PublicationChecks(unittest.TestCase):
         self.assertEqual(errors, [])
         with tempfile.TemporaryDirectory() as directory:
             original = checks.ROOT
-            for name in ["LICENSE", "gateway/Cargo.toml", "tools/mock-llm-provider/Cargo.toml", "tools/usage-outbox-migrate/Cargo.toml", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSING.md", "docs/gateway-build-storage.md", "gateway/Dockerfile", "tools/mock-llm-provider/Dockerfile"]:
+            for name in ["LICENSE", "gateway/Cargo.toml", "crates/lyra-engine/Cargo.toml", "tools/mock-llm-provider/Cargo.toml", "tools/usage-outbox-migrate/Cargo.toml", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSING.md", "docs/gateway-build-storage.md", "gateway/Dockerfile", "tools/mock-llm-provider/Dockerfile"]:
                 target = Path(directory) / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(original / name, target)
@@ -68,6 +68,14 @@ class PublicationChecks(unittest.TestCase):
                 manifest.write_text(manifest.read_text().replace("AGPL-3.0-only", "MIT"))
                 checks.check_license(errors)
                 self.assertEqual(len(errors), 2)
+                shutil.copyfile(original / "LICENSE", checks.ROOT / "LICENSE")
+                shutil.copyfile(original / "gateway/Cargo.toml", manifest)
+                lyra_manifest = checks.ROOT / "crates/lyra-engine/Cargo.toml"
+                lyra_manifest.write_text(lyra_manifest.read_text().replace("AGPL-3.0-only", "MIT"))
+                errors = []
+                checks.check_license(errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("crates/lyra-engine/Cargo.toml", errors[0])
             finally:
                 checks.ROOT = original
 

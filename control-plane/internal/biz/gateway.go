@@ -87,6 +87,8 @@ type RoutingTraceStep struct {
 // usecase writes to the outbox after normalising the provider-native report.
 type GatewayReportInput struct {
 	RequestID              string
+	LyraExecutionID        string
+	LyraParentRequestID    string
 	SupplyReservationID    string
 	RetailPriceUnavailable bool
 	ReportSchemaVersion    int
@@ -191,6 +193,7 @@ type GatewayModelCatalog interface {
 type GatewayRawReport struct {
 	APIKeyID, LatencyMs                  int64
 	RequestID, UpstreamRequestID         string
+	LyraExecutionID, LyraParentRequestID string
 	SupplyReservationID                  string
 	ClientIP, RequestPath                string
 	Model, ResponseModel, Family, Status string
@@ -429,6 +432,7 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 	}
 	in := GatewayReportInput{
 		RequestID: raw.RequestID, UpstreamRequestID: raw.UpstreamRequestID,
+		LyraExecutionID: raw.LyraExecutionID, LyraParentRequestID: raw.LyraParentRequestID,
 		SupplyReservationID:    raw.SupplyReservationID,
 		RetailPriceUnavailable: retailPriceUnavailable,
 		ReportSchemaVersion:    raw.SchemaVersion,
@@ -1008,6 +1012,14 @@ func validateUsageFact(in *GatewayReportInput) error {
 	}
 	if _, err := uuid.Parse(in.RequestID); err != nil {
 		return fmt.Errorf("request_id must be a UUID")
+	}
+	if in.LyraExecutionID != "" || in.LyraParentRequestID != "" {
+		if len(in.LyraExecutionID) > 128 || strings.TrimSpace(in.LyraExecutionID) != in.LyraExecutionID || in.LyraExecutionID == "" {
+			return fmt.Errorf("lyra_execution_id is invalid")
+		}
+		if _, err := uuid.Parse(in.LyraParentRequestID); err != nil {
+			return fmt.Errorf("lyra_parent_request_id must be a UUID")
+		}
 	}
 	if in.ReportSchemaVersion >= 2 {
 		if in.ReportSchemaVersion != 2 && in.ReportSchemaVersion != 3 {

@@ -16,6 +16,8 @@ type LogItem struct {
 	ClientIP             *string
 	IsStream             *bool
 	RequestPath          *string
+	LyraExecutionID      *string
+	LyraParentRequestID  *string
 	RoutingTrace         *RoutingTrace
 	UserName             string
 	UserID               int64

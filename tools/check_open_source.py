@@ -19,7 +19,7 @@ LICENSE_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abc
 CJK = re.compile(r"[\u3400-\u9fff]")
 EXCLUDED_PARTS = {".git", ".codegraph", ".worktree", ".handoff", "target", "__pycache__", "control-plane", "node_modules", "artifacts", ".local"}
 SOURCE_SUFFIXES = {".rs", ".py", ".sh", ".toml", ".yaml", ".yml"}
-DOC_PAIRS = (("README.md", "README.zh-CN.md"), ("gateway/README.md", "gateway/README.zh-CN.md"), ("docs/deployment.md", "docs/deployment.zh-CN.md"))
+DOC_PAIRS = (("README.md", "README.zh-CN.md"), ("gateway/README.md", "gateway/README.zh-CN.md"), ("crates/lyra-engine/README.md", "crates/lyra-engine/README.zh-CN.md"), ("docs/deployment.md", "docs/deployment.zh-CN.md"))
 BILINGUAL_DOCS = (
     "CONTRIBUTING.md",
     "AGENTS.md",
@@ -137,6 +137,7 @@ def check_license(errors: list[str]) -> None:
         errors.append("LICENSE must be the unmodified official AGPL v3 text")
     for manifest in (
         "gateway/Cargo.toml",
+        "crates/lyra-engine/Cargo.toml",
         "tools/mock-llm-provider/Cargo.toml",
         "tools/usage-outbox-migrate/Cargo.toml",
     ):

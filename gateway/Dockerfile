@@ -41,6 +41,7 @@ RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates curl \
     && groupadd --system --gid 10001 gateway \
     && useradd --system --uid 10001 --gid gateway --home-dir /nonexistent --shell /usr/sbin/nologin gateway \
+    && install --directory --owner=gateway --group=gateway /var/lib/lyra-engine \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /out/tclaw-gateway /usr/local/bin/tclaw-gateway

@@ -148,6 +148,28 @@ pub fn proxy_routes(application: RequestHandler, drain: DrainController) -> Requ
     })
 }
 
+/// Internal model calls use the same drain accounting without public routes.
+#[must_use]
+pub fn internal_routes(application: RequestHandler, drain: DrainController) -> RequestHandler {
+    handler(move |request| {
+        let application = Arc::clone(&application);
+        let drain = drain.clone();
+        async move {
+            let Some(activity) = drain.admit_request() else {
+                return unavailable_response();
+            };
+            let response = application(request).await;
+            let (parts, body) = response.into_parts();
+            let body = TrackedBody {
+                inner: body,
+                _activity: activity,
+            }
+            .boxed_unsync();
+            Response::from_parts(parts, body)
+        }
+    })
+}
+
 /// Separate metrics routes. The caller injects collection so this layer does
 /// not own the global Prometheus registry.
 #[must_use]

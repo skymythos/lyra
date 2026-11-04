@@ -2,10 +2,12 @@
 
 mod adapters;
 mod config;
+mod delegation;
 mod drain;
 mod gateway;
 mod identity;
 mod logging;
+mod lyra;
 mod metrics;
 mod observability;
 mod provider;

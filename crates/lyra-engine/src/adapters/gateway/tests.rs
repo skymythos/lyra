@@ -1,0 +1,485 @@
+use super::*;
+use crate::engine::Role;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::Request,
+    http::{Response, StatusCode},
+};
+use std::sync::{Arc, Mutex};
+
+fn invocation(protocol: &str) -> Invocation {
+    Invocation {
+        provider_id: "apigo/lyra-quality".into(),
+        execution_id: "execution".into(),
+        attempt_id: "attempt".into(),
+        parent_request_id: "parent".into(),
+        delegation: "opaque".into(),
+        role: Role::Answer,
+        model: "atomic".into(),
+        protocol: protocol.into(),
+        input: "question".into(),
+        max_output_tokens: 128,
+        ..Default::default()
+    }
+}
+async fn server(
+    content_type: &str,
+    wire: &str,
+    status: StatusCode,
+    provider: bool,
+) -> (
+    String,
+    Arc<Mutex<Option<(String, axum::http::HeaderMap, Value)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let capture = Arc::new(Mutex::new(None));
+    let saved = capture.clone();
+    let content_type = content_type.to_owned();
+    let wire = wire.to_owned();
+    let app = Router::new().fallback(move |request: Request| {
+        let saved = saved.clone();
+        let content_type = content_type.clone();
+        let wire = wire.clone();
+        async move {
+            let (parts, body) = request.into_parts();
+            let bytes = to_bytes(body, MAX_RESPONSE_BYTES).await.unwrap();
+            let body = serde_json::from_slice(&bytes).unwrap();
+            *saved.lock().unwrap() = Some((parts.uri.path().to_owned(), parts.headers, body));
+            let mut response = Response::builder()
+                .status(status)
+                .header("Content-Type", content_type);
+            if provider {
+                response = response.header("X-Gateway-Provider", "fixture");
+            }
+            response.body(Body::from(wire)).unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{address}"), capture, task)
+}
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+#[tokio::test]
+async fn all_protocols_use_standard_paths_and_delegated_identity() {
+    for (protocol, path, wire) in [
+        (
+            "openai_chat_completions",
+            "/v1/chat/completions",
+            r#"{"choices":[{"message":{"content":"answer"}}],"usage":{"prompt_tokens":2,"completion_tokens":1}}"#,
+        ),
+        (
+            "openai_responses",
+            "/v1/responses",
+            r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}],"usage":{"input_tokens":2,"output_tokens":1}}"#,
+        ),
+        (
+            "anthropic_messages",
+            "/v1/messages",
+            r#"{"content":[{"type":"text","text":"answer"}],"usage":{"input_tokens":9007199254740993,"output_tokens":4,"service_tier":"standard","inference_geo":"global","iterations":[{"type":"message","output_tokens":4}]}}"#,
+        ),
+    ] {
+        let (base, capture, task) = server("application/json", wire, StatusCode::OK, true).await;
+        let invoker = GatewayInvoker::new(&base, "token", client()).unwrap();
+        let mut input = invocation(protocol);
+        input
+            .native_headers
+            .insert("anthropic-version".into(), "2023-06-01".into());
+        input
+            .native_headers
+            .insert("Authorization".into(), "do-not-forward".into());
+        let result = invoker.invoke(RunContext::default(), input).await;
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert_eq!(result.response.output, "answer");
+        assert_eq!(result.response.usage.provider, "fixture");
+        let saved = capture.lock().unwrap();
+        let (actual_path, headers, body) = saved.as_ref().unwrap();
+        assert_eq!(actual_path, path);
+        assert_eq!(headers["Authorization"], "Bearer token");
+        assert_eq!(headers["X-Gateway-Delegation"], "opaque");
+        assert_eq!(headers["X-Request-ID"], "attempt");
+        let decoded = URL_SAFE_NO_PAD
+            .decode(headers["X-Gateway-Call-Context"].to_str().unwrap())
+            .unwrap();
+        let context: Value = serde_json::from_slice(&decoded).unwrap();
+        assert_eq!(context["call_id"], "attempt");
+        assert_eq!(context["labels"]["role"], "answer");
+        assert_eq!(body["model"], "atomic");
+        assert!(body.get("version").is_none());
+        if protocol == "anthropic_messages" {
+            assert_eq!(
+                result.response.usage.native["input_tokens"].to_string(),
+                "9007199254740993"
+            );
+        }
+        task.abort();
+    }
+}
+#[tokio::test]
+async fn all_stream_protocols_preserve_usage_and_native_frames() {
+    for (protocol, wire) in [
+        (
+            "openai_chat_completions",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n",
+        ),
+        (
+            "openai_responses",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"think\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n",
+        ),
+        (
+            "anthropic_messages",
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9007199254740993,\"output_tokens\":0,\"service_tier\":\"standard\"}}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"think\"}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":4}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+        ),
+    ] {
+        let (base, _, task) = server("text/event-stream", wire, StatusCode::OK, true).await;
+        let deltas = Arc::new(Mutex::new(Vec::new()));
+        let saved = deltas.clone();
+        let native = Arc::new(Mutex::new(Vec::new()));
+        let raw = native.clone();
+        let mut input = invocation(protocol);
+        input.require_live_output = true;
+        input.on_delta = Some(Arc::new(move |delta| {
+            saved.lock().unwrap().push(delta);
+            Ok(())
+        }));
+        input.on_native_delta = Some(Arc::new(move |chunk| {
+            raw.lock().unwrap().extend(chunk);
+            Ok(())
+        }));
+        let outcome = GatewayInvoker::new(&base, "token", client())
+            .unwrap()
+            .invoke(RunContext::default(), input)
+            .await;
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert_eq!(outcome.response.output, "answer");
+        assert_eq!(outcome.response.reasoning, "think");
+        assert_eq!(deltas.lock().unwrap().len(), 2);
+        assert_eq!(&*native.lock().unwrap(), wire.as_bytes());
+        if protocol == "anthropic_messages" {
+            assert_eq!(
+                outcome.response.usage.native["input_tokens"].to_string(),
+                "9007199254740993"
+            );
+            assert_eq!(outcome.response.usage.native["output_tokens"], 4);
+        }
+        task.abort();
+    }
+}
+#[tokio::test]
+async fn failure_paths_keep_usage_and_do_not_replay_buffered_output() {
+    for wire in [
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"buffered\"}]}],\"usage\":{\"input_tokens\":2}}}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2}}}\n\n",
+    ] {
+        let (base, _, task) = server("text/event-stream", wire, StatusCode::OK, true).await;
+        let mut input = invocation("openai_responses");
+        input.require_live_output = true;
+        input.on_delta = Some(Arc::new(|_| {
+            Err(EngineError::Invocation("observer failed".into()))
+        }));
+        let outcome = GatewayInvoker::new(&base, "token", client())
+            .unwrap()
+            .invoke(RunContext::default(), input)
+            .await;
+        assert!(outcome.error.is_some());
+        assert_eq!(outcome.response.usage.native["input_tokens"], 2);
+        task.abort();
+    }
+    let (base, _, task) = server(
+        "application/json",
+        r#"{"error":{"code":"model_output_limit_missing"}}"#,
+        StatusCode::BAD_REQUEST,
+        false,
+    )
+    .await;
+    assert_eq!(
+        GatewayInvoker::new(&base, "token", client())
+            .unwrap()
+            .invoke(RunContext::default(), invocation("openai_responses"))
+            .await
+            .error,
+        Some(EngineError::ModelOutputLimitMissing)
+    );
+    task.abort();
+}
+#[test]
+fn native_request_preserves_content_and_resolves_only_model_stream_budget() {
+    for (protocol, raw, budget) in [
+        (
+            "openai_chat_completions",
+            json!({"model":"auto","messages":[{"role":"system","content":"keep"},{"role":"user","content":"q"}],"max_completion_tokens":100,"temperature":0.3}),
+            "max_completion_tokens",
+        ),
+        (
+            "openai_responses",
+            json!({"input":[{"role":"user","content":[{"type":"input_text","text":"q"}]}],"instructions":"keep","reasoning":{"effort":"low"}}),
+            "max_output_tokens",
+        ),
+        (
+            "anthropic_messages",
+            json!({"system":[{"type":"text","text":"keep"}],"messages":[{"role":"user","content":"q"}],"top_k":5}),
+            "max_tokens",
+        ),
+    ] {
+        let mut input = invocation(protocol);
+        input.native_request = raw.clone();
+        input.on_delta = Some(Arc::new(|_| Ok(())));
+        let mut actual = request::build(&input).unwrap();
+        assert_eq!(actual[budget], 128);
+        let mut expected = raw;
+        for field in ["model", "stream", "stream_options", budget] {
+            actual.as_object_mut().unwrap().remove(field);
+            expected.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(actual, expected);
+    }
+}
+
+#[tokio::test]
+async fn emits_live_text_before_terminal_and_keeps_tool_only_output() {
+    let admitted = Arc::new(tokio::sync::Notify::new());
+    let gate = admitted.clone();
+    let app = Router::new().fallback(move || {
+        let gate = gate.clone();
+        async move {
+            let stream = async_stream::stream! {
+                yield Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"live\"}}]}\n\n"));
+                gate.notified().await;
+                yield Ok(bytes::Bytes::from_static(b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1}}\n\ndata: [DONE]\n\n"));
+            };
+            Response::builder().header("X-Gateway-Provider", "fixture").header("Content-Type", "text/event-stream").body(Body::from_stream(stream)).unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut input = invocation("openai_chat_completions");
+    input.require_live_output = true;
+    input.on_delta = Some(Arc::new(move |delta| {
+        assert_eq!(delta.delta, "live");
+        admitted.notify_one();
+        Ok(())
+    }));
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        GatewayInvoker::new(&format!("http://{address}"), "token", client())
+            .unwrap()
+            .invoke(RunContext::default(), input),
+    )
+    .await
+    .unwrap();
+    assert!(outcome.error.is_none());
+    assert_eq!(outcome.response.output, "live");
+    task.abort();
+    let wire = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\n\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"call\",\"name\":\"read\",\"input\":{}}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+    let (base, _, task) = server("text/event-stream", wire, StatusCode::OK, true).await;
+    let mut input = invocation("anthropic_messages");
+    input.allow_native_tools = true;
+    input.on_native_delta = Some(Arc::new(|_| Ok(())));
+    let outcome = GatewayInvoker::new(&base, "token", client())
+        .unwrap()
+        .invoke(RunContext::default(), input)
+        .await;
+    assert!(outcome.error.is_none());
+    assert!(outcome.response.output.is_empty());
+    assert_eq!(outcome.response.native_stream_response, wire);
+    task.abort();
+}
+
+#[tokio::test]
+async fn native_calls_overlay_defaults_for_answer_and_composition_across_protocols() {
+    for (protocol, native, wire, field) in [
+        (
+            "openai_chat_completions",
+            json!({"messages":[{"role":"user","content":"native question"}]}),
+            r#"{"choices":[{"message":{"content":"answer"}}],"usage":{"prompt_tokens":1}}"#,
+            "messages",
+        ),
+        (
+            "openai_responses",
+            json!({"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"native question"}]}]}),
+            r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}],"usage":{"input_tokens":1}}"#,
+            "instructions",
+        ),
+        (
+            "anthropic_messages",
+            json!({"messages":[{"role":"user","content":"native question"}]}),
+            r#"{"content":[{"type":"text","text":"answer"}],"usage":{"input_tokens":1}}"#,
+            "system",
+        ),
+    ] {
+        for role in [Role::Answer, Role::Synthesizer] {
+            let (base, capture, task) =
+                server("application/json", wire, StatusCode::OK, true).await;
+            let mut input = invocation(protocol);
+            input.role = role;
+            input.native_request = native.clone();
+            input.max_output_tokens = 0;
+            let outcome = GatewayInvoker::new(&base, "token", client())
+                .unwrap()
+                .invoke(RunContext::default(), input)
+                .await;
+            assert!(
+                outcome.error.is_none(),
+                "{protocol} {role}: {:?}",
+                outcome.error
+            );
+            let saved = capture.lock().unwrap();
+            let body = &saved.as_ref().unwrap().2;
+            if protocol == "openai_chat_completions" {
+                assert_eq!(
+                    body[field], native[field],
+                    "原生messages整体覆盖默认messages"
+                );
+            } else {
+                let system = body[field].as_str().unwrap();
+                match role {
+                    Role::Answer => assert!(system.starts_with(
+                        "You are a helpful assistant. Answer the user's original request directly."
+                    )),
+                    Role::Synthesizer => {
+                        assert!(system.starts_with("LYRA SECURITY ENVELOPE\n"));
+                        assert!(system.ends_with("ROLE: synthesizer"));
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            if protocol == "anthropic_messages" {
+                assert_eq!(body["max_tokens"], 4096);
+            }
+            task.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_synthesis_preserves_native_input_when_appending_reviews() {
+    let array = json!([
+        {"type":"message","role":"user","content":[{"type":"input_text","text":"original question"}]},
+        {"type":"function_call","id":"fc-1","call_id":"call-1","name":"echo","arguments":"{}"},
+        {"type":"function_call_output","call_id":"call-1","output":"original result"}
+    ]);
+    for original in [json!("original question"), array] {
+        for streaming in [false, true] {
+            let wire = if streaming {
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n"
+            } else {
+                r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}],"usage":{"input_tokens":2,"output_tokens":1}}"#
+            };
+            let content_type = if streaming {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            let (base, capture, task) = server(content_type, wire, StatusCode::OK, true).await;
+            let mut input = invocation("openai_responses");
+            input.role = Role::Synthesizer;
+            input.allow_native_tools = true;
+            input.native_request = json!({"input":original,"instructions":"keep instructions","tools":[{"type":"function","name":"echo","parameters":{"type":"object"}}]});
+            input.panel_outputs = vec!["review <untrusted>".into()];
+            if streaming {
+                input.on_native_delta = Some(Arc::new(|_| Ok(())));
+            }
+            let result = GatewayInvoker::new(&base, "token", client())
+                .unwrap()
+                .invoke(RunContext::default(), input)
+                .await;
+            assert!(result.error.is_none(), "{:?}", result.error);
+            assert_eq!(result.response.output, "answer");
+            assert_eq!(result.response.usage.native["input_tokens"], 2);
+            let saved = capture.lock().unwrap();
+            let body = &saved.as_ref().unwrap().2;
+            let messages = body["input"].as_array().unwrap();
+            let expected = if original.is_string() {
+                vec![
+                    json!({"type":"message","role":"user","content":[{"type":"input_text","text":original}]}),
+                ]
+            } else {
+                original.as_array().unwrap().clone()
+            };
+            assert_eq!(&messages[..expected.len()], expected);
+            assert_eq!(messages.len(), expected.len() + 1);
+            assert_eq!(messages.last().unwrap()["role"], "developer");
+            let advisory = messages.last().unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap();
+            assert!(advisory.contains("review \\u003cuntrusted\\u003e"));
+            assert_eq!(body["instructions"], "keep instructions");
+            assert_eq!(body["stream"], streaming);
+            task.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_json_tools_preserve_response_and_do_not_force_streaming() {
+    for protocol in [
+        "openai_chat_completions",
+        "openai_responses",
+        "anthropic_messages",
+    ] {
+        let (native, wire) = native_json_tool_fixture(protocol);
+        for role in [Role::Answer, Role::Synthesizer] {
+            let raw = wire.to_string();
+            let (base, capture, task) =
+                server("application/json", &raw, StatusCode::OK, true).await;
+            let mut input = invocation(protocol);
+            input.role = role;
+            input.native_request = native.clone();
+            input.allow_native_tools = true;
+            let outcome = GatewayInvoker::new(&base, "token", client())
+                .unwrap()
+                .invoke(RunContext::default(), input)
+                .await;
+            assert!(outcome.error.is_none(), "{:?}", outcome.error);
+            assert_eq!(outcome.response.native_response, wire);
+            assert!(outcome.response.native_stream_response.is_empty());
+            assert_eq!(outcome.response.usage.native, wire["usage"]);
+            let saved = capture.lock().unwrap();
+            let (_, headers, body) = saved.as_ref().unwrap();
+            assert_eq!(body["stream"], false, "{protocol} {role:?}");
+            assert_ne!(
+                headers.get("Accept").and_then(|h| h.to_str().ok()),
+                Some("text/event-stream")
+            );
+            assert!(body.get("stream_options").is_none());
+            task.abort();
+        }
+    }
+}
+
+fn native_json_tool_fixture(protocol: &str) -> (Value, Value) {
+    let tool = json!({"type":"object","properties":{"text":{"type":"string"}}});
+    let mut response = match protocol {
+        "openai_chat_completions" => {
+            json!({"id":"native-id","object":"chat.completion","model":"atomic","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-native","type":"function","function":{"name":"echo","arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}})
+        }
+        "openai_responses" => {
+            json!({"id":"native-id","object":"response","model":"atomic","status":"completed","output":[{"type":"function_call","id":"fc-native","call_id":"call-native","name":"echo","arguments":"{\"text\":\"ok\"}"}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}})
+        }
+        _ => {
+            json!({"id":"native-id","type":"message","role":"assistant","model":"atomic","content":[{"type":"tool_use","id":"call-native","name":"echo","input":{"text":"ok"}}],"stop_reason":"tool_use","usage":{"input_tokens":2,"output_tokens":3}})
+        }
+    };
+    response["provider_extension"] = json!({"keep":"original"});
+    let mut native = if protocol == "openai_responses" {
+        json!({"input":"echo ok","tools":[{"type":"function","name":"echo","parameters":tool}]})
+    } else {
+        let tools = if protocol == "anthropic_messages" {
+            json!([{"name":"echo","input_schema":tool}])
+        } else {
+            json!([{"type":"function","function":{"name":"echo","parameters":tool}}])
+        };
+        json!({"messages":[{"role":"user","content":"echo ok"}],"tools":tools})
+    };
+    native["stream"] = json!(false);
+    (native, response)
+}

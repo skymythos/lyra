@@ -843,3 +843,62 @@ Gateway 已改为在请求生命周期内直接等待 Platform 的单条报告�
 独立复核检查了实际测试与调用链，推动消除仅等待 EOF、忽略 trailer、重试观察窗口过短及仅用非零退出码判断 deadline 的假阳性；最终复核未发现本轮新增缺陷。Make 新增 verify-usage-settlement 并纳入 verify，CI 新增受影响路径触发的结算 job 并接入最终聚合门禁；本地验证路径匹配以及失败/取消会导致非零退出，远端 CI 尚未运行。
 
 最终 CHECK_BASE_REF=HEAD make verify 全部通过：前端 68 项测试、lint/typecheck/build，Go 格式/vet/常规全量测试与构建；Rust 两种 feature 配置各 230 项 lib 测试及 20 项真实 HTTP/Redis 集成，严格 Clippy、格式和构建通过；真实 Go/PG/Redis 结算脚本通过，测试容器无残留。双语验证说明与覆盖矩阵已同步。全历史英文提交检查的既有问题未改写，真实外部供应商和部署仍未验证；未暂存、提交、推送或部署，原有 UI 和其它工作区改动保留。
+
+
+## Lyra Engine 开源集成 · 2026-11-04
+
+- [x] 导入完整 Rust Engine、协议与测试，沿用 AGPL-3.0-only，检查公开内容。
+- [x] 接入 workspace、单二进制角色入口，核对并记录尚未接入的 Gateway/Platform 合同。
+- [x] 补齐英文注释与中英文使用说明，明确可运行范围。
+- [x] 执行构建、测试、开源检查及独立审查，记录证据与缺口。
+
+范围：用户确认开源整个 Lyra Engine（含运行入口、协议与测试）。保留已有未提交改动；不暂存、提交、推送或部署。开源源码注释遵从目标仓库英文约定，用户交流与内部任务记录使用中文。
+
+### 集成边界与 Review
+
+完整公开 Engine crate、三协议 JSON/SSE、Auto schema5、会话、取消、执行报告及 Gateway/Platform/Redis 适配器；仅排除企业仓库专用 AGENTS.md。保留库中的组合监督实现，但 OSS 产品入口只接受 gateway（默认）与 engine。开源 Gateway/Platform 当前缺少受委托原子调用、组合快照与执行报告接口，本次不移植企业鉴权、目录和计费系统，不把源码导入描述成 Lyra 产品闭环。后续接入须先补齐这些合同及真实业务验收。
+
+英文注释翻译经去注释后源码比较，未发现生产逻辑偏移；Rust lib 保留 forbid(unsafe_code)，Cargo manifest 与根许可统一 AGPL-3.0-only。根 workspace、锁文件、Gateway 入口、CI 路径与两个 Docker 构建上下文纳入新 crate，公开检查覆盖新增 crate 的许可及双语 README。独立复核发现 mock provider Docker COPY 缺失，已补齐；按 Docker COPY 集合重建临时目录，Cargo metadata 从退出 101 转为 0。
+
+导入的断连测试原先以 drop(reqwest::Response) 充当已断连证据，在本机复现取消通知超时；改为真实 TCP 请求，确认响应和 attempt 启动后关闭 socket，验证取消、停服等待与迟到 usage 入 journal。定向连续十次及 Engine 全量通过，未修改生产实现。另使用专属临时 Redis/TLS 实例执行两项默认 ignored 测试并通过，容器与证书目录已清理。
+
+最终 `CHECK_BASE_REF=HEAD make verify` 全部通过：Console 构建与检查、Go 检查和测试、Rust 两种 feature 配置的格式/严格 Clippy/测试及构建、真实 Gateway/Platform/PostgreSQL/Redis 丢确认和精确结算回归。每种 Rust 配置包含 Engine 81 项通过（另 2 项 Redis/TLS 单独通过）、新增启动进程测试 3 项通过，以及既有 Gateway 230 项 lib 测试和 20 项 HTTP/Redis 集成。开源检查、4 项检查器回归及 diff 检查通过。提交检查以 HEAD 为基线，本次未重写已有非英文提交历史。
+
+未构建新容器镜像、未运行远端 CI、未连接真实供应商，未验证 Lyra 的真实业务或计费闭环；Docker 仅验证 COPY 目录集可解析完整 workspace。企业仓库源码未改动，两个工作区既有改动保留，未暂存、提交、推送或部署。
+
+## Lyra 开箱即用闭环 · 2026-11-05
+
+- [x] 固化公开模型配置、授权委托、原子调用与结算合同并复核设计。
+- [x] 实现控制平面持久配置、目录发布、版本快照与执行报告，补充隔离和幂等测试。
+- [x] 接通 Gateway 公共入口、Engine 委托原子调用和流式/非流式结果。
+- [x] 接入管理员配置与成员模型选择，沿用现有组件与双语文案。
+- [x] 配置默认部署和本地启动，补齐健康、排空与报告存储。
+- [x] 完成真实 Gateway/Engine/Platform/PostgreSQL/Redis/模拟供应商全栈验收及完整门禁。
+
+范围：用户明确要求将开源 Gateway 与控制平面的 Lyra 闭环接通，做到开箱即用。因此本任务覆盖控制面 AGENTS.md 中“不得重新引入已排除编排功能”的旧排除项；仍保留金额预算、账号安全与现有同步 usage 合同，不恢复企业 Workspace、套餐或充值钱包。配置真实供应商后应能从控制台创建 Lyra 模型并通过三种公开协议调用。测试使用任务专属临时依赖和模拟供应商，不请求真实付费供应商，不提交、推送或部署到现有环境。已有改动保留。
+
+
+### Review
+
+已接通管理员配置组合/Auto、版本快照与目录发布、成员 Chat 和三种公开协议、成员原子调用结算及执行记录。Engine 使用独立私网服务，与 Gateway 共用二进制及镜像；不开放 combined。没有恢复企业 Workspace、套餐或充值钱包。
+
+本轮稳定复现并修复 Responses 字符串 input 在综合阶段追加 advisory 时失败：保留原文与 user 角色，规范化为消息数组后追加独立评审消息；真实 adapter 回归覆盖 JSON/SSE、数组消息与工具调用/结果 ID 保留，完整 Engine router 由全栈矩阵验证。复核同时修复 Chat 对 Gateway 502/503/504 自动重放造成重复执行的风险；Lyra Chat 使用经过归属、权限和状态检查的真实用户 API Key，不传虚拟 provider_id。
+
+每个内部调用继续经过独立 listener、服务 token、HMAC 委托、身份和权限重读、Redis 原子调用预算，再进入现有 Supply reservation 与同步 usage。委托新增父 Lyra 模型、版本和原始协议绑定；单个模型停用、定义版本变化、父模型权限或协议撤销，在下一次成员调用 claim 前拒绝旧委托。父公开协议和内部模型协议允许按既有 Engine 合同转换，不强制两者相等。Engine 整体报告只记录事实，关联已结算成员费用，不修改采购或预算账本。
+
+管理员页面已排除零余额供给，Auto 保存时校验每协议及跨协议去重候选总数最多 256，防止生成不可调用定义；文案说明候选取自保存时快照，新增供给需重新保存。执行记录加入分页、会话隔离与失败重试，成员只能查看本人的列表和详情。
+
+真实 Rust Gateway/Engine、Go Platform、任务专属 PostgreSQL/Redis 与模拟供应商全栈验收通过：组合/Auto × Chat Completions/Responses/Anthropic Messages × JSON/SSE 共 12 项；真实 /api/v1/chat/message/send 两种模式也通过。每项正常执行有两笔成员结算，每笔精确 0.000055 USD，外层请求没有第二次收费。覆盖并发重放报告、冲突拒绝、成员隔离、分页、模型启停、供给失效和恢复；进行中停用/改版本通过真实供应商屏障验证后续调用不会到达供应商。带 Lyra 标签的真实超预留用量仍保留 unknown/overrun 采购预留和未结算记录，已结算费用、预算花费及 settle 账本数量不变；没有引入 overrun 伪装 settled 的特例。
+
+CHECK_BASE_REF=HEAD make verify 完整通过：Console 72 项测试、lint/typecheck/build，Go 格式/vet/全量测试与构建；Rust 两种 feature 配置各 239 项 Gateway lib 测试、20 项真实 HTTP/Redis 集成及其余 workspace/启动测试，Engine 各 86 项通过、2 项默认 ignored；严格 Clippy、fmt 与构建通过。Redis 新增真实并发竞争断言，同 call 八次竞争仅一次成功、不同 call 八次竞争仅预算允许的两次成功；服务故障仍 fail closed。既有真实同步结算丢确认回归及新增 Lyra 全栈门禁均通过。两个默认 ignored 的专用 Redis/TLS 测试随后使用独立临时环境显式补跑，在 --all-features 与 --no-default-features 下各 2 项通过、0 失败、0 ignored；与主门禁已有 86 项合计覆盖 Engine 全部 88 项。
+
+真实 Chromium 浏览器完成管理员创建组合/Auto、编辑、停用/启用，成员选择新建 Lyra 模型并收到回答、执行详情精确费用、55 条记录跨页查看；英文桌面和中文 390px 详情均已实际渲染并检查截图。初始未登录 refresh 返回 401 属预期认证行为，已认证 Lyra 流程未发现页面错误。
+
+Compose 基础、TLS 和本地开发配置使用临时 env 解析通过；模拟旧 Schema 连续升级两次保留已有配置。Gateway/Engine 共用镜像及控制面镜像均通过原仓库 Dockerfile 实际构建；共用镜像的双角色入口、非 root Engine 健康/就绪及命名报告卷可写冒烟通过。控制面镜像的 --help 按现有主程序约定以 help requested 非零退出，不据此声称控制面容器业务启动验收。未执行完整 Compose 部署或真实供应商业务验收。
+
+最终独立只读复核未发现未闭合的实现缺陷；其提出的模型发现负向等待已补 HTTP 200 校验，避免依赖错误导致假阳性。全历史英文提交检查的既有 fa6b38bd 问题未改写；门禁以 HEAD 为基线。测试仅使用一次性依赖和模拟供应商，不访问现有用户数据库；测试进程、容器及测试卷已清理，截图作为本地忽略资产保留。原有 UI、同步 usage 和其它未提交内容保留，未暂存、提交、推送或部署。
+
+
+补充 Redis/TLS 验收：使用本地缓存 Redis 镜像新建普通与仅 TLS 两个一次性实例，随机容器名、随机 loopback 端口、独立测试口令及内存数据目录，不连接既有 Redis。临时自建 CA 签发带 127.0.0.1/localhost SAN 的服务证书，不修改系统信任库。显式执行 cargo test -p lyra-engine --lib <feature-flag> --locked adapters::sessionredis::tests::real_redis -- --ignored --nocapture --test-threads=1，分别使用 --all-features 和 --no-default-features。真实 Redis 测试验证 20 个并发 claim 仅一个成功、未完成父节点不可使用、完成记录不可覆写及客户端 owner 隔离；真实 TLS 测试验证受信 CA 下会话写读成功、未受信证书返回 SessionStoreUnavailable。两种配置全部通过，无需修改生产代码或测试。专属容器、内存数据和临时 CA/私钥/证书已清理，未提交、推送或部署。
+
+提交整理补充：用户后续授权先单独提交同步 usage 前置，再提交 Lyra 闭环，其他 UI、初始化资产及本地部署历史继续保留在工作区。两份提交候选分别从干净基线在隔离工作树中完成 CHECK_BASE_REF=HEAD make verify；Lyra 候选的 Console 为 69 项测试，不含前轮其他 UI 修改新增的测试，Rust/Go 与真实结算、Lyra 全栈回归均通过。前轮浏览器和镜像证据对应完整工作区快照，本次没有重新构建与发布提交镜像。整理同时修订源码导入阶段遗留的许可说明及 combined 角色提示，并补上升级脚本的 CI 触发条件；不推送或部署。

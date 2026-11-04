@@ -37,6 +37,8 @@ def runtime_env(values: dict[str, str]) -> dict[str, str]:
     inner_port = values.get("CONTROL_PLANE_INTERNAL_PORT", "18889")
     gw_port = values.get("GATEWAY_PORT", "8080")
     redis_addr = "127.0.0.1:" + values.get("REDIS_PORT", "16379")
+    lyra_port = values.get("LYRA_ENGINE_PORT", "8082")
+    lyra_internal_port = values.get("LYRA_INTERNAL_PORT", "8081")
     env.update({
         "PLATFORM_ENV": "local",
         "PLATFORM_BOOTSTRAP_SECRET_ID": "",
@@ -59,6 +61,18 @@ def runtime_env(values: dict[str, str]) -> dict[str, str]:
         "PLATFORM_GATEWAY_TOKEN": values["PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN"],
         "PLATFORM_USAGE_REPORT_URL": f"http://127.0.0.1:{inner_port}/inner/api/v1/gateway/usage/report",
         "PLATFORM_HYDRATE_URL": f"http://127.0.0.1:{inner_port}/inner/api/v1/apikey/hydrate",
+        "AI_GATEWAY_MODE": "gateway",
+        "LYRA_INTERNAL_ADDR": f"127.0.0.1:{lyra_internal_port}",
+        "LYRA_ENGINE_URL": f"http://127.0.0.1:{lyra_port}",
+        "GATEWAY_INTERNAL_URL": f"http://127.0.0.1:{lyra_internal_port}",
+        "PLATFORM_INTERNAL_URL": f"http://127.0.0.1:{inner_port}",
+        "LYRA_PLATFORM_TOKEN": values["PLATFORM_AUTH_INTERNAL_API_TOKEN"],
+        "LYRA_EXECUTION_REPORT_TOKEN": values["PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN"],
+        "LYRA_SESSION_REDIS_ADDR": redis_addr,
+        "LYRA_SESSION_REDIS_PASSWORD": values["REDIS_PASSWORD"],
+        "LYRA_SESSION_REDIS_DB": "0",
+        "LYRA_SESSION_REDIS_TLS": "false",
+        "LYRA_REPORT_OUTBOX_DIR": str(ROOT / ".local/lyra-report-outbox"),
         # Prometheus backend for the console health pages; empty keeps monitoring disabled.
         "PLATFORM_DATA_PROMETHEUS_BASE_URL": os.environ.get(
             "PLATFORM_DATA_PROMETHEUS_BASE_URL",
@@ -69,15 +83,32 @@ def runtime_env(values: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def component_env(name: str, env: dict[str, str], values: dict[str, str]) -> dict[str, str]:
+    if name != "lyra-engine":
+        return env
+    # The Engine can relay grants but must never receive the signing key.
+    allowed = {
+        "PATH", "HOME", "TMPDIR", "SSL_CERT_FILE", "GATEWAY_INTERNAL_URL",
+        "PLATFORM_INTERNAL_URL", "LYRA_GATEWAY_TOKEN", "LYRA_ENGINE_TOKEN",
+        "LYRA_PLATFORM_TOKEN", "LYRA_EXECUTION_REPORT_TOKEN",
+        "LYRA_SESSION_REDIS_ADDR", "LYRA_SESSION_REDIS_PASSWORD",
+        "LYRA_SESSION_REDIS_DB", "LYRA_SESSION_REDIS_TLS", "LYRA_REPORT_OUTBOX_DIR",
+    }
+    result = {key: value for key, value in env.items() if key in allowed}
+    result.update(AI_GATEWAY_MODE="engine", ADDR="127.0.0.1:" + values.get("LYRA_ENGINE_PORT", "8082"))
+    return result
+
+
 def run(component: str) -> int:
     values = load_env()
     env = runtime_env(values)
     specs = {
         "control-plane": ([str(ROOT / "control-plane/bin/server"), "-conf", "configs"], ROOT / "control-plane", ["CONTROL_PLANE_PORT", "CONTROL_PLANE_INTERNAL_PORT", "CONTROL_PLANE_WEBHOOK_PORT"]),
-        "gateway": ([str(ROOT / "target/debug/tclaw-gateway")], ROOT, ["GATEWAY_PORT", "GATEWAY_METRICS_PORT"]),
+        "gateway": ([str(ROOT / "target/debug/tclaw-gateway")], ROOT, ["GATEWAY_PORT", "GATEWAY_METRICS_PORT", "LYRA_INTERNAL_PORT"]),
+        "lyra-engine": ([str(ROOT / "target/debug/tclaw-gateway")], ROOT, ["LYRA_ENGINE_PORT"]),
         "console": (["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", values["VITE_PORT"], "--strictPort"], ROOT / "control-plane/console", ["VITE_PORT"]),
     }
-    names = list(specs) if component == "all" else [component]
+    names = ["control-plane", "lyra-engine", "gateway", "console"] if component == "all" else [component]
     for name in names:
         for key in specs[name][2]:
             with socket.socket() as sock:
@@ -95,7 +126,7 @@ def run(component: str) -> int:
     try:
         for name in names:
             command, cwd, _ = specs[name]
-            children.append(subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True))
+            children.append(subprocess.Popen(command, cwd=cwd, env=component_env(name, env, values), start_new_session=True))
             print(f"Started {name}", flush=True)
         print(f"Console: http://127.0.0.1:{values['VITE_PORT']} | Control plane: http://127.0.0.1:{values['CONTROL_PLANE_PORT']} | Gateway: http://127.0.0.1:{values['GATEWAY_PORT']}", flush=True)
         while all(child.poll() is None for child in children):
@@ -123,10 +154,10 @@ if __name__ == "__main__":
         action = sys.argv[1] if len(sys.argv) > 1 else "all"
         if action == "doctor":
             doctor()
-        elif action in {"all", "control-plane", "gateway", "console"}:
+        elif action in {"all", "control-plane", "gateway", "lyra-engine", "console"}:
             sys.exit(run(action))
         else:
-            raise RuntimeError("Expected doctor, all, control-plane, gateway or console")
+            raise RuntimeError("Expected doctor, all, control-plane, gateway, lyra-engine or console")
     except (RuntimeError, subprocess.CalledProcessError, OSError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

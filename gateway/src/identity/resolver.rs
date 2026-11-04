@@ -102,6 +102,26 @@ impl<S: IdentityStore> Resolver<S> {
         Ok(snapshot)
     }
 
+    /// Reload a delegated identity from its authoritative projection on each call.
+    /// A missing projection is unavailable, never an invitation to hydrate without
+    /// the original client credential. Authorization remains the caller's duty.
+    pub(crate) async fn resolve_by_id(
+        &self,
+        apikey_id: ApiKeyId,
+    ) -> Result<ApiKeySnapshot, ResolveError> {
+        if apikey_id <= 0 {
+            return Err(ResolveError::InvalidKey);
+        }
+        let wire = self
+            .load_snapshot(apikey_id)
+            .await?
+            .ok_or(ResolveError::StoreUnavailable)?;
+        if wire.apikey_id != apikey_id {
+            return Err(ResolveError::InvalidSnapshot);
+        }
+        ApiKeySnapshot::try_from(wire).map_err(map_validation_error)
+    }
+
     async fn resolve_apikey_id(
         &self,
         key_hash: [u8; 32],
@@ -583,6 +603,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delegated_lookup_reads_the_store_every_time_without_hydration() {
+        let store = Arc::new(RecoveringToolLoopStore {
+            lookup_calls: AtomicUsize::new(0),
+            hydrate_calls: AtomicUsize::new(0),
+            snapshot_loads: AtomicUsize::new(0),
+        });
+        let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(30))));
+        let resolver = Resolver::new(store.clone(), cache, Duration::from_secs(30));
+        assert_eq!(resolver.resolve_by_id(7).await.unwrap().apikey_id, 7);
+        assert_eq!(resolver.resolve_by_id(7).await.unwrap().apikey_id, 7);
+        assert_eq!(store.snapshot_loads.load(Ordering::SeqCst), 2);
+        assert_eq!(store.hydrate_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            resolver.resolve_by_id(0).await.unwrap_err(),
+            ResolveError::InvalidKey
+        );
+    }
+
+    #[tokio::test]
     async fn claims_hydrate_before_await_and_enforces_cooldown() {
         let store = Arc::new(Store {
             id: None,
@@ -615,6 +654,10 @@ mod tests {
             apikey_id,
             config: ApiKeyConfigWire {
                 supply_enabled: false,
+                workspace_id: String::new(),
+                lyra_enabled: false,
+                lyra_models_raw: String::new(),
+                lyra_policy_raw: String::new(),
                 status: "active".into(),
                 user_id: "42".into(),
                 api_key_id: apikey_id.to_string(),

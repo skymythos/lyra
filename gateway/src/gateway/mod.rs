@@ -14,6 +14,7 @@ mod admission;
 mod delivery;
 mod engine;
 mod execution;
+pub(crate) mod internal;
 mod models;
 mod proxy_headers;
 pub(crate) mod supply;
@@ -29,6 +30,8 @@ pub(crate) struct RequestMetadata {
     pub request_id: String,
     pub trace_id: Option<String>,
     pub client_ip: String,
+    pub lyra_execution_id: String,
+    pub lyra_parent_request_id: String,
 }
 
 impl RequestMetadata {
@@ -41,6 +44,8 @@ impl RequestMetadata {
             request_id,
             trace_id,
             client_ip: String::new(),
+            lyra_execution_id: String::new(),
+            lyra_parent_request_id: String::new(),
         }
     }
 }

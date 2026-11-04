@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""Verify Lyra through real Gateway, Engine, Platform, PostgreSQL, and Redis.
+
+Only the supplier is simulated. All credentials and data belong to this fixture.
+"""
+from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from http.server import BaseHTTPRequestHandler
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import urllib.request
+import uuid
+
+import test_usage_settlement_e2e as fixture
+from upgrade_lyra import migration_sql, TABLES
+
+ROOT = fixture.ROOT
+PROTOCOLS = ["openai_chat_completions", "openai_responses", "anthropic_messages"]
+PATHS = ["/v1/chat/completions", "/v1/responses", "/v1/messages"]
+SECOND_MODEL = "lyra-e2e-second"
+
+
+class Supplier(BaseHTTPRequestHandler):
+    calls = []
+    lock = threading.Lock()
+    overrun = False
+    pause_next = False
+    paused = threading.Event()
+    release = threading.Event()
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with self.lock:
+            self.calls.append((self.path, body))
+            pause = Supplier.pause_next
+            Supplier.pause_next = False
+        if pause:
+            Supplier.paused.set()
+            fixture.check(Supplier.release.wait(15), "paused supplier was not released")
+        fixture.check(not any(k.lower().startswith(("x-gateway-", "x-lyra-")) for k in self.headers),
+                      "supplier received internal trust headers")
+        router = "Extract task features only" in json.dumps(body)
+        text = json.dumps({"task_type": "general", "difficulty": "low", "continuity": "new_task",
+                           "preferred_capabilities": ["general"], "uncertainty": "low"}) if router else "lyra answer"
+        identity = "fixture_" + uuid.uuid4().hex
+        usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        if self.path.endswith("/messages"):
+            result = {"id": identity, "type": "message", "role": "assistant", "model": body["model"],
+                      "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+                      "usage": {"input_tokens": 10, "output_tokens": 5}}
+            events = [("message_start", {"type": "message_start", "message": {**result, "content": [], "stop_reason": None, "usage": {"input_tokens": 10, "output_tokens": 0}}}),
+                      ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                      ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+                      ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                      ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+                      ("message_stop", {"type": "message_stop"})]
+        elif self.path.endswith("/responses"):
+            item = {"id": "msg_" + identity, "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": text}]}
+            result = {"id": identity, "object": "response", "model": body["model"], "status": "completed", "output": [item], "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
+            events = [("response.created", {"type": "response.created", "response": {**result, "output": [], "status": "in_progress"}}),
+                      ("response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": {**item, "content": [], "status": "in_progress"}}),
+                      ("response.content_part.added", {"type": "response.content_part.added", "item_id": item["id"], "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": ""}}),
+                      ("response.output_text.delta", {"type": "response.output_text.delta", "item_id": item["id"], "output_index": 0, "content_index": 0, "delta": text}),
+                      ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": item}),
+                      ("response.completed", {"type": "response.completed", "response": result})]
+        else:
+            result = {"id": identity, "object": "chat.completion", "model": body["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}], "usage": usage}
+            events = [(None, {"id": identity, "object": "chat.completion.chunk", "model": body["model"], "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]}),
+                      (None, {"id": identity, "object": "chat.completion.chunk", "model": body["model"], "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage}),
+                      (None, "[DONE]")]
+        if body.get("stream"):
+            raw = b"".join((("event: " + event + "\n") if event else "").encode() + b"data: " +
+                           (value.encode() if isinstance(value, str) else json.dumps(value).encode()) + b"\n\n" for event, value in events)
+        else:
+            if self.overrun:
+                result["usage"] = {"prompt_tokens": 1000000, "completion_tokens": 1000000, "total_tokens": 2000000}
+            raw = json.dumps(result).encode()
+        self.send_response(200)
+        self.send_header("X-Request-ID", str(uuid.uuid4()))
+        self.send_header("Content-Type", "text/event-stream" if body.get("stream") else "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+
+class Callback(BaseHTTPRequestHandler):
+    target_port = 0
+    summaries = []
+    def log_message(self, *_):
+        pass
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if self.path == fixture.USAGE_PATH:
+            report = json.loads(raw)
+            self.summaries.append({k: report.get(k) for k in ("supply_reservation_id", "model", "status", "lyra_execution_id", "token_detail")})
+        conn = http.client.HTTPConnection("127.0.0.1", self.target_port, timeout=15)
+        headers = {k: self.headers[k] for k in ("Authorization", "Content-Type", "X-Platform-Authorization") if k in self.headers}
+        try:
+            conn.request("POST", self.path, raw, headers)
+            response = conn.getresponse()
+            status, body = response.status, response.read()
+        finally:
+            conn.close()
+        if status >= 400:
+            print("Callback rejection:", self.path, status, body.decode(), flush=True)
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def make_offer(public, admin, model, provider, offer_id=None):
+    fixture.api(public, "/api/v1/supply/model-offers/upsert", {
+        **({"id": offer_id} if offer_id else {}), "model_id": model["id"], "provider_id": provider["id"],
+        "upstream_model": "supplier-" + model["slug"], "input_price": "1", "output_price": "2",
+        "cached_input_price": "0.5", "weight": 1, "protocols": PROTOCOLS,
+        "max_input_tokens": 128000, "max_output_tokens": 4096, "enabled": True,
+    }, admin)
+
+
+def provision(public, upstream):
+    data = fixture.provision(public, upstream)
+    admin = data["admin_token"]
+    fixture.api(public, "/api/v1/supply/providers/upsert", {"id": data["provider"]["id"],
+        "name": "Fixture provider", "slug": "fixture-provider", "api_key": "fixture-" + secrets.token_hex(16),
+        "base_urls": {"openai": upstream, "anthropic": upstream}, "enabled": True}, admin)
+    first = fixture.api(public, "/api/v1/supply/models", token=admin)["items"][0]
+    make_offer(public, admin, first, data["provider"], first["offers"][0]["id"])
+    fixture.api(public, "/api/v1/supply/models/upsert", {"slug": SECOND_MODEL, "display_name": "Second Lyra member", "employee_input_price": "3", "employee_output_price": "5", "employee_cached_input_price": "1"}, admin)
+    second = next(m for m in fixture.api(public, "/api/v1/supply/models", token=admin)["items"] if m["slug"] == SECOND_MODEL)
+    make_offer(public, admin, second, data["provider"])
+    compositions = {p: {"candidate_models": [first["slug"] if i != 1 else second["slug"]], "synthesizer_model": second["slug"] if i != 1 else first["slug"]} for i, p in enumerate(PROTOCOLS)}
+    for mode in ["composition", "auto"]:
+        fixture.api(public, "/api/v1/lyra/models/upsert", {"slug": "team" if mode == "composition" else "auto", "name": "Team" if mode == "composition" else "Auto", "description": "Isolated full stack fixture", "mode": mode, "enabled": True, "api_protocols": PROTOCOLS,
+            **({"protocol_compositions": compositions} if mode == "composition" else {"router_models": {p: first["slug"] for p in PROTOCOLS}})}, admin)
+    return data
+
+
+def call(gateway, secret, model, path, stream):
+    body = {"model": model, "stream": stream}
+    body.update({"input": "Explain why this works", "max_output_tokens": 100} if path == "/v1/responses" else {"messages": [{"role": "user", "content": "Explain why this works"}], "max_tokens": 100})
+    request_id = str(uuid.uuid4())
+    req = urllib.request.Request(gateway + path, data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json", "X-Request-ID": request_id})
+    try:
+        response = urllib.request.urlopen(req, timeout=30)
+    except urllib.error.HTTPError as error:
+        raise AssertionError(f"{model} {path} stream={stream} HTTP {error.code}: {error.read().decode()}") from error
+    with response:
+        raw = response.read()
+        fixture.check(response.status == 200 and b"lyra answer" in raw, f"{model} {path} stream={stream} did not return an answer")
+        if stream:
+            terminal = b"[DONE]" if path.endswith("completions") else b"response.completed" if path.endswith("responses") else b"message_stop"
+            fixture.check(terminal in raw, "stream is missing a success terminal event")
+    return request_id
+
+
+def assert_execution(pg, parent):
+    fixture.wait_until(lambda: fixture.sql(pg, "SELECT count(*) FROM lyra_execution_reports WHERE parent_request_id='" + parent + "'") == "1", "durable Lyra execution report", timeout=15)
+    row = fixture.sql(pg, "SELECT count(*), COALESCE(sum(cost_usd),0)::text, bool_and(settled)::text FROM usage_records WHERE lyra_parent_request_id='" + parent + "'")
+    count, cost, settled = row.split("|")
+    fixture.check(int(count) >= 2 and Decimal(cost) == Decimal(count) * Decimal("0.000055") and settled == "true", f"member usage was lost, duplicated, or unsettled: {row}")
+    fixture.check(fixture.sql(pg, "SELECT count(*) FROM usage_records WHERE request_id='" + parent + "'") == "0", "outer execution was billed a second time")
+    return count
+
+
+def call_chat(public, token, model, pg):
+    parent = str(uuid.uuid4())
+    req = urllib.request.Request(public + "/api/v1/chat/message/send", data=json.dumps({"content": "Explain why this works", "model_slug": model}).encode(), headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "X-Request-ID": parent})
+    with urllib.request.urlopen(req, timeout=30) as response:
+        raw = response.read()
+    fixture.check(b"lyra answer" in raw and b"event: error" not in raw and b"event: done" in raw, f"console Chat failed: {raw.decode()}")
+    count = assert_execution(pg, parent)
+    print(f"PASS: console Chat {model} ({count} settled member calls)", flush=True)
+
+
+def gateway_models(gateway, secret):
+    status, body = fixture.http_json(gateway, "/v1/models", token=secret)
+    fixture.check(status == 200 and isinstance(body.get("data"), list), "Gateway model discovery failed")
+    return {model["id"] for model in body["data"]}
+
+
+def assert_running_grant_revoked(public, gateway, pg, data, change):
+    parent = str(uuid.uuid4())
+    before = len(Supplier.calls)
+    Supplier.paused.clear()
+    Supplier.release.clear()
+    Supplier.pause_next = True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(fixture.http_json, gateway, "/v1/chat/completions", {"model": "lyra/team", "messages": [{"role": "user", "content": "pause before synthesis"}], "max_tokens": 100}, data["secret"], parent, 30)
+        try:
+            fixture.check(Supplier.paused.wait(10), "execution never reached its first provider call")
+            change()
+        finally:
+            Supplier.release.set()
+        status, _ = result.result(timeout=20)
+    fixture.check(status >= 400, "revoked running execution returned success")
+    fixture.wait_until(lambda: fixture.sql(pg, "SELECT count(*) FROM lyra_execution_reports WHERE parent_request_id='" + parent + "'") == "1", "revoked execution report")
+    fixture.check(len(Supplier.calls) == before + 1, "revoked grant reached another provider")
+    fixture.check(fixture.sql(pg, "SELECT count(*) FROM usage_records WHERE lyra_parent_request_id='" + parent + "'") == "1", "revoked attempt created additional usage")
+
+
+def run_cases(public, inner, gateway, pg, data, callback_token):
+    status, models = fixture.http_json(gateway, "/v1/models", token=data["secret"])
+    fixture.check(status == 200 and {"lyra/team", "lyra/auto"} <= {m["id"] for m in models["data"]}, "authorized Lyra models are absent")
+    status, denied = fixture.http_json(public, "/api/v1/lyra/models/status", {"slug": "team", "enabled": False}, data["member_token"])
+    fixture.check(status == 200 and denied.get("code") == 40301, "member can mutate Lyra configuration")
+    fixture.check(fixture.api(public, "/api/v1/lyra/models/detail?slug=team", token=data["admin_token"])["model"]["enabled"], "rejected mutation changed the model")
+    for model in ["lyra/team", "lyra/auto"]:
+        for path in PATHS:
+            for stream in [False, True]:
+                parent = call(gateway, data["secret"], model, path, stream)
+                count = assert_execution(pg, parent)
+                print(f"PASS: {model} {path} {'SSE' if stream else 'JSON'} ({count} settled member calls)", flush=True)
+    for model in ["lyra/team", "lyra/auto"]:
+        call_chat(public, data["member_token"], model, pg)
+    reports = fixture.api(public, "/api/v1/lyra/executions", token=data["member_token"])
+    fixture.check(reports["total"] == 14 and len(reports["items"]) == 14, "member execution history is incomplete")
+    page = fixture.api(public, "/api/v1/lyra/executions?page=2&page_size=5", token=data["member_token"])
+    fixture.check(page["total"] == 14 and len(page["items"]) == 5 and page["items"][0]["execution_id"] == reports["items"][5]["execution_id"], "execution history pagination lost its scope or offset")
+    sample = reports["items"][0]
+    detail = fixture.api(public, "/api/v1/lyra/executions/detail?execution_id=" + sample["execution_id"], token=data["member_token"])["execution"]
+    fixture.check(Decimal(detail["cost_usd"]) > 0, "execution detail has no linked member cost")
+    report = detail.get("report_json")
+    if isinstance(report, str):
+        report = json.loads(report)
+    fixture.check(isinstance(report, dict), "execution detail has no report payload")
+    before = fixture.sql(pg, "SELECT COALESCE(sum(cost_usd),0)::text FROM usage_records")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        replays = list(pool.map(lambda _: fixture.http_json(inner, "/inner/api/v1/gateway/lyra/executions", report, callback_token), range(8)))
+    fixture.check(all(status == 200 for status, _ in replays), "identical concurrent execution report replay was rejected")
+    conflict = {**report, "status": "failed" if report["status"] != "failed" else "completed"}
+    status, _ = fixture.http_json(inner, "/inner/api/v1/gateway/lyra/executions", conflict, callback_token)
+    fixture.check(status == 409, "conflicting execution report replay was accepted")
+    fixture.check(fixture.sql(pg, "SELECT COALESCE(sum(cost_usd),0)::text FROM usage_records") == before, "execution report replay changed billing")
+    stranger = {"email": "other-" + secrets.token_hex(8) + "@example.invalid", "password": secrets.token_urlsafe(24) + "aA1!", "name": "Other member"}
+    fixture.api(public, "/api/v1/member/create", stranger, data["admin_token"])
+    stranger_token = fixture.api(public, "/api/v1/auth/login", stranger)["access_token"]
+    other = fixture.api(public, "/api/v1/lyra/executions", token=stranger_token)
+    fixture.check(other["total"] == 0 and not other["items"], "member can list another member's executions")
+    status, other = fixture.http_json(public, "/api/v1/lyra/executions/detail?execution_id=" + sample["execution_id"], token=stranger_token)
+    fixture.check(status == 200 and other.get("code") != 0 and not other.get("data"), "member can read another member's execution detail")
+    assert_running_grant_revoked(public, gateway, pg, data, lambda: fixture.api(public, "/api/v1/lyra/models/status", {"slug": "team", "enabled": False}, data["admin_token"]))
+    fixture.api(public, "/api/v1/lyra/models/status", {"slug": "team", "enabled": True}, data["admin_token"])
+    definition = fixture.api(public, "/api/v1/lyra/models/detail?slug=team", token=data["admin_token"])["model"]
+    assert_running_grant_revoked(public, gateway, pg, data, lambda: fixture.api(public, "/api/v1/lyra/models/upsert", {**definition, "name": "Revised Team"}, data["admin_token"]))
+    print("PASS: active grants stop before another provider call after individual model disable or revision", flush=True)
+    fixture.api(public, "/api/v1/lyra/models/status", {"slug": "team", "enabled": False}, data["admin_token"])
+    def disabled():
+        status, body = fixture.http_json(gateway, "/v1/models", token=data["secret"])
+        return status == 200 and "lyra/team" not in {m["id"] for m in body["data"]}
+    fixture.wait_until(disabled, "Lyra disable invalidation")
+    fixture.api(public, "/api/v1/lyra/models/status", {"slug": "team", "enabled": True}, data["admin_token"])
+    fixture.wait_until(lambda: "lyra/team" in gateway_models(gateway, data["secret"]), "Lyra enable invalidation")
+    models = fixture.api(public, "/api/v1/supply/models", token=data["admin_token"])["items"]
+    offers = [offer for model in models for offer in model["offers"]]
+    calls_before = len(Supplier.calls)
+    for offer in offers:
+        fixture.api(public, "/api/v1/supply/model-offers/status", {"id": offer["id"], "enabled": False}, data["admin_token"])
+    fixture.wait_until(lambda: not any(model.startswith("lyra/") for model in gateway_models(gateway, data["secret"])), "supply change invalidation")
+    status, _ = fixture.http_json(gateway, "/v1/chat/completions", {"model": "lyra/team", "messages": [{"role": "user", "content": "unavailable"}], "max_tokens": 100}, data["secret"])
+    fixture.check(status >= 400 and len(Supplier.calls) == calls_before, "unavailable supply still reached the provider")
+    for offer in offers:
+        fixture.api(public, "/api/v1/supply/model-offers/status", {"id": offer["id"], "enabled": True}, data["admin_token"])
+    fixture.wait_until(lambda: "lyra/team" in gateway_models(gateway, data["secret"]), "supply restore invalidation")
+    financial_sql = "SELECT json_build_object('spent',(SELECT sum(spent_amount)::text FROM spend_budget_buckets),'settles',(SELECT count(*) FROM supply_ledger WHERE kind='settle'),'billed',(SELECT COALESCE(sum(cost_usd),0)::text FROM usage_records WHERE settled))::text"
+    before = fixture.sql(pg, financial_sql)
+    parent = str(uuid.uuid4())
+    Supplier.overrun = True
+    try:
+        fixture.http_json(gateway, "/v1/chat/completions", {"model": "lyra/team", "messages": [{"role": "user", "content": "short question"}], "max_tokens": 100}, data["secret"], request_id=parent, timeout=30)
+        fixture.wait_until(lambda: int(fixture.sql(pg, "SELECT count(*) FROM usage_records WHERE lyra_parent_request_id='" + parent + "'")) > 0, "overrun usage persisted")
+        row = fixture.sql(pg, "SELECT bool_and(NOT settled AND billing_status='unavailable' AND billing_failure_reason='supply_outcome_unconfirmed')::text FROM usage_records WHERE lyra_parent_request_id='" + parent + "'")
+        fixture.check(row == "true", "Lyra overrun was incorrectly treated as settled: " + row)
+        fixture.check(fixture.sql(pg, "SELECT bool_and(s.status='unknown' AND s.outcome='overrun')::text FROM supply_reservations s JOIN usage_records u ON u.api_key_id=s.api_key_id AND u.request_id=s.request_id WHERE u.lyra_parent_request_id='" + parent + "'") == "true", "overrun did not retain unknown supply reservations")
+        fixture.check(fixture.sql(pg, financial_sql) == before, "Lyra overrun bypassed funds protection")
+    finally:
+        Supplier.overrun = False
+    print("PASS: configuration authorization, execution pagination/isolation, report replay/conflict, no duplicate billing, model/supply invalidation, overrun protection", flush=True)
+
+
+def main():
+    identity = uuid.uuid4().hex[:12]
+    pg, redis = "lyra-e2e-pg-" + identity, "lyra-e2e-redis-" + identity
+    containers, processes, servers, logs = [], [], [], []
+    failed = True
+    with ExitStack() as stack:
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lyra-e2e-")))
+        config = directory / "configs"
+        config.mkdir()
+        for name in ["config.yaml", "manufacturers.yaml", "supply_provider_templates.yaml"]:
+            shutil.copyfile(fixture.PLATFORM / "configs" / name, config / name)
+        try:
+            fixture.docker("run", "--rm", "-d", "--name", pg, "-e", "POSTGRES_USER=" + fixture.PG_USER, "-e", "POSTGRES_DB=" + fixture.PG_DATABASE, "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", "127.0.0.1::5432", fixture.PG_IMAGE)
+            containers.append(pg)
+            fixture.docker("run", "--rm", "-d", "--name", redis, "-p", "127.0.0.1::6379", fixture.REDIS_IMAGE)
+            containers.append(redis)
+            pg_port, redis_port = fixture.container_port(pg, 5432), fixture.container_port(redis, 6379)
+            fixture.wait_until(lambda: fixture.docker("exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", fixture.PG_USER) != "", "PostgreSQL")
+            fixture.wait_until(lambda: fixture.docker("exec", redis, "redis-cli", "PING") == "PONG", "Redis")
+            canonical = fixture.SCHEMA.read_text()
+            legacy = canonical
+            for table in TABLES:
+                legacy = re.sub(r"CREATE TABLE IF NOT EXISTS " + table + r" \([\s\S]*?\n\);", "", legacy)
+            legacy = re.sub(r"(?m)^  lyra_(?:execution_id|parent_request_id)\s+[^\n]+\n", "", legacy)
+            legacy = re.sub(r"CREATE INDEX IF NOT EXISTS (?:idx_lyra_[a-z_]+|idx_ur_lyra_execution)\s+[\s\S]*?;", "", legacy)
+            fixture.docker("exec", "-i", pg, "psql", "-U", fixture.PG_USER, "-d", fixture.PG_DATABASE, "-v", "ON_ERROR_STOP=1", input_bytes=legacy.encode())
+            fixture.sql(pg, "INSERT INTO system_configs(config_key,value) VALUES ('lyra-upgrade-fixture','{\"keep\":true}')")
+            for _ in range(2):
+                fixture.docker("exec", "-i", pg, "psql", "-U", fixture.PG_USER, "-d", fixture.PG_DATABASE, "-v", "ON_ERROR_STOP=1", input_bytes=migration_sql().encode())
+            fixture.check(fixture.sql(pg, "SELECT value->>'keep' FROM system_configs WHERE config_key='lyra-upgrade-fixture'") == "true", "Lyra upgrade changed existing configuration")
+            print("PASS: additive upgrade of legacy schema twice preserves existing configuration", flush=True)
+            public_port, inner_port, gateway_port, internal_port, engine_port = [fixture.port() for _ in range(5)]
+            public, inner, gateway, internal, engine = ["http://127.0.0.1:" + str(p) for p in [public_port, inner_port, gateway_port, internal_port, engine_port]]
+            callback, inner_token, engine_token, gateway_token = [secrets.token_hex(32) for _ in range(4)]
+            env = fixture.clean_process_env()
+            env.update({"HOME": str(directory), "PLATFORM_ENV": "smoke", "PLATFORM_BOOTSTRAP_SECRET_ID": "", "PLATFORM_AUTH_JWT_SECRET": secrets.token_hex(32), "PLATFORM_AUTH_INTERNAL_API_TOKEN": inner_token, "PLATFORM_CONFIG_ENCRYPT_KEY": secrets.token_hex(32), "PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN": callback,
+                        "PLATFORM_DATA_DATABASE_PRIMARY_DSN": f"postgres://{fixture.PG_USER}@127.0.0.1:{pg_port}/{fixture.PG_DATABASE}?sslmode=disable", "PLATFORM_DATA_DATABASE_ANALYTICS_DSN": "", "PLATFORM_DATA_REDIS_ADDR": f"127.0.0.1:{redis_port}", "PLATFORM_DATA_REDIS_PASSWORD": "", "PLATFORM_DATA_REDIS_DB": "0", "PLATFORM_DATA_REDIS_TLS": "false", "PLATFORM_SERVER_PUBLIC_HTTP_ADDR": f"127.0.0.1:{public_port}", "PLATFORM_SERVER_INTERNAL_HTTP_ADDR": f"127.0.0.1:{inner_port}", "PLATFORM_DATA_MODEL_CATALOG_BASE_URL": "", "PLATFORM_DATA_MODEL_CATALOG_API_KEY": "", "PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL": gateway})
+            def start(name, binary, environment, cfg=None):
+                log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                logs.append((name, log))
+                proc = fixture.process(binary, directory, environment, log, cfg)
+                processes.append(proc)
+            start("platform", fixture.PLATFORM / "bin/server", env, config)
+            fixture.wait_until(lambda: fixture.healthy(public), "Platform")
+            upstream = fixture.ManagedServer(Supplier)
+            servers.append(upstream)
+            data = provision(public, upstream.url)
+            Callback.target_port = inner_port
+            callback_proxy = fixture.ManagedServer(Callback)
+            servers.append(callback_proxy)
+            gateway_env = fixture.clean_process_env()
+            gateway_env.update({"HOME": str(directory), "ADDR": f"127.0.0.1:{gateway_port}", "METRICS_ADDR": "", "REDIS_ADDR": f"127.0.0.1:{redis_port}", "REDIS_PASSWORD": "", "REDIS_DB": "0", "PLATFORM_GATEWAY_TOKEN": callback, "PLATFORM_USAGE_REPORT_URL": callback_proxy.url + fixture.USAGE_PATH, "PLATFORM_HYDRATE_URL": inner + "/inner/api/v1/apikey/hydrate", "GATEWAY_INSTANCE_ID": "lyra-e2e-" + identity, "LYRA_ENGINE_URL": engine, "LYRA_INTERNAL_ADDR": f"127.0.0.1:{internal_port}", "LYRA_ENGINE_TOKEN": engine_token, "LYRA_GATEWAY_TOKEN": gateway_token, "LYRA_DELEGATION_KEY": secrets.token_hex(32)})
+            start("gateway", ROOT / "target/debug/tclaw-gateway", gateway_env)
+            engine_env = fixture.clean_process_env()
+            engine_env.update({"AI_GATEWAY_MODE": "engine", "ADDR": f"127.0.0.1:{engine_port}", "GATEWAY_INTERNAL_URL": internal, "LYRA_GATEWAY_TOKEN": gateway_token, "LYRA_ENGINE_TOKEN": engine_token, "PLATFORM_INTERNAL_URL": inner, "LYRA_PLATFORM_TOKEN": inner_token, "LYRA_EXECUTION_REPORT_TOKEN": callback, "LYRA_EXECUTION_REPORT_URL": callback_proxy.url + "/inner/api/v1/gateway/lyra/executions", "LYRA_REPORT_OUTBOX_DIR": str(directory / "reports"), "LYRA_SESSION_REDIS_ADDR": f"127.0.0.1:{redis_port}"})
+            start("engine", ROOT / "target/debug/tclaw-gateway", engine_env)
+            fixture.wait_until(lambda: urllib.request.urlopen(engine + "/ready", timeout=1).status == 200, "Engine")
+            fixture.wait_until(lambda: urllib.request.urlopen(gateway + "/ready", timeout=1).status == 200, "Gateway")
+            run_cases(public, inner, gateway, pg, data, callback)
+            failed = False
+        finally:
+            for proc in reversed(processes):
+                fixture.stop_process(proc)
+            for server in reversed(servers):
+                server.close()
+            if failed and Callback.summaries:
+                print("Supplier diagnostics:", [(path, body.get("stream"), body.get("model")) for path, body in Supplier.calls[-3:]])
+                print("Usage diagnostics:", json.dumps(Callback.summaries[-2:]))
+                print("Billing diagnostics:", fixture.sql(pg, "SELECT json_agg(json_build_object('model',model,'billing_status',billing_status,'billing_failure_reason',billing_failure_reason,'settled',settled)) FROM usage_records"))
+            for name in reversed(containers):
+                fixture.docker("rm", "-f", name)
+            if failed:
+                for name, log in logs:
+                    log.seek(0)
+                    lines = log.read().splitlines()[-12:]
+                    print(f"{name} diagnostic tail:")
+                    for line in lines:
+                        print(line)
+    print("PASS: complete Lyra product fixture; no real supplier calls or existing data used")
+
+
+if __name__ == "__main__":
+    main()

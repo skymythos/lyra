@@ -16,6 +16,7 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
+	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
@@ -38,11 +39,23 @@ import (
 type chatRelay struct {
 	catalog                 biz.CatalogRepo
 	supply                  biz.ChatSupplySelector
+	lyra                    biz.LyraRepo
+	runtime                 *live.Live
 	http                    *http.Client
 	streamFirstEventTimeout time.Duration
 	streamIdleTimeout       time.Duration
 	maxStreamDuration       time.Duration
 	log                     *log.Helper
+}
+
+type ChatGatewayConfig struct {
+	Lyra    biz.LyraRepo
+	Runtime *live.Live
+}
+
+type chatGatewayTarget struct {
+	baseURL string
+	secret  string
 }
 
 const chatUpstreamMaxAttempts = 3
@@ -77,7 +90,7 @@ var (
 
 // NewChatRelay builds the chat relay adapter. The GatewayInternal timeout keys
 // double as the upstream HTTP tunables for provider-direct calls.
-func NewChatRelay(dataConf *conf.Data, catalog biz.CatalogRepo, supply biz.ChatSupplySelector, logger log.Logger) biz.ChatRelay {
+func NewChatRelay(dataConf *conf.Data, catalog biz.CatalogRepo, supply biz.ChatSupplySelector, logger log.Logger, gateway ...ChatGatewayConfig) biz.ChatRelay {
 	responseHeaderTimeout := defaultChatResponseHeaderTimeout
 	streamFirstEventTimeout := defaultChatStreamFirstEventTimeout
 	streamIdleTimeout := defaultChatStreamIdleTimeout
@@ -90,7 +103,7 @@ func NewChatRelay(dataConf *conf.Data, catalog biz.CatalogRepo, supply biz.ChatS
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = responseHeaderTimeout
-	return &chatRelay{
+	relay := &chatRelay{
 		catalog:                 catalog,
 		supply:                  supply,
 		http:                    &http.Client{Transport: otelhttp.NewTransport(transport)},
@@ -99,6 +112,10 @@ func NewChatRelay(dataConf *conf.Data, catalog biz.CatalogRepo, supply biz.ChatS
 		maxStreamDuration:       maxStreamDuration,
 		log:                     log.NewHelper(logger),
 	}
+	if len(gateway) > 0 {
+		relay.lyra, relay.runtime = gateway[0].Lyra, gateway[0].Runtime
+	}
+	return relay
 }
 
 func parseChatDuration(raw string, fallback time.Duration) time.Duration {
@@ -147,6 +164,25 @@ func (r *chatRelay) StreamMessageWithOptions(ctx context.Context, model string, 
 	return r.streamUpstreamMessageWithOptions(ctx, catalogModel, model, history, prompt, systemPrompt, reasoningEffort, options, observer)
 }
 
+func (r *chatRelay) StreamGatewayMessageWithOptions(ctx context.Context, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, options biz.ChatOptions, secret string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
+	if r.lyra == nil || r.runtime == nil {
+		return nil, apierr.New(apierr.InternalError, "Lyra chat gateway is not configured")
+	}
+	definition, err := r.lyra.GetLyraModel(ctx, model)
+	if err != nil {
+		return nil, err
+	}
+	if definition == nil || !definition.Enabled || len(definition.APIProtocols) == 0 {
+		return nil, apierr.New(apierr.ModelNotAvailable, "Lyra model is not available")
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(r.runtime.Snapshot().GatewayInternalBaseURL), "/")
+	if baseURL == "" {
+		return nil, apierr.New(apierr.InternalError, "Lyra chat gateway URL is not configured")
+	}
+	modelInfo := &biz.CatalogModel{Slug: model, APIProtocols: definition.APIProtocols}
+	return r.streamChatMessage(ctx, modelInfo, model, history, prompt, systemPrompt, reasoningEffort, options, observer, &chatGatewayTarget{baseURL: baseURL, secret: secret})
+}
+
 func (r *chatRelay) streamUpstream(ctx context.Context, catalogModel *biz.CatalogModel, model string, history []*biz.Message, prompt, systemPrompt, reasoningEffort string, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
 	return r.streamUpstreamMessage(ctx, catalogModel, model, history, &biz.Message{Role: "user", Content: prompt}, systemPrompt, reasoningEffort, observer)
 }
@@ -156,6 +192,10 @@ func (r *chatRelay) streamUpstreamMessage(ctx context.Context, catalogModel *biz
 }
 
 func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, catalogModel *biz.CatalogModel, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, options biz.ChatOptions, observer biz.ChatStreamObserver) (*biz.RelayResult, error) {
+	return r.streamChatMessage(ctx, catalogModel, model, history, prompt, systemPrompt, reasoningEffort, options, observer, nil)
+}
+
+func (r *chatRelay) streamChatMessage(ctx context.Context, catalogModel *biz.CatalogModel, model string, history []*biz.Message, prompt *biz.Message, systemPrompt, reasoningEffort string, options biz.ChatOptions, observer biz.ChatStreamObserver, gateway *chatGatewayTarget) (*biz.RelayResult, error) {
 	correlationRequestID := middleware.RequestIDFromContext(ctx)
 	if correlationRequestID == "" {
 		correlationRequestID = uuid.NewString()
@@ -180,7 +220,7 @@ func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, catalo
 
 	var upstreamRequests []*chatUpstreamRequest
 	var pinnedTarget *biz.ChatSupplyTarget
-	if options.ProviderID > 0 {
+	if options.ProviderID > 0 && gateway == nil {
 		target, err := r.selectChatSupply(ctx, model, "", options.ProviderID)
 		if err != nil {
 			if apierr.From(err).Code != apierr.ModelNotAvailable {
@@ -221,7 +261,7 @@ func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, catalo
 	for requestIndex, candidate := range upstreamRequests {
 		upstreamRequest = candidate
 		target := pinnedTarget
-		if target == nil {
+		if target == nil && gateway == nil {
 			resolved, err := r.chatSupplyTarget(ctx, model, candidate.Protocol, options.ProviderID)
 			if err != nil {
 				if apierr.From(err).Code == apierr.ModelNotAvailable && requestIndex+1 < len(upstreamRequests) {
@@ -240,13 +280,16 @@ func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, catalo
 			}
 			target = resolved
 		}
-		upstreamRequest, err = retargetChatUpstreamRequest(candidate, target.UpstreamModel)
-		if err != nil {
-			markTraceError("request_retarget_failed")
-			r.log.Errorw("msg", "chat_relay_request_retarget_failed", "request_id", correlationRequestID, "err", err)
-			return nil, apierr.New(apierr.UpstreamError, "chat service is temporarily unavailable").WithCause(err)
+		var upstreamURL, authHeader, authValue string
+		if gateway != nil {
+			upstreamURL, err = joinChatProviderURL(gateway.baseURL, candidate.Path)
+			authHeader, authValue = "Authorization", "Bearer "+gateway.secret
+		} else {
+			upstreamRequest, err = retargetChatUpstreamRequest(candidate, target.UpstreamModel)
+			if err == nil {
+				upstreamURL, authHeader, authValue, err = chatProviderEndpoint(target, upstreamRequest)
+			}
 		}
-		upstreamURL, authHeader, authValue, err := chatProviderEndpoint(target, upstreamRequest)
 		if err != nil {
 			markTraceError("request_build_failed")
 			r.log.Errorw("msg", "chat_relay_request_build_failed", "request_id", correlationRequestID, "err", err)
@@ -330,7 +373,9 @@ func (r *chatRelay) streamUpstreamMessageWithOptions(ctx context.Context, catalo
 				logArgs = append(logArgs, "upstream_error_message", logDetails.Message)
 			}
 			r.log.Errorw(logArgs...)
-			retryable := isRetryableChatResponse(resp)
+			// A Gateway failure can follow an executed and billed invocation. Never
+			// replay it without an idempotency contract.
+			retryable := gateway == nil && isRetryableChatResponse(resp)
 			if retryable && attempt == chatUpstreamMaxAttempts && requestIndex+1 < len(upstreamRequests) {
 				r.log.Warnw(
 					"msg", "chat_relay_protocol_fallback",

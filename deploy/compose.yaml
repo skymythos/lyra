@@ -88,6 +88,11 @@ services:
       PLATFORM_GATEWAY_TOKEN: ${PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN}
       PLATFORM_USAGE_REPORT_URL: http://control-plane:18889/inner/api/v1/gateway/usage/report
       PLATFORM_HYDRATE_URL: http://control-plane:18889/inner/api/v1/apikey/hydrate
+      LYRA_ENGINE_URL: http://lyra-engine:8082
+      LYRA_INTERNAL_ADDR: :8081
+      LYRA_ENGINE_TOKEN: ${LYRA_ENGINE_TOKEN:?Run make init first}
+      LYRA_GATEWAY_TOKEN: ${LYRA_GATEWAY_TOKEN:?Run make init first}
+      LYRA_DELEGATION_KEY: ${LYRA_DELEGATION_KEY:?Run make init first}
       GATEWAY_INSTANCE_ID: ${GATEWAY_INSTANCE_ID:-compose-gateway-1}
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
@@ -95,6 +100,8 @@ services:
       redis:
         condition: service_healthy
       control-plane:
+        condition: service_healthy
+      lyra-engine:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/ready"]
@@ -105,6 +112,41 @@ services:
     stop_grace_period: 45s
     logging: *logging
 
+  lyra-engine:
+    image: ${GATEWAY_IMAGE:-ai-gateway/gateway:local}
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    restart: unless-stopped
+    environment:
+      AI_GATEWAY_MODE: engine
+      ADDR: :8082
+      GATEWAY_INTERNAL_URL: http://gateway:8081
+      LYRA_GATEWAY_TOKEN: ${LYRA_GATEWAY_TOKEN:?Run make init first}
+      LYRA_ENGINE_TOKEN: ${LYRA_ENGINE_TOKEN:?Run make init first}
+      PLATFORM_INTERNAL_URL: http://control-plane:18889
+      LYRA_PLATFORM_TOKEN: ${PLATFORM_AUTH_INTERNAL_API_TOKEN}
+      LYRA_EXECUTION_REPORT_TOKEN: ${PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN}
+      LYRA_REPORT_OUTBOX_DIR: /var/lib/lyra-engine/reports
+      LYRA_SESSION_REDIS_ADDR: redis:6379
+      LYRA_SESSION_REDIS_PASSWORD: ${REDIS_PASSWORD}
+    volumes:
+      - lyra-data:/var/lib/lyra-engine
+    depends_on:
+      redis:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8082/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    stop_grace_period: 45s
+    logging: *logging
+
 volumes:
   postgres-data:
   redis-data:
+  lyra-data:

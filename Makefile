@@ -31,7 +31,7 @@ build-gateway-quick:
 release: build-control-plane
 	cargo build --release --locked -p ai-gateway --bin tclaw-gateway
 
-verify: check verify-control-plane verify-gateway verify-usage-settlement
+verify: check verify-control-plane verify-gateway verify-usage-settlement verify-lyra
 
 check:
 	$(PYTHON) -B tools/test_open_source.py
@@ -52,6 +52,13 @@ verify-gateway:
 verify-usage-settlement: build-control-plane build-gateway
 	$(PYTHON) scripts/test_usage_settlement_e2e.py
 
+.PHONY: verify-lyra dev-lyra
+verify-lyra: build-control-plane build-gateway
+	$(PYTHON) scripts/test_lyra_e2e.py
+
+dev-lyra: deps build-gateway
+	$(PYTHON) scripts/dev.py lyra-engine
+
 verify-outbox-migration:
 	cargo fmt --manifest-path tools/usage-outbox-migrate/Cargo.toml -- --check
 	cargo clippy --manifest-path tools/usage-outbox-migrate/Cargo.toml --all-targets --locked -- -D warnings
@@ -61,10 +68,19 @@ images: init
 	$(COMPOSE) build
 
 up: init
+	$(COMPOSE) up -d --wait postgres redis
+	$(PYTHON) scripts/upgrade_lyra.py --apply
 	$(COMPOSE) up -d --build --wait --wait-timeout 180
 
 up-prebuilt: init
+	$(COMPOSE) up -d --wait postgres redis
+	$(PYTHON) scripts/upgrade_lyra.py --apply
 	$(COMPOSE) up -d --no-build --wait --wait-timeout 180
+
+.PHONY: upgrade-lyra
+upgrade-lyra: init
+	$(COMPOSE) up -d --wait postgres
+	$(PYTHON) scripts/upgrade_lyra.py --apply
 
 down:
 	$(COMPOSE) down

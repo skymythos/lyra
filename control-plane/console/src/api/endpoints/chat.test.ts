@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { buildChatSupplyGroups, formatChatStreamError, initialChatSelection } from './chat'
+import { addLyraChatGroup, LYRA_CHAT_GROUP, buildChatSupplyGroups, formatChatStreamError, initialChatSelection } from './chat'
 import type { WorkspaceSupplyModel, WorkspaceSupplyProvider } from './workspaceSupply'
 
 function supplyProvider(
@@ -172,4 +172,13 @@ test('chat stream errors show the supplier message under the bilingual title', (
     formatChatStreamError({ codeName: 'MODEL_NOT_AVAILABLE', debugMessage: '' }, copy),
     '所选模型当前不可用'
   )
+})
+
+
+test('adds only authorized Lyra models to a provider-free chat group', () => {
+  const common = { family: '', api_protocols: ['openai_chat_completions'], context_window: 0, supports_vision: false, supports_tools: false, capabilities: [], modality_input: [], supported_tools: [] }
+  const groups = addLyraChatGroup([], [{ ...common, slug: 'lyra/team' }, { ...common, slug: 'ordinary' }])
+  assert.deepEqual(groups.map(group => [group.id, group.models.map(model => model.slug)]), [[LYRA_CHAT_GROUP, ['lyra/team']]])
+  assert.deepEqual(initialChatSelection(groups, 'lyra/team'), { providerId: LYRA_CHAT_GROUP, modelSlug: 'lyra/team' })
+  assert.deepEqual(addLyraChatGroup([], []), [])
 })

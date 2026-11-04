@@ -7,6 +7,7 @@ embedded React console in one repository. It is licensed under **AGPL-3.0-only**
 
 ```text
 gateway/                 Rust traffic handling, protocols and synchronous usage reporting
+crates/lyra-engine/       Complete Rust Lyra orchestration engine library
 control-plane/           Go identity, configuration, supply and settlement
   console/               React console embedded in the Go server
 deploy/                  Compose deployment and local dependency overrides
@@ -31,8 +32,8 @@ make up
 make smoke
 ```
 
-The first command generates an ignored `.env` once, builds both images, initializes
-the schema on an empty PostgreSQL volume, and waits for all four services to become
+The first command creates an ignored `.env` or adds missing Lyra settings without rotating existing values, builds both images, initializes
+the schema on an empty PostgreSQL volume, and waits for all five services to become
 healthy. Later runs preserve secrets and data. The first image build downloads
 toolchains and dependencies and can take several minutes.
 
@@ -124,15 +125,21 @@ The legacy outbox converter has an isolated Rust workspace and lockfile so norma
 builds do not compile RocksDB. See [gateway build and storage](docs/gateway-build-storage.md#english).
 
 `make dev` starts PostgreSQL and Redis in containers and runs the Go server,
-Rust gateway and Vite on the host. Vite serves <http://127.0.0.1:5173> and proxies
+Rust gateway, Lyra Engine and Vite on the host. Vite serves <http://127.0.0.1:5173> and proxies
 API calls to the Go server. Ctrl-C stops only the development processes; the
 dependency containers remain available. Stop the full container deployment
 before native development to free the application ports.
 
-Use `make dev-control-plane`, `make dev-gateway` or `make dev-console` for a single
+Use `make dev-control-plane`, `make dev-gateway`, `python3 scripts/dev.py lyra-engine`, or `make dev-console` for a single
 component. Go and Rust changes require a process restart; Vite reloads frontend
 changes. Edit the generated `.env` to change ports. Separate checkouts need distinct
 Compose project names, ports and gateway instance IDs.
+
+## Lyra models
+
+Compose starts a separate Lyra Engine by default using the shared Rust image. Administrators can create composition and Auto models from configured supply in the console; authorized members can select them in Chat or invoke `lyra/<slug>` through OpenAI Chat Completions, Responses or Anthropic Messages. Each underlying model call uses normal Gateway reservation and usage settlement; the Engine report summarizes execution and does not charge again. `AI_GATEWAY_MODE=combined` is not exposed in this edition.
+
+See the [Lyra guide](docs/lyra.md) for setup, authorization, reporting and upgrades, and the [Engine reference](crates/lyra-engine/README.md) for configuration and tests. These capabilities do not by themselves establish real-provider or deployment acceptance.
 
 ## Verification
 

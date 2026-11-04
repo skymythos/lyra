@@ -56,6 +56,8 @@ fn finalizer_with_drain(
             request_id: request_id.into(),
             trace_id: None,
             client_ip: String::new(),
+            lyra_execution_id: String::new(),
+            lyra_parent_request_id: String::new(),
         },
         "/v1/responses".into(),
         "gpt-public".into(),
@@ -611,6 +613,8 @@ async fn cancelling_constructed_early_rejection_keeps_platform_report_alive() {
         request_id: "early-rejection-cancel".into(),
         trace_id: None,
         client_ip: String::new(),
+        lyra_execution_id: String::new(),
+        lyra_parent_request_id: String::new(),
     };
     let pending = tokio::spawn(async move {
         reported_error_response(

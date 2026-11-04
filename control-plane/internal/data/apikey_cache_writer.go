@@ -33,12 +33,17 @@ type APIKeyCacheWriter struct {
 	catalog biz.CatalogRepo
 	models  biz.GatewayModelInventory
 	supply  biz.SupplyProjectionSource
+	lyra    biz.LyraRepo
 	live    *live.Live
 	log     *log.Helper
 }
 
 func (w *APIKeyCacheWriter) SetSupplyProjectionSource(source biz.SupplyProjectionSource) {
 	w.supply = source
+}
+
+func (w *APIKeyCacheWriter) SetLyraRepository(repo biz.LyraRepo) {
+	w.lyra = repo
 }
 
 // NewAPIKeyCacheClient constructs the low-level Redis writer.
@@ -418,11 +423,13 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 
 	authorizedSlugs := make([]string, 0, len(authorizedModels))
 	authorizedProtocols := make(map[string][]string, len(authorizedModels))
+	resolverAuthorized := make(map[string]bool, len(authorizedModels))
 	for _, model := range authorizedModels {
 		if model == nil || strings.TrimSpace(model.Slug) == "" {
 			continue
 		}
 		authorizedSlugs = append(authorizedSlugs, model.Slug)
+		resolverAuthorized[model.Slug] = true
 		if len(model.APIProtocols) > 0 {
 			authorizedProtocols[model.Slug] = append([]string(nil), model.APIProtocols...)
 		}
@@ -437,6 +444,25 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 		for slug, protocols := range supplyProtocols {
 			authorizedProtocols[slug] = append([]string(nil), protocols...)
 		}
+	}
+	lyraDefinitions := map[string]json.RawMessage{}
+	if w.lyra != nil {
+		definitions, protocols, err := w.lyra.EnabledLyraDefinitions(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("resolve Lyra projection: %w", err)
+		}
+		for slug, definition := range definitions {
+			if !resolverAuthorized[slug] {
+				continue
+			}
+			lyraDefinitions[slug] = definition
+			authorizedSlugs = append(authorizedSlugs, slug)
+			authorizedProtocols[slug] = protocols[slug]
+		}
+	}
+	lyraRaw, err := json.Marshal(lyraDefinitions)
+	if err != nil {
+		return 0, fmt.Errorf("encode Lyra projection: %w", err)
 	}
 
 	// 4. Every Platform API key enters the same unified external LLM Gateway.
@@ -505,6 +531,10 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 	}
 	cfg := apikeycache.CfgHash{
 		Status:                 effectiveStatus,
+		WorkspaceID:            "platform",
+		LyraEnabled:            len(lyraDefinitions) > 0,
+		LyraModelsRaw:          string(lyraRaw),
+		LyraPolicyRaw:          "{}",
 		ScopeType:              ak.ScopeType,
 		UserID:                 encodeObservabilityID(ownerPrefix, ak.ScopeID),
 		APIKeyID:               encodeObservabilityID(idcodec.PrefixAPIKey, ak.ID),

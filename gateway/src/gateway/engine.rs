@@ -65,6 +65,7 @@ pub(crate) struct GatewayEngine<S> {
     trusted_xff_hops: usize,
     platform_callback_token: Arc<str>,
     web_search: Option<Arc<dyn SearchBackend>>,
+    pub(crate) lyra: Option<Arc<crate::lyra::LyraProxy>>,
     supply: Option<super::supply::SupplyClient>,
     observability: Observability,
 }
@@ -84,6 +85,7 @@ where
     ) -> Self {
         Self {
             supply: None,
+            lyra: None,
             resolver,
             quota,
             provider,
@@ -117,6 +119,39 @@ where
         B: Body<Data = Bytes> + Unpin + Send + 'static,
         B::Error: Error + Send + Sync + 'static,
     {
+        self.handle_with_internal(request, None).await
+    }
+
+    pub(crate) async fn handle_internal<B>(
+        &self,
+        request: Request<B>,
+        internal: Arc<super::internal::InternalRuntime>,
+    ) -> Response<GatewayBody>
+    where
+        B: Body<Data = Bytes> + Unpin + Send + 'static,
+        B::Error: Error + Send + Sync + 'static,
+    {
+        match internal.authorize(request).await {
+            Ok((request, call)) => {
+                self.handle_with_internal(request, Some((internal, call)))
+                    .await
+            }
+            Err(response) => response,
+        }
+    }
+
+    async fn handle_with_internal<B>(
+        &self,
+        request: Request<B>,
+        internal: Option<(
+            Arc<super::internal::InternalRuntime>,
+            super::internal::InternalCall,
+        )>,
+    ) -> Response<GatewayBody>
+    where
+        B: Body<Data = Bytes> + Unpin + Send + 'static,
+        B::Error: Error + Send + Sync + 'static,
+    {
         let metrics_started = Instant::now();
         let parent_context = crate::observability::extract(request.headers());
         let metadata = RequestMetadata::from_headers(request.headers());
@@ -141,7 +176,7 @@ where
             .and_then(|value| value.parse().ok())
             .unwrap_or_default();
         let response = recover_request_panic(
-            self.handle_inner(request, metadata),
+            self.handle_inner(request, metadata, internal),
             self.observability.metrics.clone(),
             &request_id,
         )
@@ -175,6 +210,10 @@ where
         &self,
         mut request: Request<B>,
         mut metadata: RequestMetadata,
+        internal: Option<(
+            Arc<super::internal::InternalRuntime>,
+            super::internal::InternalCall,
+        )>,
     ) -> Response<GatewayBody>
     where
         B: Body<Data = Bytes> + Unpin + Send + 'static,
@@ -205,54 +244,81 @@ where
         }
         let managed_retry =
             trusted_managed_retry(request.headers(), self.platform_callback_token.as_ref());
-        let Some(credential) = Credential::extract(request.headers(), &path, query.as_deref())
-        else {
-            self.observability
-                .metrics
-                .observe_auth_rejection("missing_credential");
-            return with_request_id(
-                json_error(
-                    StatusCode::UNAUTHORIZED,
-                    "missing platform authorization",
-                    "missing_platform_authorization",
-                ),
-                &metadata.request_id,
-            );
-        };
-        let request_method = request.method().as_str().to_owned();
-        if let Some(client_ip) = take_relay_client_ip(
-            request.headers_mut(),
-            self.platform_callback_token.as_ref(),
-            &credential.sha256_hex(),
-            &request_method,
-            &path,
-            chrono::Utc::now(),
-        ) {
-            metadata.client_ip = client_ip;
-        }
-        let auth_started = Instant::now();
-        let mut snapshot = match self.resolver.resolve(&credential).await {
-            Ok(snapshot) => {
-                self.observability
-                    .metrics
-                    .observe_auth("ok", "unknown", auth_started.elapsed());
-                snapshot
-            }
-            Err(error) => {
-                tracing::warn!(
-                    request_id = %metadata.request_id,
-                    auth_error = ?error,
-                    "identity resolve failed"
-                );
-                self.observability
-                    .metrics
-                    .observe_auth("error", "unknown", auth_started.elapsed());
-                if error == ResolveError::InvalidKey {
-                    self.observability
-                        .metrics
-                        .observe_auth_rejection("api_key_not_found");
+        let mut snapshot = if let Some((_, call)) = &internal {
+            metadata.request_id = call.context.call_id.clone();
+            metadata.client_ip = call.grant.client_ip.clone();
+            metadata.lyra_execution_id = call.context.execution_id.clone();
+            metadata.lyra_parent_request_id = call.context.parent_request_id.clone();
+            match self.resolver.resolve_by_id(call.grant.api_key_id).await {
+                Ok(snapshot) if snapshot.config.workspace_id == call.grant.workspace_id => snapshot,
+                Ok(_) => {
+                    return with_request_id(
+                        protocol_error(
+                            &path,
+                            StatusCode::FORBIDDEN,
+                            "delegated identity mismatch",
+                            "delegated_identity_mismatch",
+                            &metadata.request_id,
+                        ),
+                        &metadata.request_id,
+                    );
                 }
-                return resolve_error(error, &metadata.request_id);
+                Err(error) => return resolve_error(error, &metadata.request_id),
+            }
+        } else {
+            let Some(credential) = Credential::extract(request.headers(), &path, query.as_deref())
+            else {
+                self.observability
+                    .metrics
+                    .observe_auth_rejection("missing_credential");
+                return with_request_id(
+                    json_error(
+                        StatusCode::UNAUTHORIZED,
+                        "missing platform authorization",
+                        "missing_platform_authorization",
+                    ),
+                    &metadata.request_id,
+                );
+            };
+            let request_method = request.method().as_str().to_owned();
+            if let Some(client_ip) = take_relay_client_ip(
+                request.headers_mut(),
+                self.platform_callback_token.as_ref(),
+                &credential.sha256_hex(),
+                &request_method,
+                &path,
+                chrono::Utc::now(),
+            ) {
+                metadata.client_ip = client_ip;
+            }
+            let auth_started = Instant::now();
+            match self.resolver.resolve(&credential).await {
+                Ok(snapshot) => {
+                    self.observability.metrics.observe_auth(
+                        "ok",
+                        "unknown",
+                        auth_started.elapsed(),
+                    );
+                    snapshot
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        request_id = %metadata.request_id,
+                        auth_error = ?error,
+                        "identity resolve failed"
+                    );
+                    self.observability.metrics.observe_auth(
+                        "error",
+                        "unknown",
+                        auth_started.elapsed(),
+                    );
+                    if error == ResolveError::InvalidKey {
+                        self.observability
+                            .metrics
+                            .observe_auth_rejection("api_key_not_found");
+                    }
+                    return resolve_error(error, &metadata.request_id);
+                }
             }
         };
         if path == "/v1/models" {
@@ -281,10 +347,53 @@ where
         let mut estimated_input = estimate_input_tokens(replayable.body());
         let output_budget = estimate_output_budget(replayable.body());
 
-        if let Some((status, message, code)) = funding_error(&snapshot) {
+        let is_lyra = requested_model.to_ascii_lowercase().starts_with("lyra/");
+        let policy_error = funding_error(&snapshot).or_else(|| {
+            (is_lyra || internal.is_some())
+                .then(|| non_funding_policy_error(&snapshot, &requested_model, output_budget))
+                .flatten()
+        });
+        if let Some((status, message, code)) = policy_error {
+            if is_lyra || internal.is_some() {
+                return with_request_id(
+                    protocol_error(&path, status, message, code, &metadata.request_id),
+                    &metadata.request_id,
+                );
+            }
             return self
                 .reported_error(&snapshot, &metadata, &path, started, status, message, code)
                 .await;
+        }
+        if let Some((runtime, call)) = &internal {
+            if !crate::lyra::grant_model_is_current(&snapshot, &call.grant) {
+                return with_request_id(
+                    protocol_error(
+                        &path,
+                        StatusCode::FORBIDDEN,
+                        "Lyra model authorization changed",
+                        "lyra_model_unavailable",
+                        &metadata.request_id,
+                    ),
+                    &metadata.request_id,
+                );
+            }
+            if let Err(response) = runtime.claim(call).await {
+                return response;
+            }
+        } else if is_lyra {
+            return match &self.lyra {
+                Some(lyra) => lyra.forward(&snapshot, &path, replayable, &metadata).await,
+                None => with_request_id(
+                    protocol_error(
+                        &path,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Lyra unavailable",
+                        "lyra_unavailable",
+                        &metadata.request_id,
+                    ),
+                    &metadata.request_id,
+                ),
+            };
         }
 
         let mut managed_search = match managed_web_search::detect(&path, replayable.body()) {
@@ -343,8 +452,9 @@ where
             }
         }
 
-        if let Some((status, message, code)) =
-            non_funding_policy_error(&snapshot, &requested_model, output_budget)
+        if internal.is_none()
+            && let Some((status, message, code)) =
+                non_funding_policy_error(&snapshot, &requested_model, output_budget)
         {
             return self
                 .reported_error(&snapshot, &metadata, &path, started, status, message, code)

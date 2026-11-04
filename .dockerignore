@@ -8,6 +8,11 @@
 !gateway/Cargo.toml
 !gateway/src/
 !gateway/src/**
+!crates/
+!crates/lyra-engine/
+!crates/lyra-engine/Cargo.toml
+!crates/lyra-engine/src/
+!crates/lyra-engine/src/**
 !tools/
 tools/*
 !tools/mock-llm-provider/

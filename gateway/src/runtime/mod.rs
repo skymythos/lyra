@@ -52,6 +52,7 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     .await?;
     let search_redis = redis.clone();
     let quota_redis = redis.clone();
+    let internal_redis = redis.clone();
     let identity_store = Arc::new(RuntimeIdentityStore::new(
         redis,
         platform.clone(),
@@ -101,27 +102,42 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let drain = DrainController::new();
     let provider = SharedTransport::new()?;
     let web_search = Arc::new(RedisWebSearchBackend::new(search_redis, provider.clone()));
-    let engine = Arc::new(
-        GatewayEngine::new(
-            resolver,
-            quota.clone(),
-            provider,
-            reporter.clone(),
-            GatewayEngineConfig {
-                stream_idle_timeout: config.stream_idle_timeout,
-                trusted_xff_hops: config.trusted_xff_hops as usize,
-                platform_callback_token: Arc::from(config.platform_gateway_token.clone()),
-                web_search: Some(web_search),
-            },
-            gateway_metrics.clone(),
-            token_metrics.clone(),
-        )
-        .with_supply(crate::gateway::supply::SupplyClient::from_report_url(
-            platform.clone(),
-            config.usage_report_url.as_deref().unwrap_or_default(),
-        ))
-        .with_drain(drain.clone()),
-    );
+    let mut engine = GatewayEngine::new(
+        resolver,
+        quota.clone(),
+        provider,
+        reporter.clone(),
+        GatewayEngineConfig {
+            stream_idle_timeout: config.stream_idle_timeout,
+            trusted_xff_hops: config.trusted_xff_hops as usize,
+            platform_callback_token: Arc::from(config.platform_gateway_token.clone()),
+            web_search: Some(web_search),
+        },
+        gateway_metrics.clone(),
+        token_metrics.clone(),
+    )
+    .with_supply(crate::gateway::supply::SupplyClient::from_report_url(
+        platform.clone(),
+        config.usage_report_url.as_deref().unwrap_or_default(),
+    ))
+    .with_drain(drain.clone());
+    let internal_runtime = if config.lyra_engine_url.trim().is_empty() {
+        None
+    } else {
+        engine.lyra = Some(Arc::new(crate::lyra::LyraProxy::new(
+            &config.lyra_engine_url,
+            &config.lyra_engine_token,
+            config.lyra_delegation_key.as_bytes(),
+            config.lyra_max_executions,
+        )?));
+        Some(Arc::new(crate::gateway::internal::InternalRuntime {
+            service_token: Arc::from(config.lyra_gateway_token.clone()),
+            delegation_key: Arc::from(config.lyra_delegation_key.as_bytes()),
+            redis: internal_redis,
+        }))
+    };
+    let engine = Arc::new(engine);
+    let internal_engine = engine.clone();
     let application = server::handler(move |request| {
         let engine = engine.clone();
         async move { engine.handle(request).await }
@@ -166,6 +182,7 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     enum ListenerKind {
         Proxy,
         Metrics,
+        Internal,
     }
 
     let mut servers = JoinSet::new();
@@ -186,6 +203,30 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             .await,
         )
     });
+    if let Some(internal_runtime) = internal_runtime {
+        let internal_handler = server::handler(move |request| {
+            let engine = internal_engine.clone();
+            let runtime = internal_runtime.clone();
+            async move { engine.handle_internal(request, runtime).await }
+        });
+        let internal_config =
+            server::ServerConfig::proxy(config.lyra_internal_addr.clone(), config.shutdown_timeout);
+        let internal_shutdown = shutdown.clone();
+        let internal_drain = drain.clone();
+        let internal_routes = server::internal_routes(internal_handler, drain.clone());
+        servers.spawn(async move {
+            (
+                ListenerKind::Internal,
+                server::listen_and_serve(
+                    internal_config,
+                    internal_routes,
+                    internal_shutdown,
+                    Some(internal_drain),
+                )
+                .await,
+            )
+        });
+    }
     if !config.metrics_addr.trim().is_empty() {
         let metrics_shutdown = shutdown.clone();
         servers.spawn(async move {
@@ -200,7 +241,7 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut run_error: Option<Box<dyn Error + Send + Sync>> = None;
     while let Some(result) = servers.join_next().await {
         match result {
-            Ok((ListenerKind::Proxy, Ok(()))) if drain.is_quiescing() => {
+            Ok((ListenerKind::Proxy | ListenerKind::Internal, Ok(()))) if drain.is_quiescing() => {
                 tracing::info!(
                     target: "gateway.runtime.drain",
                     "proxy listener completed planned drain; awaiting Pod deletion"

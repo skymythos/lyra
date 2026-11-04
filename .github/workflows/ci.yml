@@ -38,19 +38,19 @@ jobs:
           predicate-quantifier: 'every'
           filters: |
             gateway:
-              - '{.github/workflows/ci.yml,Makefile,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Cargo.toml,gateway/{src,tests}/**,tools/mock-llm-provider/Cargo.toml,tools/mock-llm-provider/src/**}'
+              - '{.github/workflows/ci.yml,Makefile,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Cargo.toml,gateway/{src,tests}/**,crates/lyra-engine/**,tools/mock-llm-provider/Cargo.toml,tools/mock-llm-provider/src/**}'
               - '!**/*.md'
             control-plane:
               - '{Makefile,control-plane/{Makefile,go.mod,go.sum,compose.yaml},control-plane/{cmd,internal,pkg,configs,migrations}/**,control-plane/console/{package.json,package-lock.json,assets.go,vite.config.ts,react-router.config.ts,tsconfig.app.json,tsconfig.node.json},control-plane/console/{src,public}/**,control-plane/tools/{check_open_source.py,run_local_smoke.py,smoke_test.py}}'
               - '!**/*.md'
             deployment:
-              - '{.github/workflows/ci.yml,Makefile,deploy/**,scripts/{init_env.py,smoke.py},.dockerignore,LICENSE,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Dockerfile,control-plane/{Dockerfile,.dockerignore,LICENSE,go.mod,go.sum},control-plane/configs/**,control-plane/migrations/**,control-plane/console/{package.json,package-lock.json}}'
+              - '{.github/workflows/ci.yml,Makefile,deploy/**,scripts/{init_env.py,smoke.py,upgrade_lyra.py},.dockerignore,LICENSE,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/Dockerfile,control-plane/{Dockerfile,.dockerignore,LICENSE,go.mod,go.sum},control-plane/configs/**,control-plane/migrations/**,control-plane/console/{package.json,package-lock.json}}'
               - '!**/*.md'
             migration:
               - '{.github/workflows/ci.yml,Makefile,Cargo.lock,gateway/src/usage/outbox.rs,gateway/src/usage/outbox/**,gateway/src/usage/outbox_schema.rs,gateway/src/usage/report.rs,tools/usage-outbox-migrate/**}'
               - '!**/*.md'
             settlement:
-              - '{.github/workflows/ci.yml,Makefile,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/**,control-plane/**,scripts/test_usage_settlement_e2e.py}'
+              - '{.github/workflows/ci.yml,Makefile,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/**,crates/lyra-engine/**,control-plane/**,scripts/{test_usage_settlement_e2e.py,test_lyra_e2e.py,upgrade_lyra.py}}'
               - '!**/*.md'
 
   repo:
@@ -198,7 +198,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install --yes cmake build-essential
       - run: docker pull postgres:16-alpine
       - run: docker pull redis:7-alpine
-      - run: make verify-usage-settlement
+      - run: make verify-usage-settlement verify-lyra
 
   check:
     if: always()

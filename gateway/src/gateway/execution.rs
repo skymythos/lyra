@@ -1167,6 +1167,15 @@ impl AdmittedExecution {
         let mut response = Response::new(body);
         *response.status_mut() = status;
         *response.headers_mut() = headers;
+        if status.is_success()
+            && !self.metadata.lyra_execution_id.is_empty()
+            && let Ok(provider) = HeaderValue::from_str(&self.snapshot.config.supply_provider_id)
+            && !provider.is_empty()
+        {
+            response
+                .headers_mut()
+                .insert("x-gateway-provider", provider);
+        }
         response
     }
 
