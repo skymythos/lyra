@@ -5,12 +5,14 @@
 //! WebSearch planning, tool execution, model fallback, and response delivery.
 
 use std::{
+    panic::AssertUnwindSafe,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use bytes::Bytes;
 use chrono::{SecondsFormat, Utc};
+use futures_util::FutureExt;
 use http_body_util::{BodyExt, Full};
 use hyper::{
     Response, StatusCode,
@@ -21,10 +23,11 @@ use serde_json::{Map, Value};
 use tokio::time::{Instant as TokioInstant, sleep};
 
 use super::{
-    BoxError, GatewayBody, RequestMetadata,
+    GatewayBody, RequestMetadata,
     delivery::{
-        DELIVERY_COMPLETED, DELIVERY_UNKNOWN, Finalizer, Observability, ObservedBody,
-        PanicPermitGuard, RequestStarted, reported_error_response,
+        DELIVERY_COMPLETED, DELIVERY_INTERRUPTED, DELIVERY_UNKNOWN, Finalizer, Observability,
+        ObservedBody, PanicPermitGuard, RequestStarted, reported_error_response,
+        usage_report_error_response,
     },
     protocol_error,
     proxy_headers::{
@@ -32,6 +35,10 @@ use super::{
     },
     request_protocol, web_search as managed_web_search, with_request_id,
 };
+
+// Non-stream responses are held until Platform acknowledges their usage report.
+// Bound the per-request memory needed for that delivery guarantee.
+const MAX_BUFFERED_RESPONSE_BYTES: usize = 64 << 20;
 use crate::{
     identity::ApiKeySnapshot,
     metrics::QuotaAdmissionGuard,
@@ -77,7 +84,62 @@ pub(super) async fn execute(
     runtime: ExecutionRuntime,
     request: AdmittedRequest,
 ) -> Response<GatewayBody> {
-    AdmittedExecution::new(runtime, request).run().await
+    let request_id = request.metadata.request_id.clone();
+    let path = request.path.clone();
+    let detached_request_id = request_id.clone();
+    let detached_path = path.clone();
+    let metrics = runtime.observability.metrics.clone();
+    // The admitted request may already have reached a provider when its client
+    // disconnects. Keep upstream consumption and usage acknowledgement alive.
+    let guard = runtime
+        .observability
+        .drain
+        .as_ref()
+        .map(crate::drain::DrainController::track_upstream_body_drain);
+    let task = tokio::spawn(async move {
+        let _guard = guard;
+        match AssertUnwindSafe(AdmittedExecution::new(runtime, request).run())
+            .catch_unwind()
+            .await
+        {
+            Ok(response) => response,
+            Err(_) => {
+                metrics.observe_recovered_panic("request");
+                tracing::error!(
+                    target: "gateway.runtime.panic",
+                    request_id = %detached_request_id,
+                    panic_boundary = "request",
+                    "admitted request panic recovered"
+                );
+                with_request_id(
+                    protocol_error(
+                        &detached_path,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal gateway error",
+                        "internal_gateway_error",
+                        &detached_request_id,
+                    ),
+                    &detached_request_id,
+                )
+            }
+        }
+    });
+    match task.await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(request_id, %error, "admitted request task failed before delivery");
+            with_request_id(
+                protocol_error(
+                    &path,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal gateway error",
+                    "internal_gateway_error",
+                    &request_id,
+                ),
+                &request_id,
+            )
+        }
+    }
 }
 
 struct AdmittedExecution {
@@ -152,7 +214,7 @@ impl AdmittedExecution {
         .with_tool_facts(self.tool_facts.clone())
     }
 
-    fn finish_error(
+    async fn finish_error(
         &mut self,
         status: StatusCode,
         message: &'static str,
@@ -160,9 +222,28 @@ impl AdmittedExecution {
         outcome: &'static str,
         parsed: ParseResult,
     ) -> Response<GatewayBody> {
+        self.finish_error_with_first_token(status, message, code, outcome, parsed, None)
+            .await
+    }
+
+    async fn finish_error_with_first_token(
+        &mut self,
+        status: StatusCode,
+        message: &'static str,
+        code: &'static str,
+        outcome: &'static str,
+        parsed: ParseResult,
+        first_token: Option<i64>,
+    ) -> Response<GatewayBody> {
         let requested_model = self.requested_model.clone();
-        self.finalizer(&requested_model, self.stream, status)
-            .finish(outcome, parsed, None, DELIVERY_UNKNOWN);
+        if self
+            .finalizer(&requested_model, self.stream, status)
+            .finish(outcome, parsed, first_token, DELIVERY_UNKNOWN)
+            .await
+            .is_err()
+        {
+            return usage_report_error_response(&self.path, &self.metadata.request_id);
+        }
         with_request_id(
             protocol_error(&self.path, status, message, code, &self.metadata.request_id),
             &self.metadata.request_id,
@@ -175,7 +256,7 @@ impl AdmittedExecution {
             PlanningOutcome::Respond(response) => return Some(response),
         };
         let Some(calls) = planning.calls else {
-            return Some(self.deliver_planning_response(planning));
+            return Some(self.deliver_planning_response(planning).await);
         };
 
         self.tool_facts = Some(ToolFacts::web_search(calls.len()));
@@ -192,13 +273,16 @@ impl AdmittedExecution {
         ) {
             Ok(body) => body,
             Err(_) => {
-                return Some(self.finish_error(
-                    StatusCode::BAD_GATEWAY,
-                    "build WebSearch follow-up failed",
-                    "web_search_follow_up_failed",
-                    "web_search_error",
-                    planning.parsed,
-                ));
+                return Some(
+                    self.finish_error(
+                        StatusCode::BAD_GATEWAY,
+                        "build WebSearch follow-up failed",
+                        "web_search_follow_up_failed",
+                        "web_search_error",
+                        planning.parsed,
+                    )
+                    .await,
+                );
             }
         };
         self.prior_usage = planning.parsed.usage;
@@ -213,44 +297,47 @@ impl AdmittedExecution {
         {
             Ok(body) => body,
             Err(_) => {
-                return PlanningOutcome::Respond(with_request_id(
-                    protocol_error(
-                        &self.path,
+                return PlanningOutcome::Respond(
+                    self.finish_error(
                         StatusCode::BAD_REQUEST,
                         "invalid WebSearch request",
                         "unsupported_web_search_tool",
-                        &self.metadata.request_id,
-                    ),
-                    &self.metadata.request_id,
-                ));
+                        "upstream_error",
+                        ParseResult::default(),
+                    )
+                    .await,
+                );
             }
         };
         first_request.replace_body(first_body);
         let attempt = match first_request.attempt(target, None) {
             Ok(attempt) => attempt,
             Err(_) => {
-                return PlanningOutcome::Respond(with_request_id(
-                    protocol_error(
-                        &self.path,
+                return PlanningOutcome::Respond(
+                    self.finish_error(
                         StatusCode::BAD_GATEWAY,
                         "invalid upstream WebSearch request",
                         "invalid_upstream_request",
-                        &self.metadata.request_id,
-                    ),
-                    &self.metadata.request_id,
-                ));
+                        "upstream_error",
+                        ParseResult::default(),
+                    )
+                    .await,
+                );
             }
         };
         let response = match self.runtime.provider.send(attempt).await {
             Ok(response) => response,
             Err(_) => {
-                return PlanningOutcome::Respond(self.finish_error(
-                    StatusCode::BAD_GATEWAY,
-                    "upstream WebSearch planning failed",
-                    "upstream_request_failed",
-                    "transport_error",
-                    ParseResult::default(),
-                ));
+                return PlanningOutcome::Respond(
+                    self.finish_error(
+                        StatusCode::BAD_GATEWAY,
+                        "upstream WebSearch planning failed",
+                        "upstream_request_failed",
+                        "transport_error",
+                        ParseResult::default(),
+                    )
+                    .await,
+                );
             }
         };
         self.parse_planning_response(response).await
@@ -268,75 +355,108 @@ impl AdmittedExecution {
         .await
         {
             Ok(body) => body,
-            Err(CollectBodyError::IdleTimeout) => {
-                return PlanningOutcome::Respond(self.finish_error(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "upstream WebSearch planning idle timeout",
-                    "stream_idle_timeout",
-                    "idle_timeout",
-                    ParseResult::default(),
-                ));
+            Err(CollectBodyError::IdleTimeout(partial)) => {
+                let parsed = parse_body(crate::usage::detect_family(&self.path), &partial.bytes);
+                let first_token = partial
+                    .first_chunk
+                    .map(|first| latency_ms(self.started.monotonic, first));
+                return PlanningOutcome::Respond(
+                    self.finish_error_with_first_token(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "upstream WebSearch planning idle timeout",
+                        "stream_idle_timeout",
+                        "idle_timeout",
+                        parsed,
+                        first_token,
+                    )
+                    .await,
+                );
             }
-            Err(CollectBodyError::Upstream(_)) => {
-                return PlanningOutcome::Respond(self.finish_error(
-                    StatusCode::BAD_GATEWAY,
-                    "read upstream WebSearch planning response failed",
-                    "upstream_request_failed",
-                    "transport_error",
-                    ParseResult::default(),
-                ));
+            Err(CollectBodyError::Upstream(_, partial)) => {
+                let parsed = parse_body(crate::usage::detect_family(&self.path), &partial.bytes);
+                let first_token = partial
+                    .first_chunk
+                    .map(|first| latency_ms(self.started.monotonic, first));
+                return PlanningOutcome::Respond(
+                    self.finish_error_with_first_token(
+                        StatusCode::BAD_GATEWAY,
+                        "read upstream WebSearch planning response failed",
+                        "upstream_request_failed",
+                        "transport_error",
+                        parsed,
+                        first_token,
+                    )
+                    .await,
+                );
             }
-            Err(CollectBodyError::TooLarge) => {
-                return PlanningOutcome::Respond(self.finish_error(
-                    StatusCode::BAD_GATEWAY,
-                    "upstream WebSearch planning response is too large",
-                    "upstream_response_too_large",
-                    "upstream_error",
-                    ParseResult::default(),
-                ));
+            Err(CollectBodyError::TooLarge(partial)) => {
+                let parsed = parse_body(crate::usage::detect_family(&self.path), &partial.bytes);
+                let first_token = partial
+                    .first_chunk
+                    .map(|first| latency_ms(self.started.monotonic, first));
+                return PlanningOutcome::Respond(
+                    self.finish_error_with_first_token(
+                        StatusCode::BAD_GATEWAY,
+                        "upstream WebSearch planning response is too large",
+                        "upstream_response_too_large",
+                        "upstream_error",
+                        parsed,
+                        first_token,
+                    )
+                    .await,
+                );
             }
         };
+        let first_token = collected
+            .first_chunk
+            .map(|first| latency_ms(self.started.monotonic, first));
+        let collected = collected.bytes;
         let parsed = parse_body(crate::usage::detect_family(&self.path), &collected);
         if !status.is_success() {
-            let requested_model = self.requested_model.clone();
-            let mut finalizer = self.finalizer(&requested_model, false, status);
-            finalizer.upstream_request_id = upstream_id;
-            let body = ObservedBody::plain(
-                Full::new(collected),
-                finalizer,
-                self.runtime.stream_idle_timeout,
-            )
-            .map_err(|error| -> BoxError { Box::new(error) })
-            .boxed_unsync();
             strip_internal_headers(&mut headers);
-            let mut response = Response::new(body);
-            *response.status_mut() = status;
-            *response.headers_mut() = headers;
-            return PlanningOutcome::Respond(response);
+            let requested_model = self.requested_model.clone();
+            return PlanningOutcome::Respond(
+                self.deliver_buffered(
+                    collected,
+                    headers,
+                    &requested_model,
+                    status,
+                    upstream_id,
+                    false,
+                    first_token,
+                )
+                .await,
+            );
         }
         let response: Value = match serde_json::from_slice(&collected) {
             Ok(response) => response,
             Err(_) => {
-                return PlanningOutcome::Respond(self.finish_error(
-                    StatusCode::BAD_GATEWAY,
-                    "invalid upstream WebSearch planning response",
-                    "invalid_upstream_response",
-                    "upstream_error",
-                    parsed,
-                ));
+                return PlanningOutcome::Respond(
+                    self.finish_error(
+                        StatusCode::BAD_GATEWAY,
+                        "invalid upstream WebSearch planning response",
+                        "invalid_upstream_response",
+                        "upstream_error",
+                        parsed,
+                    )
+                    .await,
+                );
             }
         };
         log_planning_shape(&self.metadata.request_id, &response);
         let calls = match managed_web_search::tool_calls(&self.path, &response) {
             Ok(calls) => calls,
             Err(_) => {
-                return PlanningOutcome::Respond(self.finish_error(
-                    StatusCode::BAD_GATEWAY,
-                    "invalid upstream WebSearch tool call",
-                    "invalid_web_search_tool_call",
-                    "upstream_error",
-                    parsed,
-                ));
+                return PlanningOutcome::Respond(
+                    self.finish_error(
+                        StatusCode::BAD_GATEWAY,
+                        "invalid upstream WebSearch tool call",
+                        "invalid_web_search_tool_call",
+                        "upstream_error",
+                        parsed,
+                    )
+                    .await,
+                );
             }
         };
         PlanningOutcome::Continue(PlanningResponse {
@@ -347,44 +467,32 @@ impl AdmittedExecution {
             response,
             parsed,
             calls,
+            first_token,
         })
     }
 
-    fn deliver_planning_response(&mut self, planning: PlanningResponse) -> Response<GatewayBody> {
+    async fn deliver_planning_response(
+        &mut self,
+        planning: PlanningResponse,
+    ) -> Response<GatewayBody> {
         let response_body = if self.stream {
             match managed_web_search::synthetic_sse(&self.path, &planning.response) {
                 Ok(body) => body,
                 Err(_) => {
-                    return self.finish_error(
-                        StatusCode::BAD_GATEWAY,
-                        "encode WebSearch stream failed",
-                        "invalid_web_search_stream",
-                        "upstream_error",
-                        planning.parsed,
-                    );
+                    return self
+                        .finish_error(
+                            StatusCode::BAD_GATEWAY,
+                            "encode WebSearch stream failed",
+                            "invalid_web_search_stream",
+                            "upstream_error",
+                            planning.parsed,
+                        )
+                        .await;
                 }
             }
         } else {
             planning.collected
         };
-        let requested_model = self.requested_model.clone();
-        let mut finalizer = self.finalizer(&requested_model, self.stream, planning.status);
-        finalizer.upstream_request_id = planning.upstream_request_id;
-        let body = if self.stream {
-            ObservedBody::stream(
-                Full::new(response_body),
-                finalizer,
-                self.runtime.stream_idle_timeout,
-            )
-        } else {
-            ObservedBody::plain(
-                Full::new(response_body),
-                finalizer,
-                self.runtime.stream_idle_timeout,
-            )
-        }
-        .map_err(|error| -> BoxError { Box::new(error) })
-        .boxed_unsync();
         let mut headers = planning.headers;
         strip_internal_headers(&mut headers);
         sanitize_transformed_response_headers(&mut headers);
@@ -396,6 +504,28 @@ impl AdmittedExecution {
                 "application/json"
             }),
         );
+        if !self.stream {
+            return self
+                .deliver_buffered(
+                    response_body,
+                    headers,
+                    &self.requested_model.clone(),
+                    planning.status,
+                    planning.upstream_request_id,
+                    false,
+                    planning.first_token,
+                )
+                .await;
+        }
+        let requested_model = self.requested_model.clone();
+        let mut finalizer = self.finalizer(&requested_model, true, planning.status);
+        finalizer.upstream_request_id = planning.upstream_request_id;
+        let body = ObservedBody::stream(
+            Full::new(response_body),
+            finalizer,
+            self.runtime.stream_idle_timeout,
+        )
+        .boxed_unsync();
         let mut response = Response::new(body);
         *response.status_mut() = planning.status;
         *response.headers_mut() = headers;
@@ -446,13 +576,15 @@ impl AdmittedExecution {
             let search = match attempt.result {
                 Ok(search) => search,
                 Err(_) => {
-                    return Err(self.finish_error(
-                        StatusCode::BAD_GATEWAY,
-                        "WebSearch provider failed",
-                        "web_search_failed",
-                        "web_search_error",
-                        parsed.clone(),
-                    ));
+                    return Err(self
+                        .finish_error(
+                            StatusCode::BAD_GATEWAY,
+                            "WebSearch provider failed",
+                            "web_search_failed",
+                            "web_search_error",
+                            parsed.clone(),
+                        )
+                        .await);
                 }
             };
             tracing::info!(
@@ -488,13 +620,19 @@ impl AdmittedExecution {
             if !claimed {
                 // No provider send has occurred. This is a definite failed
                 // attempt even if the dispatch acknowledgement was lost.
-                self.finalizer(&model, self.stream, StatusCode::SERVICE_UNAVAILABLE)
+                if self
+                    .finalizer(&model, self.stream, StatusCode::SERVICE_UNAVAILABLE)
                     .finish(
                         "transport_error",
                         ParseResult::default(),
                         None,
                         DELIVERY_COMPLETED,
-                    );
+                    )
+                    .await
+                    .is_err()
+                {
+                    return usage_report_error_response(&self.path, &self.metadata.request_id);
+                }
                 return with_request_id(
                     protocol_error(
                         &self.path,
@@ -513,11 +651,13 @@ impl AdmittedExecution {
             ) {
                 Ok(attempt) => attempt,
                 Err(_) => {
-                    return self.finish_attempt_error(
-                        &model,
-                        "invalid upstream request",
-                        "invalid_upstream_request",
-                    );
+                    return self
+                        .finish_attempt_error(
+                            &model,
+                            "invalid upstream request",
+                            "invalid_upstream_request",
+                        )
+                        .await;
                 }
             };
             let remaining = ATTEMPT_BUDGET.saturating_sub(self.started.elapsed());
@@ -538,20 +678,24 @@ impl AdmittedExecution {
             let response = match sent {
                 Ok(Ok(response)) => response,
                 Ok(Err(_)) => {
-                    return self.finish_attempt_error(
-                        &model,
-                        "upstream request failed",
-                        "upstream_request_failed",
-                    );
+                    return self
+                        .finish_attempt_error(
+                            &model,
+                            "upstream request failed",
+                            "upstream_request_failed",
+                        )
+                        .await;
                 }
                 Err(_) => {
-                    return self.finish_error(
-                        StatusCode::GATEWAY_TIMEOUT,
-                        "supplier request deadline exceeded",
-                        "supply_deadline_exceeded",
-                        "idle_timeout",
-                        ParseResult::default(),
-                    );
+                    return self
+                        .finish_error(
+                            StatusCode::GATEWAY_TIMEOUT,
+                            "supplier request deadline exceeded",
+                            "supply_deadline_exceeded",
+                            "idle_timeout",
+                            ParseResult::default(),
+                        )
+                        .await;
                 }
             };
             let status = response.status();
@@ -581,13 +725,15 @@ impl AdmittedExecution {
                 let (safe, replay) = match inspected {
                     Ok(Ok(result)) => result,
                     _ => {
-                        return self.finish_error(
-                            StatusCode::BAD_GATEWAY,
-                            "supplier error response was incomplete",
-                            "supply_response_incomplete",
-                            "transport_error",
-                            ParseResult::default(),
-                        );
+                        return self
+                            .finish_error(
+                                StatusCode::BAD_GATEWAY,
+                                "supplier error response was incomplete",
+                                "supply_response_incomplete",
+                                "transport_error",
+                                ParseResult::default(),
+                            )
+                            .await;
                     }
                 };
                 if safe && let Some(supply) = self.runtime.supply.clone() {
@@ -623,7 +769,9 @@ impl AdmittedExecution {
                 let mut headers = parts.headers;
                 let upstream_id = upstream_request_id(&headers, &self.metadata.request_id);
                 self.prepare_response_headers(&mut headers, 0);
-                return self.deliver_plain(replay, headers, &model, status, upstream_id, false);
+                return self
+                    .deliver_plain(replay, headers, &model, status, upstream_id, false)
+                    .await;
             }
             return match self.deliver_attempt(response, &model, 0, false).await {
                 AttemptOutcome::Respond(response) => response,
@@ -656,11 +804,13 @@ impl AdmittedExecution {
             ) {
                 Ok(attempt) => attempt,
                 Err(_) => {
-                    return self.finish_attempt_error(
-                        model,
-                        "invalid upstream request",
-                        "invalid_upstream_request",
-                    );
+                    return self
+                        .finish_attempt_error(
+                            model,
+                            "invalid upstream request",
+                            "invalid_upstream_request",
+                        )
+                        .await;
                 }
             };
             let response = match self.runtime.provider.send(attempt).await {
@@ -677,11 +827,13 @@ impl AdmittedExecution {
                         "",
                         "transport_error",
                     );
-                    return self.finish_attempt_error(
-                        model,
-                        "upstream request failed",
-                        "upstream_request_failed",
-                    );
+                    return self
+                        .finish_attempt_error(
+                            model,
+                            "upstream request failed",
+                            "upstream_request_failed",
+                        )
+                        .await;
                 }
             };
             let status = response.status();
@@ -735,21 +887,28 @@ impl AdmittedExecution {
             &self.runtime.quota,
             &self.runtime.observability,
         )
+        .await
     }
 
-    fn finish_attempt_error(
+    async fn finish_attempt_error(
         &mut self,
         model: &str,
         message: &'static str,
         code: &'static str,
     ) -> Response<GatewayBody> {
-        self.finalizer(model, self.stream, StatusCode::BAD_GATEWAY)
+        if self
+            .finalizer(model, self.stream, StatusCode::BAD_GATEWAY)
             .finish(
                 "transport_error",
                 ParseResult::default(),
                 None,
                 DELIVERY_UNKNOWN,
-            );
+            )
+            .await
+            .is_err()
+        {
+            return usage_report_error_response(&self.path, &self.metadata.request_id);
+        }
         with_request_id(
             protocol_error(
                 &self.path,
@@ -781,48 +940,46 @@ impl AdmittedExecution {
         self.prepare_response_headers(&mut headers, index);
 
         if !self.stream {
-            return AttemptOutcome::Respond(self.deliver_plain(
-                body,
-                headers,
-                model,
-                status,
-                upstream_id,
-                cache_hit,
-            ));
+            return AttemptOutcome::Respond(
+                self.deliver_plain(body, headers, model, status, upstream_id, cache_hit)
+                    .await,
+            );
         }
         if !status.is_success() {
-            return AttemptOutcome::Respond(self.deliver_plain(
-                body,
-                headers,
-                model,
-                status,
-                upstream_id,
-                cache_hit,
-            ));
+            return AttemptOutcome::Respond(
+                self.deliver_plain(body, headers, model, status, upstream_id, cache_hit)
+                    .await,
+            );
         }
 
         let inspected = inspect_first_sse_data(body, self.runtime.stream_idle_timeout).await;
         let (fallback_decision, replay) = match inspected {
             Ok(result) => result,
             Err(SsePrereadError::Upstream(_)) => {
-                return AttemptOutcome::Respond(self.finish_stream_error(
-                    model,
-                    status,
-                    StatusCode::BAD_GATEWAY,
-                    "upstream stream failed",
-                    "upstream_stream_failed",
-                    "transport_error",
-                ));
+                return AttemptOutcome::Respond(
+                    self.finish_stream_error(
+                        model,
+                        status,
+                        StatusCode::BAD_GATEWAY,
+                        "upstream stream failed",
+                        "upstream_stream_failed",
+                        "transport_error",
+                    )
+                    .await,
+                );
             }
             Err(SsePrereadError::IdleTimeout) => {
-                return AttemptOutcome::Respond(self.finish_stream_error(
-                    model,
-                    status,
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "upstream stream idle timeout",
-                    "stream_idle_timeout",
-                    "idle_timeout",
-                ));
+                return AttemptOutcome::Respond(
+                    self.finish_stream_error(
+                        model,
+                        status,
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "upstream stream idle timeout",
+                        "stream_idle_timeout",
+                        "idle_timeout",
+                    )
+                    .await,
+                );
             }
         };
         if can_retry && fallback_decision == FallbackDecision::RetryNextModel {
@@ -833,12 +990,11 @@ impl AdmittedExecution {
         finalizer.upstream_request_id = upstream_id;
         finalizer.cache_hit = cache_hit;
         let body = ObservedBody::stream(replay, finalizer, self.runtime.stream_idle_timeout)
-            .map_err(|error| -> BoxError { Box::new(error) })
             .boxed_unsync();
         AttemptOutcome::Respond(self.response(body, headers, status))
     }
 
-    fn deliver_plain<B>(
+    async fn deliver_plain<B>(
         &mut self,
         body: B,
         headers: hyper::HeaderMap,
@@ -850,16 +1006,115 @@ impl AdmittedExecution {
     where
         B: hyper::body::Body<Data = Bytes, Error = hyper::Error> + Send + 'static,
     {
+        let collected = collect_body_with_idle_timeout(
+            Box::pin(body),
+            self.runtime.stream_idle_timeout,
+            MAX_BUFFERED_RESPONSE_BYTES,
+        )
+        .await;
+        let collected = match collected {
+            Ok(collected) => collected,
+            Err(error) => {
+                let (response_status, message, code, outcome, partial) = match error {
+                    CollectBodyError::TooLarge(partial) => (
+                        StatusCode::BAD_GATEWAY,
+                        "upstream response is too large",
+                        "upstream_response_too_large",
+                        "upstream_error",
+                        partial,
+                    ),
+                    CollectBodyError::IdleTimeout(partial) => (
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "upstream response idle timeout",
+                        "stream_idle_timeout",
+                        "idle_timeout",
+                        partial,
+                    ),
+                    CollectBodyError::Upstream(_, partial) => (
+                        StatusCode::BAD_GATEWAY,
+                        "read upstream response failed",
+                        "upstream_request_failed",
+                        "transport_error",
+                        partial,
+                    ),
+                };
+                let mut finalizer = self.finalizer(model, self.stream, status);
+                finalizer.upstream_request_id = upstream_id;
+                let parsed = parse_body(crate::usage::detect_family(&self.path), &partial.bytes);
+                let first_token = partial
+                    .first_chunk
+                    .map(|first| latency_ms(self.started.monotonic, first));
+                if finalizer
+                    .finish(outcome, parsed, first_token, DELIVERY_INTERRUPTED)
+                    .await
+                    .is_err()
+                {
+                    return usage_report_error_response(&self.path, &self.metadata.request_id);
+                }
+                return with_request_id(
+                    protocol_error(
+                        &self.path,
+                        response_status,
+                        message,
+                        code,
+                        &self.metadata.request_id,
+                    ),
+                    &self.metadata.request_id,
+                );
+            }
+        };
+        let first_token = collected
+            .first_chunk
+            .map(|first| latency_ms(self.started.monotonic, first));
+        self.deliver_buffered(
+            collected.bytes,
+            headers,
+            model,
+            status,
+            upstream_id,
+            cache_hit,
+            first_token,
+        )
+        .await
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "provider response metadata and billing context remain explicit"
+    )]
+    async fn deliver_buffered(
+        &mut self,
+        bytes: Bytes,
+        headers: hyper::HeaderMap,
+        model: &str,
+        status: StatusCode,
+        upstream_id: String,
+        cache_hit: bool,
+        first_token: Option<i64>,
+    ) -> Response<GatewayBody> {
         let mut finalizer = self.finalizer(model, self.stream, status);
         finalizer.upstream_request_id = upstream_id;
         finalizer.cache_hit = cache_hit;
-        let body = ObservedBody::plain(body, finalizer, self.runtime.stream_idle_timeout)
-            .map_err(|error| -> BoxError { Box::new(error) })
+        let parsed = parse_body(crate::usage::detect_family(&self.path), &bytes);
+        if finalizer
+            .finish(
+                &super::delivery::status_label(status),
+                parsed,
+                first_token,
+                DELIVERY_COMPLETED,
+            )
+            .await
+            .is_err()
+        {
+            return usage_report_error_response(&self.path, &self.metadata.request_id);
+        }
+        let body = Full::new(bytes)
+            .map_err(|never: std::convert::Infallible| match never {})
             .boxed_unsync();
         self.response(body, headers, status)
     }
 
-    fn finish_stream_error(
+    async fn finish_stream_error(
         &mut self,
         model: &str,
         upstream_status: StatusCode,
@@ -868,12 +1123,14 @@ impl AdmittedExecution {
         code: &'static str,
         outcome: &'static str,
     ) -> Response<GatewayBody> {
-        self.finalizer(model, true, upstream_status).finish(
-            outcome,
-            ParseResult::default(),
-            None,
-            DELIVERY_UNKNOWN,
-        );
+        if self
+            .finalizer(model, true, upstream_status)
+            .finish(outcome, ParseResult::default(), None, DELIVERY_UNKNOWN)
+            .await
+            .is_err()
+        {
+            return usage_report_error_response(&self.path, &self.metadata.request_id);
+        }
         with_request_id(
             protocol_error(
                 &self.path,
@@ -924,6 +1181,10 @@ impl AdmittedExecution {
     }
 }
 
+fn latency_ms(started: Instant, first_chunk: Instant) -> i64 {
+    i64::try_from(first_chunk.duration_since(started).as_millis()).unwrap_or(i64::MAX)
+}
+
 struct PlanningResponse {
     status: StatusCode,
     headers: hyper::HeaderMap,
@@ -932,6 +1193,7 @@ struct PlanningResponse {
     response: Value,
     parsed: ParseResult,
     calls: Option<Vec<managed_web_search::ToolCall>>,
+    first_token: Option<i64>,
 }
 
 enum PlanningOutcome {
@@ -945,20 +1207,26 @@ enum AttemptOutcome {
 }
 
 enum CollectBodyError<E> {
-    Upstream(E),
-    IdleTimeout,
-    TooLarge,
+    Upstream(E, CollectedBody),
+    IdleTimeout(CollectedBody),
+    TooLarge(CollectedBody),
+}
+
+struct CollectedBody {
+    bytes: Bytes,
+    first_chunk: Option<Instant>,
 }
 
 async fn collect_body_with_idle_timeout<B>(
     mut body: B,
     idle_timeout: Duration,
     max_bytes: usize,
-) -> Result<Bytes, CollectBodyError<B::Error>>
+) -> Result<CollectedBody, CollectBodyError<B::Error>>
 where
     B: Body<Data = Bytes> + Unpin,
 {
     let mut collected = Vec::new();
+    let mut first_chunk = None;
     let idle = sleep(idle_timeout);
     tokio::pin!(idle);
     loop {
@@ -966,20 +1234,24 @@ where
             biased;
             frame = body.frame() => {
                 let Some(frame) = frame else {
-                    return Ok(Bytes::from(collected));
+                    return Ok(CollectedBody { bytes: Bytes::from(collected), first_chunk });
                 };
-                let frame = frame.map_err(CollectBodyError::Upstream)?;
+                let frame = match frame {
+                    Ok(frame) => frame,
+                    Err(error) => return Err(CollectBodyError::Upstream(error, CollectedBody { bytes: Bytes::from(collected), first_chunk })),
+                };
                 if let Ok(data) = frame.into_data()
                     && !data.is_empty()
                 {
                     if collected.len().saturating_add(data.len()) > max_bytes {
-                        return Err(CollectBodyError::TooLarge);
+                        return Err(CollectBodyError::TooLarge(CollectedBody { bytes: Bytes::from(collected), first_chunk }));
                     }
+                    first_chunk.get_or_insert_with(Instant::now);
                     collected.extend_from_slice(&data);
                     idle.as_mut().reset(TokioInstant::now() + idle_timeout);
                 }
             }
-            () = &mut idle => return Err(CollectBodyError::IdleTimeout),
+            () = &mut idle => return Err(CollectBodyError::IdleTimeout(CollectedBody { bytes: Bytes::from(collected), first_chunk })),
         }
     }
 }
@@ -1091,6 +1363,7 @@ fn log_planning_shape(request_id: &str, response: &Value) {
 mod tests {
     use std::{
         convert::Infallible,
+        io,
         pin::Pin,
         task::{Context, Poll},
     };
@@ -1101,6 +1374,28 @@ mod tests {
     use super::*;
 
     struct ChannelBody(mpsc::UnboundedReceiver<Bytes>);
+
+    struct FailAfterDataBody {
+        data: Option<Bytes>,
+    }
+
+    impl Body for FailAfterDataBody {
+        type Data = Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            if let Some(data) = self.data.take() {
+                Poll::Ready(Some(Ok(Frame::data(data))))
+            } else {
+                Poll::Ready(Some(Err(io::Error::other(
+                    "injected response read failure",
+                ))))
+            }
+        }
+    }
 
     impl Body for ChannelBody {
         type Data = Bytes;
@@ -1134,21 +1429,134 @@ mod tests {
         drop(sender);
 
         let body = collected.await.unwrap().unwrap_or_else(|_| unreachable!());
-        assert_eq!(body, Bytes::from_static(b"firstsecond"));
+        assert_eq!(body.bytes, Bytes::from_static(b"firstsecond"));
     }
 
     #[tokio::test(start_paused = true)]
     async fn body_collector_fails_after_one_complete_idle_window() {
-        let (_sender, receiver) = mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::unbounded_channel();
         let collected = tokio::spawn(collect_body_with_idle_timeout(
             ChannelBody(receiver),
             Duration::from_secs(10),
-            16,
+            128,
         ));
+        tokio::task::yield_now().await;
+
+        sender
+            .send(Bytes::from_static(
+                br#"{"usage":{"prompt_tokens":3,"completion_tokens":2}}"#,
+            ))
+            .unwrap();
         tokio::task::yield_now().await;
 
         time::advance(Duration::from_secs(10)).await;
         let result = collected.await.unwrap();
-        assert!(matches!(result, Err(CollectBodyError::IdleTimeout)));
+        let Err(CollectBodyError::IdleTimeout(partial)) = result else {
+            panic!("expected idle timeout");
+        };
+        assert!(partial.first_chunk.is_some());
+        assert_eq!(
+            parse_body(Family::OpenAi, &partial.bytes).usage["prompt_tokens"],
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn body_collector_preserves_complete_usage_before_transport_error() {
+        let body = FailAfterDataBody {
+            data: Some(Bytes::from_static(
+                br#"{"usage":{"prompt_tokens":5,"completion_tokens":1}}"#,
+            )),
+        };
+        let result = collect_body_with_idle_timeout(body, Duration::from_secs(1), 1024).await;
+        let Err(CollectBodyError::Upstream(_, partial)) = result else {
+            panic!("expected read failure");
+        };
+        assert!(partial.first_chunk.is_some());
+        assert_eq!(
+            parse_body(Family::OpenAi, &partial.bytes).usage["prompt_tokens"],
+            5
+        );
+    }
+
+    #[tokio::test]
+    async fn body_collector_enforces_bound_without_large_allocation() {
+        struct Case {
+            name: &'static str,
+            frames: &'static [&'static [u8]],
+            limit: usize,
+            expected: Option<&'static [u8]>,
+        }
+        for case in [
+            Case {
+                name: "empty_zero_capacity",
+                frames: &[],
+                limit: 0,
+                expected: Some(b""),
+            },
+            Case {
+                name: "one_below",
+                frames: &[b"123"],
+                limit: 4,
+                expected: Some(b"123"),
+            },
+            Case {
+                name: "exact_single_frame",
+                frames: &[b"1234"],
+                limit: 4,
+                expected: Some(b"1234"),
+            },
+            Case {
+                name: "exact_multiple_frames",
+                frames: &[b"12", b"34"],
+                limit: 4,
+                expected: Some(b"1234"),
+            },
+            Case {
+                name: "empty_frames_cost_no_capacity",
+                frames: &[b"", b"1234", b""],
+                limit: 4,
+                expected: Some(b"1234"),
+            },
+            Case {
+                name: "one_over_single_frame",
+                frames: &[b"12345"],
+                limit: 4,
+                expected: None,
+            },
+            Case {
+                name: "one_over_multiple_frames",
+                frames: &[b"12", b"345"],
+                limit: 4,
+                expected: None,
+            },
+        ] {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            for frame in case.frames {
+                sender.send(Bytes::from_static(frame)).unwrap();
+            }
+            drop(sender);
+            let result = collect_body_with_idle_timeout(
+                ChannelBody(receiver),
+                Duration::from_secs(1),
+                case.limit,
+            )
+            .await;
+            match (case.expected, result) {
+                (Some(expected), Ok(body)) => {
+                    assert_eq!(body.bytes.as_ref(), expected, "{}", case.name);
+                    assert_eq!(
+                        body.first_chunk.is_some(),
+                        !expected.is_empty(),
+                        "{}",
+                        case.name
+                    );
+                }
+                (None, Err(CollectBodyError::TooLarge(partial))) => {
+                    assert!(partial.bytes.len() <= case.limit, "{}", case.name);
+                }
+                _ => panic!("unexpected capacity result for {}", case.name),
+            }
+        }
     }
 }

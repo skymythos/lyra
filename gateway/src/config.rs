@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf, time::Duration};
+use std::{env, time::Duration};
 
 use clap::Parser;
 use thiserror::Error;
@@ -31,12 +31,6 @@ pub(crate) struct Config {
     #[arg(long = "platform.usage-report-url", env = "PLATFORM_USAGE_REPORT_URL")]
     pub usage_report_url: Option<String>,
     #[arg(
-        long = "platform.usage-batch-report-url",
-        env = "PLATFORM_USAGE_BATCH_REPORT_URL",
-        default_value = ""
-    )]
-    pub usage_batch_report_url: String,
-    #[arg(
         long = "platform.hydrate-url",
         env = "PLATFORM_HYDRATE_URL",
         default_value = ""
@@ -54,46 +48,6 @@ pub(crate) struct Config {
     pub stream_idle_timeout: Duration,
     #[arg(long = "cache.l1-ttl", env = "L1_CACHE_TTL", default_value = "30s", value_parser = parse_duration)]
     pub l1_ttl: Duration,
-    #[arg(
-        long = "usage.backfill-dir",
-        env = "USAGE_BACKFILL_DIR",
-        default_value = "logs/usage-backfill"
-    )]
-    pub backfill_dir: PathBuf,
-    #[arg(
-        long = "usage.outbox-dir",
-        env = "USAGE_OUTBOX_DIR",
-        default_value = "logs/usage-outbox"
-    )]
-    pub usage_outbox_dir: PathBuf,
-    #[arg(long = "usage.backfill-interval", env = "USAGE_BACKFILL_INTERVAL", default_value = "2m", value_parser = parse_duration)]
-    pub backfill_interval: Duration,
-    #[arg(
-        long = "usage.report-workers",
-        env = "USAGE_REPORT_WORKERS",
-        default_value_t = 16
-    )]
-    pub usage_report_workers: usize,
-    #[arg(
-        long = "usage.report-queue-size",
-        env = "USAGE_REPORT_QUEUE_SIZE",
-        default_value_t = 16_384
-    )]
-    pub usage_report_queue_size: usize,
-    #[arg(
-        long = "usage.report-batch-size",
-        env = "USAGE_REPORT_BATCH_SIZE",
-        default_value_t = 64
-    )]
-    pub usage_report_batch_size: usize,
-    #[arg(long = "usage.report-batch-wait", env = "USAGE_REPORT_BATCH_WAIT", default_value = "10ms", value_parser = parse_duration)]
-    pub usage_report_batch_wait: Duration,
-    #[arg(
-        long = "usage.report-batch-max-bytes",
-        env = "USAGE_REPORT_BATCH_MAX_BYTES",
-        default_value_t = 512 * 1024
-    )]
-    pub usage_report_batch_max_bytes: usize,
     #[arg(long = "platform.hydrate-cooldown", env = "HYDRATE_COOLDOWN", default_value = "30s", value_parser = parse_duration)]
     pub hydrate_cooldown: Duration,
     #[arg(
@@ -144,12 +98,6 @@ pub(crate) enum ConfigError {
     QuotaAdmissionWaitTimeoutNotPositive,
     #[error("token metrics workers, queue size, and max observation bytes must be positive")]
     TokenMetricsInvalid,
-    #[error("usage report workers and queue size must be positive")]
-    UsageReporterCapacityInvalid,
-    #[error("usage report batch size must be 1..64 and batch wait/max bytes must be positive")]
-    UsageReporterBatchInvalid,
-    #[error("usage.outbox-dir / USAGE_OUTBOX_DIR must not be empty")]
-    UsageOutboxDirectoryEmpty,
 }
 
 impl Config {
@@ -196,19 +144,6 @@ impl Config {
         {
             return Err(ConfigError::TokenMetricsInvalid);
         }
-        if self.usage_report_workers == 0 || self.usage_report_queue_size == 0 {
-            return Err(ConfigError::UsageReporterCapacityInvalid);
-        }
-        if self.usage_outbox_dir.as_os_str().is_empty() {
-            return Err(ConfigError::UsageOutboxDirectoryEmpty);
-        }
-        if self.usage_report_batch_size == 0
-            || self.usage_report_batch_size > 64
-            || self.usage_report_batch_wait.is_zero()
-            || self.usage_report_batch_max_bytes == 0
-        {
-            return Err(ConfigError::UsageReporterBatchInvalid);
-        }
         Ok(())
     }
 }
@@ -252,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_private_runtime_flags_are_rejected() {
+    fn removed_runtime_flags_are_rejected() {
         for flag in [
             "--lyra.gateway-token",
             "--lyra.delegation-key",
@@ -260,9 +195,18 @@ mod tests {
             "--lyra.engine-token",
             "--platform.attempt-report-url",
             "--platform.lyra-execution-report-url",
+            "--platform.usage-batch-report-url",
+            "--usage.backfill-dir",
+            "--usage.outbox-dir",
+            "--usage.backfill-interval",
+            "--usage.report-workers",
+            "--usage.report-queue-size",
+            "--usage.report-batch-size",
+            "--usage.report-batch-wait",
+            "--usage.report-batch-max-bytes",
         ] {
             let error = Config::try_parse_from(["tclaw-gateway", flag, "unused"])
-                .expect_err("removed private runtime option must not be accepted");
+                .expect_err("removed runtime option must not be accepted");
             assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
         }
     }
@@ -279,13 +223,6 @@ mod tests {
         );
         assert_eq!(config.rate_limit_window, Duration::from_secs(60));
         assert_eq!(config.stream_idle_timeout, Duration::from_secs(10 * 60));
-        assert_eq!(config.backfill_interval, Duration::from_secs(120));
-        assert_eq!(config.usage_outbox_dir, PathBuf::from("logs/usage-outbox"));
-        assert_eq!(config.usage_report_workers, 16);
-        assert_eq!(config.usage_report_queue_size, 16_384);
-        assert_eq!(config.usage_report_batch_size, 64);
-        assert_eq!(config.usage_report_batch_wait, Duration::from_millis(10));
-        assert_eq!(config.usage_report_batch_max_bytes, 512 * 1024);
         assert_eq!(config.token_metric_max_observation_bytes, 65_536);
         assert_eq!(config.validate(), Ok(()));
     }

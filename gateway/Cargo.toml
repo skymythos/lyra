@@ -59,7 +59,6 @@ tracing-opentelemetry = "0.33"
 tracing-futures = "0.2"
 
 
-redb = "=4.4.0"
 
 [dev-dependencies]
 mock-llm-provider = { path = "../tools/mock-llm-provider" }

@@ -4,18 +4,20 @@
 
 AI Gateway 是一个 Rust HTTP 网关，处理兼容 OpenAI Chat Completions 和
 Responses、Anthropic Messages 以及 Gemini 的上游流量。它从 Redis 解析 API Key
-身份和路由数据，执行分布式配额协调，将请求转发给已配置的 Provider，并将用量报告持久化后交付给外部用量端点。
+身份和路由数据，将请求转发给已配置的 Provider，并在确认请求成功前同步向配置的端点回报用量。
 
 ## 包含的能力
 
 - 从 Redis 解析 API Key 身份，并提供短生命周期的进程内缓存。
-- 通过 Redis 协调 Workspace 和 API Key 级别的 RPM、TPM、并发和消费上限。
+- 从 Redis 获取 API Key 身份和路由投影，并执行适用的 USD 花费上限。
 - 处理 OpenAI、Anthropic 和 Gemini 请求及流式响应。
 - 当请求模型的 Redis 投影启用该能力，且 Redis Provider registry 中存在引用的 Provider 时，为三种协议提供托管 Web Search。
 - 支持 Provider fallback、请求指标、OpenTelemetry 集成，以及独立监听器上的 Prometheus 指标。
-- 通过可持久化的本地 usage outbox 向已配置的用量端点重试上报。
+- 同步交付单条报告并进行有界重试；没有本地 outbox 或后台送达。
 
-网关是更大系统中的一个组件。Redis 必须存有有效的身份和路由投影，且需要兼容的服务接收用量报告。配套控制面及其内嵌控制台位于 `control-plane/`，使用根目录 Makefile 和部署指南共同启动两个组件。
+网关是更大系统中的一个组件。Redis 必须存有有效的身份和路由投影，且需要兼容的服务接收用量报告。每条报告最多尝试三次，退避间隔为 200 ms 和 400 ms，总预算为 10 秒。只有服务返回 HTTP 成功、`recorded=true` 且 `request_id` 匹配时才确认报告；不要求 `settled=true`。配套控制面及其内嵌控制台位于 `control-plane/`，使用根目录 Makefile 和部署指南共同启动两个组件。
+
+非流式响应会缓冲在内存中，最大 64 MiB，收到报告确认前不会作为成功返回。流式内容逐段转发；从首次终态提示起，网关最多暂存 4 MiB 或 1,024 帧尾部以收集最终用量，成功终帧或 EOF 要等待确认；上报失败时响应以错误结束且不标记为完成，已经转发的内容无法撤回。客户端断开后，网关会在进程内有界地排空上游并尝试上报。进程崩溃后没有本地持久恢复路径。上报失败不代表上游未执行推理或未产生费用。
 
 ## 运行要求
 
@@ -54,8 +56,8 @@ cargo run --release --bin tclaw-gateway -- \
 
 ## 构建模式与存储升级
 
-quick profile、可选 AWS 构建及 RocksDB 到 redb 的离线转换见
-[网关构建与持久存储](../docs/gateway-build-storage.md#中文)。
+quick profile、可选 AWS 构建及旧版 outbox 转换维护说明见
+[网关构建与存储](../docs/gateway-build-storage.md#中文)。
 
 ## 容器镜像
 
@@ -65,7 +67,7 @@ quick profile、可选 AWS 构建及 RocksDB 到 redb 的离线转换见
 docker build -f gateway/Dockerfile -t ai-gateway:local .
 ```
 
-使用相同的必填配置运行，并挂载 usage outbox 的持久目录：
+使用相同的必填配置运行：
 
 ```bash
 docker run --rm \
@@ -73,11 +75,10 @@ docker run --rm \
   -e REDIS_ADDR=host.docker.internal:6379 \
   -e PLATFORM_USAGE_REPORT_URL=http://host.docker.internal:18889/inner/api/v1/gateway/usage/report \
   -e GATEWAY_INSTANCE_ID=local-gateway-1 \
-  -v ai-gateway-data:/var/lib/ai-gateway \
   ai-gateway:local
 ```
 
-镜像以非 root 用户运行 `tclaw-gateway` 二进制。命名卷会保留镜像中可写目录的所有权。Linux 主机请使用容器可访问的地址；`host.docker.internal` 示例主要适用于 Docker Desktop 环境。
+镜像以非 root 用户运行 `tclaw-gateway` 二进制。Linux 主机请使用容器可访问的地址；`host.docker.internal` 示例主要适用于 Docker Desktop 环境。
 
 ## 测试和检查
 
@@ -106,9 +107,9 @@ cargo test --workspace --all-features
 
 ## Workspace 供应商账户
 
-配套控制面可管理 Workspace 模型报价和供应商余额。可信 API Key 快照中的 `workspace_supply_enabled=true` 时，网关必须先通过鉴权接口预留供应商额度，再执行推理。网关从已配置的标准用量报告地址推导 `/inner/api/v1/workspace-supply/reserve`，保留源站与路径前缀。预留缺失或被拒绝时直接拒绝调用，已启用的 Workspace 不会回退到旧上游。
+配套控制面可管理 Workspace 模型报价和供应商余额。可信 API Key 快照中的 `supply_enabled=true` 时，网关必须先通过鉴权接口预留供应商额度，再执行推理。网关从已配置的标准用量报告地址推导 `/inner/api/v1/supply/reserve`，保留源站与路径前缀。预留缺失或被拒绝时直接拒绝调用，已启用的 Workspace 不会回退到旧上游。
 
-控制面按优先级、协议和可用余额选择供应商并固定采购价格。网关仅在本次请求的快照上使用返回的目标和上游模型名，限制供应商输出，并将 `supply_reservation_id` 与原生用量报告一同持久化。控制面负责用量规范化、金额结算与对账。重复预留不会触发第二次执行；结果未知时保留预留额度等待对账。
+控制面按优先级、协议和可用余额选择供应商并固定采购价格。网关仅在本次请求的快照上使用返回的目标和上游模型名，限制供应商输出，并在用量报告中携带 `supply_reservation_id`。控制面负责用量规范化、金额结算与对账。重复预留不会触发第二次执行；结果未知时保留预留额度等待对账。
 
 每份预留当前对应一次推理调用。此路径不使用网关管理的多次调用 WebSearch 或旧模型回退链；供应商选择在执行前由控制面完成。未启用该标志的 Workspace 保留既有路由行为。此功能需要配套的控制面与网关版本。开源契约不包含用户零售价、钱包扣款、充值、支付或订阅流程。
 

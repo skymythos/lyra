@@ -91,8 +91,6 @@ services:
       GATEWAY_INSTANCE_ID: ${GATEWAY_INSTANCE_ID:-compose-gateway-1}
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
-    volumes:
-      - gateway-data:/var/lib/ai-gateway
     depends_on:
       redis:
         condition: service_healthy
@@ -110,4 +108,3 @@ services:
 volumes:
   postgres-data:
   redis-data:
-  gateway-data:

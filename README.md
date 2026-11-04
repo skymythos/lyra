@@ -6,7 +6,7 @@ AI Gateway combines a Rust inference gateway and a Go control plane with an
 embedded React console in one repository. It is licensed under **AGPL-3.0-only**.
 
 ```text
-gateway/                 Rust traffic handling, protocols and durable usage delivery
+gateway/                 Rust traffic handling, protocols and synchronous usage reporting
 control-plane/           Go identity, configuration, supply and settlement
   console/               React console embedded in the Go server
 deploy/                  Compose deployment and local dependency overrides
@@ -18,7 +18,8 @@ Makefile                 Product-wide build, test and deployment commands
 
 PostgreSQL belongs to the control plane. The gateway reads identity and routing
 projections from Redis and calls authenticated internal reservation and usage
-APIs. Component boundaries and existing business rules remain intact.
+APIs. Each completed request awaits its usage-report acknowledgement before it
+is reported as successful. Component boundaries and existing business rules remain intact.
 
 ## Quick deployment
 
@@ -125,8 +126,8 @@ builds do not compile RocksDB. See [gateway build and storage](docs/gateway-buil
 `make dev` starts PostgreSQL and Redis in containers and runs the Go server,
 Rust gateway and Vite on the host. Vite serves <http://127.0.0.1:5173> and proxies
 API calls to the Go server. Ctrl-C stops only the development processes; the
-dependency containers and the gateway local usage-delivery queue remain available. Stop the full container
-deployment before native development to free the application ports.
+dependency containers remain available. Stop the full container deployment
+before native development to free the application ports.
 
 Use `make dev-control-plane`, `make dev-gateway` or `make dev-console` for a single
 component. Go and Rust changes require a process restart; Vite reloads frontend
@@ -143,7 +144,9 @@ make smoke
 
 Verification runs frontend lint/tests/type checking, Go formatting/vet/tests,
 Rust formatting/Clippy/tests, and repository checks. Rust integration tests need
-a working Docker daemon. Service-specific integration tests may require their
+a working Docker daemon. It also runs `make verify-usage-settlement`, which uses
+isolated PostgreSQL/Redis, real services and a mock provider to verify lost
+acknowledgements and idempotent settlement. Service-specific integration tests may require their
 own fixtures; a health check does not prove provider calls or settlement.
 
 Component guides: [Gateway](gateway/README.md),

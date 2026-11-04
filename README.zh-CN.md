@@ -5,7 +5,7 @@
 AI Gateway 将 Rust 推理网关、Go 控制面和内嵌 React 控制台放在同一个仓库中，采用 **AGPL-3.0-only** 许可。
 
 ```text
-gateway/                 Rust traffic handling, protocols and durable usage delivery
+gateway/                 Rust traffic handling, protocols and synchronous usage reporting
 control-plane/           Go identity, configuration, supply and settlement
   console/               React console embedded in the Go server
 deploy/                  Compose deployment and local dependency overrides
@@ -15,7 +15,7 @@ Cargo.toml               Shared Rust workspace and release profile
 Makefile                 Product-wide build, test and deployment commands
 ```
 
-PostgreSQL 归控制面所有。网关从 Redis 读取身份与路由投影，通过鉴权的内部接口预留额度和回报用量。保留组件边界及现有业务规则。
+PostgreSQL 归控制面所有。网关从 Redis 读取身份与路由投影，通过鉴权的内部接口预留额度和回报用量。每个完成的请求都等待用量报告确认后才会作为成功返回。保留组件边界及现有业务规则。
 
 ## 快速部署
 
@@ -71,7 +71,7 @@ make dev
 
 `make build` 先编译控制台，再将其嵌入 `control-plane/bin/server`，并构建 `target/debug/tclaw-gateway` 及 Rust 测试工具。`make release` 构建优化后的网关。各语言保留原生锁文件；仓库包含一个 Go module、一个 npm package 和主 Rust workspace。旧 outbox 转换工具使用隔离的 Rust workspace 和锁文件，因此普通构建不编译 RocksDB。参见[网关构建与存储](docs/gateway-build-storage.md#中文)。
 
-`make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 网关和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器和网关本地用量送达队列继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
+`make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 网关和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
 
 使用 `make dev-control-plane`、`make dev-gateway` 或 `make dev-console` 单独开发组件。Go 和 Rust 改动后需要重启进程，Vite 自动刷新前端。通过生成的 `.env` 调整端口；多个独立工作副本需要使用不同的 Compose 项目名、端口和网关实例 ID。
 
@@ -83,6 +83,6 @@ make up
 make smoke
 ```
 
-验证包含前端 lint、测试与类型检查，Go 格式、vet 与测试，Rust 格式、Clippy 与测试，以及仓库检查。Rust 集成测试需要可用的 Docker。组件专用集成测试可能需要独立夹具；健康检查不能证明真实供应商调用或结算成功。
+验证包含前端 lint、测试与类型检查，Go 格式、vet 与测试，Rust 格式、Clippy 与测试，以及仓库检查。Rust 集成测试需要可用的 Docker。验证还会运行 `make verify-usage-settlement`，使用独立 PostgreSQL/Redis、真实服务和模拟供应商检查确认丢失与幂等结算。组件专用集成测试可能需要独立夹具；健康检查不能证明真实供应商调用或结算成功。
 
 组件文档：[网关](gateway/README.zh-CN.md)、[控制面](control-plane/README.zh-CN.md)、[模拟上游](tools/mock-llm-provider/README.md)。贡献规则见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [AGENTS.md](AGENTS.md)。保留未修改的 [LICENSE](LICENSE)，许可说明见 [LICENSING.md](LICENSING.md)。

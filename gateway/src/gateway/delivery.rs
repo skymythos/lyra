@@ -1,4 +1,6 @@
 use std::{
+    collections::VecDeque,
+    future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     sync::Arc,
@@ -8,6 +10,7 @@ use std::{
 
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
+use futures_util::{FutureExt, future::BoxFuture};
 use hyper::{
     Response, StatusCode,
     body::{Body, Frame},
@@ -39,6 +42,7 @@ pub(super) const DELIVERY_CANCELLED_BY_CLIENT: &str = "cancelled_by_client";
 pub(super) const DELIVERY_INTERRUPTED: &str = "interrupted";
 pub(super) const DELIVERY_UNKNOWN: &str = "unknown";
 const RESOURCE_RESPONSE_IDLE_TIMEOUT_FALLBACK: Duration = Duration::from_secs(10 * 60);
+const MAX_HELD_STREAM_TAIL_BYTES: usize = 4 << 20;
 
 #[derive(Clone, Copy)]
 pub(super) struct RequestStarted {
@@ -80,11 +84,24 @@ pub(super) fn status_label(status: StatusCode) -> String {
     }
 }
 
+pub(super) fn usage_report_error_response(path: &str, request_id: &str) -> Response<GatewayBody> {
+    with_request_id(
+        protocol_error(
+            path,
+            StatusCode::BAD_GATEWAY,
+            "usage reporting failed",
+            "usage_report_failed",
+            request_id,
+        ),
+        request_id,
+    )
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "terminal report context remains explicit"
 )]
-pub(super) fn reported_error_response(
+pub(super) async fn reported_error_response(
     snapshot: &ApiKeySnapshot,
     metadata: &RequestMetadata,
     path: &str,
@@ -127,12 +144,18 @@ pub(super) fn reported_error_response(
         observability.clone(),
         None,
     );
-    finalizer.finish(
-        &status_label(status),
-        ParseResult::default(),
-        None,
-        DELIVERY_UNKNOWN,
-    );
+    if finalizer
+        .finish(
+            &status_label(status),
+            ParseResult::default(),
+            None,
+            DELIVERY_UNKNOWN,
+        )
+        .await
+        .is_err()
+    {
+        return usage_report_error_response(path, &metadata.request_id);
+    }
     with_request_id(
         protocol_error(path, status, message, code, &metadata.request_id),
         &metadata.request_id,
@@ -278,13 +301,13 @@ impl Finalizer {
         self
     }
 
-    pub(super) fn finish(
+    pub(super) async fn finish(
         mut self,
         outcome: &str,
         mut result: ParseResult,
         first_token: Option<i64>,
         delivery_status: &str,
-    ) {
+    ) -> Result<(), crate::runtime::usage_reporter::UploadError> {
         if !self.prior_usage.is_empty() {
             sum_managed_usage(&mut result.usage, &self.prior_usage);
         }
@@ -335,7 +358,7 @@ impl Finalizer {
             upstream_model = %self.snapshot.config.supply_upstream_model,
             logical_model = %self.model,
             outcome = metric_outcome,
-            "gateway delivery finalized"
+            "upstream usage observed; awaiting Platform acknowledgement"
         );
         if !result.usage.is_empty() || outcome == "success" {
             let _ = self
@@ -353,39 +376,75 @@ impl Finalizer {
         }
         let route_trace =
             build_route_trace(&self.snapshot.config, &self.requested_model, &self.model);
-        if self
-            .reporter
-            .submit(UsageReport {
-                supply_reservation_id: self.snapshot.config.supply_reservation_id.clone(),
-                schema_version: USAGE_REPORT_SCHEMA_VERSION,
-                apikey_id: self.snapshot.apikey_id,
-                request_id: std::mem::take(&mut self.metadata.request_id),
-                ts: self.started.usage_timestamp(),
-                upstream_request_id: std::mem::take(&mut self.upstream_request_id),
-                model: std::mem::take(&mut self.model),
-                response_model: result.response_model,
-                client_ip: std::mem::take(&mut self.metadata.client_ip),
-                is_stream: self.stream,
-                request_path: std::mem::take(&mut self.path),
-                latency_ms: i64::try_from(latency.as_millis()).unwrap_or(i64::MAX),
-                first_token_latency_ms: first_token,
-                status: outcome.to_owned(),
-                delivery_status: delivery_status.to_owned(),
-                token_detail: TokenDetail {
-                    family: result.family,
-                    usage: result.usage,
-                },
-                route_trace,
-                quota_detail: self.quota_detail.take(),
-                tool_facts: self.tool_facts.take(),
-            })
-            .is_err()
-            && let Some(drain) = &self.observability.drain
-        {
-            drain.record_usage_persistence_failure();
-        }
+        let request_id = self.metadata.request_id.clone();
+        let report = UsageReport {
+            supply_reservation_id: self.snapshot.config.supply_reservation_id.clone(),
+            schema_version: USAGE_REPORT_SCHEMA_VERSION,
+            apikey_id: self.snapshot.apikey_id,
+            request_id: std::mem::take(&mut self.metadata.request_id),
+            ts: self.started.usage_timestamp(),
+            upstream_request_id: std::mem::take(&mut self.upstream_request_id),
+            model: std::mem::take(&mut self.model),
+            response_model: result.response_model,
+            client_ip: std::mem::take(&mut self.metadata.client_ip),
+            is_stream: self.stream,
+            request_path: std::mem::take(&mut self.path),
+            latency_ms: i64::try_from(latency.as_millis()).unwrap_or(i64::MAX),
+            first_token_latency_ms: first_token,
+            status: outcome.to_owned(),
+            delivery_status: delivery_status.to_owned(),
+            token_detail: TokenDetail {
+                family: result.family,
+                usage: result.usage,
+            },
+            route_trace,
+            quota_detail: self.quota_detail.take(),
+            tool_facts: self.tool_facts.take(),
+        };
+        let reporter = self.reporter.clone();
+        let drain = self.observability.drain.clone();
+        let metrics = self.observability.metrics.clone();
+        // Create the drain guard before spawning so shutdown sees the report
+        // even when the client cancels immediately after this point.
+        let guard = drain
+            .as_ref()
+            .map(DrainController::track_upstream_body_drain);
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            let reported = match AssertUnwindSafe(reporter.submit(report))
+                .catch_unwind()
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    metrics.observe_recovered_panic("request");
+                    Err(Box::new(UsageSubmissionPanicked)
+                        as crate::runtime::usage_reporter::UploadError)
+                }
+            };
+            if let Err(error) = &reported {
+                tracing::error!(
+                    target: "gateway.delivery",
+                    request_id = %request_id,
+                    error = %error,
+                    "usage report was not acknowledged by Platform; request needs reconciliation"
+                );
+                if let Some(drain) = &drain {
+                    drain.record_usage_report_failure();
+                }
+            } else {
+                tracing::info!(target: "gateway.delivery", request_id = %request_id, "Platform usage report acknowledged");
+            }
+            reported
+        });
+        task.await
+            .map_err(|error| Box::new(error) as crate::runtime::usage_reporter::UploadError)?
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("usage report submission panicked")]
+struct UsageSubmissionPanicked;
 
 impl Drop for Finalizer {
     fn drop(&mut self) {
@@ -709,7 +768,7 @@ impl Body for PanicShieldBody {
 pub(super) struct ObservedBody<B>
 where
     B: Body<Data = Bytes> + Send + 'static,
-    B::Error: Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
 {
     inner: Option<Pin<Box<B>>>,
     finalizer: Option<Finalizer>,
@@ -721,13 +780,20 @@ where
     delivery_status: &'static str,
     drain: Option<DrainController>,
     stream_activity: Option<ActivityGuard>,
+    completion: Option<BoxFuture<'static, Result<(), crate::runtime::usage_reporter::UploadError>>>,
+    held_frames: VecDeque<Frame<Bytes>>,
+    held_bytes: usize,
+    terminal_seen: bool,
+    terminal_error: Option<BoxError>,
+    finished: bool,
 }
 
 impl<B> ObservedBody<B>
 where
     B: Body<Data = Bytes> + Send + 'static,
-    B::Error: Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
 {
+    #[cfg(test)]
     pub(super) fn plain(inner: B, finalizer: Finalizer, timeout: Duration) -> Self {
         let drain = finalizer.observability.drain.clone();
         Self {
@@ -741,6 +807,12 @@ where
             delivery_status: DELIVERY_COMPLETED,
             drain,
             stream_activity: None,
+            completion: None,
+            held_frames: VecDeque::new(),
+            held_bytes: 0,
+            terminal_seen: false,
+            terminal_error: None,
+            finished: false,
         }
     }
     pub(super) fn stream(inner: B, finalizer: Finalizer, timeout: Duration) -> Self {
@@ -757,9 +829,15 @@ where
             delivery_status: DELIVERY_COMPLETED,
             drain,
             stream_activity,
+            completion: None,
+            held_frames: VecDeque::new(),
+            held_bytes: 0,
+            terminal_seen: false,
+            terminal_error: None,
+            finished: false,
         }
     }
-    fn finalize(&mut self, outcome: &str) {
+    fn begin_finalize(&mut self, outcome: &str) {
         let Some(finalizer) = self.finalizer.take() else {
             return;
         };
@@ -780,7 +858,14 @@ where
         } else {
             parse_body(detect_family(&finalizer.path), &self.collected)
         };
-        finalizer.finish(outcome, result, first_token, self.delivery_status);
+        let outcome = outcome.to_owned();
+        let delivery_status = self.delivery_status;
+        self.completion = Some(Box::pin(async move {
+            finalizer
+                .finish(&outcome, result, first_token, delivery_status)
+                .await
+        }));
+        self.inner = None;
     }
 
     fn completed_outcome(&self) -> String {
@@ -795,77 +880,163 @@ where
             ),
         }
     }
+
+    fn finalize_upstream_end(&mut self) {
+        let outcome = self.completed_outcome();
+        if outcome == "stream_interrupted" {
+            if self.delivery_status == DELIVERY_COMPLETED {
+                self.delivery_status = DELIVERY_INTERRUPTED;
+            }
+            self.terminal_error = Some(Box::new(StreamTerminatedWithoutSuccess));
+        }
+        self.begin_finalize(&outcome);
+    }
+
+    fn poll_completion(
+        &mut self,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let Some(completion) = self.completion.as_mut() else {
+            return Poll::Ready(None);
+        };
+        match Future::poll(completion.as_mut(), context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) => {
+                self.completion = None;
+                self.finished = true;
+                if let Some(error) = self.terminal_error.take() {
+                    self.held_frames.clear();
+                    Poll::Ready(Some(Err(error)))
+                } else if let Some(frame) = self.held_frames.pop_front() {
+                    Poll::Ready(Some(Ok(frame)))
+                } else {
+                    Poll::Ready(None)
+                }
+            }
+            Poll::Ready(Err(error)) => {
+                self.completion = None;
+                self.finished = true;
+                self.held_frames.clear();
+                Poll::Ready(Some(Err(Box::new(UsageReportFailed(error)))))
+            }
+        }
+    }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("Platform usage report was not acknowledged: {0}")]
+struct UsageReportFailed(crate::runtime::usage_reporter::UploadError);
+
+#[derive(Debug, thiserror::Error)]
+#[error("upstream stream idle timeout")]
+struct StreamIdleTimedOut;
+
+#[derive(Debug, thiserror::Error)]
+#[error("upstream stream ended without a success terminal event")]
+struct StreamTerminatedWithoutSuccess;
+
+#[derive(Debug, thiserror::Error)]
+#[error("upstream stream tail exceeded inspection limit")]
+struct StreamTailTooLarge;
 
 impl<B> Body for ObservedBody<B>
 where
     B: Body<Data = Bytes> + Send + 'static,
-    B::Error: Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
 {
     type Data = Bytes;
-    type Error = B::Error;
+    type Error = BoxError;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.as_mut().get_mut();
-        let Some(inner) = this.inner.as_mut() else {
+        if this.completion.is_some() {
+            return this.poll_completion(context);
+        }
+        if this.finished {
+            if let Some(frame) = this.held_frames.pop_front() {
+                return Poll::Ready(Some(Ok(frame)));
+            }
             return Poll::Ready(None);
-        };
-        match inner.as_mut().poll_frame(context) {
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Some(data) = frame.data_ref() {
-                    if !data.is_empty() && this.first_chunk.is_none() {
-                        this.first_chunk = Some(Instant::now());
+        }
+        loop {
+            let Some(inner) = this.inner.as_mut() else {
+                return Poll::Ready(None);
+            };
+            match inner.as_mut().poll_frame(context) {
+                Poll::Ready(Some(Ok(frame))) => {
+                    if let Some(data) = frame.data_ref() {
+                        if !data.is_empty() && this.first_chunk.is_none() {
+                            this.first_chunk = Some(Instant::now());
+                        }
+                        if let Some(observer) = &mut this.observer {
+                            observer.observe(data);
+                            this.terminal_seen |= observer.outcome().is_some();
+                        } else {
+                            this.collected.extend_from_slice(data);
+                        }
+                        if !data.is_empty()
+                            && let Some(idle) = &mut this.idle
+                        {
+                            idle.as_mut()
+                                .reset(tokio::time::Instant::now() + this.idle_timeout);
+                        }
                     }
-                    if let Some(observer) = &mut this.observer {
-                        observer.observe(data);
-                    } else {
-                        this.collected.extend_from_slice(data);
+                    let upstream_end = this
+                        .inner
+                        .as_ref()
+                        .is_some_and(|inner| inner.is_end_stream());
+                    if this.terminal_seen || upstream_end {
+                        this.held_bytes = this
+                            .held_bytes
+                            .saturating_add(frame.data_ref().map_or(0, Bytes::len));
+                        if this.held_bytes > MAX_HELD_STREAM_TAIL_BYTES
+                            || this.held_frames.len() >= 1024
+                        {
+                            if this.delivery_status == DELIVERY_COMPLETED {
+                                this.delivery_status = DELIVERY_INTERRUPTED;
+                            }
+                            this.terminal_error = Some(Box::new(StreamTailTooLarge));
+                            this.begin_finalize("stream_interrupted");
+                            return this.poll_completion(context);
+                        }
+                        this.held_frames.push_back(frame);
+                        if upstream_end {
+                            this.finalize_upstream_end();
+                            return this.poll_completion(context);
+                        }
+                        continue;
                     }
-                    if !data.is_empty()
-                        && let Some(idle) = &mut this.idle
-                    {
-                        idle.as_mut()
-                            .reset(tokio::time::Instant::now() + this.idle_timeout);
-                    }
+                    return Poll::Ready(Some(Ok(frame)));
                 }
-                if this
-                    .inner
-                    .as_ref()
-                    .is_some_and(|inner| inner.is_end_stream())
-                {
-                    let outcome = this.completed_outcome();
-                    this.finalize(&outcome);
-                }
-                Poll::Ready(Some(Ok(frame)))
-            }
-            Poll::Ready(Some(Err(error))) => {
-                if this.delivery_status == DELIVERY_COMPLETED {
-                    this.delivery_status = DELIVERY_INTERRUPTED;
-                }
-                this.finalize("transport_error");
-                Poll::Ready(Some(Err(error)))
-            }
-            Poll::Ready(None) => {
-                let outcome = this.completed_outcome();
-                this.finalize(&outcome);
-                Poll::Ready(None)
-            }
-            Poll::Pending => {
-                if this
-                    .idle
-                    .as_mut()
-                    .is_some_and(|idle| idle.as_mut().poll(context).is_ready())
-                {
+                Poll::Ready(Some(Err(error))) => {
                     if this.delivery_status == DELIVERY_COMPLETED {
                         this.delivery_status = DELIVERY_INTERRUPTED;
                     }
-                    this.finalize("idle_timeout");
-                    Poll::Ready(None)
-                } else {
-                    Poll::Pending
+                    this.terminal_error = Some(Box::new(error));
+                    this.begin_finalize("transport_error");
+                    return this.poll_completion(context);
+                }
+                Poll::Ready(None) => {
+                    this.finalize_upstream_end();
+                    return this.poll_completion(context);
+                }
+                Poll::Pending => {
+                    if this
+                        .idle
+                        .as_mut()
+                        .is_some_and(|idle| idle.as_mut().poll(context).is_ready())
+                    {
+                        if this.delivery_status == DELIVERY_COMPLETED {
+                            this.delivery_status = DELIVERY_INTERRUPTED;
+                        }
+                        this.terminal_error = Some(Box::new(StreamIdleTimedOut));
+                        this.begin_finalize("idle_timeout");
+                        return this.poll_completion(context);
+                    }
+                    return Poll::Pending;
                 }
             }
         }
@@ -875,18 +1046,25 @@ where
 impl<B> Drop for ObservedBody<B>
 where
     B: Body<Data = Bytes> + Send + 'static,
-    B::Error: Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
 {
     fn drop(&mut self) {
-        if self.finalizer.is_none() {
+        if self.finished {
             return;
         }
-        if let Some(outcome) = self.observer.as_ref().and_then(ProtocolObserver::outcome) {
-            self.delivery_status = DELIVERY_CANCELLED_BY_CLIENT;
-            self.finalize(match outcome {
-                Outcome::Success => "success",
-                Outcome::UpstreamError => "upstream_error",
-            });
+        if let Some(completion) = self.completion.take() {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let guard = self
+                    .drain
+                    .as_ref()
+                    .map(DrainController::track_upstream_body_drain);
+                runtime.spawn(async move {
+                    let _guard = guard;
+                    let _ = completion.await;
+                });
+            } else {
+                tracing::error!("usage report completion lost without Tokio runtime");
+            }
             return;
         }
         let Some(inner) = self.inner.take() else {
@@ -915,6 +1093,12 @@ where
             delivery_status: DELIVERY_CANCELLED_BY_CLIENT,
             drain: self.drain.clone(),
             stream_activity: self.stream_activity.take(),
+            completion: None,
+            held_frames: std::mem::take(&mut self.held_frames),
+            held_bytes: self.held_bytes,
+            terminal_seen: self.terminal_seen,
+            terminal_error: None,
+            finished: false,
         };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let upstream_body_drain = drain
@@ -929,7 +1113,11 @@ where
                 }
             });
         } else {
-            drain.finalize("stream_interrupted");
+            tracing::error!(
+                "upstream response could not be drained or reported without Tokio runtime"
+            );
+            drain.finished = true;
+            drop(drain);
         }
     }
 }

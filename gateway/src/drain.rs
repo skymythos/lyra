@@ -29,7 +29,7 @@ struct Inner {
     inflight_requests: AtomicUsize,
     inflight_streams: AtomicUsize,
     upstream_body_drains: AtomicUsize,
-    usage_persistence_failures: AtomicU64,
+    usage_report_failures: AtomicU64,
     admitted_requests: AtomicU64,
     quiesce: CancellationToken,
 }
@@ -63,8 +63,8 @@ pub(crate) struct DrainStatus {
     pub(crate) inflight_requests: usize,
     pub(crate) inflight_streams: usize,
     pub(crate) upstream_body_drains: usize,
-    pub(crate) usage_report_queue_depth: usize,
-    pub(crate) usage_persistence_failures: u64,
+    pub(crate) usage_reports_inflight: usize,
+    pub(crate) usage_report_failures: u64,
     pub(crate) admitted_requests: u64,
 }
 
@@ -78,7 +78,7 @@ impl DrainController {
                 inflight_requests: AtomicUsize::new(0),
                 inflight_streams: AtomicUsize::new(0),
                 upstream_body_drains: AtomicUsize::new(0),
-                usage_persistence_failures: AtomicU64::new(0),
+                usage_report_failures: AtomicU64::new(0),
                 admitted_requests: AtomicU64::new(0),
                 quiesce: CancellationToken::new(),
             }),
@@ -172,30 +172,27 @@ impl DrainController {
         self.track(Activity::UpstreamBodyDrain)
     }
 
-    pub(crate) fn record_usage_persistence_failure(&self) {
+    pub(crate) fn record_usage_report_failure(&self) {
         self.inner
-            .usage_persistence_failures
+            .usage_report_failures
             .fetch_add(1, Ordering::AcqRel);
     }
 
     #[must_use]
-    pub(crate) fn status(&self, usage_report_queue_depth: usize) -> DrainStatus {
+    pub(crate) fn status(&self, usage_reports_inflight: usize) -> DrainStatus {
         let active_connections = self.inner.active_connections.load(Ordering::Acquire);
         let inflight_requests = self.inner.inflight_requests.load(Ordering::Acquire);
         let inflight_streams = self.inner.inflight_streams.load(Ordering::Acquire);
         let upstream_body_drains = self.inner.upstream_body_drains.load(Ordering::Acquire);
-        let usage_persistence_failures = self
-            .inner
-            .usage_persistence_failures
-            .load(Ordering::Acquire);
+        let usage_report_failures = self.inner.usage_report_failures.load(Ordering::Acquire);
         let mut phase = self.inner.phase.load(Ordering::Acquire);
         if phase == QUIESCING
             && active_connections == 0
             && inflight_requests == 0
             && inflight_streams == 0
             && upstream_body_drains == 0
-            && usage_report_queue_depth == 0
-            && usage_persistence_failures == 0
+            && usage_reports_inflight == 0
+            && usage_report_failures == 0
             && self
                 .inner
                 .phase
@@ -217,8 +214,8 @@ impl DrainController {
             inflight_requests,
             inflight_streams,
             upstream_body_drains,
-            usage_report_queue_depth,
-            usage_persistence_failures,
+            usage_reports_inflight,
+            usage_report_failures,
             admitted_requests: self.inner.admitted_requests.load(Ordering::Acquire),
         }
     }
@@ -290,13 +287,13 @@ mod tests {
     }
 
     #[test]
-    fn persistence_failure_permanently_blocks_quiescent_proof() {
+    fn unacknowledged_usage_report_blocks_quiescent_proof() {
         let drain = DrainController::new();
         drain.begin_detach();
         drain.begin_quiesce();
-        drain.record_usage_persistence_failure();
+        drain.record_usage_report_failure();
         let status = drain.status(0);
         assert_eq!(status.state, "quiescing");
-        assert_eq!(status.usage_persistence_failures, 1);
+        assert_eq!(status.usage_report_failures, 1);
     }
 }

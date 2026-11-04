@@ -24,6 +24,7 @@ jobs:
       control-plane: ${{ github.event_name != 'pull_request' || steps.filter.outputs.control-plane == 'true' }}
       deployment: ${{ github.event_name != 'pull_request' || steps.filter.outputs.deployment == 'true' }}
       migration: ${{ github.event_name != 'pull_request' || steps.filter.outputs.migration == 'true' }}
+      settlement: ${{ github.event_name != 'pull_request' || steps.filter.outputs.settlement == 'true' }}
     steps:
       # On pull_request the action lists changed files through the GitHub API, so no checkout is needed.
       # Changes to the workflow run the affected build and deployment jobs; pushes to main run every job.
@@ -47,6 +48,9 @@ jobs:
               - '!**/*.md'
             migration:
               - '{.github/workflows/ci.yml,Makefile,Cargo.lock,gateway/src/usage/outbox.rs,gateway/src/usage/outbox/**,gateway/src/usage/outbox_schema.rs,gateway/src/usage/report.rs,tools/usage-outbox-migrate/**}'
+              - '!**/*.md'
+            settlement:
+              - '{.github/workflows/ci.yml,Makefile,Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/**,gateway/**,control-plane/**,scripts/test_usage_settlement_e2e.py}'
               - '!**/*.md'
 
   repo:
@@ -168,15 +172,43 @@ jobs:
       - if: always()
         run: docker compose --env-file .env -f deploy/compose.yaml down -v
 
+  usage-settlement:
+    needs: changes
+    if: needs.changes.outputs.settlement == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: control-plane/console/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.10'
+          cache-dependency-path: control-plane/go.sum
+      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: sudo apt-get update && sudo apt-get install --yes cmake build-essential
+      - run: docker pull postgres:16-alpine
+      - run: docker pull redis:7-alpine
+      - run: make verify-usage-settlement
+
   check:
     if: always()
-    needs: [changes, repo, gateway, control-plane, deployment, outbox-migration]
+    needs: [changes, repo, gateway, control-plane, deployment, outbox-migration, usage-settlement]
     runs-on: ubuntu-latest
     steps:
       - run: |
           test "$CHANGES" = success
           test "$REPO" = success
-          for result in "$GATEWAY" "$CONTROL_PLANE" "$DEPLOYMENT" "$MIGRATION"; do
+          for result in "$GATEWAY" "$CONTROL_PLANE" "$DEPLOYMENT" "$MIGRATION" "$SETTLEMENT"; do
             case "$result" in
               success|skipped) ;;
               *) echo "Dependent job finished with result: $result"; exit 1 ;;
@@ -189,3 +221,4 @@ jobs:
           CONTROL_PLANE: ${{ needs.control-plane.result }}
           DEPLOYMENT: ${{ needs.deployment.result }}
           MIGRATION: ${{ needs.outbox-migration.result }}
+          SETTLEMENT: ${{ needs.usage-settlement.result }}

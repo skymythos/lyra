@@ -29,8 +29,9 @@ the deployment network. The authenticated usage URL includes the full
 `/inner/api/v1/gateway/usage/report` path; the gateway derives the reservation
 URL from that suffix.
 
-The deployment persists PostgreSQL, Redis AOF and the gateway usage outbox in
-separate named volumes. `make down` stops containers without deleting data.
+The deployment persists PostgreSQL and Redis AOF in named volumes. Gateway usage
+reports are synchronous and have no local persistent queue or delivery directory.
+`make down` stops containers without deleting data.
 Keep `.env` with your backups: replacing encryption keys can make stored
 credentials unreadable. Do not run `docker compose down -v` against data you
 intend to retain. Different checkouts require distinct Compose project names,
@@ -90,19 +91,24 @@ docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.tls.yaml
 make smoke
 ```
 
-Back up PostgreSQL and preserve secrets/outbox data before upgrading. Apply any
-reviewed database upgrade separately; the canonical initial schema is not an
-incremental migration runner. Keep old and new protocol versions compatible
-during replacement, and drain the gateway before moving its persistent queue.
-Rolling back image digests does not roll back database schema. Use the same
-Compose file set when stopping or upgrading the TLS deployment.
+Back up PostgreSQL and Redis data and preserve secrets before upgrading. Apply any reviewed
+database upgrade separately; the canonical initial schema is not an incremental
+migration runner. Before replacing an older Gateway, drain or manually reconcile
+its pending usage reports using the old version. The new version does not read
+old queues or automatically migrate and replay their contents. Keep old and new
+protocol versions compatible during replacement. Rolling back image digests
+does not roll back database schema. Use the same Compose file set when stopping
+or upgrading the TLS deployment.
 [Single-server Compose deployments](https://docs.docker.com/compose/how-tos/production/)
 
-## Gateway outbox format upgrade
+## Legacy Gateway outbox maintenance
 
-The Gateway outbox uses redb. Follow the [offline migration procedure](gateway-build-storage.md#english)
-before starting this version on a legacy RocksDB volume. Preserve the old source
-and backup; image rollback does not reverse the storage conversion.
+The current Gateway does not use or read an outbox. The standalone converter
+described in [gateway builds and storage](gateway-build-storage.md#english) is
+retained only for historical data conversion between older versions; it is not
+part of a current-version upgrade. Preserve old volumes and data until pending
+reports have been drained or manually reconciled. Do not assume the new Gateway
+will replay them.
 
 ## Kubernetes path
 
@@ -112,14 +118,13 @@ Ingress or Gateway API HTTPRoute for the public console and gateway. Inject
 secrets with a Secret or your existing secret controller. Use managed or
 separately operated PostgreSQL and Redis.
 
-The gateway has a durable per-instance outbox. A StatefulSet with one persistent
-volume and stable instance ID per replica is a straightforward initial choice;
-never share one redb outbox directory between replicas. Configure health/readiness
-probes, graceful termination and private access to callback APIs. Run schema
-initialization as a controlled fresh-install Job and database upgrades as
-separate reviewed jobs. Cluster storage, ingress and availability choices are
-environment-specific; this repository provides executable Compose files and
-this Kubernetes design, not a validated Helm chart.
+The gateway needs no per-instance persistent volume for usage delivery. Configure
+health/readiness probes, graceful termination and private access to internal
+APIs. Reports use bounded in-process retries; process crashes do not leave a local
+queue for recovery. Run schema initialization as a controlled fresh-install Job
+and database upgrades as separate reviewed jobs. Cluster storage, ingress and
+availability choices are environment-specific; this repository provides
+executable Compose files and this Kubernetes design, not a validated Helm chart.
 
 ## What the checks establish
 

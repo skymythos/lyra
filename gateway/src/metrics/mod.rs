@@ -267,11 +267,7 @@ pub struct GatewayMetrics {
     final_model_duration: FinalModelHistogram,
     final_model_first_output: FinalModelHistogram,
     usage_reports: Family<ResultLabels, Counter>,
-    backfill_depth: Gauge,
-    usage_report_queue_depth: Gauge,
-    usage_report_queue_capacity: Gauge,
-    usage_report_batches: Family<ResultLabels, Counter>,
-    usage_report_batch_items: Counter,
+    usage_reports_inflight: Gauge,
     recovered_panics: Family<PanicBoundaryLabels, Counter>,
     background_actor_events: Family<ActorEventLabels, Counter>,
 }
@@ -431,35 +427,11 @@ impl GatewayMetrics {
             "Usage report outcomes",
             usage_reports.clone(),
         );
-        let backfill_depth = Gauge::default();
+        let usage_reports_inflight = Gauge::default();
         registry.register(
-            "tclaw_gateway_usage_backfill_depth",
-            "Current usage/report backfill queue depth",
-            backfill_depth.clone(),
-        );
-        let usage_report_queue_depth = Gauge::default();
-        registry.register(
-            "tclaw_gateway_usage_report_queue_depth",
-            "Current number of serialized usage reports waiting for a fixed reporter worker",
-            usage_report_queue_depth.clone(),
-        );
-        let usage_report_queue_capacity = Gauge::default();
-        registry.register(
-            "tclaw_gateway_usage_report_queue_capacity",
-            "Configured capacity of the bounded usage report queue",
-            usage_report_queue_capacity.clone(),
-        );
-        let usage_report_batches = Family::default();
-        registry.register(
-            "tclaw_gateway_usage_report_batches",
-            "Batchreport HTTP attempts by bounded outcome",
-            usage_report_batches.clone(),
-        );
-        let usage_report_batch_items = Counter::default();
-        registry.register(
-            "tclaw_gateway_usage_report_batch_items",
-            "Total usage reports in successfully processed batchreport envelopes",
-            usage_report_batch_items.clone(),
+            "tclaw_gateway_usage_reports_inflight",
+            "Current synchronous usage report calls awaiting Platform acknowledgement",
+            usage_reports_inflight.clone(),
         );
         let recovered_panics = Family::default();
         registry.register(
@@ -533,11 +505,7 @@ impl GatewayMetrics {
             final_model_duration,
             final_model_first_output,
             usage_reports,
-            backfill_depth,
-            usage_report_queue_depth,
-            usage_report_queue_capacity,
-            usage_report_batches,
-            usage_report_batch_items,
+            usage_reports_inflight,
             recovered_panics,
             background_actor_events,
         }
@@ -932,29 +900,9 @@ impl GatewayMetrics {
             .inc();
     }
 
-    pub fn observe_usage_report_batch(&self, result: &str, size: usize) {
-        let result = closed(result, &["success", "error", "unsupported", "unknown"]);
-        let success = result == "success";
-        self.usage_report_batches
-            .get_or_create(&ResultLabels { result })
-            .inc();
-        if success && size > 0 {
-            self.usage_report_batch_items.inc_by(size as u64);
-        }
-    }
-
-    pub fn set_usage_report_queue_depth(&self, depth: usize) {
-        self.usage_report_queue_depth
-            .set(depth.min(i64::MAX as usize) as i64);
-    }
-
-    pub fn set_usage_report_queue_capacity(&self, capacity: usize) {
-        self.usage_report_queue_capacity
-            .set(capacity.min(i64::MAX as usize) as i64);
-    }
-
-    pub fn set_backfill_depth(&self, depth: usize) {
-        self.backfill_depth.set(depth.min(i64::MAX as usize) as i64);
+    pub(crate) fn set_usage_reports_inflight(&self, count: usize) {
+        self.usage_reports_inflight
+            .set(count.min(i64::MAX as usize) as i64);
     }
 
     pub(crate) fn observe_recovered_panic(&self, boundary: &str) {
@@ -1952,9 +1900,7 @@ mod tests {
             Duration::from_millis(250),
         );
         metrics.observe_auth_rejection("sk-apg-secret-value");
-        metrics.set_usage_report_queue_capacity(16_384);
-        metrics.set_usage_report_queue_depth(7);
-        metrics.observe_usage_report_batch("success", 2);
+        metrics.set_usage_reports_inflight(7);
         let text = exposition(&registry);
         assert!(text.contains("tclaw_gateway_user_model_requests_total{user_id=\"user-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",provider_id=\"21\",outcome=\"success\"} 1"));
         assert!(text.contains("tclaw_gateway_user_model_request_duration_seconds_count{user_id=\"user-42\",apikey_id=\"key-public-7\",model_id=\"gpt-5\",provider_id=\"21\"} 1"));
@@ -1965,12 +1911,8 @@ mod tests {
         assert!(text.contains("tclaw_gateway_llm_limit_denied_total{user_id=\"user-42\",apikey_id=\"key-public-7\",limit_type=\"apikey_rpm\"} 1"));
         assert!(text.contains("tclaw_gateway_final_model_requests_total{model_id=\"claude-haiku-4-5\",api_protocol=\"anthropic_messages\",outcome=\"success\",fallback=\"true\"} 1"));
         assert!(text.contains("tclaw_gateway_auth_rejections_total{reason=\"unknown\"} 1"));
-        assert!(text.contains("tclaw_gateway_usage_report_queue_capacity 16384"));
-        assert!(text.contains("tclaw_gateway_usage_report_queue_depth 7"));
-        assert!(text.contains("tclaw_gateway_usage_report_batches_total{result=\"success\"} 1"));
-        assert!(text.contains("tclaw_gateway_usage_report_batch_items_total 2"));
+        assert!(text.contains("tclaw_gateway_usage_reports_inflight 7"));
         assert!(!text.contains("tclaw_gateway_llm_requests_total"));
-        assert!(!text.contains("tclaw_gateway_usage_report_batch_size"));
         assert!(!text.contains("sk-apg-secret-value"));
     }
 

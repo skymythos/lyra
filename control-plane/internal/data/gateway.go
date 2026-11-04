@@ -205,7 +205,7 @@ func sameUnknownConfirmationIdentity(a, b *UsageRecord) bool {
 	return sameOptionalInt(a.UsageReportSchemaVersion, b.UsageReportSchemaVersion) &&
 		sameOptionalString(a.ClientIP, b.ClientIP) && sameOptionalBool(a.IsStream, b.IsStream) &&
 		sameOptionalString(a.RequestPath, b.RequestPath) && sameJSONValue(a.RouteTrace, b.RouteTrace) &&
-		a.UserID == b.UserID && a.Model == b.Model && sameOptionalString(a.ResponseModel, b.ResponseModel) &&
+		sameOptionalInt64(a.UserID, b.UserID) && a.Model == b.Model && sameOptionalString(a.ResponseModel, b.ResponseModel) &&
 		a.Family == b.Family && a.Vendor == b.Vendor && a.IsFallback == b.IsFallback &&
 		sameJSONValue(a.ToolFacts, b.ToolFacts) && sameJSONValue(a.ToolPricingSnapshot, b.ToolPricingSnapshot) &&
 		a.ToolSuccessfulCalls == b.ToolSuccessfulCalls && sameOptionalAmount(a.ToolOriginalCostUSD, b.ToolOriginalCostUSD) &&
@@ -232,7 +232,7 @@ func sameTerminalUsageFacts(a, b *UsageRecord) bool {
 		sameOptionalString(a.ResourceStatus, b.ResourceStatus) && sameOptionalString(a.DeliveryStatus, b.DeliveryStatus) &&
 		sameOptionalString(a.UpstreamRequestID, b.UpstreamRequestID) && sameOptionalString(a.ClientIP, b.ClientIP) &&
 		sameOptionalBool(a.IsStream, b.IsStream) && sameOptionalString(a.RequestPath, b.RequestPath) &&
-		sameJSONValue(a.RouteTrace, b.RouteTrace) && a.UserID == b.UserID && a.Model == b.Model &&
+		sameJSONValue(a.RouteTrace, b.RouteTrace) && sameOptionalInt64(a.UserID, b.UserID) && a.Model == b.Model &&
 		sameOptionalString(a.ResponseModel, b.ResponseModel) && a.Family == b.Family && a.Vendor == b.Vendor &&
 		a.FirstTokenMs == b.FirstTokenMs && a.DurationMs == b.DurationMs && a.InputTokens == b.InputTokens &&
 		a.OutputTokens == b.OutputTokens && a.CachedTokens == b.CachedTokens && a.ReasoningTokens == b.ReasoningTokens &&
@@ -271,6 +271,10 @@ func sameOptionalString(a, b *string) bool {
 }
 
 func sameOptionalInt(a, b *int) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+func sameOptionalInt64(a, b *int64) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 

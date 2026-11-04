@@ -262,15 +262,17 @@ where
         let mut replayable = match ReplayableRequest::capture(request).await {
             Ok(request) => request,
             Err(_) => {
-                return self.reported_error(
-                    &snapshot,
-                    &metadata,
-                    &path,
-                    started,
-                    StatusCode::BAD_REQUEST,
-                    "read request body failed",
-                    "invalid_body",
-                );
+                return self
+                    .reported_error(
+                        &snapshot,
+                        &metadata,
+                        &path,
+                        started,
+                        StatusCode::BAD_REQUEST,
+                        "read request body failed",
+                        "invalid_body",
+                    )
+                    .await;
             }
         };
         let family = detect_family(&path);
@@ -281,7 +283,8 @@ where
 
         if let Some((status, message, code)) = funding_error(&snapshot) {
             return self
-                .reported_error(&snapshot, &metadata, &path, started, status, message, code);
+                .reported_error(&snapshot, &metadata, &path, started, status, message, code)
+                .await;
         }
 
         let mut managed_search = match managed_web_search::detect(&path, replayable.body()) {
@@ -344,7 +347,8 @@ where
             non_funding_policy_error(&snapshot, &requested_model, output_budget)
         {
             return self
-                .reported_error(&snapshot, &metadata, &path, started, status, message, code);
+                .reported_error(&snapshot, &metadata, &path, started, status, message, code)
+                .await;
         }
 
         if stream
@@ -393,24 +397,26 @@ where
                 estimated_input,
                 quota_duration,
             );
-            return self.quota_error(
-                &snapshot,
-                &metadata,
-                &path,
-                &requested_model,
-                stream,
-                started,
-                permit,
-                &decision,
-                layers.as_slice(),
-                estimated_input,
-                managed_retry
-                    && matches!(
-                        decision.reason,
-                        Some(crate::quota::EmergencyReason::InsufficientCapacity)
-                            | Some(crate::quota::EmergencyReason::GrantExpired)
-                    ),
-            );
+            return self
+                .quota_error(
+                    &snapshot,
+                    &metadata,
+                    &path,
+                    &requested_model,
+                    stream,
+                    started,
+                    permit,
+                    &decision,
+                    layers.as_slice(),
+                    estimated_input,
+                    managed_retry
+                        && matches!(
+                            decision.reason,
+                            Some(crate::quota::EmergencyReason::InsufficientCapacity)
+                                | Some(crate::quota::EmergencyReason::GrantExpired)
+                        ),
+                )
+                .await;
         }
         if snapshot.config.supply_enabled {
             let error = if managed_search {
@@ -438,6 +444,36 @@ where
             if let Some(error) = error {
                 self.quota.rollback(&permit);
                 self.quota.release(&permit);
+                let finalizer = Finalizer::new(
+                    snapshot.clone(),
+                    metadata.clone(),
+                    path.clone(),
+                    requested_model.clone(),
+                    requested_model.clone(),
+                    stream,
+                    started,
+                    error.0,
+                    self.reporter.clone(),
+                    self.quota.clone(),
+                    Permit::default(),
+                    self.observability.clone(),
+                    None,
+                );
+                if finalizer
+                    .finish(
+                        &status_label(error.0),
+                        ParseResult::default(),
+                        None,
+                        super::delivery::DELIVERY_COMPLETED,
+                    )
+                    .await
+                    .is_err()
+                {
+                    return super::delivery::usage_report_error_response(
+                        &path,
+                        &metadata.request_id,
+                    );
+                }
                 return with_request_id(
                     protocol_error(
                         &path,
@@ -497,7 +533,7 @@ where
         clippy::too_many_arguments,
         reason = "terminal report context remains explicit"
     )]
-    fn reported_error(
+    async fn reported_error(
         &self,
         snapshot: &ApiKeySnapshot,
         metadata: &RequestMetadata,
@@ -519,13 +555,14 @@ where
             &self.quota,
             &self.observability,
         )
+        .await
     }
 
     #[allow(
         clippy::too_many_arguments,
         reason = "quota rejection preserves probe context"
     )]
-    fn quota_error(
+    async fn quota_error(
         &self,
         snapshot: &ApiKeySnapshot,
         metadata: &RequestMetadata,
@@ -581,16 +618,23 @@ where
                 None,
             );
             finalizer.quota_detail = quota_detail(decision, layers, estimated_input, code);
-            finalizer.finish(
-                &status_label(status),
-                ParseResult {
-                    family: detect_family(path),
-                    ..ParseResult::default()
-                },
-                None,
-                DELIVERY_UNKNOWN,
-            );
-            with_request_id(json_error(status, message, code), &metadata.request_id)
+            if finalizer
+                .finish(
+                    &status_label(status),
+                    ParseResult {
+                        family: detect_family(path),
+                        ..ParseResult::default()
+                    },
+                    None,
+                    DELIVERY_UNKNOWN,
+                )
+                .await
+                .is_err()
+            {
+                super::delivery::usage_report_error_response(path, &metadata.request_id)
+            } else {
+                with_request_id(json_error(status, message, code), &metadata.request_id)
+            }
         };
         let retry = decision.retry_after_seconds.max(1).to_string();
         if let Ok(value) = HeaderValue::from_str(&retry) {

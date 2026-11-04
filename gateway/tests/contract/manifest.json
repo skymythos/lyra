@@ -63,14 +63,14 @@
       "oracle": "every resolved logical request emits one provider-native report; confirmed invalid credentials emit none"
     },
     {
-      "id": "go-jsonl-replay",
+      "id": "usage-synchronous-ack",
       "area": "usage",
-      "oracle": "Rust reads Go YYYY-MM-DD.jsonl, legacy .tmp and .jsonl.replay-* files, uploads valid lines in bounded batches and retains every failed line"
+      "oracle": "request completion awaits a matching recorded Platform acknowledgement; reports are never queued or replayed from local storage"
     },
     {
-      "id": "usage-batch-report",
+      "id": "usage-bounded-retry",
       "area": "usage",
-      "oracle": "startup probes the derived batchreport route without recording usage; supported routes micro-batch 1..64 reports, retry only retryable items, fall back to singles on 404/405 and preserve every permanent failure"
+      "oracle": "single reports reuse the same request ID for at most three attempts within ten seconds; an unconfirmed report fails response completion"
     },
     {
       "id": "generation-fence",
@@ -95,7 +95,7 @@
     {
       "id": "background-actor-supervision",
       "area": "runtime",
-      "oracle": "quota, invalidation, legacy backfill and usage reporter actor panics are observed and restarted with bounded delay; durable usage leases are released before retry"
+      "oracle": "quota and invalidation actor panics are observed and restarted with bounded delay; synchronous usage reports have no background delivery actor"
     }
   ]
 }

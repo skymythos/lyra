@@ -2,7 +2,7 @@ use std::{error::Error, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use prometheus_client::{encoding::text::encode, registry::Registry};
-use tokio::{task::JoinSet, time};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -19,19 +19,16 @@ use crate::{
     provider::transport::SharedTransport,
     quota::{Manager, ManagerConfig},
     server,
-    usage::{BackfillQueue, DurableUsageOutbox, UsageReportUploader},
     web_search::RedisWebSearchBackend,
 };
 
 mod invalidation;
 mod quota_sync;
 mod supervisor;
-mod usage_capability;
 pub(crate) mod usage_reporter;
 
 use invalidation::InvalidationSubscriber;
 use quota_sync::QuotaSyncActor;
-use usage_reporter::UsageReporterConfig;
 use usage_reporter::{PlatformUsageUploader, UsageReporter};
 
 /// Assemble all production adapters and run until a signal or listener failure.
@@ -84,58 +81,11 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     let mut registry = Registry::default();
     let gateway_metrics = Arc::new(GatewayMetrics::register(&mut registry));
-    let backfill = BackfillQueue::new(config.backfill_dir.clone());
-    let usage_outbox = DurableUsageOutbox::open(config.usage_outbox_dir.clone())?;
-    let usage_batch_url = match usage_capability::resolve_batch_report_url(
-        config.usage_report_url.as_deref().unwrap_or_default(),
-        &config.usage_batch_report_url,
-    ) {
-        Ok(candidate) => match tokio::time::timeout(
-            Duration::from_secs(1),
-            usage_capability::probe_batch_report_capability(&platform, &candidate),
-        )
-        .await
-        {
-            Ok(Ok(true)) => {
-                tracing::info!(batch_url = %candidate, "usage batchreport capability detected");
-                candidate
-            }
-            Ok(Ok(false)) => {
-                tracing::info!(batch_url = %candidate, "usage batchreport endpoint unavailable; using single reports");
-                String::new()
-            }
-            Ok(Err(_)) | Err(_) => {
-                tracing::warn!(batch_url = %candidate, "usage batchreport capability probe inconclusive; using single reports");
-                String::new()
-            }
-        },
-        Err(_) => {
-            tracing::warn!("usage batchreport capability discovery skipped");
-            String::new()
-        }
-    };
-    let usage_batch_enabled = !usage_batch_url.is_empty();
-    let effective_usage_batch_size = if usage_batch_enabled {
-        config.usage_report_batch_size
-    } else {
-        1
-    };
-    let usage_uploader = PlatformUsageUploader::new(
-        platform.clone(),
-        config.usage_report_url.clone().unwrap_or_default(),
-    )
-    .with_batch_url(usage_batch_url);
-    let reporter = UsageReporter::start_batched_observed(
-        usage_uploader.clone(),
-        usage_outbox.clone(),
-        UsageReporterConfig {
-            capacity: config.usage_report_queue_size,
-            workers: config.usage_report_workers,
-            batch_enabled: usage_batch_enabled,
-            batch_size: effective_usage_batch_size,
-            batch_wait: config.usage_report_batch_wait,
-            batch_max_bytes: config.usage_report_batch_max_bytes,
-        },
+    let reporter = UsageReporter::new_observed(
+        PlatformUsageUploader::new(
+            platform.clone(),
+            config.usage_report_url.clone().unwrap_or_default(),
+        ),
         gateway_metrics.clone(),
     );
     let token_metrics = Arc::new(TokenMetricsPool::register(
@@ -211,27 +161,6 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                 .run(cancel)
         },
     ));
-    let backfill_config = LegacyBackfillImportConfig {
-        interval: config.backfill_interval,
-        batch_size: effective_usage_batch_size,
-        batch_max_bytes: config.usage_report_batch_max_bytes,
-    };
-    let backfill_metrics = gateway_metrics.clone();
-    let backfill_task = tokio::spawn(supervisor::supervise_actor(
-        "legacy_backfill",
-        shutdown.clone(),
-        supervisor::DEFAULT_RESTART_DELAY,
-        Some(gateway_metrics.clone()),
-        move |cancel| {
-            run_backfill_sweeper(
-                backfill.clone(),
-                usage_outbox.clone(),
-                backfill_config,
-                backfill_metrics.clone(),
-                cancel,
-            )
-        },
-    ));
     let signal_task = tokio::spawn(wait_for_shutdown_signal(shutdown.clone()));
     #[derive(Clone, Copy, Debug)]
     enum ListenerKind {
@@ -302,7 +231,6 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     for (actor, task) in [
         ("quota_sync", quota_task),
         ("invalidation", invalidation_task),
-        ("legacy_backfill", backfill_task),
     ] {
         if let Err(error) = task.await {
             tracing::error!(
@@ -318,14 +246,28 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     }
     signal_task.abort();
-    if let Err(error) = reporter.shutdown(config.shutdown_timeout).await {
+    // A disconnected client's upstream drain may not have reached submit yet.
+    // Wait for those request-owned tasks before observing reporter quiescence.
+    let usage_completed = tokio::time::timeout(config.shutdown_timeout, async {
+        loop {
+            let status = drain.status(reporter.pending());
+            if status.upstream_body_drains == 0 && status.inflight_streams == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        reporter.shutdown(config.shutdown_timeout).await
+    })
+    .await;
+    if !matches!(usage_completed, Ok(result) if !result.deadline_reached) {
+        let status = drain.status(reporter.pending());
         tracing::error!(
-            target: "gateway.runtime.supervisor",
-            actor = "usage_reporter",
-            "usage reporter supervisor task failed"
+            pending = status.usage_reports_inflight,
+            upstream_body_drains = status.upstream_body_drains,
+            "synchronous usage reports did not finish before shutdown"
         );
         if run_error.is_none() {
-            run_error = Some(Box::new(error));
+            run_error = Some("synchronous usage report shutdown deadline exceeded".into());
         }
     }
     tracing::debug!(
@@ -435,84 +377,6 @@ fn plain_response(
         .expect("fixed runtime response is valid")
 }
 
-#[derive(Clone, Copy)]
-struct LegacyBackfillImportConfig {
-    interval: Duration,
-    batch_size: usize,
-    batch_max_bytes: usize,
-}
-
-async fn run_backfill_sweeper(
-    queue: BackfillQueue,
-    outbox: DurableUsageOutbox,
-    config: LegacyBackfillImportConfig,
-    metrics: Arc<GatewayMetrics>,
-    shutdown: CancellationToken,
-) {
-    let mut ticker = backfill_sweep_ticker(config.interval);
-    loop {
-        tokio::select! {
-            _ = shutdown.cancelled() => return,
-            _ = ticker.tick() => {
-                let queue = queue.clone();
-                let importer = OutboxImporter { outbox: outbox.clone() };
-                let directory = queue.directory().to_path_buf();
-                match tokio::task::spawn_blocking(move || {
-                    let depth = backfill_depth(&directory);
-                    let replay = queue.replay_once_batched(
-                        &importer,
-                        config.batch_size,
-                        config.batch_max_bytes,
-                    )?;
-                    Ok::<_, crate::usage::BackfillError>((replay, depth))
-                }).await {
-                    Ok(Ok((_, depth))) => {
-                        metrics.set_backfill_depth(depth);
-                    }
-                    Ok(Err(error)) => tracing::warn!(
-                        target: "gateway.runtime.legacy_backfill",
-                        error = %error,
-                        "legacy usage backfill import failed"
-                    ),
-                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                    Err(error) => tracing::error!(
-                        target: "gateway.runtime.legacy_backfill",
-                        cancelled = error.is_cancelled(),
-                        "legacy usage backfill task failed"
-                    ),
-                }
-            }
-        }
-    }
-}
-
-fn backfill_sweep_ticker(interval: Duration) -> time::Interval {
-    let interval = interval.max(Duration::from_secs(1));
-    let mut ticker = time::interval_at(time::Instant::now() + interval, interval);
-    ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    ticker
-}
-
-fn backfill_depth(directory: &std::path::Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return 0;
-    };
-    entries.filter_map(Result::ok).count()
-}
-
-struct OutboxImporter {
-    outbox: DurableUsageOutbox,
-}
-
-impl UsageReportUploader for OutboxImporter {
-    fn upload(&self, body: &[u8]) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let mut report: crate::usage::UsageReport = serde_json::from_slice(body)?;
-        report.normalize_legacy_backfill_status();
-        self.outbox.append(&report)?;
-        Ok(())
-    }
-}
-
 async fn wait_for_shutdown_signal(shutdown: CancellationToken) {
     #[cfg(unix)]
     {
@@ -527,22 +391,4 @@ async fn wait_for_shutdown_signal(shutdown: CancellationToken) {
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
     shutdown.cancel();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn backfill_sweeper_waits_one_full_interval_before_first_tick() {
-        let mut ticker = backfill_sweep_ticker(Duration::from_secs(60));
-
-        assert!(time::timeout(Duration::ZERO, ticker.tick()).await.is_err());
-        time::advance(Duration::from_secs(59)).await;
-        assert!(time::timeout(Duration::ZERO, ticker.tick()).await.is_err());
-        time::advance(Duration::from_secs(1)).await;
-        time::timeout(Duration::ZERO, ticker.tick())
-            .await
-            .expect("first sweep should become ready after one full interval");
-    }
 }

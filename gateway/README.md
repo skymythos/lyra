@@ -4,28 +4,42 @@
 
 AI Gateway is a Rust HTTP gateway for OpenAI Chat Completions and Responses,
 Anthropic Messages, and Gemini-compatible provider traffic. It resolves API-key
-identity and routing data from Redis, applies distributed quota coordination,
-forwards requests to the configured provider, and persists usage reports for
-delivery to an external usage endpoint.
+identity and routing data from Redis, forwards requests to the configured
+provider, and synchronously reports usage to the configured endpoint before
+confirming request success.
 
 ## What is included
 
 - API-key identity resolution from Redis and a short-lived in-process cache.
-- Workspace and API-key RPM, TPM, concurrency, and spend-limit enforcement
-  coordinated through Redis.
+- API-key identity and routing projections from Redis, with applicable USD
+  spending-limit enforcement.
 - OpenAI, Anthropic, and Gemini request and streaming response handling.
 - Managed web search for all three protocols when the requested model's Redis
   projection enables it and the referenced provider is present in the Redis
   provider registry.
 - Provider fallback, request metrics, OpenTelemetry integration, and Prometheus
   metrics on a separate listener.
-- A durable local usage outbox with retryable reporting to the configured usage
-  endpoint.
+- Synchronous single-report delivery with bounded retries; no local outbox or
+  background report delivery.
 
 The gateway is one component of a larger system. Redis must contain valid
 identity and routing projections, and a compatible service must receive usage
-reports. The matching control plane and its embedded console are in `control-plane/`.
+reports. Each report is attempted at most three times with 200 ms and 400 ms
+backoffs within a 10 second total budget. The report is accepted only when the
+service returns HTTP success, `recorded=true`, and the matching `request_id`;
+`settled=true` is not required. The matching control plane and its embedded
+console are in `control-plane/`.
 Use the root Makefile and deployment guide to run both components together.
+
+Non-streaming responses are buffered in memory up to 64 MiB and are not returned
+successfully before report acknowledgement. Streaming chunks are forwarded as
+they arrive. From the first terminal hint, the gateway holds up to 4 MiB or
+1,024 tail frames while collecting final usage; the success terminal frame or EOF
+waits for acknowledgement. If reporting fails, the response ends with an error and is not marked complete;
+already forwarded chunks cannot be recalled. After a client disconnect, the
+gateway makes a bounded in-process effort to drain upstream and report usage.
+A process crash has no local durable recovery path. A report failure does not
+prove that upstream inference was not executed or charged.
 
 ## Requirements
 
@@ -75,8 +89,8 @@ fixtures are not a production provisioning API.
 
 ## Build modes and storage upgrades
 
-See [gateway builds and durable storage](../docs/gateway-build-storage.md#english)
-for the quick profile, optional AWS build, and offline RocksDB-to-redb conversion.
+See [gateway builds and storage](../docs/gateway-build-storage.md#english)
+for the quick profile, optional AWS build, and legacy outbox conversion maintenance.
 
 ## Container image
 
@@ -86,8 +100,7 @@ Build a local image with the public Rust and Debian base images:
 docker build -f gateway/Dockerfile -t ai-gateway:local .
 ```
 
-Run it with the same required configuration and durable directories mounted for
-the usage outbox:
+Run it with the same required configuration:
 
 ```bash
 docker run --rm \
@@ -95,13 +108,11 @@ docker run --rm \
   -e REDIS_ADDR=host.docker.internal:6379 \
   -e PLATFORM_USAGE_REPORT_URL=http://host.docker.internal:18889/inner/api/v1/gateway/usage/report \
   -e GATEWAY_INSTANCE_ID=local-gateway-1 \
-  -v ai-gateway-data:/var/lib/ai-gateway \
   ai-gateway:local
 ```
 
-The image runs the `tclaw-gateway` binary as an unprivileged user. The named
-volume preserves the image's writable directory ownership. For Linux hosts,
-choose addresses that are reachable from the container; the
+The image runs the `tclaw-gateway` binary as an unprivileged user. For Linux
+hosts, choose addresses that are reachable from the container; the
 `host.docker.internal` example is primarily for Docker Desktop environments.
 
 ## Testing and checks
@@ -138,9 +149,9 @@ Third-party dependencies retain their respective licenses.
 
 ## Workspace provider accounts
 
-The matching Control Plane can manage Workspace model offers and provider balances. When the trusted API-key snapshot has `workspace_supply_enabled=true`, Gateway requires an authenticated supply reservation before executing inference. It derives `/inner/api/v1/workspace-supply/reserve` from the configured standard usage-report endpoint, preserving its origin and path prefix. Missing or rejected reservations fail closed; Gateway never falls back to the legacy upstream for an enabled Workspace.
+The matching Control Plane can manage Workspace model offers and provider balances. When the trusted API-key snapshot has `supply_enabled=true`, Gateway requires an authenticated supply reservation before executing inference. It derives `/inner/api/v1/supply/reserve` from the configured standard usage-report endpoint, preserving its origin and path prefix. Missing or rejected reservations fail closed; Gateway never falls back to the legacy upstream for an enabled Workspace.
 
-Control Plane chooses a compatible provider by priority and available funds, and freezes its purchase prices. Gateway uses the returned target and upstream model only on that request's snapshot, bounds the provider's output, and persists `supply_reservation_id` with the native usage report. Control Plane owns normalization, monetary settlement and reconciliation. A replayed reservation cannot trigger another execution. Unknown outcomes retain reserved funds for reconciliation.
+Control Plane chooses a compatible provider by priority and available funds, and freezes its purchase prices. Gateway uses the returned target and upstream model only on that request's snapshot, bounds the provider's output, and includes `supply_reservation_id` in the usage report. Control Plane owns normalization, monetary settlement and reconciliation. A replayed reservation cannot trigger another execution. Unknown outcomes retain reserved funds for reconciliation.
 
 Each reservation currently covers one inference call. Gateway-managed multi-call WebSearch and legacy model fallback chains are not used on this path; supplier selection occurs in Control Plane before execution. Existing Workspaces without the feature flag retain their legacy routing behavior. Use matching Control Plane and Gateway releases for this feature. The open-source contract has no customer retail price, wallet debit, recharge, payment, or subscription flow.
 

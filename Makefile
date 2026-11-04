@@ -2,10 +2,11 @@
 PYTHON ?= python3
 COMPOSE = docker compose --env-file .env -f deploy/compose.yaml
 
-.PHONY: help doctor init build build-gateway build-gateway-quick build-control-plane build-console release verify verify-gateway verify-outbox-migration verify-control-plane check images up up-prebuilt down logs status smoke deps dev dev-control-plane dev-gateway dev-console
+.PHONY: help doctor init build build-gateway build-gateway-quick build-control-plane build-console release verify verify-gateway verify-usage-settlement verify-outbox-migration verify-control-plane check images up up-prebuilt down logs status smoke deps dev dev-control-plane dev-gateway dev-console
 
 help:
 	@printf '%s\n' 'make doctor       Check native build tools and Docker' 'make build        Build console, Go server and Rust gateway locally' 'make build-gateway-quick Build the Rust gateway with the quick profile' 'make verify       Run frontend, Go, Rust and repository checks (requires Docker)' 'make verify-outbox-migration Check the standalone usage outbox migration tool' 'make dev          Run native services and Vite with containerized dependencies' 'make up           Build images and start the complete Compose deployment' 'make smoke        Verify the running deployment and embedded console' 'make down         Stop Compose services; retain persistent volumes'
+	@printf '%s\n' 'make verify-usage-settlement Build both services and test real PostgreSQL settlement with lost acknowledgements'
 
 doctor:
 	$(PYTHON) scripts/dev.py doctor
@@ -30,7 +31,7 @@ build-gateway-quick:
 release: build-control-plane
 	cargo build --release --locked -p ai-gateway --bin tclaw-gateway
 
-verify: check verify-control-plane verify-gateway
+verify: check verify-control-plane verify-gateway verify-usage-settlement
 
 check:
 	$(PYTHON) -B tools/test_open_source.py
@@ -47,6 +48,9 @@ verify-gateway:
 	cargo build --locked -p ai-gateway --bin tclaw-gateway --no-default-features
 	cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
 	cargo test --workspace --no-default-features --locked
+
+verify-usage-settlement: build-control-plane build-gateway
+	$(PYTHON) scripts/test_usage_settlement_e2e.py
 
 verify-outbox-migration:
 	cargo fmt --manifest-path tools/usage-outbox-migrate/Cargo.toml -- --check

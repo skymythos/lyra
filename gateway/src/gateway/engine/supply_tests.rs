@@ -154,11 +154,7 @@ async fn run_request(
         .await;
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    harness
-        .reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .unwrap();
+    harness.reporter.shutdown(Duration::from_secs(1)).await;
     (status, bytes, harness.uploader.0.lock().unwrap().clone())
 }
 
@@ -435,6 +431,8 @@ async fn spend_limit_rejection_surfaces_code_and_message_in_order() {
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["error"]["code"], reason);
         assert_eq!(body["error"]["message"], message);
-        assert!(reports.is_empty());
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].status, "http_402");
+        assert!(reports[0].token_detail.usage.is_empty());
     }
 }

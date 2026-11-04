@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 
 #[path = "supply_tests.rs"]
 mod supply_tests;
+#[path = "sync_boundary_tests.rs"]
+mod sync_boundary_tests;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -22,8 +24,12 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use prometheus_client::registry::Registry;
 use serde_json::{Map, json};
-use tempfile::{TempDir, tempdir};
-use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle, time};
+use tokio::{
+    net::TcpListener,
+    sync::{Notify, mpsc, watch},
+    task::JoinHandle,
+    time,
+};
 
 use crate::{
     gateway::{
@@ -37,7 +43,7 @@ use crate::{
     metrics::TokenMetricsConfig,
     quota::{ManagerConfig, Scope},
     runtime::usage_reporter::{UploadError, UsageReportUploadPort},
-    usage::{DurableUsageOutbox, Family, ToolExecution, ToolFacts, UsageReport},
+    usage::{Family, ToolExecution, ToolFacts, UsageReport},
     web_search::{
         ProviderKind, SearchBackend, SearchError, SearchRequest, SearchResponse, SearchResult,
         SearchScene,
@@ -56,6 +62,64 @@ impl UsageReportUploadPort for CaptureUploader {
             .push(report.clone());
         Ok(())
     }
+}
+
+#[derive(Clone)]
+struct GatedUploader {
+    reports: Arc<Mutex<Vec<UsageReport>>>,
+    started: Arc<Notify>,
+    release: watch::Receiver<bool>,
+    fail: bool,
+}
+
+#[async_trait]
+impl UsageReportUploadPort for GatedUploader {
+    async fn upload(&self, report: &UsageReport) -> Result<(), UploadError> {
+        self.reports
+            .lock()
+            .expect("gated reports")
+            .push(report.clone());
+        self.started.notify_one();
+        let mut release = self.release.clone();
+        while !*release.borrow() {
+            release.changed().await.map_err(|_| "gate closed")?;
+        }
+        if self.fail {
+            Err(std::io::Error::other("injected Platform rejection").into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn gated_stream_finalizer(reporter: UsageReporter, path: &str, request_id: &str) -> Finalizer {
+    let mut registry = Registry::default();
+    Finalizer::new(
+        valid_snapshot(1, "user-gated-stream", 1, 0),
+        RequestMetadata {
+            request_id: request_id.into(),
+            trace_id: None,
+            client_ip: String::new(),
+        },
+        path.into(),
+        "model-1".into(),
+        "model-1".into(),
+        true,
+        RequestStarted::now(),
+        StatusCode::OK,
+        reporter,
+        Arc::new(Manager::new(ManagerConfig::new("instance-gated-stream"))),
+        Permit::default(),
+        Observability {
+            metrics: Arc::new(GatewayMetrics::register(&mut registry)),
+            token_metrics: Arc::new(TokenMetricsPool::register(
+                &mut registry,
+                TokenMetricsConfig::default(),
+            )),
+            drain: None,
+        },
+        None,
+    )
 }
 
 struct LastFrameBody(Option<Bytes>);
@@ -99,7 +163,6 @@ struct ManagedSearchHarness {
     uploader: CaptureUploader,
     provider: ScriptedProvider,
     queries: Arc<Mutex<Vec<String>>>,
-    _directory: TempDir,
 }
 
 impl Drop for ScriptedProvider {
@@ -241,13 +304,8 @@ async fn managed_search_harness(
         cache,
         Duration::from_secs(1),
     ));
-    let directory = tempdir().expect("temporary usage directory");
     let uploader = CaptureUploader::default();
-    let reporter = UsageReporter::start(
-        uploader.clone(),
-        DurableUsageOutbox::open(directory.path()).expect("open usage outbox"),
-        2,
-    );
+    let reporter = UsageReporter::new(uploader.clone());
     let queries = Arc::new(Mutex::new(Vec::new()));
     let search: Arc<dyn SearchBackend> = Arc::new(CapturingSearchBackend {
         queries: Arc::clone(&queries),
@@ -278,7 +336,6 @@ async fn managed_search_harness(
         uploader,
         provider,
         queries,
-        _directory: directory,
     }
 }
 
@@ -343,11 +400,7 @@ async fn run_managed_search_json(
         .expect("gateway response body")
         .to_bytes();
     let body = serde_json::from_slice(&body).expect("gateway response JSON");
-    harness
-        .reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    harness.reporter.shutdown(Duration::from_secs(1)).await;
     let requests = harness
         .provider
         .requests
@@ -361,6 +414,7 @@ async fn run_managed_search_json(
         .clone();
     let reports = harness.uploader.0.lock().expect("capture mutex poisoned");
     assert_eq!(reports.len(), 1);
+    assert!(reports[0].first_token_latency_ms.is_some());
     (body, requests, queries, reports[0].clone())
 }
 
@@ -393,11 +447,7 @@ async fn run_managed_search_stream(
         .expect("gateway stream body")
         .to_bytes();
     let body = String::from_utf8(body.to_vec()).expect("UTF-8 stream");
-    harness
-        .reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    harness.reporter.shutdown(Duration::from_secs(1)).await;
     let requests = harness
         .provider
         .requests
@@ -825,6 +875,58 @@ async fn managed_web_search_responses_no_call_builds_protocol_sse() {
 }
 
 #[tokio::test]
+async fn non_stream_response_waits_for_ack_and_failed_ack_returns_502() {
+    for fail in [false, true] {
+        let model = "gated-json-model";
+        let planning = json!({
+            "id":"resp-gated","object":"response","status":"completed","model":model,
+            "output":[{"id":"msg-gated","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Ready","annotations":[]}]}],
+            "usage":{"input_tokens":4,"output_tokens":3,"total_tokens":7}
+        });
+        let mut harness = managed_search_harness(model, vec![json_reply(planning)]).await;
+        let (release_tx, release_rx) = watch::channel(false);
+        let uploader = GatedUploader {
+            reports: Arc::new(Mutex::new(Vec::new())),
+            started: Arc::new(Notify::new()),
+            release: release_rx,
+            fail,
+        };
+        let reporter = UsageReporter::new(uploader.clone());
+        harness.engine.reporter = reporter.clone();
+        let request = managed_search_request(
+            "/v1/responses",
+            "gated-json-request",
+            json!({"model":model,"input":"Answer","stream":false,"tools":[{"type":"web_search"}],"tool_choice":"auto"}),
+        );
+        let pending = tokio::spawn(async move { harness.engine.handle(request).await });
+        uploader.started.notified().await;
+        assert!(
+            !pending.is_finished(),
+            "headers must wait for Platform acknowledgement"
+        );
+        assert_eq!(
+            uploader.reports.lock().unwrap()[0].token_detail.usage["total_tokens"],
+            7
+        );
+        release_tx.send(true).unwrap();
+        let response = pending.await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        if fail {
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["error"]["code"],
+                "usage_report_failed"
+            );
+        } else {
+            assert_eq!(status, StatusCode::OK);
+            assert!(String::from_utf8_lossy(&body).contains("Ready"));
+        }
+        assert_eq!(reporter.pending(), 0);
+    }
+}
+
+#[tokio::test]
 async fn managed_web_search_messages_invalid_tool_uses_anthropic_error_without_provider_call() {
     let model = "messages-error-model";
     let harness = managed_search_harness(model, vec![]).await;
@@ -872,11 +974,7 @@ async fn managed_web_search_messages_invalid_tool_uses_anthropic_error_without_p
             .expect("query mutex poisoned")
             .is_empty()
     );
-    harness
-        .reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    harness.reporter.shutdown(Duration::from_secs(1)).await;
 }
 
 #[tokio::test]
@@ -921,11 +1019,7 @@ async fn managed_web_search_stream_codec_failure_returns_protocol_json_error() {
             .len(),
         1
     );
-    harness
-        .reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    harness.reporter.shutdown(Duration::from_secs(1)).await;
 }
 
 #[test]
@@ -1040,13 +1134,8 @@ async fn response_body_panic_is_returned_as_body_error_once() {
 
 #[tokio::test]
 async fn final_data_frame_completes_non_stream_usage_before_body_drop() {
-    let directory = tempdir().expect("temporary backfill directory");
     let uploader = CaptureUploader::default();
-    let reporter = UsageReporter::start(
-        uploader.clone(),
-        DurableUsageOutbox::open(directory.path()).expect("open usage outbox"),
-        2,
-    );
+    let reporter = UsageReporter::new(uploader.clone());
     let mut registry = Registry::default();
     let metrics = Arc::new(GatewayMetrics::register(&mut registry));
     let token_metrics = Arc::new(TokenMetricsPool::register(
@@ -1097,10 +1186,7 @@ async fn final_data_frame_completes_non_stream_usage_before_body_drop() {
         .expect("infallible body");
     assert_eq!(frame.into_data().expect("data frame"), payload);
     drop(body);
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    reporter.shutdown(Duration::from_secs(1)).await;
 
     let reports = uploader.0.lock().expect("capture mutex poisoned");
     assert_eq!(reports.len(), 1);
@@ -1110,14 +1196,96 @@ async fn final_data_frame_completes_non_stream_usage_before_body_drop() {
 }
 
 #[tokio::test]
-async fn client_drop_drains_resource_response_and_reports_billable_usage() {
-    let directory = tempdir().expect("temporary backfill directory");
-    let uploader = CaptureUploader::default();
-    let reporter = UsageReporter::start(
-        uploader.clone(),
-        DurableUsageOutbox::open(directory.path()).expect("open usage outbox"),
-        2,
+async fn openai_finish_reason_waits_for_later_usage_and_platform_ack_before_done() {
+    let (release_tx, release_rx) = watch::channel(false);
+    let uploader = GatedUploader {
+        reports: Arc::new(Mutex::new(Vec::new())),
+        started: Arc::new(Notify::new()),
+        release: release_rx,
+        fail: false,
+    };
+    let reporter = UsageReporter::new(uploader.clone());
+    let first = Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n");
+    let finish = Bytes::from_static(b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n");
+    let usage =
+        Bytes::from_static(b"data: {\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\n\n");
+    let done = Bytes::from_static(b"data: [DONE]\n\n");
+    let mut body = ObservedBody::stream(
+        QueuedBody(VecDeque::from([
+            first.clone(),
+            finish.clone(),
+            usage.clone(),
+            done.clone(),
+        ])),
+        gated_stream_finalizer(reporter.clone(), "/v1/chat/completions", "gated-openai"),
+        Duration::from_secs(1),
     );
+    let delivered_first = std::future::poll_fn(|context| Pin::new(&mut body).poll_frame(context))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivered_first.into_data().unwrap(), first);
+    let pending = tokio::spawn(async move { body.collect().await });
+    uploader.started.notified().await;
+    assert!(
+        !pending.is_finished(),
+        "success tail must wait for Platform acknowledgement"
+    );
+    let report = uploader.reports.lock().unwrap()[0].clone();
+    assert_eq!(report.token_detail.usage["prompt_tokens"], 7);
+    assert_eq!(report.token_detail.usage["completion_tokens"], 2);
+    release_tx.send(true).unwrap();
+    let tail = pending.await.unwrap().unwrap().to_bytes();
+    let expected = [finish.as_ref(), usage.as_ref(), done.as_ref()].concat();
+    assert_eq!(tail.as_ref(), expected);
+    assert_eq!(reporter.pending(), 0);
+}
+
+#[tokio::test]
+async fn anthropic_message_stop_waits_for_ack_and_failed_ack_errors_body() {
+    let (release_tx, release_rx) = watch::channel(false);
+    let uploader = GatedUploader {
+        reports: Arc::new(Mutex::new(Vec::new())),
+        started: Arc::new(Notify::new()),
+        release: release_rx,
+        fail: true,
+    };
+    let reporter = UsageReporter::new(uploader.clone());
+    let first = Bytes::from_static(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hello\"}}\n\n");
+    let usage = Bytes::from_static(b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\n");
+    let stop = Bytes::from_static(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+    let mut body = ObservedBody::stream(
+        QueuedBody(VecDeque::from([first.clone(), usage, stop])),
+        gated_stream_finalizer(reporter.clone(), "/v1/messages", "gated-anthropic"),
+        Duration::from_secs(1),
+    );
+    let delivered_first = std::future::poll_fn(|context| Pin::new(&mut body).poll_frame(context))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivered_first.into_data().unwrap(), first);
+    let pending = tokio::spawn(async move { body.collect().await });
+    uploader.started.notified().await;
+    assert!(
+        !pending.is_finished(),
+        "terminal event must wait for Platform acknowledgement"
+    );
+    assert_eq!(
+        uploader.reports.lock().unwrap()[0].token_detail.usage["output_tokens"],
+        3
+    );
+    release_tx.send(true).unwrap();
+    assert!(
+        pending.await.unwrap().is_err(),
+        "failed acknowledgement must fail the stream body"
+    );
+    assert_eq!(reporter.pending(), 0);
+}
+
+#[tokio::test]
+async fn client_drop_drains_resource_response_and_reports_billable_usage() {
+    let uploader = CaptureUploader::default();
+    let reporter = UsageReporter::new(uploader.clone());
     let mut registry = Registry::default();
     let drain = DrainController::new();
     let observability = Observability {
@@ -1175,11 +1343,8 @@ async fn client_drop_drains_resource_response_and_reports_billable_usage() {
     })
     .await
     .expect("background resource drain and durable usage upload");
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
-    assert_eq!(drain.status(reporter.pending()).usage_report_queue_depth, 0);
+    reporter.shutdown(Duration::from_secs(1)).await;
+    assert_eq!(drain.status(reporter.pending()).usage_reports_inflight, 0);
 
     let reports = uploader.0.lock().expect("capture mutex poisoned");
     assert_eq!(reports.len(), 1);
@@ -1193,20 +1358,9 @@ async fn client_drop_drains_resource_response_and_reports_billable_usage() {
 fn cancellation_drain_harness(
     request_id: &str,
     is_stream: bool,
-) -> (
-    UsageReporter,
-    CaptureUploader,
-    DrainController,
-    Finalizer,
-    TempDir,
-) {
-    let directory = tempdir().expect("temporary backfill directory");
+) -> (UsageReporter, CaptureUploader, DrainController, Finalizer) {
     let uploader = CaptureUploader::default();
-    let reporter = UsageReporter::start(
-        uploader.clone(),
-        DurableUsageOutbox::open(directory.path()).expect("open usage outbox"),
-        2,
-    );
+    let reporter = UsageReporter::new(uploader.clone());
     let mut registry = Registry::default();
     let drain = DrainController::new();
     let finalizer = Finalizer::new(
@@ -1235,12 +1389,12 @@ fn cancellation_drain_harness(
         },
         None,
     );
-    (reporter, uploader, drain, finalizer, directory)
+    (reporter, uploader, drain, finalizer)
 }
 
 #[tokio::test(start_paused = true)]
 async fn cancelled_client_waits_for_complete_billing_while_resource_data_stays_active() {
-    let (reporter, uploader, drain, finalizer, _directory) =
+    let (reporter, uploader, drain, finalizer) =
         cancellation_drain_harness("request-cancel-active-resource", false);
     let (sender, receiver) = mpsc::unbounded_channel();
     let body = ObservedBody::plain(
@@ -1269,10 +1423,7 @@ async fn cancelled_client_waits_for_complete_billing_while_resource_data_stays_a
     drop(sender);
     tokio::task::yield_now().await;
 
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    reporter.shutdown(Duration::from_secs(1)).await;
     assert_eq!(drain.status(reporter.pending()).upstream_body_drains, 0);
     let reports = uploader.0.lock().expect("capture mutex poisoned");
     assert_eq!(reports.len(), 1);
@@ -1284,7 +1435,7 @@ async fn cancelled_client_waits_for_complete_billing_while_resource_data_stays_a
 
 #[tokio::test(start_paused = true)]
 async fn cancelled_stream_waits_across_idle_windows_for_terminal_billing_usage() {
-    let (reporter, uploader, drain, finalizer, _directory) =
+    let (reporter, uploader, drain, finalizer) =
         cancellation_drain_harness("request-cancel-active-stream", true);
     let (sender, receiver) = mpsc::unbounded_channel();
     let body = ObservedBody::stream(
@@ -1318,10 +1469,7 @@ data: [DONE]
     drop(sender);
     tokio::task::yield_now().await;
 
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    reporter.shutdown(Duration::from_secs(1)).await;
     assert_eq!(drain.status(reporter.pending()).upstream_body_drains, 0);
     let reports = uploader.0.lock().expect("capture mutex poisoned");
     assert_eq!(reports.len(), 1);
@@ -1333,7 +1481,7 @@ data: [DONE]
 
 #[tokio::test(start_paused = true)]
 async fn cancelled_client_closes_and_reports_failure_after_ten_idle_minutes() {
-    let (reporter, uploader, drain, finalizer, _directory) =
+    let (reporter, uploader, drain, finalizer) =
         cancellation_drain_harness("request-cancel-idle-resource", false);
     let (sender, receiver) = mpsc::unbounded_channel();
     let body = ObservedBody::plain(
@@ -1353,10 +1501,7 @@ async fn cancelled_client_closes_and_reports_failure_after_ten_idle_minutes() {
     assert_eq!(drain.status(reporter.pending()).upstream_body_drains, 0);
     assert!(sender.send(Bytes::from_static(b"too late")).is_err());
 
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    reporter.shutdown(Duration::from_secs(1)).await;
     let reports = uploader.0.lock().expect("capture mutex poisoned");
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].status, "idle_timeout");
@@ -1366,13 +1511,8 @@ async fn cancelled_client_closes_and_reports_failure_after_ten_idle_minutes() {
 
 #[tokio::test]
 async fn provider_http_429_report_preserves_model_request_type_and_native_usage() {
-    let directory = tempdir().expect("temporary usage directory");
     let uploader = CaptureUploader::default();
-    let reporter = UsageReporter::start(
-        uploader.clone(),
-        DurableUsageOutbox::open(directory.path()).expect("open usage outbox"),
-        2,
-    );
+    let reporter = UsageReporter::new(uploader.clone());
     let mut registry = Registry::default();
     let observability = Observability {
         metrics: Arc::new(GatewayMetrics::register(&mut registry)),
@@ -1411,10 +1551,7 @@ async fn provider_http_429_report_preserves_model_request_type_and_native_usage(
     );
     let _ = std::future::poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await;
     drop(body);
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    reporter.shutdown(Duration::from_secs(1)).await;
 
     let reports = uploader.0.lock().expect("capture mutex poisoned");
     let report = reports.first().expect("one provider 429 report");
@@ -1433,13 +1570,8 @@ async fn provider_http_429_report_preserves_model_request_type_and_native_usage(
 
 #[tokio::test]
 async fn incomplete_stream_report_preserves_model_request_type_and_native_usage() {
-    let directory = tempdir().expect("temporary usage directory");
     let uploader = CaptureUploader::default();
-    let reporter = UsageReporter::start(
-        uploader.clone(),
-        DurableUsageOutbox::open(directory.path()).expect("open usage outbox"),
-        2,
-    );
+    let reporter = UsageReporter::new(uploader.clone());
     let mut registry = Registry::default();
     let observability = Observability {
         metrics: Arc::new(GatewayMetrics::register(&mut registry)),
@@ -1478,10 +1610,7 @@ async fn incomplete_stream_report_preserves_model_request_type_and_native_usage(
     );
     let _ = std::future::poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await;
     drop(body);
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    reporter.shutdown(Duration::from_secs(1)).await;
 
     let reports = uploader.0.lock().expect("capture mutex poisoned");
     let report = reports.first().expect("one incomplete stream report");
@@ -1500,13 +1629,8 @@ async fn incomplete_stream_report_preserves_model_request_type_and_native_usage(
 
 #[tokio::test]
 async fn failed_terminal_report_preserves_completed_tool_attempt_facts() {
-    let directory = tempdir().expect("temporary usage directory");
     let uploader = CaptureUploader::default();
-    let reporter = UsageReporter::start(
-        uploader.clone(),
-        DurableUsageOutbox::open(directory.path()).expect("open usage outbox"),
-        2,
-    );
+    let reporter = UsageReporter::new(uploader.clone());
     let mut registry = Registry::default();
     let observability = Observability {
         metrics: Arc::new(GatewayMetrics::register(&mut registry)),
@@ -1559,16 +1683,16 @@ async fn failed_terminal_report_preserves_completed_tool_attempt_facts() {
         None,
     )
     .with_tool_facts(Some(facts));
-    finalizer.finish(
-        "web_search_error",
-        ParseResult::default(),
-        None,
-        DELIVERY_UNKNOWN,
-    );
-    reporter
-        .shutdown(Duration::from_secs(1))
+    finalizer
+        .finish(
+            "web_search_error",
+            ParseResult::default(),
+            None,
+            DELIVERY_UNKNOWN,
+        )
         .await
-        .expect("usage reporter shutdown");
+        .expect("usage report acknowledged");
+    reporter.shutdown(Duration::from_secs(1)).await;
 
     let reports = uploader.0.lock().expect("capture mutex poisoned");
     let facts = reports[0].tool_facts.as_ref().expect("tool facts");
@@ -1589,13 +1713,8 @@ async fn failed_terminal_report_preserves_completed_tool_attempt_facts() {
 
 #[tokio::test]
 async fn local_quota_429_report_preserves_parsed_model_and_request_type() {
-    let directory = tempdir().expect("temporary usage directory");
     let uploader = CaptureUploader::default();
-    let reporter = UsageReporter::start(
-        uploader.clone(),
-        DurableUsageOutbox::open(directory.path()).expect("open usage outbox"),
-        2,
-    );
+    let reporter = UsageReporter::new(uploader.clone());
     let mut registry = Registry::default();
     let metrics = Arc::new(GatewayMetrics::register(&mut registry));
     let token_metrics = Arc::new(TokenMetricsPool::register(
@@ -1646,28 +1765,27 @@ async fn local_quota_429_report_preserves_parsed_model_and_request_type() {
         tpm_limit: 100,
         concurrency_limit: 0,
     }];
-    let response = engine.quota_error(
-        &valid_snapshot(1, "user-1", 1, 0),
-        &RequestMetadata {
-            request_id: "request-local-429-metadata".into(),
-            trace_id: None,
-            client_ip: String::new(),
-        },
-        "/v1/responses",
-        "gpt-quota-limited",
-        true,
-        RequestStarted::now(),
-        Permit::default(),
-        &decision,
-        &layers,
-        17,
-        false,
-    );
+    let response = engine
+        .quota_error(
+            &valid_snapshot(1, "user-1", 1, 0),
+            &RequestMetadata {
+                request_id: "request-local-429-metadata".into(),
+                trace_id: None,
+                client_ip: String::new(),
+            },
+            "/v1/responses",
+            "gpt-quota-limited",
+            true,
+            RequestStarted::now(),
+            Permit::default(),
+            &decision,
+            &layers,
+            17,
+            false,
+        )
+        .await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    reporter.shutdown(Duration::from_secs(1)).await;
 
     let reports = uploader.0.lock().expect("capture mutex poisoned");
     let report = reports.first().expect("one local 429 report");
@@ -1735,13 +1853,8 @@ async fn models_route_returns_projected_metadata_after_authentication_without_pr
             .expect("projection fixture");
     let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(60))));
     assert!(cache.set_snapshot(snapshot));
-    let directory = tempdir().expect("usage directory");
     let uploader = CaptureUploader::default();
-    let reporter = UsageReporter::start(
-        uploader.clone(),
-        DurableUsageOutbox::open(directory.path()).expect("usage outbox"),
-        2,
-    );
+    let reporter = UsageReporter::new(uploader.clone());
     let mut registry = Registry::default();
     let engine = GatewayEngine::new(
         Arc::new(Resolver::new(
@@ -1795,21 +1908,13 @@ async fn models_route_returns_projected_metadata_after_authentication_without_pr
     assert_eq!(body["data"][0]["owned_by"], "OpenAI");
     assert_eq!(body["data"][0]["context_window"], 1050000);
     assert!(String::from_utf8_lossy(&raw).contains("123456789012345678.123456"));
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage shutdown");
+    reporter.shutdown(Duration::from_secs(1)).await;
     assert!(uploader.0.lock().expect("usage reports").is_empty());
 }
 
 #[tokio::test]
 async fn removed_private_route_returns_not_found_before_authentication() {
-    let directory = tempdir().expect("temporary usage directory");
-    let reporter = UsageReporter::start(
-        CaptureUploader::default(),
-        DurableUsageOutbox::open(directory.path()).expect("open usage outbox"),
-        2,
-    );
+    let reporter = UsageReporter::new(CaptureUploader::default());
     let mut registry = Registry::default();
     let engine = GatewayEngine::new(
         Arc::new(Resolver::new(
@@ -1842,10 +1947,7 @@ async fn removed_private_route_returns_not_found_before_authentication() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .expect("usage reporter shutdown");
+    reporter.shutdown(Duration::from_secs(1)).await;
 }
 
 #[test]
@@ -2056,11 +2158,7 @@ async fn supply_executes_frozen_target_and_durably_reports_reservation() {
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     let _ = response.into_body().collect().await.unwrap();
-    harness
-        .reporter
-        .shutdown(Duration::from_secs(1))
-        .await
-        .unwrap();
+    harness.reporter.shutdown(Duration::from_secs(1)).await;
     let requests = harness.provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].body["model"], "upstream-model");

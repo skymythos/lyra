@@ -106,25 +106,7 @@ impl PlatformHttpClient {
             .parse::<Uri>()
             .map_err(|_| PlatformHttpError::InvalidUri)?;
         let payload = serde_json::to_vec(payload).map_err(|_| PlatformHttpError::JsonEncoding)?;
-        let request = self.build_request(uri, payload, request_id, &[])?;
-
-        timeout(self.request_timeout, self.send_and_collect(request))
-            .await
-            .map_err(|_| PlatformHttpError::Timeout)?
-    }
-
-    pub(crate) async fn post_json_with_headers<T: Serialize>(
-        &self,
-        url: &str,
-        payload: &T,
-        request_id: Option<&str>,
-        headers: &[(&str, &str)],
-    ) -> Result<PlatformHttpResponse, PlatformHttpError> {
-        let uri = url
-            .parse::<Uri>()
-            .map_err(|_| PlatformHttpError::InvalidUri)?;
-        let payload = serde_json::to_vec(payload).map_err(|_| PlatformHttpError::JsonEncoding)?;
-        let request = self.build_request(uri, payload, request_id, headers)?;
+        let request = self.build_request(uri, payload, request_id)?;
 
         timeout(self.request_timeout, self.send_and_collect(request))
             .await
@@ -136,7 +118,6 @@ impl PlatformHttpClient {
         uri: Uri,
         payload: Vec<u8>,
         request_id: Option<&str>,
-        headers: &[(&str, &str)],
     ) -> Result<Request<Full<Bytes>>, PlatformHttpError> {
         let mut builder = Request::builder()
             .method(Method::POST)
@@ -149,13 +130,6 @@ impl PlatformHttpClient {
             let value =
                 HeaderValue::from_str(request_id).map_err(|_| PlatformHttpError::InvalidHeader)?;
             builder = builder.header(X_REQUEST_ID, value);
-        }
-        for (name, value) in headers {
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| PlatformHttpError::InvalidHeader)?;
-            let value =
-                HeaderValue::from_str(value).map_err(|_| PlatformHttpError::InvalidHeader)?;
-            builder = builder.header(name, value);
         }
         builder
             .body(Full::new(Bytes::from(payload)))
