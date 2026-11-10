@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -67,12 +68,52 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 	}
 	slugs := make([]string, 0, len(inventory))
 	for slug := range inventory {
+		// Gateway dispatches Lyra-prefixed models to Lyra before supply routing.
+		if strings.HasPrefix(strings.ToLower(slug), "lyra/") {
+			continue
+		}
 		slugs = append(slugs, slug)
+	}
+	if len(slugs) == 0 {
+		return nil
 	}
 	sort.Strings(slugs)
 	var models []SupplyModel
-	if err := w.data.primaryDB().WithContext(ctx).Select("slug", "manufacturer", "context_window", "created_at").Where("slug IN ?", slugs).Find(&models).Error; err != nil {
+	if err := w.data.primaryDB().WithContext(ctx).Select("id", "slug", "manufacturer", "context_window", "employee_input_price", "employee_output_price", "employee_cached_input_price", "created_at").Where("slug IN ?", slugs).Find(&models).Error; err != nil {
 		return fmt.Errorf("load supply model metadata: %w", err)
+	}
+	type offerRow struct {
+		Slug, Protocol, BaseURL         string
+		Protocols, BaseURLs             []byte
+		MaxInputTokens, MaxOutputTokens int64
+	}
+	var offers []offerRow
+	if err := w.data.primaryDB().WithContext(ctx).Table("supply_model_offers AS o").
+		Select("m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens").
+		Joins("JOIN supply_models AS m ON m.id=o.model_id").Joins("JOIN supply_providers AS p ON p.id=o.provider_id").
+		Where("m.slug IN ? AND o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0", slugs).
+		Scan(&offers).Error; err != nil {
+		return fmt.Errorf("load supply offer metadata: %w", err)
+	}
+	limits := make(map[string][2]int64)
+	for _, offer := range offers {
+		provider := SupplyProvider{Protocol: offer.Protocol, BaseURL: offer.BaseURL, BaseURLs: offer.BaseURLs}
+		eligible := false
+		for _, protocol := range inventory[offer.Slug] {
+			if supplyBaseURLForProtocol(provider, protocol) != "" && supplyOfferProtocol(offer.Protocols, offer.Protocol, protocol) {
+				eligible = true
+				break
+			}
+		}
+		if eligible {
+			prev := limits[offer.Slug]
+			for i, candidate := range [2]int64{offer.MaxInputTokens, offer.MaxOutputTokens} {
+				if candidate > 0 && (prev[i] == 0 || candidate < prev[i]) {
+					prev[i] = candidate
+				}
+			}
+			limits[offer.Slug] = prev
+		}
 	}
 	for _, model := range models {
 		if _, ok := inventory[model.Slug]; !ok {
@@ -96,8 +137,44 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 		if manufacturer := strings.TrimSpace(model.Manufacturer); manufacturer != "" {
 			value.OwnedBy = manufacturer
 		}
+		value.ContextWindow, value.MaxInputTokens, value.MaxOutputTokens = 0, 0, 0
 		if model.ContextWindow > 0 && int64(int(model.ContextWindow)) == model.ContextWindow {
 			value.ContextWindow = int(model.ContextWindow)
+		}
+		limit := limits[model.Slug]
+		if limit[0] > 0 && int64(int(limit[0])) == limit[0] {
+			value.MaxInputTokens = int(limit[0])
+			if model.ContextWindow == 0 {
+				value.ContextWindow = int(limit[0])
+			}
+		}
+		if limit[1] > 0 && int64(int(limit[1])) == limit[1] {
+			value.MaxOutputTokens = int(limit[1])
+		}
+		value.BillingUnit = "per_1m_tokens"
+		// Supply prices are the actual user-facing rates; catalog schedules and
+		// supplier procurement costs must not be presented as those rates.
+		value.TimeZone, value.UTCOffset = "", ""
+		value.TimeRangePrices = []apikeycache.ModelTimeRangePrice{}
+		var err error
+		value.PricingHeadline, err = json.Marshal(map[string]any{
+			"input_usd_per_1m":                  model.EmployeeInputPrice,
+			"output_usd_per_1m":                 model.EmployeeOutputPrice,
+			"cached_input_usd_per_1m":           model.EmployeeCachedInputPrice,
+			"effective_input_usd_per_1m":        model.EmployeeInputPrice,
+			"effective_output_usd_per_1m":       model.EmployeeOutputPrice,
+			"effective_cached_input_usd_per_1m": model.EmployeeCachedInputPrice,
+		})
+		if err != nil {
+			return fmt.Errorf("encode supply model pricing: %w", err)
+		}
+		value.PriceItems, err = json.Marshal([]mappedPriceItem{
+			{ID: "input", Price: model.EmployeeInputPrice, Unit: "/1M", Tags: []string{"input", "required"}},
+			{ID: "output", Price: model.EmployeeOutputPrice, Unit: "/1M", Tags: []string{"output", "required"}},
+			{ID: "cached_input", Price: model.EmployeeCachedInputPrice, Unit: "/1M", Tags: []string{"cached_input", "optional"}},
+		})
+		if err != nil {
+			return fmt.Errorf("encode supply model price items: %w", err)
 		}
 		metadata[model.Slug] = value
 	}

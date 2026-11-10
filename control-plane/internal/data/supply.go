@@ -41,21 +41,17 @@ func (r *supplyRepo) SupplyProjection(ctx context.Context) (bool, []string, map[
 		BaseURL             string
 	}
 	var rows []row
-	// Keyless or zero-balance providers cannot serve traffic, so their offers
+	// Zero-weight offers and keyless or zero-balance providers cannot serve traffic, so their offers
 	// are excluded up front: a model whose every provider fails these checks
 	// drops out of the gateway snapshot entirely instead of admitting requests
 	// that would fail at dispatch.
-	if err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select("DISTINCT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols").Joins("LEFT JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("LEFT JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0").Order("m.slug").Scan(&rows).Error; err != nil {
+	if err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select("DISTINCT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols").Joins("LEFT JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("LEFT JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0").Order("m.slug").Scan(&rows).Error; err != nil {
 		return false, nil, nil, err
 	}
 	slugs := make([]string, 0)
 	protocols := map[string][]string{}
 	seen := map[string]bool{}
 	for _, row := range rows {
-		if !seen[row.Slug] {
-			seen[row.Slug] = true
-			slugs = append(slugs, row.Slug)
-		}
 		if declared := decodeAllowedModels(row.Protocols); len(declared) > 0 {
 			provider := SupplyProvider{Protocol: row.Protocol, BaseURL: row.BaseURL, BaseURLs: row.BaseURLs}
 			for _, protocol := range declared {
@@ -63,13 +59,25 @@ func (r *supplyRepo) SupplyProjection(ctx context.Context) (bool, []string, map[
 					protocols[row.Slug] = appendUniqueSupply(protocols[row.Slug], protocol)
 				}
 			}
+		} else {
+			baseURLs := decodeSupplyBaseURLs(row.BaseURLs)
+			if len(baseURLs) == 0 && supplyProtocolFamilyValid(row.Protocol) && strings.TrimSpace(row.BaseURL) != "" {
+				baseURLs[row.Protocol] = row.BaseURL
+			}
+			for _, protocol := range biz.SupplyProtocolsForBaseURLs(baseURLs) {
+				if supplyOfferProtocol(row.Protocols, row.Protocol, protocol) {
+					protocols[row.Slug] = appendUniqueSupply(protocols[row.Slug], protocol)
+				}
+			}
+		}
+		if len(protocols[row.Slug]) == 0 {
+			delete(protocols, row.Slug)
 			continue
 		}
-		baseURLs := decodeSupplyBaseURLs(row.BaseURLs)
-		if len(baseURLs) == 0 && supplyProtocolFamilyValid(row.Protocol) && strings.TrimSpace(row.BaseURL) != "" {
-			baseURLs[row.Protocol] = row.BaseURL
+		if len(protocols[row.Slug]) > 0 && !seen[row.Slug] {
+			seen[row.Slug] = true
+			slugs = append(slugs, row.Slug)
 		}
-		protocols[row.Slug] = appendUniqueSupply(protocols[row.Slug], biz.SupplyProtocolsForBaseURLs(baseURLs)...)
 	}
 	return providerCount > 0 || modelCount > 0, slugs, protocols, nil
 }
