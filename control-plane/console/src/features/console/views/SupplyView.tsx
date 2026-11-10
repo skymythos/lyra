@@ -615,6 +615,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     'all'
   )
   const [providerDraft, setProviderDraft] = useState<ProviderDraft | null>(null)
+  const [draftBalance, setDraftBalance] = useState('')
+  const [balanceKey, setBalanceKey] = useState('')
   const [providerFieldErrors, setProviderFieldErrors] = useState<{
     name?: string
     slug?: string
@@ -740,6 +742,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setTemplatePickerOpen(false)
     setCreateTemplate(null)
     setProviderDraft(null)
+    setProbingBalanceId('')
     setOfferDraft(null)
     setModelDraft(null)
     setCreditProvider(null)
@@ -1055,6 +1058,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setCreateTemplate(template)
     setProviderSnapshot(draft)
     setProviderDraft(draft)
+    setDraftBalance('')
   }
 
   function openEditProvider(provider: Provider) {
@@ -1078,6 +1082,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     }
     setProviderSnapshot(draft)
     setProviderDraft(draft)
+    setDraftBalance(provider.available_balance)
+    setBalanceKey(createRandomUUID())
   }
 
   // Shallow dirty check against the snapshot taken when the drawer opened;
@@ -1094,11 +1100,12 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           base_urls: normalizeProviderBaseURLs(providerSnapshot.base_urls)
         }) ||
         // Staged models are unsaved work too: closing with pending tags asks first.
-        pendingOffers.length > 0)
+        pendingOffers.length > 0 ||
+        (providerDraft.id && draftBalance !== (providerById.get(providerDraft.id)?.available_balance ?? '')))
   )
 
   function requestCloseProvider() {
-    if (saving) return
+    if (saving || probingBalanceId) return
     if (providerDirty) setDiscardProviderOpen(true)
     else {
       resetCreateCatalogState()
@@ -1191,7 +1198,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   }
 
   async function submitProvider() {
-    if (!providerDraft || saving) return
+    if (!providerDraft || saving || probingBalanceId) return
     const baseURLs = normalizeProviderBaseURLs(providerDraft.base_urls)
     const fieldErrors: typeof providerFieldErrors = {}
     if (!providerDraft.name.trim())
@@ -1202,6 +1209,10 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       fieldErrors.baseUrls = copy('请至少填写一个协议地址。', 'Enter at least one Base URL.')
     if (!providerDraft.id && !providerDraft.api_key)
       fieldErrors.apiKey = copy('新建供应商必须填写 API Key。', 'An API key is required for a new provider.')
+    if (providerDraft.id && !isNonNegativeDecimal(draftBalance)) {
+      setProviderError(copy('余额必须是非负数字。', 'Balance must be a non-negative number.'))
+      return
+    }
     setProviderFieldErrors(fieldErrors)
     if (Object.values(fieldErrors).some(Boolean)) return
 
@@ -1251,6 +1262,18 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         // Custom success copy and the operation error dialog cover both outcomes.
         false
       )
+      if (providerDraft.id && draftBalance !== providerById.get(providerDraft.id)?.available_balance) {
+        try {
+          await realSupply.workspaceSupplyAdjustProvider({
+            provider_id: saved.id,
+            target_balance: draftBalance,
+            idempotency_key: balanceKey
+          }, { success: false, error: false })
+        } catch (cause) {
+          setProviderError(copy('供应商信息已保存，但余额保存失败：', 'Provider details were saved, but the balance update failed: ') + requestReason(cause, copy))
+          return
+        }
+      }
       if (isCreate && pendingOffers.length > 0) {
         // One batch call closes the loop: the backend reuses same-slug
         // logical models or creates the missing ones inside the import
@@ -1811,6 +1834,33 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       setOperationError(copy('余额查询失败：', 'Balance query failed: ') + requestReason(cause, copy))
     } finally {
       setProbingBalanceId('')
+    }
+  }
+
+  async function fillDraftBalance(provider: Provider) {
+    if (probingBalanceId) return
+    const generation = requestGeneration.current
+    setProbingBalanceId(provider.id)
+    try {
+      const probed = await realSupply.workspaceSupplyBalanceProbe({ provider_id: provider.id })
+      if (!mounted.current || requestGeneration.current !== generation) return
+      if (probed.currency !== 'USD') {
+        setProviderError(copy(`上游余额为 ${probed.total} ${probed.currency}，请折算为 USD 后填写。`, `Upstream balance is ${probed.total} ${probed.currency}; convert it to USD before entering it.`))
+        return
+      }
+      if (!isNonNegativeDecimal(probed.total)) throw new Error('invalid amount')
+      setDraftBalance(probed.total)
+      setBalanceKey(createRandomUUID())
+      setProviderError(null)
+      if (probed.alternatives.length > 0) {
+        const others = probed.alternatives.map(entry => `${entry.total} ${entry.currency}`).join(' / ')
+        showToast(copy(`已填入 USD 余额；其他币种：${others}。`, `USD balance filled; other currencies: ${others}.`), 'info')
+      }
+    } catch (cause) {
+      if (!mounted.current || requestGeneration.current !== generation) return
+      setProviderError(copy('余额查询失败：', 'Balance query failed: ') + requestReason(cause, copy))
+    } finally {
+      if (mounted.current && requestGeneration.current === generation) setProbingBalanceId('')
     }
   }
 
@@ -2484,21 +2534,24 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                     </Text>
                   ) : null}
                   {providerDraft.id ? (
-                    <Field label={copy('余额（USD，只读）', 'Balance (USD, read-only)')}>
+                    <Field label={copy('余额（USD）', 'Balance (USD)')}>
                       <div className="flex items-center gap-2">
                         <Input
-                          readOnly
                           className="min-w-0 flex-1"
-                          value={formatPrice(
-                            providerById.get(providerDraft.id)?.available_balance ?? '0'
-                          )}
+                          inputMode="decimal"
+                          disabled={probingBalanceId !== '' || saving}
+                          value={draftBalance}
+                          onChange={(_, data) => {
+                            setDraftBalance(data.value)
+                            setBalanceKey(createRandomUUID())
+                          }}
                         />
                         {templateSupportsBalance(
                           providerById.get(providerDraft.id)?.vendor
                         ) ? (
                           <Button
                             appearance="secondary"
-                            disabled={probingBalanceId !== ''}
+                            disabled={probingBalanceId !== '' || saving}
                             icon={
                               <RefreshCw
                                 className={
@@ -2510,7 +2563,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                               const provider = providerDraft.id
                                 ? providerById.get(providerDraft.id)
                                 : undefined
-                              if (provider) void probeUpstreamBalance(provider)
+                              if (provider) void fillDraftBalance(provider)
                             }}>
                             {copy('查询上游余额', 'Query upstream')}
                           </Button>
@@ -2913,11 +2966,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
               <Button
                 appearance="secondary"
                 type="button"
-                disabled={saving}
+                disabled={saving || probingBalanceId !== ''}
                 onClick={requestCloseProvider}>
                 {copy('取消', 'Cancel')}
               </Button>
-              <Button appearance="primary" type="submit" disabled={saving}>
+              <Button appearance="primary" type="submit" disabled={saving || probingBalanceId !== ''}>
                 {saving
                   ? copy('保存中…', 'Saving…')
                   : providerDraft.id
@@ -5430,7 +5483,7 @@ function CatalogImportWizard({
                   </Text>
                   <div className="mt-2 grid gap-3 sm:grid-cols-3">
                     <Field
-                      label={copy('采购输入 USD/M', 'Input USD/M')}
+                      label={copy('Input Token (USD/M)', 'Input Token (USD/M)')}
                       required
                       validationState={priceInvalid(draft?.input_price) ? 'error' : undefined}
                       validationMessage={priceInvalid(draft?.input_price) ? priceMessage : undefined}>
@@ -5441,7 +5494,7 @@ function CatalogImportWizard({
                       />
                     </Field>
                     <Field
-                      label={copy('采购输出 USD/M', 'Output USD/M')}
+                      label={copy('Output Token (USD/M)', 'Output Token (USD/M)')}
                       required
                       validationState={priceInvalid(draft?.output_price) ? 'error' : undefined}
                       validationMessage={priceInvalid(draft?.output_price) ? priceMessage : undefined}>
@@ -5452,7 +5505,7 @@ function CatalogImportWizard({
                       />
                     </Field>
                     <Field
-                      label={copy('采购缓存 USD/M', 'Cached USD/M')}
+                      label={copy('Cache Input Token (USD/M)', 'Cache Input Token (USD/M)')}
                       required
                       validationState={priceInvalid(draft?.cached_input_price) ? 'error' : undefined}
                       validationMessage={
@@ -5766,14 +5819,14 @@ function OfferForm({
             />
           </Field>
         ) : null}
-        <Field label={copy('采购输入价格 (USD/M)', 'Procurement input price (USD/M)')} required>
+        <Field label="Input Token (USD/M)" required>
           <Input
             inputMode="decimal"
             value={draft.input_price}
             onChange={(_, data) => update('input_price', data.value)}
           />
         </Field>
-        <Field label={copy('采购输出价格 (USD/M)', 'Procurement output price (USD/M)')} required>
+        <Field label="Output Token (USD/M)" required>
           <Input
             inputMode="decimal"
             value={draft.output_price}
@@ -5781,7 +5834,7 @@ function OfferForm({
           />
         </Field>
         <Field
-          label={copy('采购缓存读取价格 (USD/M)', 'Procurement cache read price (USD/M)')}
+          label="Cache Input Token (USD/M)"
           required>
           <Input
             inputMode="decimal"
