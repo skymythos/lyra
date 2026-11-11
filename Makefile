@@ -38,6 +38,11 @@ check:
 	$(PYTHON) tools/check_open_source.py
 	$(PYTHON) -m unittest discover -s scripts -p 'test_*.py'
 
+.PHONY: verify-deployment
+verify-deployment:
+	$(PYTHON) deploy/helm/test-chart.py
+	$(PYTHON) deploy/test-migrations.py
+
 verify-control-plane:
 	$(MAKE) -C control-plane check
 

@@ -6,19 +6,12 @@ import { useMemo, useState } from 'react'
 
 import {
   Badge,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
-import { SegmentedOption } from '@/components/ui/segmented'
+import { Radio, Table as TDesignTable } from 'tdesign-react'
 import MemberFilterCombobox from '@/features/console/components/MemberFilterCombobox'
 import { Field } from '@/components/ui/forms'
-import { mergeClasses } from '@/components/ui/utils'
 import { tokens } from '@/components/ui/tokens'
 
 import * as apis from '@/api/endpoints/console'
@@ -34,7 +27,6 @@ import { resolveDateTimeRangeFromUrl } from '@/features/console/components/dateT
 import { TablePager } from '@/features/console/components/TablePager'
 import { DataFreshnessInfo } from '@/components/common/DataFreshnessInfo'
 import { DataTableViewport } from '@/components/table/DataTable'
-import { dataTableClassName } from '@/components/table/dataTableStyles'
 import { Toast } from '@/features/console/components/Toast'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
@@ -385,30 +377,18 @@ export default function LogsView() {
             </Field>
           ) : null}
           <Field label={copy('状态', 'Status')}>
-            <div
-              role="radiogroup"
-              aria-label={copy('状态', 'Status')}
-              className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
-              <SegmentedOption
-                value="all"
-                size="sm"
-                current={draftFilters.status}
-                label={copy('全部', 'All')}
-                onSelect={status => setDraftFilters(current => ({ ...current, status }))}
-              />
-              <SegmentedOption
-                value="ok"
-                size="sm"
-                current={draftFilters.status}
-                label={copy('成功', 'Success')}
-                onSelect={status => setDraftFilters(current => ({ ...current, status }))}
-              />
-              <SegmentedOption
-                value="fail"
-                size="sm"
-                current={draftFilters.status}
-                label={copy('失败', 'Failed')}
-                onSelect={status => setDraftFilters(current => ({ ...current, status }))}
+            <div role="group" aria-label={copy('状态', 'Status')}>
+              <Radio.Group
+                name="logsview-status"
+                theme="button"
+                variant="default-filled"
+                value={draftFilters.status}
+                options={[{ label: copy('全部', 'All'), value: 'all' }, { label: copy('成功', 'Success'), value: 'ok' }, { label: copy('失败', 'Failed'), value: 'fail' }]}
+                onChange={value => {
+                  if (value === 'all' || value === 'ok' || value === 'fail') {
+                    setDraftFilters(current => ({ ...current, status: value }))
+                  }
+                }}
               />
             </div>
           </Field>
@@ -492,211 +472,32 @@ export default function LogsView() {
                 </Text>
               ) : null}
             </div>
-            <DataTableViewport className={styles.scrollViewport}>
-              <Table
+            <DataTableViewport className={styles.scrollViewport} aria-label={copy('调用日志', 'Call logs')}>
+              <div role="region" aria-label={copy('调用日志', 'Call logs')} ref={node => { node?.querySelector('table')?.setAttribute('aria-label', copy('调用日志', 'Call logs')) }}><TDesignTable<ReturnType<typeof toLegacyLog>>
+                className={styles.table}
                 size="small"
-                className={dataTableClassName(mergeClasses(styles.table, 'table-fixed'))}>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[9%]')}>
-                      {copy('时间', 'Time')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[10%]')}>
-                      {copy('请求 ID', 'Request ID')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[12%]')}>
-                      {copy('模型', 'Model')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[8%]')}>
-                      {copy('来源 IP', 'Source IP')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[6%]')}>
-                      {copy('请求类型', 'Request type')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[12%]')}>
-                      {copy('请求路径', 'Request path')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[6%]')}>
-                      {copy('总花费', 'Cost')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[8%]')}>
-                      {copy('成员', 'Member')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[8%]')}>
-                      {copy('API Key', 'API Key')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[7%]')}>
-                      {copy('耗时', 'Duration')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[7%]')}>
-                      {copy('Token 总量', 'Total tokens')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className={mergeClasses(styles.headerCell, 'w-[7%]')}>
-                      {copy('状态', 'Status')}
-                    </TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {isInitialLoading ? (
-                    <TableRow>
-                      <TableCell colSpan={12} style={{ padding: 16 }}>
-                        <ConsoleTableSkeleton
-                          columns={5}
-                          label={copy('正在加载调用日志', 'Loading call logs')}
-                          rows={6}
-                        />
-                      </TableCell>
-                    </TableRow>
-                  ) : logsQuery.isError && logsQuery.data == null ? (
-                    <TableRow>
-                      <TableCell colSpan={12} style={{ padding: '40px 16px', textAlign: 'center' }}>
-                        <Text style={{ color: tokens.colorPaletteRedForeground1 }}>
-                          {copy('调用日志加载失败。', 'Could not load call logs.')}
-                        </Text>
-                        <Button
-                          appearance="secondary"
-                          size="small"
-                          onClick={() => void logsQuery.refetch()}>
-                          {copy('重试', 'Retry')}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    pagedLogs.map(log => {
-                      const isSelected = log.id === selectedId
-                      return (
-                        <TableRow
-                          key={log.id}
-                          aria-selected={isSelected}
-                          appearance={isSelected ? 'brand' : 'none'}
-                          className={styles.row}
-                          style={{ cursor: 'pointer' }}
-                          tabIndex={0}
-                          aria-label={copy(
-                            `查看请求 ${log.id} 详情`,
-                            `View request ${log.id} details`
-                          )}
-                          onClick={() => openLog(log.id)}
-                          onKeyDown={event => {
-                            if (event.key === 'Enter' || event.key === ' ') {
-                              event.preventDefault()
-                              openLog(log.id)
-                            }
-                          }}>
-                          <TableCell className={styles.cell} style={mono}>
-                            {formatBrowserDateTime(log.time, { includeYear: false })}
-                          </TableCell>
-                          <TableCell className={styles.cell}>
-                            <div className={styles.requestActions}>
-                              <button
-                                type="button"
-                                aria-label={copy('打开请求详情', 'Open request detail')}
-                                data-request-id={log.id}
-                                className={styles.requestLink}
-                                title={log.id}
-                                onClick={event => {
-                                  event.stopPropagation()
-                                  openLog(log.id)
-                                }}
-                                onKeyDown={event => event.stopPropagation()}>
-                                {compactRequestId(log.id)}
-                              </button>
-                              <Button
-                                appearance="outline"
-                                size="small"
-                                aria-label={copy('复制请求 ID', 'Copy request ID')}
-                                icon={
-                                  copied === log.id ? (
-                                    <Check
-                                      className="h-3 w-3"
-                                      style={{ color: tokens.colorStatusSuccessForeground1 }}
-                                    />
-                                  ) : (
-                                    <Copy className="h-3 w-3" />
-                                  )
-                                }
-                                onKeyDown={event => event.stopPropagation()}
-                                onClick={event => {
-                                  event.stopPropagation()
-                                  void handleCopyId(log.id)
-                                }}
-                              />
-                            </div>
-                          </TableCell>
-                          <TableCell className={styles.cell}>
-                            <div className={styles.modelCellContent}>
-                              <span className={styles.modelText} style={mono} title={log.model}>
-                                {log.model}
-                              </span>
-                              {log.routeTrace ? (
-                                <Badge
-                                  appearance="tint"
-                                  color="brand"
-                                  size="small"
-                                  className={styles.policyBadge}
-                                  title={copy(
-                                    '已命中路由策略，点击该行查看详情',
-                                    'Routing policy matched; open the row for details'
-                                  )}>
-                                  {copy('策略', 'Policy')}
-                                </Badge>
-                              ) : null}
-                            </div>
-                          </TableCell>
-                          <TableCell className={styles.cell} style={mono}>
-                            {log.clientIp || '—'}
-                          </TableCell>
-                          <TableCell className={styles.cell}>
-                            {log.isStream === null
-                              ? copy('未知', 'Unknown')
-                              : log.isStream
-                                ? 'Stream'
-                                : copy('非流式', 'Non-stream')}
-                          </TableCell>
-                          <TableCell
-                            className={styles.cell}
-                            style={mono}
-                            title={log.requestPath ?? undefined}>
-                            {log.requestPath ?? '—'}
-                          </TableCell>
-                          <TableCell className={styles.cell} style={mono}>
-                            {formatDetailedUsd(log.costUsd, log.costUsdExact)}
-                          </TableCell>
-                          <TableCell className={styles.cell}>{log.memberName}</TableCell>
-                          <TableCell className={styles.cell}>{log.apiKeyName}</TableCell>
-                          <TableCell className={styles.cell} style={mono}>
-                            {log.durationMs} ms
-                          </TableCell>
-                          <TableCell className={styles.cell} style={mono}>
-                            {formatNumber(totalTokenCount(log.tokens))}
-                          </TableCell>
-                          <TableCell className={styles.cell}>
-                            <Badge appearance="tint" color={log.ok ? 'success' : 'danger'}>
-                              {log.ok ? copy('成功', 'Success') : copy('失败', 'Failed')}
-                            </Badge>
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })
-                  )}
-                  {!isInitialLoading && !logsQuery.isError && filteredTotal === 0 ? (
-                    <TableRow>
-                      <TableCell
-                        colSpan={12}
-                        style={{
-                          textAlign: 'center',
-                          padding: '48px 16px',
-                          color: tokens.colorNeutralForeground3
-                        }}>
-                        {copy(
-                          '没有匹配的请求；试着放宽时间或状态。',
-                          'No matching requests. Loosen the filters.'
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ) : null}
-                </TableBody>
-              </Table>
+                rowKey="id"
+                tableLayout="fixed"
+                data={isInitialLoading || (logsQuery.isError && logsQuery.data == null) ? [] : pagedLogs}
+                empty={isInitialLoading ? <ConsoleTableSkeleton columns={5} label={copy('正在加载调用日志', 'Loading call logs')} rows={6} /> : logsQuery.isError && logsQuery.data == null ? <div><Text style={{ color: tokens.colorPaletteRedForeground1 }}>{copy('调用日志加载失败。', 'Could not load call logs.')}</Text><Button appearance="secondary" size="small" onClick={() => void logsQuery.refetch()}>{copy('重试', 'Retry')}</Button></div> : copy('没有匹配的请求；试着放宽时间或状态。', 'No matching requests. Loosen the filters.')}
+                rowClassName={() => styles.row}
+                rowAttributes={({ row }) => ({ 'aria-selected': String(row.id === selectedId) })}
+                onRowClick={({ row }) => openLog(row.id)}
+                columns={[
+                  { colKey: 'time', title: copy('时间', 'Time'), width: '9%', cell: ({ row }) => <span style={mono}>{formatBrowserDateTime(row.time, { includeYear: false })}</span> },
+                  { colKey: 'id', title: copy('请求 ID', 'Request ID'), width: '10%', cell: ({ row }) => <div className={styles.requestActions}><button type="button" aria-label={copy('打开请求详情', 'Open request detail')} data-request-id={row.id} className={styles.requestLink} title={row.id} onClick={event => { event.stopPropagation(); openLog(row.id) }} onKeyDown={event => event.stopPropagation()}>{compactRequestId(row.id)}</button><Button appearance="outline" size="small" aria-label={copy('复制请求 ID', 'Copy request ID')} icon={copied === row.id ? <Check className="h-3 w-3" style={{ color: tokens.colorStatusSuccessForeground1 }} /> : <Copy className="h-3 w-3" />} onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); void handleCopyId(row.id) }} /></div> },
+                  { colKey: 'model', title: copy('模型', 'Model'), width: '12%', cell: ({ row }) => <div className={styles.modelCellContent}><span className={styles.modelText} style={mono} title={row.model}>{row.model}</span>{row.routeTrace ? <Badge appearance="tint" color="brand" size="small" className={styles.policyBadge} title={copy('已命中路由策略，点击该行查看详情', 'Routing policy matched; open the row for details')}>{copy('策略', 'Policy')}</Badge> : null}</div> },
+                  { colKey: 'clientIp', title: copy('来源 IP', 'Source IP'), width: '8%', cell: ({ row }) => <span style={mono}>{row.clientIp || '—'}</span> },
+                  { colKey: 'isStream', title: copy('请求类型', 'Request type'), width: '6%', cell: ({ row }) => row.isStream === null ? copy('未知', 'Unknown') : row.isStream ? 'Stream' : copy('非流式', 'Non-stream') },
+                  { colKey: 'requestPath', title: copy('请求路径', 'Request path'), width: '12%', cell: ({ row }) => <span style={mono} title={row.requestPath ?? undefined}>{row.requestPath ?? '—'}</span> },
+                  { colKey: 'costUsd', title: copy('总花费', 'Cost'), width: '6%', cell: ({ row }) => <span style={mono}>{formatDetailedUsd(row.costUsd, row.costUsdExact)}</span> },
+                  { colKey: 'memberName', title: copy('成员', 'Member'), width: '8%' },
+                  { colKey: 'apiKeyName', title: copy('API Key', 'API Key'), width: '8%' },
+                  { colKey: 'durationMs', title: copy('耗时', 'Duration'), width: '7%', cell: ({ row }) => <span style={mono}>{row.durationMs} ms</span> },
+                  { colKey: 'tokens', title: copy('Token 总量', 'Total tokens'), width: '7%', cell: ({ row }) => <span style={mono}>{formatNumber(totalTokenCount(row.tokens))}</span> },
+                  { colKey: 'ok', title: copy('状态', 'Status'), width: '7%', cell: ({ row }) => <Badge appearance="tint" color={row.ok ? 'success' : 'danger'}>{row.ok ? copy('成功', 'Success') : copy('失败', 'Failed')}</Badge> }
+                ]}
+              /></div>
             </DataTableViewport>
             <TablePager
               page={page}

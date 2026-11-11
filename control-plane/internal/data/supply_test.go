@@ -46,6 +46,68 @@ func TestSupplyFailedCacheWriteStillBills(t *testing.T) {
 	}
 }
 
+func TestDecisionsCacheWritePriceBoundAndExactCost(t *testing.T) {
+	input, _ := money.ParseDecimal("1")
+	output, _ := money.ParseDecimal("2")
+	read, _ := money.ParseDecimal("0.5")
+	write, _ := money.ParseDecimal("3")
+	free, _ := money.ParseDecimal("0")
+	if got := supplyDecisionsPriceHold(input, output, read, &write, 1000, 100).String(); got != "0.0032" {
+		t.Fatalf("write price was omitted from hold: %s", got)
+	}
+	if got := supplyDecisionsPriceHold(input, output, read, &free, 1000, 100).String(); got != "0.0012" {
+		t.Fatalf("zero write price did not remain free: %s", got)
+	}
+	usage := biz.SupplySettleInput{InputTokens: 700, CachedInputTokens: 200, CacheWriteTokens: 100, OutputTokens: 50}
+	amount := supplyCost(input, output, read, usage).Add(supplyWriteCost(&write, usage.CacheWriteTokens))
+	if amount.String() != "0.0012" {
+		t.Fatalf("cache read/write/input must be disjoint: %s", amount)
+	}
+	if !supplyHasBillableUsage(biz.SupplySettleInput{Outcome: biz.SupplyOutcomeFailed, CacheWriteTokens: 1}) {
+		t.Fatal("failed Decisions cache write was treated as free")
+	}
+}
+
+func TestDecisionsHoldUsesTheHighestInputBucketPrice(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, cached, write, want string
+	}{
+		{"write between cached and input", "1", "0.5", "0.75", "0.0012"},
+		{"write between input and cached", "1", "3", "2", "0.0032"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ip, _ := money.ParseDecimal(tc.input)
+			cp, _ := money.ParseDecimal(tc.cached)
+			wp, _ := money.ParseDecimal(tc.write)
+			op, _ := money.ParseDecimal("2")
+			if got := supplyDecisionsPriceHold(ip, op, cp, &wp, 1000, 100).String(); got != tc.want {
+				t.Fatalf("hold=%s want=%s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecisionsNativeUsageRejectsUnpricedTTLOrLostWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, usage string
+		count       int
+		wantError   bool
+	}{
+		{"Decisions aggregate", `{"input_tokens_details":{"cache_write_tokens":100}}`, 100, false},
+		{"lost normalized write", `{"input_tokens_details":{"cache_write_tokens":100}}`, 0, true},
+		{"30m bucket", `{"input_tokens_details":{"cache_write_tokens":100,"cache_write_tokens_details":{"ttl_30m_tokens":100,"ttl_12h_tokens":0}}}`, 100, false},
+		{"12h bucket", `{"input_tokens_details":{"cache_write_tokens":100,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":100}}}`, 100, true},
+		{"unknown bucket", `{"input_tokens_details":{"cache_write_tokens":100,"cache_write_tokens_details":{"ttl_future_tokens":100}}}`, 100, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateNativeDecisionsWriteUsage([]byte(tc.usage), tc.count)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("err=%v wantError=%v", err, tc.wantError)
+			}
+		})
+	}
+}
+
 func TestSupplyCostDoesNotOverflowTokenBucketSums(t *testing.T) {
 	one, _ := money.ParseDecimal("1")
 	in := biz.SupplySettleInput{

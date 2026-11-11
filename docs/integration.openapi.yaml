@@ -1,0 +1,171 @@
+openapi: 3.0.3
+info:
+  title: AI Gateway platform integration API
+  version: v1
+  description: Installation-scoped identity provisioning and recoverable credential delivery. OIDC authenticates people; this API token never authorizes inference.
+paths:
+  /api/v1/integrations/capabilities:
+    get:
+      operationId: integrationCapabilities
+      security: [{platformIntegration: []}]
+      responses:
+        '200':
+          description: Supported contract and operation names.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [version, catalog_version, operations]
+                        properties:
+                          version: {type: string, enum: [v1]}
+                          catalog_version: {type: string, enum: [ai-gateway.v1]}
+                          operations: {type: array, items: {type: string}}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/integrations/members/ensure:
+    post:
+      operationId: ensureIntegrationMember
+      security: [{platformIntegration: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MemberInput'}
+      responses:
+        '200': {$ref: '#/components/responses/Member'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/integrations/members:
+    get:
+      operationId: getIntegrationMember
+      security: [{platformIntegration: []}]
+      parameters:
+        - name: external_id
+          in: query
+          required: true
+          schema: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Member'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/integrations/credentials/ensure:
+    post:
+      operationId: ensureIntegrationCredential
+      security: [{platformIntegration: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [external_id]
+              properties:
+                external_id: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Credential'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/integrations/platform-credential/ensure:
+    post:
+      operationId: ensureIntegrationPlatformCredential
+      security: [{platformIntegration: []}]
+      description: Requires an active managed administrator. Uses a dedicated project per installation, separate from all personal keys.
+      responses:
+        '200': {$ref: '#/components/responses/Credential'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/auth/oidc/config:
+    get:
+      operationId: oidcConfiguration
+      responses:
+        '200':
+          description: Public login availability without secrets.
+  /api/v1/auth/oidc/login:
+    get:
+      operationId: beginOIDCLogin
+      responses:
+        '302':
+          description: Sets a browser-bound HttpOnly transaction cookie and redirects to the configured provider.
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/auth/oidc/callback:
+    get:
+      operationId: completeOIDCLogin
+      parameters:
+        - {name: state, in: query, required: true, schema: {type: string}}
+        - {name: code, in: query, required: true, schema: {type: string}}
+      responses:
+        '302':
+          description: Creates the ordinary native refresh session and redirects to the console; never returns tokens in URLs.
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    platformIntegration:
+      type: apiKey
+      in: header
+      name: X-Platform-Authorization
+      description: A distinct integration token scoped to one configured installation and issuer.
+  schemas:
+    Envelope:
+      type: object
+      required: [code, data]
+      properties:
+        code: {type: integer, enum: [0]}
+        data: {type: object}
+    MemberInput:
+      type: object
+      required: [external_id, issuer, subject, email, name, role, access_status]
+      properties:
+        external_id: {type: string, minLength: 1, maxLength: 255, description: Must equal subject.}
+        issuer: {type: string, format: uri, description: Must exactly match the configured issuer.}
+        subject: {type: string, minLength: 1, maxLength: 255}
+        email: {type: string, format: email, maxLength: 255}
+        name: {type: string, minLength: 1, maxLength: 64}
+        role: {type: string, enum: [admin, member]}
+        access_status: {type: string, enum: [active, suspended]}
+    Member:
+      allOf:
+        - $ref: '#/components/schemas/MemberInput'
+        - type: object
+          required: [id]
+          properties:
+            id: {type: string, description: Opaque native account identifier.}
+    Credential:
+      type: object
+      required: [key_id, api_key, generation]
+      properties:
+        key_id: {type: string}
+        api_key: {type: string, format: password, description: Sensitive recoverable delivery; never log or expose to a browser.}
+        generation: {type: integer, format: int64, description: Stable identifier of the currently delivered key.}
+  responses:
+    Member:
+      description: The installation-bound member; an email collision rejects automatic linking.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Envelope'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      member: {$ref: '#/components/schemas/Member'}
+    Credential:
+      description: Same current key after a lost response; ensure never invokes key rotation. Cache-Control is no-store.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Envelope'
+              - type: object
+                properties:
+                  data: {$ref: '#/components/schemas/Credential'}
+    Error:
+      description: Permission or validation failure, missing binding, or unavailable dependency. HTTP 503 means propagation is pending after a committed mutation; repeat the same ensure.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {type: integer}
+              message: {type: string}

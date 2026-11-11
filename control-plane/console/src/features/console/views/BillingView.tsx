@@ -1,16 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
+import { Table } from 'tdesign-react'
 import { Button } from '@/components/ui/button'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-  Text
-} from '@/components/ui/display'
+import { Text } from '@/components/ui/display'
+import type { BillingUsageRecord } from '@/api/types'
 import * as apis from '@/api/endpoints/console'
 import { DateTimeRangePicker } from '@/features/console/components/DateTimeRangePicker'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
@@ -25,7 +19,6 @@ import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/Con
 import { useConsoleState } from '@/features/console/state/platformConsoleState'
 import { useI18n } from '@/i18n/I18nProvider'
 import { DataTableViewport } from '@/components/table/DataTable'
-import { dataTableClassName } from '@/components/table/dataTableStyles'
 import { formatUsdExact } from '@/lib/formatCurrency'
 
 type Period = 'day' | 'month'
@@ -118,67 +111,69 @@ export default function BillingView() {
             </ConsolePanel>
             <ConsolePanel style={{ minHeight: 0, overflow: 'hidden', padding: 0 }}>
               <DataTableViewport>
-              <Table
-                size="small"
-                className={dataTableClassName('table-fixed')}
-                style={{ minWidth: 760 }}>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell className="w-[28%]">{copy('周期', 'Period')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[16%]">
-                      {copy('请求数', 'Requests')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[20%]">
-                      {copy('输入 Token', 'Input tokens')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[20%]">
-                      {copy('输出 Token', 'Output tokens')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[16%]">
-                      {copy('消费金额', 'Amount')}
-                    </TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {query.isLoading ? (
-                    <TableRow>
-                      <TableCell colSpan={5}>
-                        <ConsoleTableSkeleton
-                          columns={5}
-                          label={copy('正在加载账单', 'Loading billing')}
-                          rows={5}
-                        />
-                      </TableCell>
-                    </TableRow>
-                  ) : query.isError ? (
-                    <TableRow>
-                      <TableCell colSpan={5}>
-                        {query.error instanceof Error
-                          ? query.error.message
-                          : copy('账单加载失败。', 'Could not load billing.')}
-                      </TableCell>
-                    </TableRow>
-                  ) : rows.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5}>
-                        {copy('暂无消费记录。', 'No usage records.')}
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    rows.map(record => (
-                      <TableRow key={`${record.period_start}-${record.period_end}`}>
-                        <TableCell>
-                          {record.period_start} — {record.period_end}
-                        </TableCell>
-                        <TableCell>{record.requests.toLocaleString()}</TableCell>
-                        <TableCell>{record.input_tokens.toLocaleString()}</TableCell>
-                        <TableCell>{record.output_tokens.toLocaleString()}</TableCell>
-                        <TableCell>{formatUsdExact(record.amount_usd)}</TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
+                <Table<BillingUsageRecord & { tableKey: string }>
+                  rowKey="tableKey"
+                  tableLayout="fixed"
+                  size="small"
+                  style={{ minWidth: 760 }}
+                  data={
+                    query.isLoading || query.isError
+                      ? []
+                      : rows.map(record => ({
+                          ...record,
+                          tableKey: `${record.period_start}-${record.period_end}`
+                        }))
+                  }
+                  columns={[
+                    {
+                      colKey: 'period_start',
+                      title: copy('周期', 'Period'),
+                      width: '28%',
+                      cell: ({ row }) => `${row.period_start} — ${row.period_end}`
+                    },
+                    {
+                      colKey: 'requests',
+                      title: copy('请求数', 'Requests'),
+                      width: '16%',
+                      cell: ({ row }) => row.requests.toLocaleString()
+                    },
+                    {
+                      colKey: 'input_tokens',
+                      title: copy('输入 Token', 'Input tokens'),
+                      width: '20%',
+                      cell: ({ row }) => row.input_tokens.toLocaleString()
+                    },
+                    {
+                      colKey: 'output_tokens',
+                      title: copy('输出 Token', 'Output tokens'),
+                      width: '20%',
+                      cell: ({ row }) => row.output_tokens.toLocaleString()
+                    },
+                    {
+                      colKey: 'amount_usd',
+                      title: copy('消费金额', 'Amount'),
+                      width: '16%',
+                      cell: ({ row }) => formatUsdExact(row.amount_usd)
+                    }
+                  ]}
+                  empty={
+                    query.isLoading ? (
+                      <ConsoleTableSkeleton
+                        columns={5}
+                        label={copy('正在加载账单', 'Loading billing')}
+                        rows={5}
+                      />
+                    ) : query.isError ? (
+                      query.error instanceof Error ? (
+                        query.error.message
+                      ) : (
+                        copy('账单加载失败。', 'Could not load billing.')
+                      )
+                    ) : (
+                      copy('暂无消费记录。', 'No usage records.')
+                    )
+                  }
+                />
               </DataTableViewport>
               <TablePager
                 page={page}

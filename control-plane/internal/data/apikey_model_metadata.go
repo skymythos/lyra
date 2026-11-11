@@ -9,6 +9,7 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/data/apikeycache"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 )
 
 // modelMetadata projects catalog details only for models in the final protocol inventory.
@@ -79,17 +80,21 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 	}
 	sort.Strings(slugs)
 	var models []SupplyModel
-	if err := w.data.primaryDB().WithContext(ctx).Select("id", "slug", "manufacturer", "context_window", "employee_input_price", "employee_output_price", "employee_cached_input_price", "created_at").Where("slug IN ?", slugs).Find(&models).Error; err != nil {
+	if err := w.data.primaryDB().WithContext(ctx).Select("id", "slug", "manufacturer", "context_window", "employee_input_price", "employee_output_price", "employee_cached_input_price", "employee_cache_write_price", "created_at").Where("slug IN ?", slugs).Find(&models).Error; err != nil {
 		return fmt.Errorf("load supply model metadata: %w", err)
 	}
 	type offerRow struct {
-		Slug, Protocol, BaseURL         string
-		Protocols, BaseURLs             []byte
-		MaxInputTokens, MaxOutputTokens int64
+		Slug, Protocol, BaseURL                  string
+		Protocols, BaseURLs, ExposedProtocols    []byte
+		MaxInputTokens, MaxOutputTokens          int64
+		Weight                                   int
+		MaxBillableInputTokens                   *int64
+		OutputPrice, EmployeeOutputPrice         money.Decimal
+		CacheWritePrice, EmployeeCacheWritePrice *money.Decimal
 	}
 	var offers []offerRow
 	if err := w.data.primaryDB().WithContext(ctx).Table("supply_model_offers AS o").
-		Select("m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens").
+		Select("m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens, o.max_billable_input_tokens, o.weight, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price, m.exposed_protocols").
 		Joins("JOIN supply_models AS m ON m.id=o.model_id").Joins("JOIN supply_providers AS p ON p.id=o.provider_id").
 		Where("m.slug IN ? AND o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0", slugs).
 		Scan(&offers).Error; err != nil {
@@ -98,16 +103,35 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 	limits := make(map[string][2]int64)
 	for _, offer := range offers {
 		provider := SupplyProvider{Protocol: offer.Protocol, BaseURL: offer.BaseURL, BaseURLs: offer.BaseURLs}
-		eligible := false
-		for _, protocol := range inventory[offer.Slug] {
-			if supplyBaseURLForProtocol(provider, protocol) != "" && supplyOfferProtocol(offer.Protocols, offer.Protocol, protocol) {
+		exposed, err := decodeExposedProtocols(offer.ExposedProtocols)
+		if err != nil {
+			return err
+		}
+		quote := decisionProjectionQuote{Enabled: containsAnyString(inventory[offer.Slug], "openai_decisions", "typesafe_systemone"),
+			Weight: offer.Weight, MaxInputTokens: offer.MaxInputTokens, MaxBillableInputTokens: offer.MaxBillableInputTokens,
+			OutputPrice: offer.OutputPrice, EmployeeOutputPrice: offer.EmployeeOutputPrice,
+			CacheWritePrice: offer.CacheWritePrice, EmployeeCacheWritePrice: offer.EmployeeCacheWritePrice}
+		eligible, decisionEligible, textEligible := false, false, false
+		for _, protocol := range supplyProjectedProtocols(provider, offer.Protocols, exposed, quote) {
+			if containsString(inventory[offer.Slug], protocol) {
 				eligible = true
-				break
+				if protocol == "openai_decisions" || protocol == "typesafe_systemone" {
+					decisionEligible = true
+				} else {
+					textEligible = true
+				}
 			}
 		}
 		if eligible {
 			prev := limits[offer.Slug]
-			for i, candidate := range [2]int64{offer.MaxInputTokens, offer.MaxOutputTokens} {
+			inputLimit, outputLimit := offer.MaxInputTokens, offer.MaxOutputTokens
+			if decisionEligible && offer.MaxBillableInputTokens != nil && *offer.MaxBillableInputTokens < inputLimit {
+				inputLimit = *offer.MaxBillableInputTokens
+			}
+			if decisionEligible && !textEligible {
+				outputLimit = 0
+			}
+			for i, candidate := range [2]int64{inputLimit, outputLimit} {
 				if candidate > 0 && (prev[i] == 0 || candidate < prev[i]) {
 					prev[i] = candidate
 				}
@@ -161,6 +185,7 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 			"input_usd_per_1m":                  model.EmployeeInputPrice,
 			"output_usd_per_1m":                 model.EmployeeOutputPrice,
 			"cached_input_usd_per_1m":           model.EmployeeCachedInputPrice,
+			"cache_write_usd_per_1m":            model.EmployeeCacheWritePrice,
 			"effective_input_usd_per_1m":        model.EmployeeInputPrice,
 			"effective_output_usd_per_1m":       model.EmployeeOutputPrice,
 			"effective_cached_input_usd_per_1m": model.EmployeeCachedInputPrice,
@@ -168,11 +193,15 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 		if err != nil {
 			return fmt.Errorf("encode supply model pricing: %w", err)
 		}
-		value.PriceItems, err = json.Marshal([]mappedPriceItem{
+		items := []mappedPriceItem{
 			{ID: "input", Price: model.EmployeeInputPrice, Unit: "/1M", Tags: []string{"input", "required"}},
 			{ID: "output", Price: model.EmployeeOutputPrice, Unit: "/1M", Tags: []string{"output", "required"}},
 			{ID: "cached_input", Price: model.EmployeeCachedInputPrice, Unit: "/1M", Tags: []string{"cached_input", "optional"}},
-		})
+		}
+		if model.EmployeeCacheWritePrice != nil {
+			items = append(items, mappedPriceItem{ID: "cache_write", Price: *model.EmployeeCacheWritePrice, Unit: "/1M", Tags: []string{"cache_write", "optional"}})
+		}
+		value.PriceItems, err = json.Marshal(items)
 		if err != nil {
 			return fmt.Errorf("encode supply model price items: %w", err)
 		}

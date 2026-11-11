@@ -134,6 +134,21 @@ func NewPublicHTTPServer(c *conf.Server, runtime *live.Live, authConf *conf.Auth
 	return srv
 }
 
+// WithIntegration registers optional public OIDC and narrowly authenticated integration routes.
+func WithIntegration(svc *service.IntegrationService) HTTPServersOption {
+	return func(servers *HTTPServers) {
+		public := servers.Public.Route("/api/v1")
+		public.GET("/auth/oidc/config", svc.OIDCConfig)
+		public.GET("/auth/oidc/login", svc.OIDCLogin)
+		public.GET("/auth/oidc/callback", svc.OIDCCallback)
+		public.GET("/integrations/capabilities", svc.Capabilities)
+		public.GET("/integrations/members", svc.GetMember)
+		public.POST("/integrations/members/ensure", svc.EnsureMember)
+		public.POST("/integrations/credentials/ensure", svc.EnsureCredential)
+		public.POST("/integrations/platform-credential/ensure", svc.EnsurePlatformCredential)
+	}
+}
+
 func registerPublicCatalogRoutes(pub, priced *http.Router, catalogSvc *service.CatalogService) {
 	priced.GET("/models/list", catalogSvc.List)
 	priced.GET("/models/detail", catalogSvc.Detail)

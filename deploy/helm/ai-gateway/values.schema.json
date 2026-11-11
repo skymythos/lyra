@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "images": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "controlPlane": {"type": "string"}, "gateway": {"type": "string"},
+        "migrations": {"type": "string"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]},
+        "pullSecrets": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}, "additionalProperties": false}}
+      }
+    },
+    "existingSecret": {"type": "string"},
+    "consoleOrigin": {"type": "string"},
+    "postgresql": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"existingSecret": {"type": "string"}, "dsnKey": {"type": "string", "minLength": 1}}
+    },
+    "redis": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "address": {"type": "string"}, "existingSecret": {"type": "string"},
+        "passwordKey": {"type": "string", "minLength": 1},
+        "db": {"type": "integer", "minimum": 0, "maximum": 15}, "tls": {"type": "boolean"}
+      }
+    },
+    "integration": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}, "installationID": {"type": "string"},
+        "issuer": {"type": "string"}, "existingSecret": {"type": "string"},
+        "tokenKey": {"type": "string", "minLength": 1}
+      }
+    },
+    "oidc": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}, "issuer": {"type": "string"},
+        "clientID": {"type": "string"}, "redirectURL": {"type": "string"},
+        "existingSecret": {"type": "string"}, "clientSecretKey": {"type": "string", "minLength": 1},
+        "allowHTTP": {"type": "boolean"}
+      }
+    },
+    "migration": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}, "mode": {"enum": ["", "initialize", "upgrade"]},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 1}
+      }
+    },
+    "persistence": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "existingClaim": {"type": "string"}, "storageClass": {"type": "string"},
+        "size": {"type": "string", "minLength": 1}
+      }
+    },
+    "networkPolicy": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}}},
+    "controlPlane": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}}},
+    "gateway": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}}},
+    "engine": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}}}
+  }
+}

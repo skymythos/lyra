@@ -31,6 +31,7 @@ type usageSplitRowView struct {
 	CachedTokens       int64   `json:"cached_tokens"`
 	CacheWrite5mTokens int64   `json:"cache_write_5m_tokens"`
 	CacheWrite1hTokens int64   `json:"cache_write_1h_tokens"`
+	CacheWriteTokens   int64   `json:"cache_write_tokens"`
 	SharePct           float64 `json:"share_pct"`
 }
 
@@ -81,6 +82,7 @@ func (s *UsageService) Summary(ctx transporthttp.Context) error {
 	return success(ctx, map[string]any{
 		"requests":               sum.Requests,
 		"input_tokens":           sum.InputTokens,
+		"cache_write_tokens":     sum.CacheWriteTokens,
 		"output_tokens":          sum.OutputTokens,
 		"cost_usd":               sum.CostUSD,
 		"cost_usd_exact":         sum.CostUSDExact,
@@ -163,6 +165,7 @@ func (s *UsageService) Split(ctx transporthttp.Context) error {
 			Requests: r.Requests, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens,
 			CachedTokens: r.CachedTokens, CacheWrite5mTokens: r.CacheWrite5mTokens,
 			CacheWrite1hTokens: r.CacheWrite1hTokens, SharePct: share,
+			CacheWriteTokens: r.CacheWriteTokens,
 		})
 	}
 	freshnessHeader(ctx)
@@ -203,6 +206,7 @@ func (s *UsageService) ModelMetrics(ctx transporthttp.Context) error {
 		CachedTokens       int64            `json:"cached_tokens"`
 		CacheWrite5mTokens int64            `json:"cache_write_5m_tokens"`
 		CacheWrite1hTokens int64            `json:"cache_write_1h_tokens"`
+		CacheWriteTokens   int64            `json:"cache_write_tokens"`
 		CostUsd            float64          `json:"cost_usd"`
 		CostUsdExact       string           `json:"cost_usd_exact"`
 		Health             *modelHealthView `json:"health"`
@@ -231,6 +235,7 @@ func (s *UsageService) ModelMetrics(ctx transporthttp.Context) error {
 			CachedTokens:       m.CachedTokens,
 			CacheWrite5mTokens: m.CacheWrite5mTokens,
 			CacheWrite1hTokens: m.CacheWrite1hTokens,
+			CacheWriteTokens:   m.CacheWriteTokens,
 			CostUsd:            m.CostUSD,
 			CostUsdExact:       m.CostUSDExact,
 			Health:             health,

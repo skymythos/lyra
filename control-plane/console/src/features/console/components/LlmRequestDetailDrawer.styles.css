@@ -5,10 +5,10 @@
   text-decoration-line: underline;
   text-underline-offset: 2px;
 }
-.apigo-features-console-components-llmrequestdetaildrawer-0-policyLink :hover {
+.apigo-features-console-components-llmrequestdetaildrawer-0-policyLink:hover {
   color: var(--colorBrandForegroundLinkHover);
 }
-.apigo-features-console-components-llmrequestdetaildrawer-0-policyLink :focus-visible {
+.apigo-features-console-components-llmrequestdetaildrawer-0-policyLink:focus-visible {
   border-radius: var(--borderRadiusSmall);
   outline-color: var(--colorStrokeFocus2);
   outline-offset: 2px;

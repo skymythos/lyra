@@ -63,8 +63,9 @@ export function SphereBackground() {
     const canvas: HTMLCanvasElement = canvasEl
     const ctx: CanvasRenderingContext2D = ctxMaybe
 
-    const reduce =
-      typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const desktopViewport = window.matchMedia('(min-width: 960px)')
+    let reduce = motionPreference.matches
 
     let width = 0
     let height = 0
@@ -207,7 +208,7 @@ export function SphereBackground() {
     }
 
     function frame(now: number) {
-      if (!mounted) return
+      if (!mounted || reduce || !desktopViewport.matches || document.hidden) return
       draw(now)
       rafId = requestAnimationFrame(frame)
     }
@@ -219,7 +220,17 @@ export function SphereBackground() {
     // Wait for logo images to at least start loading, then kick off.
     function onLogoReady() {
       // Re-render current frame so newly-loaded logos appear.
-      if (reduce) renderOnce(0)
+      if (reduce && desktopViewport.matches && !document.hidden) renderOnce(0)
+    }
+
+    // The brand canvas is hidden on phones and background tabs. Keep a static
+    // frame for reduced motion, and resume only while the canvas is visible.
+    function syncVisibility() {
+      cancelAnimationFrame(rafId)
+      reduce = motionPreference.matches
+      if (!desktopViewport.matches || document.hidden) return
+      resize()
+      if (!reduce) rafId = requestAnimationFrame(frame)
     }
     images.forEach(img => {
       if (!(img.complete && img.naturalWidth > 0)) {
@@ -228,18 +239,19 @@ export function SphereBackground() {
       }
     })
 
-    resize()
-    if (reduce) {
-      renderOnce(0)
-    } else {
-      rafId = requestAnimationFrame(frame)
-    }
-    window.addEventListener('resize', resize)
+    syncVisibility()
+    window.addEventListener('resize', syncVisibility)
+    document.addEventListener('visibilitychange', syncVisibility)
+    motionPreference.addEventListener('change', syncVisibility)
+    desktopViewport.addEventListener('change', syncVisibility)
 
     return () => {
       mounted = false
       cancelAnimationFrame(rafId)
-      window.removeEventListener('resize', resize)
+      window.removeEventListener('resize', syncVisibility)
+      document.removeEventListener('visibilitychange', syncVisibility)
+      motionPreference.removeEventListener('change', syncVisibility)
+      desktopViewport.removeEventListener('change', syncVisibility)
       images.forEach(img => {
         img.removeEventListener('load', onLogoReady)
         img.removeEventListener('error', onLogoReady)

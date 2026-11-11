@@ -20,6 +20,7 @@ const (
 	FamilyAnthropic      Family = "anthropic"
 	FamilyOpenAI         Family = "openai"
 	FamilyGemini         Family = "gemini"
+	FamilyTypeSafe       Family = "typesafe"
 	maxExactFloatInteger        = float64(1 << 53)
 )
 
@@ -31,6 +32,7 @@ type TokenCounts struct {
 	InputTokens        int
 	OutputTokens       int
 	CachedTokens       int // cache-hit input tokens (billed at cached_input rate if catalog has one)
+	CacheWriteTokens   int // OpenAI cache writes, included in the provider's input total
 	ReasoningTokens    int // OpenAI o-series / Gemini thoughts — model reasoning rate, falling back to output
 	CacheWrite5mTokens int // Anthropic ephemeral 5m — separate rate in catalog if configured
 	CacheWrite1hTokens int // Anthropic ephemeral 1h
@@ -52,9 +54,36 @@ func Parse(family Family, usage map[string]any) TokenCounts {
 		return parseOpenAI(usage)
 	case FamilyGemini:
 		return parseGemini(usage)
+	case FamilyTypeSafe:
+		return parseTypeSafe(usage)
 	default:
 		return TokenCounts{PricingIssue: "unknown usage family"}
 	}
+}
+
+// TypeSafe System One currently publishes exactly two native usage counters.
+// Missing or unfamiliar fields must remain unpriced until their semantics are known.
+func parseTypeSafe(usage map[string]any) TokenCounts {
+	if len(usage) != 2 {
+		return TokenCounts{PricingIssue: "TypeSafe usage requires exactly input_tokens and output_tokens"}
+	}
+	inputRaw, inputOK := usage["input_tokens"]
+	outputRaw, outputOK := usage["output_tokens"]
+	if !inputOK || !outputOK {
+		return TokenCounts{PricingIssue: "TypeSafe usage is missing native token counters"}
+	}
+	for _, value := range []any{inputRaw, outputRaw} {
+		if _, stringValue := value.(string); stringValue {
+			return TokenCounts{PricingIssue: "TypeSafe token counters must be JSON numbers"}
+		}
+	}
+	input, validInput := exactNonNegativeInt(inputRaw)
+	output, validOutput := exactNonNegativeInt(outputRaw)
+	if !validInput || !validOutput {
+		return TokenCounts{PricingIssue: "TypeSafe token counters must be non-negative integers"}
+	}
+	reader := tokenReader{}
+	return reader.finish(TokenCounts{InputTokens: input, OutputTokens: output})
 }
 
 func parseAnthropic(u map[string]any) TokenCounts {
@@ -89,10 +118,18 @@ func parseOpenAI(u map[string]any) TokenCounts {
 	// Platform owns this dialect selection and all pricing normalisation.
 	prompt := reader.readFirstInt(u, "prompt_tokens", "input_tokens")
 	completion := reader.readFirstInt(u, "completion_tokens", "output_tokens")
-	var cached, reasoning, inputAudio, outputAudio, inputImage, outputImage int
+	if _, present := u["total_tokens"]; present {
+		total := reader.readInt(u, "total_tokens")
+		expected, ok := sumNonNegativeInts(prompt, completion)
+		if !ok || total != expected {
+			reader.fail("total_tokens does not match input and output tokens")
+		}
+	}
+	var cached, cacheWrite, reasoning, inputAudio, outputAudio, inputImage, outputImage int
 	pricingIssue := ""
 	if details, ok := readFirstMap(u, "prompt_tokens_details", "input_tokens_details", "input_token_details"); ok {
 		cached = reader.readInt(details, "cached_tokens")
+		cacheWrite = reader.readInt(details, "cache_write_tokens")
 		inputAudio = reader.readInt(details, "audio_tokens")
 		inputImage = reader.readInt(details, "image_tokens")
 		if cached > 0 && (inputAudio > 0 || inputImage > 0) {
@@ -109,13 +146,21 @@ func parseOpenAI(u map[string]any) TokenCounts {
 		outputAudio = reader.readInt(details, "audio_tokens")
 		outputImage = reader.readInt(details, "image_tokens")
 	}
+	ordinaryInput := clampNonNeg(prompt - cached)
+	if cached > prompt || cacheWrite > prompt-cached || reasoning > completion {
+		pricingIssue = "cache or reasoning tokens exceed the reported total"
+		ordinaryInput = 0
+	} else if cacheWrite > 0 {
+		ordinaryInput = prompt - cached - cacheWrite
+	}
 	// OpenAI reports prompt_tokens INCLUSIVE of cached, and completion_tokens
 	// INCLUSIVE of reasoning. Subtract so each bucket is disjoint and priced
 	// exactly once (cached at cached_input rate, reasoning at output rate).
 	return reader.finish(TokenCounts{
-		InputTokens:       clampNonNeg(prompt - cached),
+		InputTokens:       ordinaryInput,
 		OutputTokens:      clampNonNeg(completion - reasoning),
 		CachedTokens:      cached,
+		CacheWriteTokens:  cacheWrite,
 		ReasoningTokens:   reasoning,
 		InputAudioTokens:  inputAudio,
 		OutputAudioTokens: outputAudio,
@@ -290,11 +335,11 @@ func (r *tokenReader) add(left, right int, label string) int {
 func (r *tokenReader) finish(tc TokenCounts) TokenCounts {
 	if _, ok := sumNonNegativeInts(
 		tc.InputTokens, tc.OutputTokens, tc.CachedTokens, tc.ReasoningTokens,
-		tc.CacheWrite5mTokens, tc.CacheWrite1hTokens, tc.CachedOutputTokens,
+		tc.CacheWriteTokens, tc.CacheWrite5mTokens, tc.CacheWrite1hTokens, tc.CachedOutputTokens,
 	); !ok {
 		r.fail("billable token total overflows int")
 	}
-	if _, ok := sumNonNegativeInts(tc.InputTokens, tc.CachedTokens, tc.CacheWrite5mTokens, tc.CacheWrite1hTokens); !ok {
+	if _, ok := sumNonNegativeInts(tc.InputTokens, tc.CachedTokens, tc.CacheWriteTokens, tc.CacheWrite5mTokens, tc.CacheWrite1hTokens); !ok {
 		r.fail("prompt token total overflows int")
 	}
 	if _, ok := sumNonNegativeInts(tc.InputAudioTokens, tc.InputImageTokens); !ok {

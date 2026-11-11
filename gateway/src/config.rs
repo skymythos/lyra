@@ -58,6 +58,24 @@ pub(crate) struct Config {
     pub rate_limit_window: Duration,
     #[arg(long = "stream.idle-timeout", env = "STREAM_IDLE_TIMEOUT", default_value = "10m", value_parser = parse_duration)]
     pub stream_idle_timeout: Duration,
+    #[arg(
+        long = "protocol.text-stream-conversion-enabled",
+        env = "TEXT_STREAM_CONVERSION_ENABLED",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true"
+    )]
+    pub text_stream_conversion_enabled: bool,
+    #[arg(
+        long = "decision.routing-enabled",
+        env = "DECISION_ROUTING_ENABLED",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true"
+    )]
+    pub decision_routing_enabled: bool,
     #[arg(long = "cache.l1-ttl", env = "L1_CACHE_TTL", default_value = "30s", value_parser = parse_duration)]
     pub l1_ttl: Duration,
     #[arg(long = "platform.hydrate-cooldown", env = "HYDRATE_COOLDOWN", default_value = "30s", value_parser = parse_duration)]
@@ -248,8 +266,66 @@ mod tests {
         );
         assert_eq!(config.rate_limit_window, Duration::from_secs(60));
         assert_eq!(config.stream_idle_timeout, Duration::from_secs(10 * 60));
+        assert!(config.text_stream_conversion_enabled);
+        assert!(config.decision_routing_enabled);
         assert_eq!(config.token_metric_max_observation_bytes, 65_536);
         assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn decision_routing_supports_bare_and_explicit_false_flags() {
+        let enabled = Config::try_parse_from([
+            "tclaw-gateway",
+            "--redis.addr",
+            "127.0.0.1:6379",
+            "--platform.usage-report-url",
+            "http://platform/usage/report",
+            "--quota.instance-id",
+            "gateway-0/uid",
+            "--decision.routing-enabled",
+        ])
+        .expect("parse opt-in");
+        assert!(enabled.decision_routing_enabled);
+        let disabled =
+            Config::try_parse_from(["tclaw-gateway", "--decision.routing-enabled", "false"])
+                .unwrap();
+        assert!(!disabled.decision_routing_enabled);
+    }
+
+    #[test]
+    fn text_stream_conversion_supports_bare_and_explicit_false_flags() {
+        let enabled =
+            Config::try_parse_from(["tclaw-gateway", "--protocol.text-stream-conversion-enabled"])
+                .expect("parse stream conversion opt-in");
+        assert!(enabled.text_stream_conversion_enabled);
+        let disabled = Config::try_parse_from([
+            "tclaw-gateway",
+            "--protocol.text-stream-conversion-enabled=false",
+        ])
+        .unwrap();
+        assert!(!disabled.text_stream_conversion_enabled);
+    }
+
+    #[test]
+    fn feature_environment_can_explicitly_disable_defaults() {
+        const CHILD: &str = "GATEWAY_CONFIG_BOOL_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let config = Config::try_parse_from(["tclaw-gateway"]).unwrap();
+            assert!(!config.decision_routing_enabled);
+            assert!(!config.text_stream_conversion_enabled);
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::tests::feature_environment_can_explicitly_disable_defaults",
+            ])
+            .env(CHILD, "1")
+            .env("DECISION_ROUTING_ENABLED", "false")
+            .env("TEXT_STREAM_CONVERSION_ENABLED", "false")
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

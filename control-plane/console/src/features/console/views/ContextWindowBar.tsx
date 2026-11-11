@@ -35,7 +35,7 @@ export default function ContextWindowBar({
             onClick={() => onChange(choice)}
             className={`min-w-[64px] rounded-md border px-3 py-1.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-ring disabled:cursor-not-allowed disabled:opacity-50 ${
               selected
-                ? 'border-ui-primary/50 bg-ui-primary/10 font-semibold text-ui-primary'
+                ? 'border-ui-primary/50 bg-ui-primary/10 font-semibold text-ui-primary-text'
                 : 'border-ui-border text-ui-muted-foreground hover:border-ui-muted-foreground hover:text-ui-foreground'
             }`}>
             {contextWindowLabel(choice, copy)}

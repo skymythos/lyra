@@ -5,6 +5,8 @@
 Run all commands from the repository root. The same Go and Rust sources produce
 two independently deployable images; the console is embedded in the Go image.
 
+For Kubernetes, see the [independent Helm chart and explicit migration image](kubernetes.md).
+
 ## Local evaluation
 
 Requirements: Docker with Compose v2+, Make, and Python 3.11+. Native Go, Rust
@@ -100,6 +102,11 @@ protocol versions compatible during replacement. Rolling back image digests
 does not roll back database schema. Use the same Compose file set when stopping
 or upgrading the TLS deployment.
 [Single-server Compose deployments](https://docs.docker.com/compose/how-tos/production/)
+
+For the supply reservation v2 contract, apply migrations 004–011 and upgrade
+the control plane before upgrading Gateway. The new Gateway requires the v2
+reservation endpoint and does not fall back to the legacy endpoint. An old
+Gateway can continue using the v1 endpoint on the upgraded control plane.
 
 ## Legacy Gateway outbox maintenance
 

@@ -16,6 +16,7 @@ use crate::identity::{ApiKeySnapshot, ApiKeyStatus, ModelMetadata};
 #[derive(Serialize)]
 struct ModelList<'a> {
     object: &'static str,
+    catalog_version: &'static str,
     data: Vec<ModelItem<'a>>,
 }
 
@@ -43,6 +44,7 @@ pub(super) fn models_response(
     method: &Method,
     snapshot: &ApiKeySnapshot,
     request_id: &str,
+    decision_routing_enabled: bool,
 ) -> Response<GatewayBody> {
     if matches!(
         snapshot.config.status,
@@ -67,15 +69,14 @@ pub(super) fn models_response(
             .insert("allow", HeaderValue::from_static("GET"));
         return response;
     }
+    let decision_available = decision_routing_enabled && snapshot.config.supply_enabled;
     let mut models: Vec<_> = snapshot
         .config
         .model_protocols
         .iter()
         .filter(|(_, protocols)| {
             protocols.iter().any(|p| {
-                supported_protocols()
-                    .iter()
-                    .any(|(_, supported)| p.trim() == *supported)
+                supported_protocols(decision_available).any(|(_, supported)| p.trim() == supported)
             })
         })
         .filter(|(model, _)| {
@@ -92,10 +93,11 @@ pub(super) fn models_response(
     models.dedup_by(|(a, _), (b, _)| a.eq_ignore_ascii_case(b));
     let data = models
         .into_iter()
-        .map(|(id, protocols)| model_item(snapshot, id, protocols))
+        .map(|(id, protocols)| model_item(snapshot, id, protocols, decision_available))
         .collect();
     let mut payload = serde_json::to_vec(&ModelList {
         object: "list",
+        catalog_version: "ai-gateway.v1",
         data,
     })
     .expect("model list serialization cannot fail");
@@ -114,20 +116,29 @@ pub(super) fn models_response(
     response
 }
 
-fn supported_protocols() -> [(&'static str, &'static str); 5] {
-    [
+fn supported_protocols(
+    decision_available: bool,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    const TEXT: [(&str, &str); 5] = [
         ("chat_completions", "openai_chat_completions"),
         ("responses", "openai_responses"),
         ("embeddings", "openai_embeddings"),
         ("anthropic_messages", "anthropic_messages"),
         ("gemini_generate_content", "gemini_generate_content"),
-    ]
+    ];
+    const DECISION: [(&str, &str); 2] = [
+        ("decisions", "openai_decisions"),
+        ("systemone", "typesafe_systemone"),
+    ];
+    TEXT.into_iter()
+        .chain(DECISION.into_iter().filter(move |_| decision_available))
 }
 
 fn model_item<'a>(
     snapshot: &'a ApiKeySnapshot,
     id: &'a str,
     protocols: &[String],
+    decision_available: bool,
 ) -> ModelItem<'a> {
     let metadata = snapshot.config.model_metadata.get(id);
     let owned_by = metadata
@@ -139,7 +150,7 @@ fn model_item<'a>(
         object: "model",
         created: metadata.map_or(0, |m| m.created),
         owned_by,
-        capabilities: model_capabilities(metadata, protocols),
+        capabilities: model_capabilities(metadata, protocols, decision_available),
         tools: model_tools(snapshot, id, protocols),
         details: metadata.map(ModelDetails),
     }
@@ -148,12 +159,18 @@ fn model_item<'a>(
 fn model_capabilities(
     metadata: Option<&ModelMetadata>,
     protocols: &[String],
+    decision_available: bool,
 ) -> BTreeMap<String, bool> {
     let mut capabilities = BTreeMap::new();
     if let Some(metadata) = metadata {
         for name in &metadata.capabilities {
             let name = name.trim();
-            if !name.is_empty() {
+            if !name.is_empty()
+                && !matches!(
+                    name,
+                    "decisions" | "systemone" | "openai_decisions" | "typesafe_systemone"
+                )
+            {
                 capabilities.insert(name.into(), true);
             }
         }
@@ -168,7 +185,7 @@ fn model_capabilities(
             );
         }
     }
-    for (name, protocol) in supported_protocols() {
+    for (name, protocol) in supported_protocols(decision_available) {
         capabilities.insert(name.into(), protocols.iter().any(|p| p.trim() == protocol));
     }
     capabilities

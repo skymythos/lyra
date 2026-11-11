@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -38,13 +39,36 @@ func (r *gatewayRepo) ReportUsage(ctx context.Context, in *biz.GatewayReportInpu
 		return fmt.Errorf("usage report is required")
 	}
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if in.UnpriceableReason != "" {
+			fact := &biz.GatewayUnpriceableSupplyUsage{Report: *in, Reason: in.UnpriceableReason}
+			if err := recordUnpriceableSupplyUsageTx(tx, fact); err != nil {
+				return err
+			}
+			*in = fact.Report
+			return nil
+		}
 		if in.SupplyReservationID != "" {
 			if err := settleSupplyUsageCost(tx, in); err != nil {
+				var reportErr *biz.GatewayReportError
+				if errors.As(err, &reportErr) && reviewReasonAllowed(reportErr.Code) {
+					fact := &biz.GatewayUnpriceableSupplyUsage{Report: *in, Reason: reportErr.Code}
+					if err := recordUnpriceableSupplyUsageTx(tx, fact); err != nil {
+						return err
+					}
+					*in = fact.Report
+					return nil
+				}
 				return err
 			}
 		}
 		_, _, err := settleUsageWithResult(tx, in)
-		return err
+		if err != nil {
+			return err
+		}
+		if in.SupplyReservationID != "" && in.DeliveryStatus != "unknown" {
+			return resolveSupplyUsageReviewFactsTx(tx, in.SupplyReservationID)
+		}
+		return nil
 	})
 	if err != nil || in.APIKeyID <= 0 || r.cache == nil || r.cache.cache == nil {
 		return err
@@ -185,9 +209,15 @@ func confirmUnknownSupplyUsage(tx *gorm.DB, table string, in *biz.GatewayReportI
 	}
 	columns := []string{
 		"resource_status", "delivery_status", "upstream_request_id", "first_token_ms", "duration_ms", "input_tokens", "output_tokens",
-		"cached_tokens", "reasoning_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens",
+		"cached_tokens", "reasoning_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens", "cache_write_tokens",
 		"original_cost_usd_cents", "cost_usd_cents", "original_cost_usd", "cost_usd",
 		"billing_breakdown", "billing_failure_reason", "billing_status", "settled", "ok", "error_code", "provider_usage",
+	}
+	if reviewMayFillResponseModel(&existing, rec) {
+		columns = append(columns, "response_model")
+	}
+	if existing.ErrorCode != nil && reviewReasonAllowed(*existing.ErrorCode) {
+		columns = append(columns, "tool_facts", "tool_pricing_snapshot", "tool_successful_calls", "tool_original_cost_usd", "tool_cost_usd", "tool_cost_usd_cents", "tool_billing_breakdown", "tool_billing_status", "tool_billing_settled_at")
 	}
 	result := tx.Table(table).
 		Where("api_key_id = ? AND ts = ? AND request_id = ? AND settled = false AND billing_failure_reason = ?", existing.APIKeyID, existing.Ts, existing.RequestID, "supply_outcome_unconfirmed").
@@ -202,15 +232,31 @@ func confirmUnknownSupplyUsage(tx *gorm.DB, table string, in *biz.GatewayReportI
 }
 
 func sameUnknownConfirmationIdentity(a, b *UsageRecord) bool {
-	return sameOptionalInt(a.UsageReportSchemaVersion, b.UsageReportSchemaVersion) &&
+	stable := sameOptionalInt(a.UsageReportSchemaVersion, b.UsageReportSchemaVersion) &&
+		sameOptionalString(a.LyraExecutionID, b.LyraExecutionID) && sameOptionalString(a.LyraParentRequestID, b.LyraParentRequestID) &&
 		sameOptionalString(a.ClientIP, b.ClientIP) && sameOptionalBool(a.IsStream, b.IsStream) &&
 		sameOptionalString(a.RequestPath, b.RequestPath) && sameJSONValue(a.RouteTrace, b.RouteTrace) &&
-		sameOptionalInt64(a.UserID, b.UserID) && a.Model == b.Model && sameOptionalString(a.ResponseModel, b.ResponseModel) &&
-		a.Family == b.Family && a.Vendor == b.Vendor && a.IsFallback == b.IsFallback &&
-		sameJSONValue(a.ToolFacts, b.ToolFacts) && sameJSONValue(a.ToolPricingSnapshot, b.ToolPricingSnapshot) &&
+		sameOptionalInt64(a.UserID, b.UserID) && a.Model == b.Model && (sameOptionalString(a.ResponseModel, b.ResponseModel) || reviewMayFillResponseModel(a, b)) &&
+		a.Family == b.Family && a.Vendor == b.Vendor && a.IsFallback == b.IsFallback
+	if !stable {
+		return false
+	}
+	if a.ErrorCode != nil && *a.ErrorCode == biz.SupplyUpstreamRequestIDUntrusted &&
+		(!b.OK || (b.ResourceStatus != nil && *b.ResourceStatus != "success")) {
+		return false
+	}
+	if a.ErrorCode != nil && reviewReasonAllowed(*a.ErrorCode) {
+		return true
+	}
+	return sameJSONValue(a.ToolFacts, b.ToolFacts) && sameJSONValue(a.ToolPricingSnapshot, b.ToolPricingSnapshot) &&
 		a.ToolSuccessfulCalls == b.ToolSuccessfulCalls && sameOptionalAmount(a.ToolOriginalCostUSD, b.ToolOriginalCostUSD) &&
 		sameUsageAmount(a.ToolCostUSD, b.ToolCostUSD) && sameJSONValue(a.ToolBillingBreakdown, b.ToolBillingBreakdown) &&
 		a.ToolBillingStatus == b.ToolBillingStatus
+}
+
+func reviewMayFillResponseModel(existing, incoming *UsageRecord) bool {
+	return existing.ResponseModel == nil && incoming.ResponseModel != nil &&
+		existing.ErrorCode != nil && reviewReasonAllowed(*existing.ErrorCode)
 }
 
 func requireExistingUsageMatches(tx *gorm.DB, table string, in *biz.GatewayReportInput, expected *UsageRecord) error {
@@ -237,7 +283,7 @@ func sameTerminalUsageFacts(a, b *UsageRecord) bool {
 		sameOptionalString(a.ResponseModel, b.ResponseModel) && a.Family == b.Family && a.Vendor == b.Vendor &&
 		a.FirstTokenMs == b.FirstTokenMs && a.DurationMs == b.DurationMs && a.InputTokens == b.InputTokens &&
 		a.OutputTokens == b.OutputTokens && a.CachedTokens == b.CachedTokens && a.ReasoningTokens == b.ReasoningTokens &&
-		a.CacheWrite5mTokens == b.CacheWrite5mTokens && a.CacheWrite1hTokens == b.CacheWrite1hTokens &&
+		a.CacheWrite5mTokens == b.CacheWrite5mTokens && a.CacheWrite1hTokens == b.CacheWrite1hTokens && a.CacheWriteTokens == b.CacheWriteTokens &&
 		sameOptionalAmount(a.OriginalCostUSD, b.OriginalCostUSD) && sameUsageAmount(a.CostUSD, b.CostUSD) &&
 		sameJSONValue(a.BillingBreakdown, b.BillingBreakdown) && a.IsFallback == b.IsFallback && a.OK == b.OK &&
 		sameOptionalString(a.ErrorCode, b.ErrorCode) && sameJSONValue(a.ProviderUsage, b.ProviderUsage) &&
@@ -484,6 +530,7 @@ func usageRecordFromReport(in *biz.GatewayReportInput) (*UsageRecord, error) {
 		ReasoningTokens:      in.ReasoningTokens,
 		CacheWrite5mTokens:   in.CacheWrite5mTokens,
 		CacheWrite1hTokens:   in.CacheWrite1hTokens,
+		CacheWriteTokens:     in.CacheWriteTokens,
 		ProviderUsage:        append([]byte(nil), in.ProviderUsage...),
 		ToolFacts:            append([]byte(nil), in.ToolFacts...),
 		ToolPricingSnapshot:  append([]byte(nil), in.ToolPricingSnapshot...),
@@ -533,6 +580,12 @@ func usageRecordFromReport(in *biz.GatewayReportInput) (*UsageRecord, error) {
 		rec.UsageReportSchemaVersion = &schemaVersion
 		rec.ResourceStatus = &resourceStatus
 		rec.DeliveryStatus = &deliveryStatus
+	}
+	if in.UnpriceableReason == biz.SupplyUpstreamRequestIDUntrusted {
+		// Legacy envelopes still retain the actual execution outcome while the
+		// missing provider identity keeps the reserved charges unconfirmed.
+		resourceStatus, deliveryStatus := in.ResourceStatus, in.DeliveryStatus
+		rec.ResourceStatus, rec.DeliveryStatus = &resourceStatus, &deliveryStatus
 	}
 	if in.OK && usageAmountIsExplicit(in) {
 		rec.BillingStatus = "settled"

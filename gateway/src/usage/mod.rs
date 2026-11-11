@@ -119,7 +119,10 @@ pub fn detect_family(path: &str) -> Family {
     let path = path.trim();
     match path {
         "/v1/messages" => Family::Anthropic,
-        "/v1/chat/completions" | "/v1/responses" | "/v1/embeddings" => Family::OpenAi,
+        "/v1/chat/completions" | "/v1/responses" | "/v1/embeddings" | "/v1/decisions" => {
+            Family::OpenAi
+        }
+        "/v1/systemone" => Family::TypeSafe,
         _ if path.starts_with("/v1beta/")
             || path.starts_with("/v1alpha/")
             || path.starts_with("/upload/v1/")
@@ -174,6 +177,95 @@ pub fn parse_body(family: Family, body: &[u8]) -> ParseResult {
         walk_usage(&value, family, &mut result);
     }
     result
+}
+
+/// Extracts a complete decision response only when its native accounting is
+/// unambiguous. The caller may retain the raw provider body for review when
+/// this returns None; it must not infer zero usage from an invalid response.
+#[must_use]
+#[allow(dead_code, reason = "decision HTTP entry remains closed")]
+pub(crate) fn parse_decision_body(path: &str, body: &[u8]) -> Option<ParseResult> {
+    let family = match path {
+        "/v1/decisions" => Family::OpenAi,
+        "/v1/systemone" => Family::TypeSafe,
+        _ => return None,
+    };
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let object = value.as_object()?;
+    let usage = object.get("usage")?.as_object()?;
+    if !decision_usage_fields_known(family, usage) {
+        return None;
+    }
+    let input = usage.get("input_tokens")?.as_u64()?;
+    let output = usage.get("output_tokens")?.as_u64()?;
+    if input
+        .checked_add(output)
+        .is_none_or(|total| total > i64::MAX as u64)
+    {
+        return None;
+    }
+    match family {
+        Family::OpenAi => {
+            let input_details = usage.get("input_tokens_details")?.as_object()?;
+            let output_details = usage.get("output_tokens_details")?.as_object()?;
+            let cached = input_details.get("cached_tokens")?.as_u64()?;
+            let write = input_details.get("cache_write_tokens")?.as_u64()?;
+            let reasoning = output_details.get("reasoning_tokens")?.as_u64()?;
+            if cached.checked_add(write)? > input
+                || reasoning > output
+                || usage.get("total_tokens")?.as_u64()? != input + output
+            {
+                return None;
+            }
+        }
+        Family::TypeSafe if usage.len() == 2 => {}
+        _ => return None,
+    }
+    let model = object
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    Some(ParseResult {
+        family,
+        usage: usage.clone(),
+        response_model: model.to_owned(),
+    })
+}
+
+/// Reject aliases and unknown counters before Platform's generic OpenAI parser
+/// can prefer a different value from the one verified for Decisions.
+pub(crate) fn decision_usage_fields_known(family: Family, usage: &Map<String, Value>) -> bool {
+    let allowed: &[&str] = match family {
+        Family::OpenAi => &[
+            "input_tokens",
+            "input_tokens_details",
+            "output_tokens",
+            "output_tokens_details",
+            "total_tokens",
+        ],
+        Family::TypeSafe => &["input_tokens", "output_tokens"],
+        _ => return false,
+    };
+    if usage.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return false;
+    }
+    if family == Family::TypeSafe {
+        return usage.len() == 2;
+    }
+    let input_known = usage
+        .get("input_tokens_details")
+        .and_then(Value::as_object)
+        .is_none_or(|details| {
+            details
+                .keys()
+                .all(|key| matches!(key.as_str(), "cached_tokens" | "cache_write_tokens"))
+        });
+    let output_known = usage
+        .get("output_tokens_details")
+        .and_then(Value::as_object)
+        .is_none_or(|details| details.keys().all(|key| key == "reasoning_tokens"));
+    input_known && output_known
 }
 
 /// Folds one stripped SSE `data:` payload into a cumulative parse result.
@@ -351,7 +443,9 @@ fn merge_usage_from_object(
         Family::Gemini => object
             .get("usageMetadata")
             .or_else(|| object.get("usage_metadata")),
-        Family::Anthropic | Family::OpenAi | Family::Unknown => object.get("usage"),
+        Family::Anthropic | Family::OpenAi | Family::TypeSafe | Family::Unknown => {
+            object.get("usage")
+        }
     };
     if let Some(Value::Object(usage)) = usage {
         merge_native_usage(destination, usage);
@@ -605,6 +699,8 @@ mod tests {
     fn family_and_model_extraction_match_gateway_paths() {
         assert_eq!(detect_family(" /v1/messages "), Family::Anthropic);
         assert_eq!(detect_family("/v1/responses"), Family::OpenAi);
+        assert_eq!(detect_family("/v1/decisions"), Family::OpenAi);
+        assert_eq!(detect_family("/v1/systemone"), Family::TypeSafe);
         assert_eq!(
             detect_family("/v1beta/models/gemini:generateContent"),
             Family::Gemini
@@ -622,5 +718,41 @@ mod tests {
             ),
             "gemini-2.5-pro"
         );
+    }
+
+    #[test]
+    fn decision_usage_keeps_native_shape_and_rejects_ambiguous_counts() {
+        let openai = br#"{"model":"gpt-6-luna","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":1},"total_tokens":12}}"#;
+        let parsed = parse_decision_body("/v1/decisions", openai).unwrap();
+        assert_eq!(parsed.family, Family::OpenAi);
+        assert_eq!(parsed.response_model, "gpt-6-luna");
+        assert_eq!(
+            parsed.usage["input_tokens_details"]["cache_write_tokens"],
+            3
+        );
+        assert_eq!(serde_json::to_value(parsed.family).unwrap(), "openai");
+
+        let typesafe = br#"{"model":"jev-1.14.0","usage":{"input_tokens":17,"output_tokens":3}}"#;
+        let parsed = parse_decision_body("/v1/systemone", typesafe).unwrap();
+        assert_eq!(parsed.family, Family::TypeSafe);
+        assert_eq!(parsed.usage["input_tokens"], 17);
+        assert_eq!(serde_json::to_value(parsed.family).unwrap(), "typesafe");
+
+        for invalid in [
+            br#"{"model":"jev","usage":{"input_tokens":17,"output_tokens":3,"total_tokens":20}}"#
+                .as_slice(),
+            br#"{"model":"jev","usage":{"input_tokens":17.5,"output_tokens":3}}"#,
+            br#"{"model":"jev","usage":{"input_tokens":-1,"output_tokens":3}}"#,
+        ] {
+            assert!(parse_decision_body("/v1/systemone", invalid).is_none());
+        }
+        for invalid in [
+            br#"{"model":"gpt","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}"#.as_slice(),
+            br#"{"model":"gpt","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":8,"cache_write_tokens":3},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":12}}"#,
+            br#"{"model":"gpt","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":11}}"#,
+        ] {
+            assert!(parse_decision_body("/v1/decisions", invalid).is_none());
+        }
+        assert!(parse_decision_body("/v1/responses", openai).is_none());
     }
 }

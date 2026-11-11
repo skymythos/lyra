@@ -13,17 +13,16 @@
 .apigo-features-console-layout-consolelayout-5-navGroup{display:flex;flex-direction:column;gap:4px;}
 .apigo-features-console-layout-consolelayout-6-navGroupTitle{padding-inline:var(--spacingHorizontalS);font-size:12px;font-weight:600;line-height:20px;letter-spacing:0.08em;color:var(--colorNeutralForeground4);}
 .apigo-features-console-layout-consolelayout-7-navItem{position:relative;display:flex;align-items:center;gap:var(--spacingHorizontalM);padding-inline:var(--spacingHorizontalM);padding-block:var(--spacingVerticalSNudge);border-radius:var(--borderRadiusLarge);font-size:var(--fontSizeBase300);font-weight:500;color:var(--colorNeutralForeground2);text-decoration:none;min-height:40px;}
-.apigo-features-console-layout-consolelayout-7-navItem :hover{background-color:var(--colorNeutralBackground2Hover);color:var(--colorNeutralForeground1);}
+.apigo-features-console-layout-consolelayout-7-navItem:hover{background-color:var(--colorNeutralBackground2Hover);color:var(--colorNeutralForeground1);}
 .apigo-features-console-layout-consolelayout-8-navItemActive{background-color:var(--colorBrandBackground2);color:var(--colorBrandForeground1);font-weight:600;}
-.apigo-features-console-layout-consolelayout-8-navItemActive ::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:var(--borderRadiusCircular);background-color:var(--colorBrandForeground1);}
-.apigo-features-console-layout-consolelayout-8-navItemActive :hover{background-color:var(--colorBrandBackground2Hover);color:var(--colorBrandForeground1);}
+.apigo-features-console-layout-consolelayout-8-navItemActive:hover{background-color:var(--colorBrandBackground2Hover);color:var(--colorBrandForeground1);}
 .apigo-features-console-layout-consolelayout-9-navIcon{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;color:inherit;}
 .apigo-features-console-layout-consolelayout-9-navIcon > svg{width:18px;height:18px;stroke-width:1.8px;}
 .apigo-features-console-layout-consolelayout-10-drawerBody{display:flex;flex-direction:column;width:100%;max-width:100vw;height:100%;padding:var(--spacingVerticalM);padding-bottom:calc(var(--spacingVerticalM) + env(safe-area-inset-bottom));box-sizing:border-box;}
 .apigo-features-console-layout-consolelayout-11-drawerSidebar{min-height:0;flex:1;height:auto;}
 .apigo-features-console-layout-consolelayout-12-drawerFooter{display:flex;flex-direction:column;gap:4px;margin-top:var(--spacingVerticalM);padding-top:var(--spacingVerticalM);border-top:1px solid var(--colorNeutralStroke2);}
 .apigo-features-console-layout-consolelayout-13-drawerExternalLink{display:flex;align-items:center;min-height:40px;padding-inline:var(--spacingHorizontalM);border-radius:var(--borderRadiusLarge);font-size:var(--fontSizeBase300);font-weight:500;color:var(--colorNeutralForeground2);text-decoration:none;}
-.apigo-features-console-layout-consolelayout-13-drawerExternalLink :hover{background-color:var(--colorNeutralBackground2Hover);color:var(--colorNeutralForeground1);}
+.apigo-features-console-layout-consolelayout-13-drawerExternalLink:hover{background-color:var(--colorNeutralBackground2Hover);color:var(--colorNeutralForeground1);}
 .apigo-features-console-layout-consolelayout-14-main{min-width:0;max-width:100%;min-height:calc(100vh - 56px);padding-bottom:var(--spacingVerticalXXXL);}
 .apigo-features-console-layout-consolelayout-15-mainFillViewport{box-sizing:border-box;display:flex;flex-direction:column;height:calc(100dvh - 56px);padding-bottom:0;}
 .apigo-features-console-layout-consolelayout-16-pageHeader{position:sticky;top:56px;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:var(--spacingHorizontalXXL);box-sizing:border-box;width:100%;min-width:0;padding:24px;background-color:var(--colorNeutralBackground2);border-bottom:1px solid var(--colorNeutralStroke2);}
@@ -60,4 +59,11 @@
     flex-direction: column;
     align-items: stretch;
   }
+}
+
+/* Navigation focus remains visible for keyboard users in both themes. */
+.apigo-features-console-layout-consolelayout-7-navItem:focus-visible,
+.apigo-features-console-layout-consolelayout-13-drawerExternalLink:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: -2px;
 }

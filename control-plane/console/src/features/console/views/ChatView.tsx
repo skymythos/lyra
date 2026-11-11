@@ -19,7 +19,7 @@ import {
 import { platformModels, workspaceSupplyModels, workspaceSupplyProviders } from '@/api/endpoints/workspaceSupply'
 import { ProviderModelPicker } from '@/features/console/chat/ProviderModelPicker'
 import { Button } from '@/components/ui/button'
-import { MessageBar, MessageBarBody } from '@/components/ui/display'
+import { Alert } from 'tdesign-react'
 import { ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
 import { usePlatform } from '@/state/PlatformContext'
@@ -117,6 +117,18 @@ export default function ChatView() {
   // Null means the current chat has not been persisted yet.
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null)
+  const sidebarRef = useRef<HTMLElement>(null)
+  const wasSidebarOpen = useRef(false)
+  useEffect(() => {
+    if (mobileSidebarOpen) {
+      sidebarRef.current?.querySelector<HTMLButtonElement>('.chat-sidebar-close')?.focus()
+    } else if (wasSidebarOpen.current && window.matchMedia('(max-width: 760px)').matches) {
+      sidebarToggleRef.current?.focus()
+    }
+    wasSidebarOpen.current = mobileSidebarOpen
+  }, [mobileSidebarOpen])
+  const closeSidebar = useCallback(() => setMobileSidebarOpen(false), [])
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -160,6 +172,7 @@ export default function ChatView() {
   const restoredRef = useRef(false)
   useEffect(() => {
     restoredRef.current = false
+    loadTokenRef.current += 1
     setConversations([])
     setActiveConversationId(null)
     setMessages([])
@@ -169,18 +182,21 @@ export default function ChatView() {
   useEffect(() => {
     if (restoredRef.current || !userId || !groups.length) return
     restoredRef.current = true
+    const loadToken = loadTokenRef.current
     let cancelled = false
+    let completed = false
     void (async () => {
       try {
         const list = await listConversations(userId)
         if (cancelled) return
-        setConversations(list)
         const latest = list[0]
-        if (!latest) return
+        const stored = latest ? await loadMessages(userId, latest.id) : []
+        if (cancelled) return
+        completed = true
+        setConversations(list)
+        if (!latest || loadToken !== loadTokenRef.current) return
         setActiveConversationId(latest.id)
         applyConversationSelection(latest)
-        const stored = await loadMessages(userId, latest.id)
-        if (cancelled) return
         setMessages(stored.map(toChatMessage))
       } catch (error) {
         console.warn('[chat] unable to restore local conversations', error)
@@ -188,6 +204,7 @@ export default function ChatView() {
     })()
     return () => {
       cancelled = true
+      if (!completed && loadToken === loadTokenRef.current) restoredRef.current = false
     }
   }, [userId, groups, applyConversationSelection])
 
@@ -421,8 +438,14 @@ export default function ChatView() {
 
   return (
     <ConsoleSection fillViewport className="!p-0">
-      <div className="chat-shell">
-        <aside className={mobileSidebarOpen ? 'chat-sidebar is-mobile-open' : 'chat-sidebar'}>
+      <div className="chat-shell" onKeyDown={event => {
+        if (event.key === 'Escape' && mobileSidebarOpen) closeSidebar()
+      }}>
+        <aside
+          ref={sidebarRef}
+          id="chat-conversation-sidebar"
+          aria-label={copy('会话列表', 'Conversation list')}
+          className={mobileSidebarOpen ? 'chat-sidebar is-mobile-open' : 'chat-sidebar'}>
           <div className="chat-side-menu">
             <button
               type="button"
@@ -435,7 +458,7 @@ export default function ChatView() {
               type="button"
               className="chat-sidebar-close"
               aria-label={copy('关闭会话列表', 'Close conversation list')}
-              onClick={() => setMobileSidebarOpen(false)}>
+              onClick={closeSidebar}>
               <X size={18} aria-hidden />
             </button>
           </div>
@@ -451,19 +474,19 @@ export default function ChatView() {
                     conversation.id === activeConversationId
                       ? 'chat-conv-item active'
                       : 'chat-conv-item'
-                  }
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => openConversation(conversation)}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter') openConversation(conversation)
-                  }}>
-                  <MessageSquare size={14} aria-hidden />
-                  <span className="chat-conv-title">{conversation.title}</span>
+                  }>
+                  <button
+                    type="button"
+                    className="chat-conv-open"
+                    aria-pressed={conversation.id === activeConversationId}
+                    onClick={() => openConversation(conversation)}>
+                    <MessageSquare size={14} aria-hidden />
+                    <span className="chat-conv-title">{conversation.title}</span>
+                  </button>
                   <button
                     type="button"
                     className="chat-conv-del"
-                    aria-label={copy('删除会话', 'Delete conversation')}
+                    aria-label={`${copy('删除会话', 'Delete conversation')}: ${conversation.title}`}
                     onClick={event => {
                       event.stopPropagation()
                       removeConversation(conversation.id)
@@ -485,7 +508,7 @@ export default function ChatView() {
             type="button"
             className="chat-sidebar-scrim"
             aria-label={copy('关闭会话列表', 'Close conversation list')}
-            onClick={() => setMobileSidebarOpen(false)}
+            onClick={closeSidebar}
           />
         ) : null}
         <div className="chat-main min-h-0">
@@ -493,7 +516,10 @@ export default function ChatView() {
             <div className="chat-topbar-controls">
               <button
                 type="button"
+                ref={sidebarToggleRef}
                 className="chat-mobile-sidebar-toggle"
+                aria-expanded={mobileSidebarOpen}
+                aria-controls="chat-conversation-sidebar"
                 aria-label={copy('打开会话列表', 'Open conversation list')}
                 onClick={() => setMobileSidebarOpen(true)}>
                 <PanelLeft size={18} aria-hidden />
@@ -521,10 +547,11 @@ export default function ChatView() {
           </header>
           {queryError ? (
             <div className="px-6 pt-4">
-              <MessageBar intent="error">
-                <MessageBarBody>
-                  {copy('聊天模型列表暂不可用。', 'The chat model list is unavailable.')}{' '}
-                  <Button
+              <div role="alert">
+                <Alert
+                  theme="error"
+                  message={copy('聊天模型列表暂不可用。', 'The chat model list is unavailable.')}
+                  operation={<Button
                     size="small"
                     appearance="subtle"
                     onClick={() => {
@@ -533,9 +560,9 @@ export default function ChatView() {
                       void supplyModelsQuery.refetch()
                     }}>
                     {copy('重试', 'Retry')}
-                  </Button>
-                </MessageBarBody>
-              </MessageBar>
+                  </Button>}
+                />
+              </div>
             </div>
           ) : null}
           {messages.length === 0 ? (

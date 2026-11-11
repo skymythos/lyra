@@ -1,15 +1,20 @@
 import * as React from 'react'
+import { Popup } from 'tdesign-react/cjs/popup/index.js'
+import { OverlayBoundary, useOverlayDismissal } from './overlay-boundary'
 import { cn } from './utils'
 import { usePortalContainer } from './portal'
-import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import { positionProps, type Position } from './positioning'
+
+type TriggerProps = React.HTMLAttributes<HTMLElement>
 
 export function Tooltip({
   children,
   content,
   relationship = 'description',
   positioning,
-  showDelay = 350
+  showDelay = 350,
+  hideDelay = 150,
+  withArrow = true
 }: {
   children: React.ReactElement
   content: React.ReactNode | { children?: React.ReactNode; className?: string }
@@ -27,33 +32,115 @@ export function Tooltip({
       ? content
       : null
   const body = slot ? slot.children : (content as React.ReactNode)
+  const container = usePortalContainer()
+  const id = React.useId()
+  const [visible, setVisible] = React.useState(false)
+  const [overlayId] = React.useState(() => Symbol('tooltip'))
+  const triggerNode = React.useRef<HTMLElement | null>(null)
+  const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const focused = React.useRef(false)
+  const hovered = React.useRef(false)
+  const dismissed = React.useRef(false)
+  const trigger = children as React.ReactElement<TriggerProps>
+  const position = positionProps(positioning)
+  const side = position.side
+  const placement =
+    position.align === 'center'
+      ? side
+      : `${side}-${side === 'left' || side === 'right' ? (position.align === 'start' ? 'top' : 'bottom') : position.align === 'start' ? 'left' : 'right'}`
+  function schedule(next: boolean, delay: number) {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      if (!focused.current && !hovered.current) dismissed.current = false
+      setVisible(!dismissed.current && (next || focused.current || hovered.current))
+    }, delay)
+  }
+  React.useEffect(() => () => clearTimeout(timer.current), [])
+  useOverlayDismissal(
+    visible,
+    overlayId,
+    () => triggerNode.current,
+    () => {
+      clearTimeout(timer.current)
+      dismissed.current = true
+      hovered.current = false
+      setVisible(false)
+    },
+    true
+  )
+  const target = React.cloneElement(trigger, {
+    'aria-label':
+      relationship === 'label' && typeof content === 'string'
+        ? content
+        : trigger.props['aria-label'],
+    'aria-describedby':
+      relationship === 'description' && visible
+        ? [trigger.props['aria-describedby'], id].filter(Boolean).join(' ')
+        : trigger.props['aria-describedby'],
+    onMouseEnter: event => {
+      trigger.props.onMouseEnter?.(event)
+      triggerNode.current = event.currentTarget
+      hovered.current = true
+      if (!event.defaultPrevented) schedule(true, showDelay)
+    },
+    onMouseLeave: event => {
+      trigger.props.onMouseLeave?.(event)
+      hovered.current = false
+      if (!event.defaultPrevented) schedule(false, hideDelay)
+    },
+    onFocus: event => {
+      trigger.props.onFocus?.(event)
+      triggerNode.current = event.currentTarget
+      focused.current = true
+      if (!event.defaultPrevented) schedule(true, showDelay)
+    },
+    onBlur: event => {
+      trigger.props.onBlur?.(event)
+      focused.current = false
+      if (!event.defaultPrevented) schedule(false, hideDelay)
+    },
+    onContextMenu: event => {
+      trigger.props.onContextMenu?.(event)
+      event.stopPropagation()
+    }
+  })
   return (
-    <TooltipPrimitive.Provider data-slot="tooltip-provider" delayDuration={showDelay}>
-      <TooltipPrimitive.Root data-slot="tooltip">
-        <TooltipPrimitive.Trigger data-slot="tooltip-trigger" asChild>
-          {relationship === 'label' && typeof content === 'string'
-            ? React.cloneElement(children as React.ReactElement<{ 'aria-label'?: string }>, {
-                'aria-label': content
-              })
-            : children}
-        </TooltipPrimitive.Trigger>
-        <TooltipPrimitive.Portal container={usePortalContainer()}>
-          <TooltipPrimitive.Content
+    <Popup
+      visible={visible}
+      trigger="context-menu"
+      placement={placement as React.ComponentProps<typeof Popup>['placement']}
+      showArrow={withArrow}
+      attach={triggerNode =>
+        container ?? triggerNode?.closest('[data-slot="dialog-content"]') ?? document.body
+      }
+      popperOptions={{
+        modifiers: [
+          { name: 'offset', options: { offset: [position.alignOffset ?? 0, position.sideOffset] } }
+        ]
+      }}
+      content={
+        <OverlayBoundary active={visible} id={overlayId}>
+          <div
+            id={id}
+            role={relationship === 'inaccessible' ? undefined : 'tooltip'}
             data-slot="tooltip-content"
+            onMouseEnter={() => {
+              hovered.current = true
+              schedule(true, 0)
+            }}
+            onMouseLeave={() => {
+              hovered.current = false
+              schedule(false, hideDelay)
+            }}
             className={cn(
-              'ui-tooltip z-50 w-fit max-w-[min(22.5rem,calc(100vw-1.5rem))] origin-[var(--radix-tooltip-content-transform-origin)] rounded-ui-md bg-ui-foreground px-3 py-1.5 text-xs text-balance text-ui-background shadow-md outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
+              'ui-tooltip max-w-[min(22.5rem,calc(100vw-1.5rem))] text-xs text-balance',
               slot?.className
-            )}
-            {...positionProps(positioning)}
-            collisionPadding={12}>
+            )}>
             {body}
-            <TooltipPrimitive.Arrow
-              data-slot="tooltip-arrow"
-              className="ui-tooltip-arrow z-50 size-2.5 translate-y-[calc(-50%_-_2px)] rotate-45 rounded-[2px] bg-ui-foreground fill-ui-foreground"
-            />
-          </TooltipPrimitive.Content>
-        </TooltipPrimitive.Portal>
-      </TooltipPrimitive.Root>
-    </TooltipPrimitive.Provider>
+          </div>
+        </OverlayBoundary>
+      }>
+      {target}
+    </Popup>
   )
 }

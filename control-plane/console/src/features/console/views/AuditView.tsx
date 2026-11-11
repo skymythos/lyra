@@ -6,12 +6,6 @@ import { useMemo, useState } from 'react'
 
 import {
   Badge,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
@@ -20,10 +14,11 @@ import {
   DialogActions,
   DialogBody,
   DialogContent,
-  DialogSurface
+  DialogSurface,
+  DialogTitle
 } from '@/components/ui/dialog'
 import { Dropdown, Option } from '@/components/ui/select'
-import { SegmentedOption } from '@/components/ui/segmented'
+import { Radio, Table as TDesignTable } from 'tdesign-react'
 import { Field } from '@/components/ui/forms'
 import { Menu, MenuItem, MenuList, MenuPopover, MenuTrigger } from '@/components/ui/menu'
 import { tokens } from '@/components/ui/tokens'
@@ -50,7 +45,6 @@ import {
 } from '@/features/console/components/dateTimeRange'
 import { TablePager } from '@/features/console/components/TablePager'
 import { DataTableViewport } from '@/components/table/DataTable'
-import { dataTableClassName } from '@/components/table/dataTableStyles'
 import {
   ConsolePageSkeleton,
   ConsoleTableSkeleton
@@ -448,37 +442,18 @@ export default function AuditView() {
       filterContent={
         <>
           <Field label={copy('结果', 'Outcome')}>
-            <div
-              role="radiogroup"
-              aria-label={copy('结果', 'Outcome')}
-              className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
-              <SegmentedOption
-                value="all"
-                size="sm"
-                current={draftFilters.outcome}
-                label={copy('全部', 'All')}
-                onSelect={outcome => setDraftFilters(current => ({ ...current, outcome }))}
-              />
-              <SegmentedOption
-                value="succeeded"
-                size="sm"
-                current={draftFilters.outcome}
-                label={copy('成功', 'Success')}
-                onSelect={outcome => setDraftFilters(current => ({ ...current, outcome }))}
-              />
-              <SegmentedOption
-                value="failed"
-                size="sm"
-                current={draftFilters.outcome}
-                label={copy('失败', 'Failed')}
-                onSelect={outcome => setDraftFilters(current => ({ ...current, outcome }))}
-              />
-              <SegmentedOption
-                value="denied"
-                size="sm"
-                current={draftFilters.outcome}
-                label={copy('拒绝', 'Denied')}
-                onSelect={outcome => setDraftFilters(current => ({ ...current, outcome }))}
+            <div role="group" aria-label={copy('结果', 'Outcome')}>
+              <Radio.Group
+                name="auditview-outcome"
+                theme="button"
+                variant="default-filled"
+                value={draftFilters.outcome}
+                options={[{ label: copy('全部', 'All'), value: 'all' }, { label: copy('成功', 'Success'), value: 'succeeded' }, { label: copy('失败', 'Failed'), value: 'failed' }, { label: copy('拒绝', 'Denied'), value: 'denied' }]}
+                onChange={value => {
+                  if (value === 'all' || value === 'succeeded' || value === 'failed' || value === 'denied') {
+                    setDraftFilters(current => ({ ...current, outcome: value }))
+                  }
+                }}
               />
             </div>
           </Field>
@@ -577,73 +552,22 @@ export default function AuditView() {
             </div>
           ) : data?.items.length ? (
             <>
-              <DataTableViewport className={styles.tableViewport}>
-                <Table
-                  className={dataTableClassName(`table-fixed ${styles.table}`)}
-                  aria-label={copy('操作记录', 'Audit Log')}>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHeaderCell className={`w-[15%] ${styles.headerCell}`}>
-                        {copy('时间', 'Time')}
-                      </TableHeaderCell>
-                      <TableHeaderCell className={`w-[20%] ${styles.headerCell}`}>
-                        {copy('操作人', 'Actor')}
-                      </TableHeaderCell>
-                      <TableHeaderCell className={`w-[18%] ${styles.headerCell}`}>
-                        {copy('动作', 'Action')}
-                      </TableHeaderCell>
-                      <TableHeaderCell className={`w-[25%] ${styles.headerCell}`}>
-                        {copy('对象', 'Target')}
-                      </TableHeaderCell>
-                      <TableHeaderCell className={`w-[8%] ${styles.headerCell}`}>
-                        {copy('结果', 'Outcome')}
-                      </TableHeaderCell>
-                      <TableHeaderCell className={`w-[14%] ${styles.headerCell}`}>
-                        {copy('来源 IP', 'Source IP')}
-                      </TableHeaderCell>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {data.items.map(entry => (
-                      <TableRow
-                        key={entry.id}
-                        className={styles.row}
-                        tabIndex={0}
-                        onClick={() => setSelected({ platformScope: sessionKey, entry })}
-                        onKeyDown={event => {
-                          if (event.key === 'Enter')
-                            setSelected({ platformScope: sessionKey, entry })
-                        }}>
-                        <TableCell className={styles.mono}>
-                          {formatTime(entry.time, locale)}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex min-w-0 flex-col">
-                            <Text weight="semibold" className="truncate">
-                              {entry.actor_name || entry.actor_email || '—'}
-                            </Text>
-                            {entry.actor_name && entry.actor_email ? (
-                              <Text
-                                size={200}
-                                className="truncate"
-                                style={{ color: tokens.colorNeutralForeground3 }}>
-                                {entry.actor_email}
-                              </Text>
-                            ) : null}
-                          </div>
-                        </TableCell>
-                        <TableCell className={styles.action}>
-                          {actionLabel(entry.action, copy)}
-                        </TableCell>
-                        <TableCell>
-                          {entry.target_name || entry.target_id || entry.target_type || '—'}
-                        </TableCell>
-                        <TableCell>{outcomeBadge(entry.outcome, copy)}</TableCell>
-                        <TableCell className={styles.mono}>{entry.source_ip || '—'}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+              <DataTableViewport className={styles.tableViewport} aria-label={copy('操作记录', 'Audit Log')}>
+                <div role="region" aria-label={copy('操作记录', 'Audit log')} ref={node => { node?.querySelector('table')?.setAttribute('aria-label', copy('操作记录', 'Audit log')) }}><TDesignTable<AuditEntry>
+                  className={styles.table}
+                  rowKey="id"
+                  tableLayout="fixed"
+                  data={data.items}
+                  onRowClick={({ row }) => setSelected({ platformScope: sessionKey, entry: row })}
+                  columns={[
+                    { colKey: 'time', title: copy('时间', 'Time'), width: '15%', cell: ({ row }) => <span className={styles.mono}>{formatTime(row.time, locale)}</span> },
+                    { colKey: 'actor', title: copy('操作人', 'Actor'), width: '20%', cell: ({ row }) => <div className="flex min-w-0 flex-col"><Text weight="semibold" className="truncate">{row.actor_name || row.actor_email || '—'}</Text>{row.actor_name && row.actor_email ? <Text size={200} className="truncate" style={{ color: tokens.colorNeutralForeground3 }}>{row.actor_email}</Text> : null}</div> },
+                    { colKey: 'action', title: copy('动作', 'Action'), width: '18%', cell: ({ row }) => <button type="button" className="audit-detail-button" onClick={event => { event.stopPropagation(); setSelected({ platformScope: sessionKey, entry: row }) }}>{actionLabel(row.action, copy)}</button> },
+                    { colKey: 'target', title: copy('对象', 'Target'), width: '25%', cell: ({ row }) => row.target_name || row.target_id || row.target_type || '—' },
+                    { colKey: 'outcome', title: copy('结果', 'Outcome'), width: '8%', cell: ({ row }) => outcomeBadge(row.outcome, copy) },
+                    { colKey: 'source_ip', title: copy('来源 IP', 'Source IP'), width: '14%', cell: ({ row }) => <span className={styles.mono}>{row.source_ip || '—'}</span> }
+                  ]}
+                /></div>
               </DataTableViewport>
               <TablePager
                 page={data.page}
@@ -676,9 +600,9 @@ export default function AuditView() {
             <DialogContent>
               {selected?.platformScope === sessionKey ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-                  <Text as="h2" size={500} weight="semibold">
+                  <DialogTitle>
                     {actionLabel(selected.entry.action, copy)}
-                  </Text>
+                  </DialogTitle>
                   <div className={styles.detailGrid}>
                     <Text>{copy('时间', 'Time')}</Text>
                     <Text className={styles.detailValue}>

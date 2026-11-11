@@ -79,6 +79,21 @@ alternate runtime-secret source is configured. It also requires
 `PLATFORM_USAGE_REPORT_URL` and `GATEWAY_INSTANCE_ID`; `POD_NAME` and `POD_UID`
 can provide the instance ID in an orchestrated environment.
 
+Decision protocol routing is enabled by default, allowing
+`/v1/decisions` and `/v1/systemone` and advertising their capabilities in
+`GET /v1/models`. The API key snapshot must explicitly authorize the model and
+project its decision protocol, and Platform supply must be enabled for that
+snapshot. Set `DECISION_ROUTING_ENABLED=false` or pass
+`--decision.routing-enabled=false` to disable it.
+
+Cross-protocol text streaming is enabled by default for Responses to Messages,
+Responses to Chat Completions, and Messages to Chat Completions when the
+model's exposed and upstream protocols require conversion. Native streaming
+does not require this setting. Messages to Chat Completions buffers the
+upstream output before delivering the converted stream. Converted streams
+do not retry another supplier. Set `TEXT_STREAM_CONVERSION_ENABLED=false` or
+pass `--protocol.text-stream-conversion-enabled=false` to disable conversion.
+
 The proxy listener exposes `/health` and `/ready`. Prometheus metrics are only
 served at `http://<metrics-address>/metrics`; they are deliberately unavailable
 on the proxy listener.

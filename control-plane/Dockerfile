@@ -2,6 +2,8 @@
 FROM node:24-alpine AS console-build
 WORKDIR /console
 COPY console/package.json console/package-lock.json ./
+COPY console/patches ./patches
+COPY console/scripts/verify-tdesign-focus-patch.mjs ./scripts/verify-tdesign-focus-patch.mjs
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY console ./
 RUN npm run build

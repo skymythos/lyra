@@ -17,12 +17,6 @@ import { useQuery } from '@tanstack/react-query'
 import {
   Badge,
   Card,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
@@ -44,7 +38,7 @@ import {
   MenuTrigger
 } from '@/components/ui/menu'
 import { Dropdown, Option } from '@/components/ui/select'
-import { SegmentedOption } from '@/components/ui/segmented'
+import { Radio, Table as TDesignTable } from 'tdesign-react'
 import MemberFilterCombobox from '@/features/console/components/MemberFilterCombobox'
 import { Field, Input } from '@/components/ui/forms'
 import { tokens } from '@/components/ui/tokens'
@@ -70,7 +64,6 @@ import { QueryFilterBar, type QueryFilterTag } from '@/features/console/componen
 import { TokenTrendPanel } from '@/features/console/components/TokenTrendPanel'
 import { DataTableViewport } from '@/components/table/DataTable'
 import {
-  dataTableClassName,
   viewportFillingDataTableStyle,
   viewportFillingTableCardStyle,
   viewportFillingTablePageStyle
@@ -1564,65 +1557,21 @@ export default function ApiKeysView() {
                   </Field>
                 ) : null}
                 <Field label={copy('类型', 'Type')}>
-                  <div
-                    role="radiogroup"
-                    aria-label={copy('类型', 'Type')}
-                    className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
-                    <SegmentedOption
-                      value="all"
-                      size="sm"
-                      current={scopeTypeFilter}
-                      label={copy('全部', 'All')}
-                      onSelect={scopeType =>
-                        setDraftFilters(current => ({ ...current, scopeType }))
-                      }
-                    />
-                    <SegmentedOption
-                      value="user"
-                      size="sm"
-                      current={scopeTypeFilter}
-                      label={copy('个人', 'Personal')}
-                      onSelect={scopeType =>
-                        setDraftFilters(current => ({ ...current, scopeType }))
-                      }
-                    />
-                    <SegmentedOption
-                      value="project"
-                      size="sm"
-                      current={scopeTypeFilter}
-                      label={copy('项目', 'Project')}
-                      onSelect={scopeType =>
-                        setDraftFilters(current => ({ ...current, scopeType }))
-                      }
-                    />
+                  <div role="group" aria-label={copy('类型', 'Type')}>
+                    <Radio.Group name="apikeysview-scopeType" theme="button" variant="default-filled"
+                      value={scopeTypeFilter} options={[{ label: copy('全部', 'All'), value: 'all' }, { label: copy('个人', 'Personal'), value: 'user' }, { label: copy('项目', 'Project'), value: 'project' }]}
+                      onChange={value => {
+                        if (value === 'all' || value === 'user' || value === 'project') setDraftFilters(current => ({ ...current, scopeType: value }))
+                      }} />
                   </div>
                 </Field>
                 <Field label={copy('状态', 'Status')}>
-                  <div
-                    role="radiogroup"
-                    aria-label={copy('状态', 'Status')}
-                    className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
-                    <SegmentedOption
-                      value="all"
-                      size="sm"
-                      current={statusFilter}
-                      label={copy('全部', 'All')}
-                      onSelect={status => setDraftFilters(current => ({ ...current, status }))}
-                    />
-                    <SegmentedOption
-                      value="active"
-                      size="sm"
-                      current={statusFilter}
-                      label={copy('启用', 'Active')}
-                      onSelect={status => setDraftFilters(current => ({ ...current, status }))}
-                    />
-                    <SegmentedOption
-                      value="disabled"
-                      size="sm"
-                      current={statusFilter}
-                      label={copy('停用', 'Disabled')}
-                      onSelect={status => setDraftFilters(current => ({ ...current, status }))}
-                    />
+                  <div role="group" aria-label={copy('状态', 'Status')}>
+                    <Radio.Group name="apikeysview-status" theme="button" variant="default-filled"
+                      value={statusFilter} options={[{ label: copy('全部', 'All'), value: 'all' }, { label: copy('启用', 'Active'), value: 'active' }, { label: copy('停用', 'Disabled'), value: 'disabled' }]}
+                      onChange={value => {
+                        if (value === 'all' || value === 'active' || value === 'disabled') setDraftFilters(current => ({ ...current, status: value }))
+                      }} />
                   </div>
                 </Field>
               </>
@@ -1630,68 +1579,10 @@ export default function ApiKeysView() {
           />
           <ConsolePanel style={{ ...viewportFillingTableCardStyle, padding: 0 }}>
             <DataTableViewport style={viewportFillingDataTableStyle}>
-              <Table
-                size="small"
-                className={dataTableClassName('api-key-table table-fixed')}
-                style={{ width: '100%', minWidth: 1510 }}>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell className="w-[16%]">{copy('名称', 'Name')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[11%]">{copy('API Key（脱敏）', 'API key (masked)')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[13%]">{copy('归属', 'Owner')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[13%]">{copy('活动', 'Activity')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[9%]">
-                      <SpendPeriodHeader zh="1天" en="1 Day" />
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[9%]">
-                      <SpendPeriodHeader zh="7天" en="7 Days" />
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[10%]">
-                      <SpendPeriodHeader zh="30天" en="30 Days" />
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[7%]">{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[12%]">{copy('操作', 'Actions')}</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {keysQuery.isLoading && keysQuery.data == null ? (
-                    <TableRow>
-                      <TableCell colSpan={9}>
-                        <ConsoleTableSkeleton
-                          columns={5}
-                          label={copy('正在加载 API Key', 'Loading API keys')}
-                          rows={6}
-                        />
-                      </TableCell>
-                    </TableRow>
-                  ) : keysQuery.isError ? (
-                    <TableRow>
-                      <TableCell colSpan={9}>
-                        <Text
-                          size={200}
-                          style={{
-                            display: 'block',
-                            padding: '48px 0',
-                            textAlign: 'center',
-                            color: tokens.colorPaletteRedForeground1
-                          }}>
-                          {copy(
-                            'API Key 查询失败，请稍后重试。',
-                            'Could not load API keys. Try again shortly.'
-                          )}
-                        </Text>
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    pagedKeys.map(key => {
-                      const isSystemDefault = key.autoCreated && key.name === 'default'
-                      const canRevealSecret = canRevealAPIKeySecret(
-                        permissions.role === 'admin',
-                        key.canRevealSecret
-                      )
-                      return (
-                        <TableRow key={key.id}>
-                          <TableCell>
+              <div role="region" aria-label={copy('API 密钥', 'API keys')} ref={node => { node?.querySelector('table')?.setAttribute('aria-label', copy('API 密钥', 'API keys')) }}><TDesignTable<(typeof pagedKeys)[number]>
+                rowKey="id" data={(keysQuery.isLoading && keysQuery.data == null) || keysQuery.isError ? [] : pagedKeys} tableLayout="fixed" size="small" style={{ minWidth: 1510 }}
+                empty={keysQuery.isLoading && keysQuery.data == null ? <ConsoleTableSkeleton columns={5} label={copy('正在加载 API Key', 'Loading API keys')} rows={6} /> : keysQuery.isError ? <Text style={{ color: tokens.colorPaletteRedForeground1 }}>{copy('API Key 查询失败，请稍后重试。', 'Could not load API keys. Try again shortly.')}</Text> : hasFilters ? copy('没有匹配的密钥，试着换个关键词、成员、类型或状态。', 'No matching keys — adjust the search, member, type or status.') : copy('暂无密钥，点击右上角「分配 API Key」开始。', 'No keys yet — use Assign API key to create one.')}
+                columns={[{ colKey: 'column0', title: copy('名称', 'Name'), width: '16%', cell: ({ row: key }) => { return (<>
                             <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                               <KeyRound
                                 aria-hidden="true"
@@ -1731,16 +1622,16 @@ export default function ApiKeysView() {
                                 </Badge>
                               ) : null}
                             </span>
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column1', title: copy('API Key（脱敏）', 'API key (masked)'), width: '11%', cell: ({ row: key }) => { return (<>
                             <Text
                               size={300}
                               style={{ ...mono, color: tokens.colorNeutralForeground2 }}>
                               {key.requestPrefix}
                             </Text>
-                          </TableCell>
-                          <TableCell>{key.ownerName}</TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column2', title: copy('归属', 'Owner'), width: '13%', cell: ({ row: key }) => { return (<>{key.ownerName}</>) } },
+{ colKey: 'column3', title: copy('活动', 'Activity'), width: '13%', cell: ({ row: key }) => { return (<>
                             <div
                               style={{
                                 display: 'flex',
@@ -1804,17 +1695,17 @@ export default function ApiKeysView() {
                                 </Text>
                               </span>
                             </div>
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column4', title: <SpendPeriodHeader zh="1天" en="1 Day" />, width: '9%', cell: ({ row: key }) => { return (<>
                             <SpendLimitCell limit={key.dayLimitUsd} spend={key.daySpendUsd} />
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column5', title: <SpendPeriodHeader zh="7天" en="7 Days" />, width: '9%', cell: ({ row: key }) => { return (<>
                             <SpendLimitCell limit={key.d7LimitUsd} spend={key.d7SpendUsd} />
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column6', title: <SpendPeriodHeader zh="30天" en="30 Days" />, width: '10%', cell: ({ row: key }) => { return (<>
                             <SpendLimitCell limit={key.d30LimitUsd} spend={key.d30SpendUsd} />
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column7', title: copy('状态', 'Status'), width: '7%', cell: ({ row: key }) => { return (<>
                             <Badge
                               appearance="tint"
                               color={key.status === 'active' ? 'success' : 'danger'}>
@@ -1822,8 +1713,8 @@ export default function ApiKeysView() {
                                 ? copy('启用', 'Active')
                                 : copy('停用', 'Disabled')}
                             </Badge>
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column8', title: copy('操作', 'Actions'), width: '12%', cell: ({ row: key }) => { const isSystemDefault = key.autoCreated && key.name === 'default'; const canRevealSecret = canRevealAPIKeySecret(permissions.role === 'admin', key.canRevealSecret); return (<>
                             <div
                               style={{
                                 display: 'flex',
@@ -1934,37 +1825,8 @@ export default function ApiKeysView() {
                                 </MenuPopover>
                               </Menu>
                             </div>
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })
-                  )}
-                  {!keysQuery.isLoading && !keysQuery.isError && pagedKeys.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={9}>
-                        <Text
-                          size={200}
-                          style={{
-                            display: 'block',
-                            padding: '48px 0',
-                            textAlign: 'center',
-                            color: tokens.colorNeutralForeground3
-                          }}>
-                          {hasFilters
-                            ? copy(
-                                '没有匹配的密钥，试着换个关键词、成员、类型或状态。',
-                                'No matching keys — adjust the search, member, type or status.'
-                              )
-                            : copy(
-                                '暂无密钥，点击右上角「分配 API Key」开始。',
-                                'No keys yet — use Assign API key to create one.'
-                              )}
-                        </Text>
-                      </TableCell>
-                    </TableRow>
-                  ) : null}
-                </TableBody>
-              </Table>
+                          </>) } }]}
+              /></div>
             </DataTableViewport>
             <TablePager
               page={page}

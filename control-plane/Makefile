@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := build
 .PHONY: build build-console run test vet fmt check migrate
 
-console/node_modules/.package-lock.json: console/package.json console/package-lock.json
+console/node_modules/.package-lock.json: console/package.json console/package-lock.json console/patches/tdesign-react+1.18.6.patch console/scripts/verify-tdesign-focus-patch.mjs
 	cd console && npm ci
 
 build-console: console/node_modules/.package-lock.json

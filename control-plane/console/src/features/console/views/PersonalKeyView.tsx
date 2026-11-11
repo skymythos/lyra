@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Eye, EyeOff, Power, PowerOff } from 'lucide-react'
+import { Tag } from 'tdesign-react'
 
 import { ApiError, ErrorCode, requestErrorMessage } from '@/api/errors'
 import {
@@ -184,9 +185,9 @@ export default function PersonalKeyView() {
                     {secret ?? `${key.request_prefix}••••••••`}
                   </Text>
                 </div>
-                <Badge appearance="tint" color={key.status === 'active' ? 'success' : 'danger'}>
+                <Tag variant="light" theme={key.status === 'active' ? 'success' : 'danger'}>
                   {key.status === 'active' ? copy('启用', 'Active') : copy('停用', 'Disabled')}
-                </Badge>
+                </Tag>
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button

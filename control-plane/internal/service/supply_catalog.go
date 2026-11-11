@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
@@ -11,21 +12,55 @@ import (
 )
 
 type supplyOfferRequest struct {
-	ID               string `json:"id"`
-	ModelID          string `json:"model_id"`
-	ProviderID       string `json:"provider_id"`
-	UpstreamModel    string `json:"upstream_model"`
-	InputPrice       string `json:"input_price"`
-	OutputPrice      string `json:"output_price"`
-	CachedInputPrice string `json:"cached_input_price"`
-	Weight           int    `json:"weight"`
-	MaxInputTokens   int64  `json:"max_input_tokens"`
-	MaxOutputTokens  int64  `json:"max_output_tokens"`
-	Enabled          bool   `json:"enabled"`
+	ID                        string          `json:"id"`
+	ModelID                   string          `json:"model_id"`
+	ProviderID                string          `json:"provider_id"`
+	UpstreamModel             string          `json:"upstream_model"`
+	InputPrice                string          `json:"input_price"`
+	OutputPrice               string          `json:"output_price"`
+	CachedInputPrice          string          `json:"cached_input_price"`
+	CacheWritePrice           json.RawMessage `json:"cache_write_price"`
+	CacheWriteFlatPrice       json.RawMessage `json:"cache_write_flat_price"`
+	CacheWritePricingContract json.RawMessage `json:"cache_write_pricing_contract"`
+	Weight                    int             `json:"weight"`
+	MaxInputTokens            int64           `json:"max_input_tokens"`
+	MaxOutputTokens           int64           `json:"max_output_tokens"`
+	MaxBillableInputTokens    *int64          `json:"max_billable_input_tokens"`
+	Enabled                   bool            `json:"enabled"`
 	// Optional operator-narrowed protocol subset. The usecase intersects it
 	// with the full set derived from the provider's base URLs; empty means
 	// "serve every protocol the configured endpoints support".
 	Protocols []string `json:"protocols"`
+}
+
+type supplyImportModelRequest struct {
+	supplyOfferRequest
+	ModelSlug                   string          `json:"model_slug"`
+	ModelDisplayName            string          `json:"model_display_name"`
+	ModelModalities             []string        `json:"model_modalities"`
+	EmployeeInputPrice          json.RawMessage `json:"employee_input_price"`
+	EmployeeOutputPrice         json.RawMessage `json:"employee_output_price"`
+	EmployeeCachedInputPrice    json.RawMessage `json:"employee_cached_input_price"`
+	EmployeeCacheWritePrice     json.RawMessage `json:"employee_cache_write_price"`
+	EmployeeCacheWriteFlatPrice json.RawMessage `json:"employee_cache_write_flat_price"`
+}
+
+func parseImportEmployeePrice(raw json.RawMessage) (*money.Decimal, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if string(raw) == "null" {
+		return nil, apierr.New(apierr.ValidationFailed, "employee price cannot be null")
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return nil, apierr.New(apierr.ValidationFailed, "employee price must be a decimal string")
+	}
+	price, err := money.ParseDecimal(text)
+	if err != nil || price.Sign() < 0 {
+		return nil, apierr.New(apierr.ValidationFailed, "employee price must be non-negative")
+	}
+	return &price, nil
 }
 
 func parseEmployeePrices(input, output, cached string) (*money.Decimal, *money.Decimal, *money.Decimal, error) {
@@ -102,14 +137,8 @@ func (s *SupplyService) catalogPreview(c *gin.Context) {
 func (s *SupplyService) importModels(c *gin.Context) {
 	u, e := supplyUserID(c)
 	var q struct {
-		ProviderID string `json:"provider_id"`
-		Models     []struct {
-			supplyOfferRequest
-			// Entries without model_id create (or reuse by slug) a logical
-			// model inside the import transaction.
-			ModelSlug        string `json:"model_slug"`
-			ModelDisplayName string `json:"model_display_name"`
-		} `json:"models"`
+		ProviderID string                     `json:"provider_id"`
+		Models     []supplyImportModelRequest `json:"models"`
 	}
 	if e == nil {
 		e = c.ShouldBindJSON(&q)
@@ -124,32 +153,10 @@ func (s *SupplyService) importModels(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	entries := make([]biz.SupplyImportEntry, 0, len(q.Models))
-	for _, m := range q.Models {
-		ip, ie := money.ParseDecimal(m.InputPrice)
-		op, oe := money.ParseDecimal(m.OutputPrice)
-		cp, ce := money.ParseDecimal(m.CachedInputPrice)
-		for _, err := range []error{ie, oe, ce} {
-			if err != nil {
-				e = apierr.New(apierr.ValidationFailed, "explicit valid procurement prices are required")
-			}
-		}
-		var modelID int64
-		if m.ModelID != "" {
-			modelID, e = supplyID(m.ModelID)
-			if e != nil {
-				e = apierr.New(apierr.ValidationFailed, "logical model_id is required")
-			}
-		}
-		if e != nil {
-			supplyFail(c, e)
-			return
-		}
-		entries = append(entries, biz.SupplyImportEntry{
-			SupplyOffer:      biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, Enabled: m.Enabled, Protocols: m.Protocols},
-			ModelSlug:        m.ModelSlug,
-			ModelDisplayName: m.ModelDisplayName,
-		})
+	entries, e := parseSupplyImportEntries(q.Models)
+	if e != nil {
+		supplyFail(c, e)
+		return
 	}
 	models, e := s.uc.ImportModels(c.Request.Context(), u, p, entries)
 	if e != nil {
@@ -161,6 +168,69 @@ func (s *SupplyService) importModels(c *gin.Context) {
 		views = append(views, supplyModelView(&models[i]))
 	}
 	supplySuccess(c, gin.H{"items": views})
+}
+
+func parseSupplyImportEntries(models []supplyImportModelRequest) ([]biz.SupplyImportEntry, error) {
+	entries := make([]biz.SupplyImportEntry, 0, len(models))
+	for _, m := range models {
+		ip, ie := money.ParseDecimal(m.InputPrice)
+		op, oe := money.ParseDecimal(m.OutputPrice)
+		cp, ce := money.ParseDecimal(m.CachedInputPrice)
+		for _, err := range []error{ie, oe, ce} {
+			if err != nil {
+				return nil, apierr.New(apierr.ValidationFailed, "explicit valid procurement prices are required")
+			}
+		}
+		wp, wpSet, err := parseOptionalSupplyPrice(m.CacheWritePrice)
+		if err != nil {
+			return nil, err
+		}
+		eip, err := parseImportEmployeePrice(m.EmployeeInputPrice)
+		if err != nil {
+			return nil, err
+		}
+		eop, err := parseImportEmployeePrice(m.EmployeeOutputPrice)
+		if err != nil {
+			return nil, err
+		}
+		ecp, err := parseImportEmployeePrice(m.EmployeeCachedInputPrice)
+		if err != nil {
+			return nil, err
+		}
+		ewp, ewpSet, err := parseOptionalSupplyPrice(m.EmployeeCacheWritePrice)
+		if err != nil {
+			return nil, err
+		}
+		flat, flatSet, err := parseOptionalSupplyPrice(m.CacheWriteFlatPrice)
+		if err != nil {
+			return nil, err
+		}
+		flatContract, flatContractSet, err := parseSupplyCacheWriteContract(m.CacheWritePricingContract)
+		if err != nil {
+			return nil, err
+		}
+		eflat, eflatSet, err := parseOptionalSupplyPrice(m.EmployeeCacheWriteFlatPrice)
+		if err != nil {
+			return nil, err
+		}
+		var modelID int64
+		if m.ModelID != "" {
+			modelID, err = supplyID(m.ModelID)
+			if err != nil {
+				return nil, apierr.New(apierr.ValidationFailed, "logical model_id is required")
+			}
+		}
+		entries = append(entries, biz.SupplyImportEntry{
+			SupplyOffer:        biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, CacheWritePrice: wp, CacheWritePriceSet: wpSet, CacheWriteFlatPrice: flat, CacheWriteFlatPriceSet: flatSet, CacheWritePricingContract: flatContract, CacheWritePricingContractSet: flatContractSet, Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, MaxBillableInputTokens: m.MaxBillableInputTokens, Enabled: m.Enabled, Protocols: m.Protocols},
+			ModelSlug:          m.ModelSlug,
+			ModelDisplayName:   m.ModelDisplayName,
+			ModelModalities:    m.ModelModalities,
+			EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp,
+			EmployeeCacheWritePrice: ewp, EmployeeCacheWritePriceSet: ewpSet,
+			EmployeeCacheWriteFlatPrice: eflat, EmployeeCacheWriteFlatPriceSet: eflatSet,
+		})
+	}
+	return entries, nil
 }
 func (s *SupplyService) globalModels(c *gin.Context) {
 	u, e := supplyUserID(c)

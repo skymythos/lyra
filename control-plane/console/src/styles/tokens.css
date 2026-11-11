@@ -93,9 +93,9 @@
   --colorBrandBackground: #5e34bc;
   --colorBrandBackground2: #190d38;
   --colorBrandBackground2Hover: #331d6b;
-  --colorBrandForeground1: #8a62e3;
-  --colorBrandForegroundLink: #8a62e3;
-  --colorBrandForegroundLinkHover: #9974e8;
+  --colorBrandForeground1: #b69af2;
+  --colorBrandForegroundLink: #b69af2;
+  --colorBrandForegroundLinkHover: #c7aff5;
   --colorBrandStroke1: #8a62e3;
   --colorBrandStroke2: #402485;
   --colorNeutralBackground1: #292929;
@@ -167,7 +167,7 @@
   --ui-secondary: oklch(0.97 0 0);
   --ui-secondary-foreground: oklch(0.205 0 0);
   --ui-muted: oklch(0.97 0 0);
-  --ui-muted-foreground: oklch(0.556 0 0);
+  --ui-muted-foreground: var(--colorNeutralForeground3);
   --ui-accent: oklch(0.97 0 0);
   --ui-accent-foreground: oklch(0.205 0 0);
   --ui-destructive: oklch(0.577 0.245 27.325);

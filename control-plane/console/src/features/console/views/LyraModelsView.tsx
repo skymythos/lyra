@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
+import { Table } from 'tdesign-react'
 import { lyraModels, setLyraModelStatus, upsertLyraModel, type LyraModel, type LyraModelInput, type LyraProtocol } from '@/api/endpoints/lyra'
 import { workspaceSupplyModels, workspaceSupplyProviders } from '@/api/endpoints/workspaceSupply'
 import { Button } from '@/components/ui/button'
@@ -70,6 +71,18 @@ export default function LyraModelsView() {
       })}
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.enabled} onChange={event => setDraft({ ...draft, enabled: event.target.checked })} />{copy('启用模型', 'Enable model')}</label>
       <div className="flex gap-3 border-t border-ui-border pt-5"><Button type="submit" appearance="primary" disabled={save.isPending}>{save.isPending ? copy('保存中…', 'Saving…') : copy('保存模型', 'Save model')}</Button><Button type="button" appearance="secondary" disabled={save.isPending} onClick={() => { setDraft(null); setError('') }}>{copy('取消', 'Cancel')}</Button></div>
-    </form> : <div className="mt-6 overflow-x-auto"><table className="w-full min-w-[600px] border-collapse text-left text-sm"><thead><tr className="border-b border-ui-border text-ui-muted-foreground"><th className="py-3">{copy('名称 / ID', 'Name / ID')}</th><th>{copy('模式', 'Mode')}</th><th>{copy('状态', 'Status')}</th><th>{copy('操作', 'Actions')}</th></tr></thead><tbody>{list.data?.items.map(model => <tr key={model.slug} className="border-b border-ui-border"><td className="py-4"><div className="font-medium">{model.name}</div><div className="text-ui-muted-foreground">{model.slug}</div></td><td>{model.mode === 'auto' ? 'Auto' : copy('组合', 'Composition')}</td><td>{model.enabled ? copy('已启用', 'Enabled') : copy('已停用', 'Disabled')}</td><td><div className="flex gap-2"><Button appearance="subtle" onClick={() => startEdit(model)}>{copy('编辑', 'Edit')}</Button><Button appearance="subtle" disabled={status.isPending} onClick={() => status.mutate({ slug: model.slug, enabled: !model.enabled })}>{model.enabled ? copy('停用', 'Disable') : copy('启用', 'Enable')}</Button></div></td></tr>)}</tbody></table>{!list.data?.items.length && <p className="py-8 text-sm text-ui-muted-foreground">{copy('还没有 Lyra 模型。创建一个模型以开始使用。', 'No Lyra models yet. Create one to get started.')}</p>}</div>}
+    </form> : <div className="mt-6 overflow-x-auto"><Table<LyraModel>
+      rowKey="slug"
+      size="small"
+      style={{ minWidth: 600 }}
+      data={list.data?.items ?? []}
+      columns={[
+        { colKey: 'name', title: copy('名称 / ID', 'Name / ID'), cell: ({ row }) => <><div className="font-medium">{row.name}</div><div className="text-ui-muted-foreground">{row.slug}</div></> },
+        { colKey: 'mode', title: copy('模式', 'Mode'), cell: ({ row }) => row.mode === 'auto' ? 'Auto' : copy('组合', 'Composition') },
+        { colKey: 'enabled', title: copy('状态', 'Status'), cell: ({ row }) => row.enabled ? copy('已启用', 'Enabled') : copy('已停用', 'Disabled') },
+        { colKey: 'actions', title: copy('操作', 'Actions'), cell: ({ row }) => <div className="flex gap-2"><Button appearance="subtle" onClick={() => startEdit(row)}>{copy('编辑', 'Edit')}</Button><Button appearance="subtle" disabled={status.isPending} onClick={() => status.mutate({ slug: row.slug, enabled: !row.enabled })}>{row.enabled ? copy('停用', 'Disable') : copy('启用', 'Enable')}</Button></div> }
+      ]}
+      empty={copy('还没有 Lyra 模型。创建一个模型以开始使用。', 'No Lyra models yet. Create one to get started.')}
+    /></div>}
   </div></ConsoleSection>
 }

@@ -112,6 +112,7 @@ type ObservabilityTokens struct {
 	CachedInputTokens  int64 `json:"cached_input_tokens"`
 	CacheWrite5mTokens int64 `json:"cache_write_5m_tokens"`
 	CacheWrite1hTokens int64 `json:"cache_write_1h_tokens"`
+	CacheWriteTokens   int64 `json:"cache_write_tokens"`
 	OutputTokens       int64 `json:"output_tokens"`
 	ReasoningTokens    int64 `json:"reasoning_tokens"`
 	TotalTokens        int64 `json:"total_tokens"`
@@ -171,7 +172,7 @@ type observabilityView struct {
 }
 
 func toObservabilityTokens(v biz.TokenTrendTokens) ObservabilityTokens {
-	return ObservabilityTokens{InputTokens: v.InputTokens, CachedInputTokens: v.CachedInputTokens, CacheWrite5mTokens: v.CacheWrite5mTokens, CacheWrite1hTokens: v.CacheWrite1hTokens, OutputTokens: v.OutputTokens, ReasoningTokens: v.ReasoningTokens, TotalTokens: v.TotalTokens}
+	return ObservabilityTokens{InputTokens: v.InputTokens, CachedInputTokens: v.CachedInputTokens, CacheWrite5mTokens: v.CacheWrite5mTokens, CacheWrite1hTokens: v.CacheWrite1hTokens, CacheWriteTokens: v.CacheWriteTokens, OutputTokens: v.OutputTokens, ReasoningTokens: v.ReasoningTokens, TotalTokens: v.TotalTokens}
 }
 
 func toObservabilityView(result *biz.ObservabilityResult) observabilityView {

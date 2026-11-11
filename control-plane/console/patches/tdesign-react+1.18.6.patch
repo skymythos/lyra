@@ -1,0 +1,168 @@
+diff --git a/node_modules/tdesign-react/cjs/dialog/hooks/useDialogEsc.js b/node_modules/tdesign-react/cjs/dialog/hooks/useDialogEsc.js
+index 402053d..c053244 100644
+--- a/node_modules/tdesign-react/cjs/dialog/hooks/useDialogEsc.js
++++ b/node_modules/tdesign-react/cjs/dialog/hooks/useDialogEsc.js
+@@ -23,7 +23,6 @@ var useDialogEsc = function useDialogEsc(visible, dialog) {
+     if (dialog !== null && dialog !== void 0 && dialog.current && !addedToStackRef.current) {
+       dialogStack.push(dialog);
+       addedToStackRef.current = true;
+-      focusTopDialog();
+     }
+   }, [dialog, focusTopDialog]);
+   React.useEffect(function () {
+@@ -33,7 +32,6 @@ var useDialogEsc = function useDialogEsc(visible, dialog) {
+         dialogStack.splice(index, 1);
+       }
+       addedToStackRef.current = false;
+-      focusTopDialog();
+     }
+     return function () {
+       for (var i = dialogStack.length - 1; i >= 0; i--) {
+diff --git a/node_modules/tdesign-react/cjs/drawer/Drawer.js b/node_modules/tdesign-react/cjs/drawer/Drawer.js
+index 1d6536f..7c64c6a 100644
+--- a/node_modules/tdesign-react/cjs/drawer/Drawer.js
++++ b/node_modules/tdesign-react/cjs/drawer/Drawer.js
+@@ -233,6 +233,7 @@ var Drawer = /*#__PURE__*/React.forwardRef(function (originalProps, ref) {
+     onEscKeydown === null || onEscKeydown === void 0 || onEscKeydown({
+       e: e
+     });
++    if ((closeOnEscKeydown !== null && closeOnEscKeydown !== void 0 ? closeOnEscKeydown : local.closeOnEscKeydown) && onClose) e.stopPropagation();
+     (closeOnEscKeydown !== null && closeOnEscKeydown !== void 0 ? closeOnEscKeydown : local.closeOnEscKeydown) && (onClose === null || onClose === void 0 ? void 0 : onClose({
+       e: e,
+       trigger: CloseTriggerType.KEYDOWN_ESC
+@@ -334,9 +335,7 @@ var Drawer = /*#__PURE__*/React.forwardRef(function (originalProps, ref) {
+       return onBeforeOpen === null || onBeforeOpen === void 0 ? void 0 : onBeforeOpen();
+     },
+     onEntered: function onEntered() {
+-      var _containerRef$current, _containerRef$current2;
+       setAnimationStart(true);
+-      (_containerRef$current = containerRef.current) === null || _containerRef$current === void 0 || (_containerRef$current2 = _containerRef$current.focus) === null || _containerRef$current2 === void 0 || _containerRef$current2.call(_containerRef$current);
+     },
+     onExit: function onExit() {
+       return onBeforeClose === null || onBeforeClose === void 0 ? void 0 : onBeforeClose();
+diff --git a/node_modules/tdesign-react/es/dialog/hooks/useDialogEsc.js b/node_modules/tdesign-react/es/dialog/hooks/useDialogEsc.js
+index f186cba..1edb466 100644
+--- a/node_modules/tdesign-react/es/dialog/hooks/useDialogEsc.js
++++ b/node_modules/tdesign-react/es/dialog/hooks/useDialogEsc.js
+@@ -19,7 +19,6 @@ var useDialogEsc = function useDialogEsc(visible, dialog) {
+     if (dialog !== null && dialog !== void 0 && dialog.current && !addedToStackRef.current) {
+       dialogStack.push(dialog);
+       addedToStackRef.current = true;
+-      focusTopDialog();
+     }
+   }, [dialog, focusTopDialog]);
+   useEffect(function () {
+@@ -29,7 +28,6 @@ var useDialogEsc = function useDialogEsc(visible, dialog) {
+         dialogStack.splice(index, 1);
+       }
+       addedToStackRef.current = false;
+-      focusTopDialog();
+     }
+     return function () {
+       for (var i = dialogStack.length - 1; i >= 0; i--) {
+diff --git a/node_modules/tdesign-react/es/drawer/Drawer.js b/node_modules/tdesign-react/es/drawer/Drawer.js
+index dbf73f5..73f4fc5 100644
+--- a/node_modules/tdesign-react/es/drawer/Drawer.js
++++ b/node_modules/tdesign-react/es/drawer/Drawer.js
+@@ -205,6 +205,7 @@ var Drawer = /*#__PURE__*/forwardRef(function (originalProps, ref) {
+     onEscKeydown === null || onEscKeydown === void 0 || onEscKeydown({
+       e: e
+     });
++    if ((closeOnEscKeydown !== null && closeOnEscKeydown !== void 0 ? closeOnEscKeydown : local.closeOnEscKeydown) && onClose) e.stopPropagation();
+     (closeOnEscKeydown !== null && closeOnEscKeydown !== void 0 ? closeOnEscKeydown : local.closeOnEscKeydown) && (onClose === null || onClose === void 0 ? void 0 : onClose({
+       e: e,
+       trigger: CloseTriggerType.KEYDOWN_ESC
+@@ -306,9 +307,7 @@ var Drawer = /*#__PURE__*/forwardRef(function (originalProps, ref) {
+       return onBeforeOpen === null || onBeforeOpen === void 0 ? void 0 : onBeforeOpen();
+     },
+     onEntered: function onEntered() {
+-      var _containerRef$current, _containerRef$current2;
+       setAnimationStart(true);
+-      (_containerRef$current = containerRef.current) === null || _containerRef$current === void 0 || (_containerRef$current2 = _containerRef$current.focus) === null || _containerRef$current2 === void 0 || _containerRef$current2.call(_containerRef$current);
+     },
+     onExit: function onExit() {
+       return onBeforeClose === null || onBeforeClose === void 0 ? void 0 : onBeforeClose();
+diff --git a/node_modules/tdesign-react/esm/dialog/hooks/useDialogEsc.js b/node_modules/tdesign-react/esm/dialog/hooks/useDialogEsc.js
+index f186cba..1edb466 100644
+--- a/node_modules/tdesign-react/esm/dialog/hooks/useDialogEsc.js
++++ b/node_modules/tdesign-react/esm/dialog/hooks/useDialogEsc.js
+@@ -19,7 +19,6 @@ var useDialogEsc = function useDialogEsc(visible, dialog) {
+     if (dialog !== null && dialog !== void 0 && dialog.current && !addedToStackRef.current) {
+       dialogStack.push(dialog);
+       addedToStackRef.current = true;
+-      focusTopDialog();
+     }
+   }, [dialog, focusTopDialog]);
+   useEffect(function () {
+@@ -29,7 +28,6 @@ var useDialogEsc = function useDialogEsc(visible, dialog) {
+         dialogStack.splice(index, 1);
+       }
+       addedToStackRef.current = false;
+-      focusTopDialog();
+     }
+     return function () {
+       for (var i = dialogStack.length - 1; i >= 0; i--) {
+diff --git a/node_modules/tdesign-react/esm/drawer/Drawer.js b/node_modules/tdesign-react/esm/drawer/Drawer.js
+index 3ad9340..4cb696e 100644
+--- a/node_modules/tdesign-react/esm/drawer/Drawer.js
++++ b/node_modules/tdesign-react/esm/drawer/Drawer.js
+@@ -205,6 +205,7 @@ var Drawer = /*#__PURE__*/forwardRef(function (originalProps, ref) {
+     onEscKeydown === null || onEscKeydown === void 0 || onEscKeydown({
+       e: e
+     });
++    if ((closeOnEscKeydown !== null && closeOnEscKeydown !== void 0 ? closeOnEscKeydown : local.closeOnEscKeydown) && onClose) e.stopPropagation();
+     (closeOnEscKeydown !== null && closeOnEscKeydown !== void 0 ? closeOnEscKeydown : local.closeOnEscKeydown) && (onClose === null || onClose === void 0 ? void 0 : onClose({
+       e: e,
+       trigger: CloseTriggerType.KEYDOWN_ESC
+@@ -306,9 +307,7 @@ var Drawer = /*#__PURE__*/forwardRef(function (originalProps, ref) {
+       return onBeforeOpen === null || onBeforeOpen === void 0 ? void 0 : onBeforeOpen();
+     },
+     onEntered: function onEntered() {
+-      var _containerRef$current, _containerRef$current2;
+       setAnimationStart(true);
+-      (_containerRef$current = containerRef.current) === null || _containerRef$current === void 0 || (_containerRef$current2 = _containerRef$current.focus) === null || _containerRef$current2 === void 0 || _containerRef$current2.call(_containerRef$current);
+     },
+     onExit: function onExit() {
+       return onBeforeClose === null || onBeforeClose === void 0 ? void 0 : onBeforeClose();
+diff --git a/node_modules/tdesign-react/lib/dialog/hooks/useDialogEsc.js b/node_modules/tdesign-react/lib/dialog/hooks/useDialogEsc.js
+index f186cba..1edb466 100644
+--- a/node_modules/tdesign-react/lib/dialog/hooks/useDialogEsc.js
++++ b/node_modules/tdesign-react/lib/dialog/hooks/useDialogEsc.js
+@@ -19,7 +19,6 @@ var useDialogEsc = function useDialogEsc(visible, dialog) {
+     if (dialog !== null && dialog !== void 0 && dialog.current && !addedToStackRef.current) {
+       dialogStack.push(dialog);
+       addedToStackRef.current = true;
+-      focusTopDialog();
+     }
+   }, [dialog, focusTopDialog]);
+   useEffect(function () {
+@@ -29,7 +28,6 @@ var useDialogEsc = function useDialogEsc(visible, dialog) {
+         dialogStack.splice(index, 1);
+       }
+       addedToStackRef.current = false;
+-      focusTopDialog();
+     }
+     return function () {
+       for (var i = dialogStack.length - 1; i >= 0; i--) {
+diff --git a/node_modules/tdesign-react/lib/drawer/Drawer.js b/node_modules/tdesign-react/lib/drawer/Drawer.js
+index 4280a62..dddf5ce 100644
+--- a/node_modules/tdesign-react/lib/drawer/Drawer.js
++++ b/node_modules/tdesign-react/lib/drawer/Drawer.js
+@@ -197,6 +197,7 @@ var Drawer = /*#__PURE__*/forwardRef(function (originalProps, ref) {
+     onEscKeydown === null || onEscKeydown === void 0 || onEscKeydown({
+       e: e
+     });
++    if ((closeOnEscKeydown !== null && closeOnEscKeydown !== void 0 ? closeOnEscKeydown : local.closeOnEscKeydown) && onClose) e.stopPropagation();
+     (closeOnEscKeydown !== null && closeOnEscKeydown !== void 0 ? closeOnEscKeydown : local.closeOnEscKeydown) && (onClose === null || onClose === void 0 ? void 0 : onClose({
+       e: e,
+       trigger: CloseTriggerType.KEYDOWN_ESC
+@@ -298,9 +299,7 @@ var Drawer = /*#__PURE__*/forwardRef(function (originalProps, ref) {
+       return onBeforeOpen === null || onBeforeOpen === void 0 ? void 0 : onBeforeOpen();
+     },
+     onEntered: function onEntered() {
+-      var _containerRef$current, _containerRef$current2;
+       setAnimationStart(true);
+-      (_containerRef$current = containerRef.current) === null || _containerRef$current === void 0 || (_containerRef$current2 = _containerRef$current.focus) === null || _containerRef$current2 === void 0 || _containerRef$current2.call(_containerRef$current);
+     },
+     onExit: function onExit() {
+       return onBeforeClose === null || onBeforeClose === void 0 ? void 0 : onBeforeClose();

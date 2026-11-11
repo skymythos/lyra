@@ -15,13 +15,21 @@ pub(super) fn upstream_request_id(headers: &HeaderMap, gateway_id: &str) -> Stri
             return value.to_owned();
         }
     }
-    headers
+    let openai_id = headers
         .get("x-request-id")
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|value| !value.is_empty() && *value != gateway_id)
-        .unwrap_or_default()
-        .to_owned()
+        .map(str::to_owned);
+    openai_id.unwrap_or_else(|| {
+        headers
+            .get("request-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != gateway_id)
+            .unwrap_or_default()
+            .to_owned()
+    })
 }
 
 pub(super) fn resolve_client_ip(
@@ -162,5 +170,26 @@ pub(super) fn sanitize_transformed_response_headers(headers: &mut HeaderMap) {
         "digest",
     ] {
         headers.remove(name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_request_id_is_available_to_attempt_and_usage_paths() {
+        let mut headers = HeaderMap::new();
+        headers.insert("request-id", HeaderValue::from_static("anthropic-actual-1"));
+        headers.insert("x-request-id", HeaderValue::from_static("gateway-1"));
+        assert_eq!(
+            upstream_request_id(&headers, "gateway-1"),
+            "anthropic-actual-1"
+        );
+        headers.insert("x-request-id", HeaderValue::from_static("openai-actual-1"));
+        assert_eq!(
+            upstream_request_id(&headers, "gateway-1"),
+            "openai-actual-1"
+        );
     }
 }

@@ -13,6 +13,7 @@ import {
   X
 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
+import { Table } from 'tdesign-react'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
@@ -21,12 +22,6 @@ import {
   Card,
   Link,
   Spinner,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
@@ -52,7 +47,6 @@ import { RoutingSectionHeading } from '@/features/console/components/RoutingSect
 import { ConsoleTableSkeleton } from '@/features/console/components/ConsoleLoadingSkeleton'
 import { DataTableViewport } from '@/components/table/DataTable'
 import {
-  dataTableClassName,
   viewportFillingDataTableStyle,
   viewportFillingTableCardStyle
 } from '@/components/table/dataTableStyles'
@@ -646,124 +640,134 @@ export default function RoutingView() {
             </div>
           ) : (
             <DataTableViewport style={viewportFillingDataTableStyle}>
-              <Table
-                className={dataTableClassName('table-fixed')}
-                style={{ minWidth: 1080 }}>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell className="w-[13%]">{copy('名称', 'Name')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[8%]">{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[21%]">
-                      {copy('模型范围', 'Model Scope')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[9%]">
-                      {copy('回退模式', 'Fallback Mode')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[8%]">{copy('优先级', 'Priority')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[14%]">
-                      {copy('API Key 范围', 'API Key Scope')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[13%]">{copy('更新时间', 'Updated')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[14%]">
-                      {copy('操作', 'Actions')}
-                    </TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rules.map(rule => (
-                    <TableRow key={rule.id}>
-                      <TableCell>
-                        <Link
-                          as="button"
-                          aria-label={copy(`查看策略 ${rule.name}`, `View policy ${rule.name}`)}
-                          onClick={() => openViewDrawer(rule)}
-                          style={{ fontWeight: tokens.fontWeightSemibold }}>
-                          {rule.name}
-                        </Link>
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          appearance="tint"
-                          color={rule.status === 'active' ? 'success' : 'danger'}>
-                          {rule.status === 'active'
-                            ? copy('启用', 'Active')
-                            : copy('暂停', 'Paused')}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="overflow-hidden">
-                        <RoutingModelScopeSummary models={rule.allowedModels} />
-                      </TableCell>
-                      <TableCell>
-                        <Badge color={rule.fallbackMode === 'auto' ? 'brand' : 'important'}>
-                          {rule.fallbackMode === 'auto'
-                            ? copy('自动', 'Auto')
-                            : copy('自定义', 'Custom')}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge appearance="outline">{rule.priority}</Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Text size={200}>
-                          {rule.apiKeyScope === 'all'
-                            ? copy('全部（含后续新增）', 'All, including future keys')
-                            : copy(
-                                `固定 ${rule.boundApiKeyIds.length} 把`,
-                                `${rule.boundApiKeyIds.length} selected keys`
-                              )}
-                        </Text>
-                      </TableCell>
-                      <TableCell>
-                        <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-                          {new Date(rule.updatedAt).toLocaleString(getIntlLocale(locale))}
-                        </Text>
-                      </TableCell>
-                      <TableCell>
-                        {permissions.canManageWorkspace ? (
-                          <div className="flex items-center gap-3">
-                            <Button
-                              aria-label={copy(`编辑策略 ${rule.name}`, `Edit policy ${rule.name}`)}
-                              variant="link"
-                              size="small"
-                              className="h-auto px-0 hover:no-underline hover:opacity-80"
-                              onClick={() => openEditDrawer(rule)}>
-                              {copy('编辑', 'Edit')}
-                            </Button>
-                            <Button
-                              aria-label={
-                                rule.status === 'active'
-                                  ? copy(`暂停策略 ${rule.name}`, `Pause policy ${rule.name}`)
-                                  : copy(`启用策略 ${rule.name}`, `Activate policy ${rule.name}`)
-                              }
-                              variant="link"
-                              size="small"
-                              className="h-auto px-0 hover:no-underline hover:opacity-80"
-                              onClick={() => handleToggleStatus(rule)}>
-                              {rule.status === 'active'
-                                ? copy('暂停', 'Pause')
-                                : copy('启用', 'Activate')}
-                            </Button>
-                            <Button
-                              aria-label={copy(
-                                `删除策略 ${rule.name}`,
-                                `Delete policy ${rule.name}`
-                              )}
-                              variant="link"
-                              size="small"
-                              className="h-auto px-0 hover:no-underline hover:opacity-80"
-                              onClick={() => {
-                                setRuleToDelete(rule)
-                                setDeleteDialogOpen(true)
-                              }}>
-                              {copy('删除', 'Delete')}
-                            </Button>
-                          </div>
-                        ) : null}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+              <Table<(typeof rules)[number]>
+                rowKey="id"
+                tableLayout="fixed"
+                style={{ minWidth: 1080 }}
+                data={rules}
+                columns={[
+                  {
+                    colKey: 'name',
+                    width: '13%',
+                    title: copy('名称', 'Name'),
+                    cell: ({ row: rule }) => (
+                      <Link
+                        as="button"
+                        aria-label={copy(`查看策略 ${rule.name}`, `View policy ${rule.name}`)}
+                        onClick={() => openViewDrawer(rule)}
+                        style={{ fontWeight: tokens.fontWeightSemibold }}>
+                        {rule.name}
+                      </Link>
+                    )
+                  },
+                  {
+                    colKey: 'status',
+                    width: '8%',
+                    title: copy('状态', 'Status'),
+                    cell: ({ row: rule }) => (
+                      <Badge
+                        appearance="tint"
+                        color={rule.status === 'active' ? 'success' : 'danger'}>
+                        {rule.status === 'active' ? copy('启用', 'Active') : copy('暂停', 'Paused')}
+                      </Badge>
+                    )
+                  },
+                  {
+                    colKey: 'allowedModels',
+                    width: '21%',
+                    title: copy('模型范围', 'Model Scope'),
+                    cell: ({ row: rule }) => (
+                      <RoutingModelScopeSummary models={rule.allowedModels} />
+                    )
+                  },
+                  {
+                    colKey: 'fallbackMode',
+                    width: '9%',
+                    title: copy('回退模式', 'Fallback Mode'),
+                    cell: ({ row: rule }) => (
+                      <Badge color={rule.fallbackMode === 'auto' ? 'brand' : 'important'}>
+                        {rule.fallbackMode === 'auto'
+                          ? copy('自动', 'Auto')
+                          : copy('自定义', 'Custom')}
+                      </Badge>
+                    )
+                  },
+                  {
+                    colKey: 'priority',
+                    width: '8%',
+                    title: copy('优先级', 'Priority'),
+                    cell: ({ row: rule }) => <Badge appearance="outline">{rule.priority}</Badge>
+                  },
+                  {
+                    colKey: 'apiKeyScope',
+                    width: '14%',
+                    title: copy('API Key 范围', 'API Key Scope'),
+                    cell: ({ row: rule }) => (
+                      <Text size={200}>
+                        {rule.apiKeyScope === 'all'
+                          ? copy('全部（含后续新增）', 'All, including future keys')
+                          : copy(
+                              `固定 ${rule.boundApiKeyIds.length} 把`,
+                              `${rule.boundApiKeyIds.length} selected keys`
+                            )}
+                      </Text>
+                    )
+                  },
+                  {
+                    colKey: 'updatedAt',
+                    width: '13%',
+                    title: copy('更新时间', 'Updated'),
+                    cell: ({ row: rule }) => (
+                      <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+                        {new Date(rule.updatedAt).toLocaleString(getIntlLocale(locale))}
+                      </Text>
+                    )
+                  },
+                  {
+                    colKey: 'actions',
+                    width: '14%',
+                    title: copy('操作', 'Actions'),
+                    cell: ({ row: rule }) =>
+                      permissions.canManageWorkspace ? (
+                        <div className="flex items-center gap-3">
+                          <Button
+                            aria-label={copy(`编辑策略 ${rule.name}`, `Edit policy ${rule.name}`)}
+                            variant="link"
+                            size="small"
+                            className="h-auto px-0 hover:no-underline hover:opacity-80"
+                            onClick={() => openEditDrawer(rule)}>
+                            {copy('编辑', 'Edit')}
+                          </Button>
+                          <Button
+                            aria-label={
+                              rule.status === 'active'
+                                ? copy(`暂停策略 ${rule.name}`, `Pause policy ${rule.name}`)
+                                : copy(`启用策略 ${rule.name}`, `Activate policy ${rule.name}`)
+                            }
+                            variant="link"
+                            size="small"
+                            className="h-auto px-0 hover:no-underline hover:opacity-80"
+                            onClick={() => handleToggleStatus(rule)}>
+                            {rule.status === 'active'
+                              ? copy('暂停', 'Pause')
+                              : copy('启用', 'Activate')}
+                          </Button>
+                          <Button
+                            aria-label={copy(`删除策略 ${rule.name}`, `Delete policy ${rule.name}`)}
+                            variant="link"
+                            size="small"
+                            className="h-auto px-0 hover:no-underline hover:opacity-80"
+                            onClick={() => {
+                              setRuleToDelete(rule)
+                              setDeleteDialogOpen(true)
+                            }}>
+                            {copy('删除', 'Delete')}
+                          </Button>
+                        </div>
+                      ) : null
+                  }
+                ]}
+              />
             </DataTableViewport>
           )}
           <TablePager
@@ -780,6 +784,7 @@ export default function RoutingView() {
 
       <OverlayDrawer
         className="routing-policy-drawer"
+        aria-label={drawerMode === 'view' ? (editingRule?.name ?? copy('路由策略详情', 'Routing policy details')) : drawerMode === 'edit' ? copy('编辑路由策略', 'Edit routing policy') : copy('创建路由策略', 'Create routing policy')}
         open={drawerOpen}
         onOpenChange={(_, data) => {
           if (saving || data.open) return

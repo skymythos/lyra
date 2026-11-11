@@ -1,0 +1,24 @@
+{{- $_ := required "existingSecret is required; do not regenerate encryption or authentication keys on upgrade" .Values.existingSecret -}}
+{{- $_ := required "postgresql.existingSecret is required " .Values.postgresql.existingSecret -}}
+{{- $_ := required "redis.address is required " .Values.redis.address -}}
+{{- $_ := required "redis.existingSecret is required " .Values.redis.existingSecret -}}
+{{- if not (regexMatch "^https://[^/?#@[:space:]]+/?$" .Values.consoleOrigin) -}}{{ fail "consoleOrigin must use HTTPS and contain only an origin" }}{{- end -}}
+{{- range $name, $image := dict "controlPlane" .Values.images.controlPlane "gateway" .Values.images.gateway -}}
+{{- if not (regexMatch "^\\S+@sha256:[a-f0-9]{64}$" $image) -}}{{ fail (printf "images.%s must be an immutable digest reference" $name) }}{{- end -}}
+{{- end -}}
+{{- if .Values.integration.enabled -}}
+{{- $_ := required "integration.installationID is required " .Values.integration.installationID -}}
+{{- $_ := required "integration.existingSecret is required " .Values.integration.existingSecret -}}
+{{- if not (hasPrefix "https://" .Values.integration.issuer) -}}{{ fail "integration.issuer must use HTTPS" }}{{- end -}}
+{{- end -}}
+{{- if .Values.oidc.enabled -}}
+{{- $_ := required "oidc.clientID is required " .Values.oidc.clientID -}}
+{{- $_ := required "oidc.existingSecret is required " .Values.oidc.existingSecret -}}
+{{- if .Values.oidc.allowHTTP -}}{{ fail "the Kubernetes chart does not allow insecure OIDC HTTP" }}{{- end -}}
+{{- if or (not (hasPrefix "https://" .Values.oidc.issuer)) (not (hasPrefix "https://" .Values.oidc.redirectURL)) -}}{{ fail "OIDC issuer and redirectURL must use HTTPS" }}{{- end -}}
+{{- if and .Values.integration.enabled (ne .Values.integration.issuer .Values.oidc.issuer) -}}{{ fail "integration.issuer and oidc.issuer must match" }}{{- end -}}
+{{- end -}}
+{{- if .Values.migration.enabled -}}
+{{- if not (has .Values.migration.mode (list "initialize" "upgrade")) -}}{{ fail "migration.mode must explicitly select initialize or upgrade" }}{{- end -}}
+{{- if not (regexMatch "^\\S+@sha256:[a-f0-9]{64}$" .Values.images.migrations) -}}{{ fail "images.migrations must be an immutable digest reference" }}{{- end -}}
+{{- end -}}

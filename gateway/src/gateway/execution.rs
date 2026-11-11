@@ -25,9 +25,9 @@ use tokio::time::{Instant as TokioInstant, sleep};
 use super::{
     GatewayBody, RequestMetadata,
     delivery::{
-        DELIVERY_COMPLETED, DELIVERY_INTERRUPTED, DELIVERY_UNKNOWN, Finalizer, Observability,
-        ObservedBody, PanicPermitGuard, RequestStarted, reported_error_response,
-        usage_report_error_response,
+        ConvertedStreamBody, ConvertedStreamOwner, DELIVERY_COMPLETED, DELIVERY_INTERRUPTED,
+        DELIVERY_UNKNOWN, Finalizer, Observability, ObservedBody, PanicPermitGuard, RequestStarted,
+        bounded_usage_facts, reported_error_response, usage_report_error_response,
     },
     protocol_error,
     proxy_headers::{
@@ -39,13 +39,39 @@ use super::{
 // Non-stream responses are held until Platform acknowledges their usage report.
 // Bound the per-request memory needed for that delivery guarantee.
 const MAX_BUFFERED_RESPONSE_BYTES: usize = 64 << 20;
+
+// Preserve bounded provider facts for review when native usage cannot be trusted.
+fn unverified_conversion_facts(
+    kind: super::protocol_adapter::AdapterKind,
+    bytes: &[u8],
+) -> (ParseResult, bool) {
+    let mut parsed = ParseResult {
+        family: crate::usage::detect_family(kind.upstream_path()),
+        ..ParseResult::default()
+    };
+    let Ok(Value::Object(source)) = serde_json::from_slice::<Value>(bytes) else {
+        return (parsed, false);
+    };
+    if let Some(model) = source.get("model").and_then(Value::as_str).filter(|model| {
+        !model.trim().is_empty()
+            && model.len() <= super::protocol_adapter::MAX_UPSTREAM_MODEL_BYTES
+            && !model.contains('\0')
+    }) {
+        parsed.response_model = model.to_owned();
+    }
+    let usage_present = source.contains_key("usage");
+    if let Some(usage) = source.get("usage").and_then(Value::as_object) {
+        parsed.usage = bounded_usage_facts(std::slice::from_ref(usage));
+    }
+    (parsed, usage_present)
+}
 use crate::{
     identity::ApiKeySnapshot,
     metrics::QuotaAdmissionGuard,
     provider::transport::{
         AttemptSignal, FallbackDecision, ProviderProtocol, ProviderTarget, ReplayableRequest,
-        SharedTransport, SsePrereadError, classify_fallback, inspect_first_sse_data,
-        inspect_supply_rejection,
+        SharedTransport, SsePrereadError, classify_fallback, explicit_supply_rejection,
+        inspect_first_sse_data, inspect_supply_rejection,
     },
     quota::{Manager, Permit},
     runtime::usage_reporter::UsageReporter,
@@ -72,6 +98,7 @@ pub(super) struct AdmittedRequest {
     pub(super) requested_model: String,
     pub(super) stream: bool,
     pub(super) replayable: ReplayableRequest,
+    pub(super) supply_dispatch: Option<super::supply::SupplyDispatch>,
     pub(super) protocol: ProviderProtocol,
     pub(super) fallbacks: Vec<String>,
     pub(super) managed_search: bool,
@@ -150,6 +177,7 @@ struct AdmittedExecution {
     requested_model: String,
     stream: bool,
     replayable: ReplayableRequest,
+    supply_dispatch: Option<super::supply::SupplyDispatch>,
     protocol: ProviderProtocol,
     fallbacks: Vec<String>,
     managed_search: bool,
@@ -171,6 +199,7 @@ impl AdmittedExecution {
             requested_model: request.requested_model,
             stream: request.stream,
             replayable: request.replayable,
+            supply_dispatch: request.supply_dispatch,
             protocol: request.protocol,
             fallbacks: request.fallbacks,
             managed_search: request.managed_search,
@@ -184,6 +213,13 @@ impl AdmittedExecution {
 
     async fn run(mut self) -> Response<GatewayBody> {
         if self.snapshot.config.supply_enabled {
+            if self
+                .supply_dispatch
+                .as_ref()
+                .is_some_and(|dispatch| dispatch.decision.is_some())
+            {
+                return self.forward_decision().await;
+            }
             return self.forward_supply().await;
         }
         if self.managed_search
@@ -210,6 +246,7 @@ impl AdmittedExecution {
             self.runtime.observability.clone(),
             self.admission_metrics.clone(),
         )
+        .with_usage_path(self.upstream_path())
         .with_prior_usage(self.prior_usage.clone())
         .with_tool_facts(self.tool_facts.clone())
     }
@@ -325,7 +362,25 @@ impl AdmittedExecution {
                 );
             }
         };
-        let response = match self.runtime.provider.send(attempt).await {
+        let attempt_started = Instant::now();
+        let sent = self.runtime.provider.send(attempt).await;
+        let (send_status, send_id, failure) = match &sent {
+            Ok(response) => (
+                Some(response.status()),
+                self.response_request_id(response.headers()),
+                "",
+            ),
+            Err(_) => (None, String::new(), "transport_error"),
+        };
+        self.record_provider_send(
+            &self.requested_model,
+            1,
+            send_status,
+            attempt_started.elapsed(),
+            &send_id,
+            failure,
+        );
+        let response = match sent {
             Ok(response) => response,
             Err(_) => {
                 return PlanningOutcome::Respond(
@@ -346,7 +401,7 @@ impl AdmittedExecution {
     async fn parse_planning_response(&mut self, response: Response<Incoming>) -> PlanningOutcome {
         let status = response.status();
         let mut headers = response.headers().clone();
-        let upstream_id = upstream_request_id(&headers, &self.metadata.request_id);
+        let upstream_id = self.response_request_id(&headers);
         let collected = match collect_body_with_idle_timeout(
             response.into_body(),
             self.runtime.stream_idle_timeout,
@@ -604,6 +659,19 @@ impl AdmittedExecution {
         let model = self.requested_model.clone();
         let replay_allowed = super::supply::request_can_failover(self.replayable.body());
         for index in 0..MAX_ATTEMPTS {
+            let Some(attempt) = self
+                .supply_dispatch
+                .as_mut()
+                .and_then(|dispatch| dispatch.request.take())
+            else {
+                return self
+                    .finish_attempt_error(
+                        &model,
+                        "supplier request was not prepared",
+                        "invalid_supply_request",
+                    )
+                    .await;
+            };
             let remaining = ATTEMPT_BUDGET.saturating_sub(self.started.elapsed());
             let claimed = if let Some(supply) = self.runtime.supply.as_ref() {
                 matches!(
@@ -645,36 +713,19 @@ impl AdmittedExecution {
                 );
             }
             let attempt_started = Instant::now();
-            let attempt = match self.replayable.attempt(
-                self.provider_target(),
-                Some(&self.snapshot.config.supply_upstream_model),
-            ) {
-                Ok(attempt) => attempt,
-                Err(_) => {
-                    return self
-                        .finish_attempt_error(
-                            &model,
-                            "invalid upstream request",
-                            "invalid_upstream_request",
-                        )
-                        .await;
-                }
-            };
             let remaining = ATTEMPT_BUDGET.saturating_sub(self.started.elapsed());
             let sent = tokio::time::timeout(remaining, self.runtime.provider.send(attempt)).await;
-            let status_code = match &sent {
-                Ok(Ok(response)) => response.status().as_u16(),
-                _ => 0,
+            let (status, upstream_id, failure) = match &sent {
+                Ok(Ok(response)) => (
+                    Some(response.status()),
+                    self.response_request_id(response.headers()),
+                    "",
+                ),
+                Ok(Err(_)) => (None, String::new(), "transport_error"),
+                Err(_) => (None, String::new(), "timeout"),
             };
-            self.runtime.observability.metrics.observe_supply_attempt(
-                &self.snapshot.config.user_id,
-                &self.snapshot.config.api_key_id,
-                &model,
-                &self.snapshot.config.supply_provider_id,
-                &self.snapshot.config.supply_offer_id,
-                status_code,
-                attempt_started.elapsed(),
-            );
+            let duration = attempt_started.elapsed();
+            self.record_provider_send(&model, index + 1, status, duration, &upstream_id, failure);
             let response = match sent {
                 Ok(Ok(response)) => response,
                 Ok(Err(_)) => {
@@ -699,22 +750,16 @@ impl AdmittedExecution {
                 }
             };
             let status = response.status();
-            log_upstream_attempt(
-                &self.snapshot,
-                &self.metadata,
-                &self.path,
-                &model,
-                index + 1,
-                Some(status),
-                attempt_started.elapsed(),
-                &upstream_request_id(response.headers(), &self.metadata.request_id),
-                if status.is_success() {
-                    ""
-                } else {
-                    "upstream_http_error"
-                },
-            );
-            if replay_allowed && index + 1 < MAX_ATTEMPTS && matches!(status.as_u16(), 429 | 503) {
+            let converted_stream = self.stream
+                && self
+                    .supply_dispatch
+                    .as_ref()
+                    .is_some_and(|dispatch| dispatch.conversion.is_some());
+            if replay_allowed
+                && !converted_stream
+                && index + 1 < MAX_ATTEMPTS
+                && matches!(status.as_u16(), 429 | 503)
+            {
                 let (parts, body) = response.into_parts();
                 let remaining = ATTEMPT_BUDGET.saturating_sub(self.started.elapsed());
                 let inspected = tokio::time::timeout(
@@ -744,13 +789,15 @@ impl AdmittedExecution {
                             &mut self.snapshot,
                             &self.metadata.request_id,
                             &model,
-                            &self.path,
-                            &mut self.replayable,
+                            self.supply_dispatch
+                                .as_ref()
+                                .expect("a supplier dispatch was prepared"),
                             status,
                         ),
                     )
                     .await;
-                    if matches!(retried, Ok(Ok(()))) {
+                    if let Ok(Ok(dispatch)) = retried {
+                        self.supply_dispatch = Some(dispatch);
                         drop(replay);
                         // The old provider no longer owns an in-flight attempt.
                         if let Some(guard) = self.admission_metrics.as_mut().and_then(Arc::get_mut)
@@ -767,7 +814,7 @@ impl AdmittedExecution {
                     }
                 }
                 let mut headers = parts.headers;
-                let upstream_id = upstream_request_id(&headers, &self.metadata.request_id);
+                let upstream_id = self.response_request_id(&headers);
                 self.prepare_response_headers(&mut headers, 0);
                 return self
                     .deliver_plain(replay, headers, &model, status, upstream_id, false)
@@ -781,6 +828,303 @@ impl AdmittedExecution {
             };
         }
         unreachable!("the last supplier attempt is always delivered")
+    }
+
+    async fn forward_decision(&mut self) -> Response<GatewayBody> {
+        const DECISION_RESPONSE_BYTES: usize = 4 << 20;
+        let Some(dispatch) = self.supply_dispatch.as_mut() else {
+            unreachable!("decision execution has a supply dispatch");
+        };
+        let Some(attempt) = dispatch.request.take() else {
+            unreachable!("decision dispatch request is consumed once");
+        };
+        let decision = dispatch
+            .decision
+            .as_ref()
+            .expect("decision dispatch is present");
+        let decision = decision.clone();
+        let model = self.requested_model.clone();
+        let claimed = if let Some(supply) = self.runtime.supply.as_ref() {
+            matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    supply.claim(&self.snapshot, &self.metadata.request_id)
+                )
+                .await,
+                Ok(Ok(()))
+            )
+        } else {
+            false
+        };
+        if !claimed {
+            return self
+                .decision_failure(
+                    &model,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "supplier dispatch could not be confirmed",
+                    "supply_dispatch_unavailable",
+                    "transport_error",
+                    DELIVERY_COMPLETED,
+                    ParseResult::default(),
+                    String::new(),
+                )
+                .await;
+        }
+        let attempt_started = Instant::now();
+        let sent =
+            tokio::time::timeout(Duration::from_secs(60), self.runtime.provider.send(attempt))
+                .await;
+        let (send_status, send_id, failure) = match &sent {
+            Ok(Ok(response)) => (
+                Some(response.status()),
+                super::decision_adapter::wire::provider_request_id(
+                    &decision.prepared,
+                    response.headers(),
+                    &self.metadata.request_id,
+                )
+                .unwrap_or_default()
+                .to_owned(),
+                "",
+            ),
+            Ok(Err(_)) => (None, String::new(), "transport_error"),
+            Err(_) => (None, String::new(), "timeout"),
+        };
+        self.record_provider_send(
+            &model,
+            1,
+            send_status,
+            attempt_started.elapsed(),
+            &send_id,
+            failure,
+        );
+        let response = match sent {
+            Ok(Ok(response)) => response,
+            _ => {
+                return self
+                    .decision_failure(
+                        &model,
+                        StatusCode::BAD_GATEWAY,
+                        "upstream request outcome is unconfirmed",
+                        "upstream_request_failed",
+                        "transport_error",
+                        DELIVERY_UNKNOWN,
+                        ParseResult::default(),
+                        String::new(),
+                    )
+                    .await;
+            }
+        };
+        let status = response.status();
+        let (parts, body) = response.into_parts();
+        let provider_id = super::decision_adapter::wire::provider_request_id(
+            &decision.prepared,
+            &parts.headers,
+            &self.metadata.request_id,
+        )
+        .unwrap_or_default()
+        .to_owned();
+        let collected = match collect_body_with_idle_timeout(
+            body,
+            self.runtime.stream_idle_timeout,
+            DECISION_RESPONSE_BYTES,
+        )
+        .await
+        {
+            Ok(collected) => collected,
+            Err(error) => {
+                let partial = match error {
+                    CollectBodyError::Upstream(_, partial)
+                    | CollectBodyError::IdleTimeout(partial)
+                    | CollectBodyError::TooLarge(partial) => partial,
+                };
+                let (parsed, _, _) =
+                    parse_decision_facts(decision.prepared.upstream_path, &partial.bytes);
+                let first_token = partial
+                    .first_chunk
+                    .map(|first| latency_ms(self.started.monotonic, first));
+                let mut finalizer = self
+                    .finalizer(&model, false, StatusCode::BAD_GATEWAY)
+                    .without_usage_reconciliation();
+                finalizer.upstream_request_id = provider_id;
+                if finalizer
+                    .finish("upstream_error", parsed, first_token, DELIVERY_UNKNOWN)
+                    .await
+                    .is_err()
+                {
+                    return usage_report_error_response(&self.path, &self.metadata.request_id);
+                }
+                return with_request_id(
+                    protocol_error(
+                        &self.path,
+                        StatusCode::BAD_GATEWAY,
+                        "upstream decision response is incomplete",
+                        "upstream_response_incomplete",
+                        &self.metadata.request_id,
+                    ),
+                    &self.metadata.request_id,
+                );
+            }
+        };
+        let first_token = collected
+            .first_chunk
+            .map(|first| latency_ms(self.started.monotonic, first));
+        let upstream_path = decision.prepared.upstream_path;
+        let (mut parsed, raw, native_valid) = parse_decision_facts(upstream_path, &collected.bytes);
+        let trusted_usage = native_valid
+            && parsed
+                .usage
+                .get("input_tokens")
+                .and_then(Value::as_i64)
+                .is_some_and(|input| input <= decision.input_ceiling);
+        let completed = if status.is_success() && trusted_usage && !provider_id.is_empty() {
+            raw.as_ref().and_then(
+                |value| match super::decision_adapter::wire::finish_for_dispatch(
+                    &decision.prepared,
+                    value,
+                    &parts.headers,
+                    &self.metadata.request_id,
+                ) {
+                    Ok(completed)
+                        if completed.native_usage == parsed.usage
+                            && completed.upstream_request_id == provider_id =>
+                    {
+                        Some(completed)
+                    }
+                    Ok(_) => None,
+                    Err(failure) => {
+                        tracing::warn!(request_id = %self.metadata.request_id,
+                            reason = failure.reason.0, "decision response cannot be delivered");
+                        if let Some(usage) = failure
+                            .native_usage
+                            .and_then(|usage| usage.as_object().cloned())
+                        {
+                            parsed.usage = usage;
+                        }
+                        if let Some(model) = failure.response_model {
+                            parsed.response_model = model;
+                        }
+                        if failure.upstream_request_id.as_deref() != Some(provider_id.as_str()) {
+                            tracing::warn!(request_id = %self.metadata.request_id,
+                                "decision provider request ID changed during response validation");
+                        }
+                        None
+                    }
+                },
+            )
+        } else {
+            None
+        };
+        let trusted_identity = !provider_id.is_empty();
+        let delivery_status = if !trusted_identity || !trusted_usage {
+            DELIVERY_UNKNOWN
+        } else if status.is_success() && completed.is_none() {
+            DELIVERY_INTERRUPTED
+        } else {
+            DELIVERY_COMPLETED
+        };
+        let outcome = super::delivery::status_label(status);
+        let mut body = completed.and_then(|completed| {
+            parsed.response_model = completed.response_model;
+            let mut value = completed.body;
+            if upstream_path != self.path {
+                value["model"] = Value::String(self.requested_model.clone());
+            }
+            serde_json::to_vec(&value)
+                .ok()
+                .filter(|body| body.len() <= DECISION_RESPONSE_BYTES)
+        });
+        let delivery_status =
+            if body.is_none() && delivery_status == DELIVERY_COMPLETED && status.is_success() {
+                DELIVERY_INTERRUPTED
+            } else {
+                delivery_status
+            };
+        let mut finalizer = self.finalizer(&model, false, status);
+        if !trusted_usage {
+            finalizer = finalizer.without_usage_reconciliation();
+        }
+        finalizer.upstream_request_id = provider_id;
+        if finalizer
+            .finish(&outcome, parsed, first_token, delivery_status)
+            .await
+            .is_err()
+        {
+            return usage_report_error_response(&self.path, &self.metadata.request_id);
+        }
+        if let Some(bytes) = body.take() {
+            let mut headers = hyper::HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            self.prepare_response_headers(&mut headers, 0);
+            let body = Full::new(Bytes::from(bytes))
+                .map_err(|never: std::convert::Infallible| match never {})
+                .boxed_unsync();
+            return self.response(body, headers, status);
+        }
+        let (response_status, message, code) = if !status.is_success() {
+            (
+                status,
+                "upstream provider rejected the decision",
+                "upstream_request_failed",
+            )
+        } else if !trusted_identity {
+            (
+                StatusCode::BAD_GATEWAY,
+                "upstream request identity could not be confirmed",
+                "upstream_request_identity_unavailable",
+            )
+        } else if !trusted_usage {
+            (
+                StatusCode::BAD_GATEWAY,
+                "upstream decision usage could not be verified",
+                "upstream_usage_unavailable",
+            )
+        } else {
+            (
+                StatusCode::BAD_GATEWAY,
+                "upstream decision cannot be represented",
+                "protocol_conversion_failed",
+            )
+        };
+        with_request_id(
+            protocol_error(
+                &self.path,
+                response_status,
+                message,
+                code,
+                &self.metadata.request_id,
+            ),
+            &self.metadata.request_id,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "decision outcome and reporting state are distinct"
+    )]
+    async fn decision_failure(
+        &mut self,
+        model: &str,
+        status: StatusCode,
+        message: &'static str,
+        code: &'static str,
+        outcome: &'static str,
+        delivery_status: &'static str,
+        parsed: ParseResult,
+        upstream_id: String,
+    ) -> Response<GatewayBody> {
+        let mut finalizer = self.finalizer(model, false, status);
+        finalizer.upstream_request_id = upstream_id;
+        if finalizer
+            .finish(outcome, parsed, None, delivery_status)
+            .await
+            .is_err()
+        {
+            return usage_report_error_response(&self.path, &self.metadata.request_id);
+        }
+        with_request_id(
+            protocol_error(&self.path, status, message, code, &self.metadata.request_id),
+            &self.metadata.request_id,
+        )
     }
 
     async fn forward_with_fallbacks(&mut self) -> Response<GatewayBody> {
@@ -813,20 +1157,26 @@ impl AdmittedExecution {
                         .await;
                 }
             };
-            let response = match self.runtime.provider.send(attempt).await {
+            let sent = self.runtime.provider.send(attempt).await;
+            let (send_status, send_id, failure) = match &sent {
+                Ok(response) => (
+                    Some(response.status()),
+                    self.response_request_id(response.headers()),
+                    "",
+                ),
+                Err(_) => (None, String::new(), "transport_error"),
+            };
+            self.record_provider_send(
+                model,
+                index + 1,
+                send_status,
+                attempt_started.elapsed(),
+                &send_id,
+                failure,
+            );
+            let response = match sent {
                 Ok(response) => response,
                 Err(_) => {
-                    log_upstream_attempt(
-                        &self.snapshot,
-                        &self.metadata,
-                        &self.path,
-                        model,
-                        index + 1,
-                        None,
-                        attempt_started.elapsed(),
-                        "",
-                        "transport_error",
-                    );
                     return self
                         .finish_attempt_error(
                             model,
@@ -837,23 +1187,6 @@ impl AdmittedExecution {
                 }
             };
             let status = response.status();
-            let attempt_upstream_request_id =
-                upstream_request_id(response.headers(), &self.metadata.request_id);
-            log_upstream_attempt(
-                &self.snapshot,
-                &self.metadata,
-                &self.path,
-                model,
-                index + 1,
-                Some(status),
-                attempt_started.elapsed(),
-                &attempt_upstream_request_id,
-                if status.is_client_error() || status.is_server_error() {
-                    "upstream_http_error"
-                } else {
-                    ""
-                },
-            );
             let can_retry = index + 1 < models.len();
             if !self.stream
                 && can_retry
@@ -930,7 +1263,7 @@ impl AdmittedExecution {
     ) -> AttemptOutcome {
         let status = response.status();
         let (parts, body) = response.into_parts();
-        let upstream_id = upstream_request_id(&parts.headers, &self.metadata.request_id);
+        let upstream_id = self.response_request_id(&parts.headers);
         let cache_hit = parts
             .headers
             .get("x-cache")
@@ -950,6 +1283,48 @@ impl AdmittedExecution {
                 self.deliver_plain(body, headers, model, status, upstream_id, cache_hit)
                     .await,
             );
+        }
+
+        if let Some(conversion) = self
+            .supply_dispatch
+            .as_ref()
+            .and_then(|dispatch| dispatch.conversion.clone())
+        {
+            let mut adapter = match super::protocol_adapter::StreamAdapter::new(
+                conversion.kind,
+                conversion.context,
+            ) {
+                Ok(adapter) => adapter,
+                Err(_) => {
+                    return AttemptOutcome::Respond(
+                        self.finish_stream_error(
+                            model,
+                            status,
+                            StatusCode::BAD_GATEWAY,
+                            "stream conversion unavailable",
+                            "protocol_conversion_failed",
+                            "upstream_error",
+                        )
+                        .await,
+                    );
+                }
+            };
+            adapter.set_public_model(&self.requested_model);
+            let mut finalizer = self
+                .finalizer(model, true, status)
+                .with_usage_path(conversion.kind.upstream_path());
+            finalizer.upstream_request_id = upstream_id;
+            let body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+                body,
+                adapter,
+                finalizer,
+                self.runtime.stream_idle_timeout,
+            ))
+            .boxed_unsync();
+            let mut safe_headers = hyper::HeaderMap::new();
+            safe_headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+            self.prepare_response_headers(&mut safe_headers, index);
+            return AttemptOutcome::Respond(self.response(body, safe_headers, status));
         }
 
         let inspected = inspect_first_sse_data(body, self.runtime.stream_idle_timeout).await;
@@ -1040,12 +1415,31 @@ impl AdmittedExecution {
                 };
                 let mut finalizer = self.finalizer(model, self.stream, status);
                 finalizer.upstream_request_id = upstream_id;
-                let parsed = parse_body(crate::usage::detect_family(&self.path), &partial.bytes);
+                let conversion = self
+                    .supply_dispatch
+                    .as_ref()
+                    .and_then(|dispatch| dispatch.conversion.as_ref());
+                if conversion.is_some() {
+                    finalizer = finalizer.without_usage_reconciliation();
+                }
+                let parsed = if let Some(conversion) = conversion {
+                    super::protocol_adapter::parse_native_usage(conversion.kind, &partial.bytes)
+                        .unwrap_or_else(|| {
+                            unverified_conversion_facts(conversion.kind, &partial.bytes).0
+                        })
+                } else {
+                    parse_body(crate::usage::detect_family(&self.path), &partial.bytes)
+                };
                 let first_token = partial
                     .first_chunk
                     .map(|first| latency_ms(self.started.monotonic, first));
+                let delivery = if conversion.is_some() {
+                    DELIVERY_UNKNOWN
+                } else {
+                    DELIVERY_INTERRUPTED
+                };
                 if finalizer
-                    .finish(outcome, parsed, first_token, DELIVERY_INTERRUPTED)
+                    .finish(outcome, parsed, first_token, delivery)
                     .await
                     .is_err()
                 {
@@ -1092,6 +1486,23 @@ impl AdmittedExecution {
         cache_hit: bool,
         first_token: Option<i64>,
     ) -> Response<GatewayBody> {
+        if let Some(conversion) = self
+            .supply_dispatch
+            .as_ref()
+            .and_then(|dispatch| dispatch.conversion.clone())
+        {
+            return self
+                .deliver_converted_buffered(
+                    bytes,
+                    headers,
+                    model,
+                    status,
+                    upstream_id,
+                    first_token,
+                    conversion,
+                )
+                .await;
+        }
         let mut finalizer = self.finalizer(model, self.stream, status);
         finalizer.upstream_request_id = upstream_id;
         finalizer.cache_hit = cache_hit;
@@ -1112,6 +1523,249 @@ impl AdmittedExecution {
             .map_err(|never: std::convert::Infallible| match never {})
             .boxed_unsync();
         self.response(body, headers, status)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "upstream response and client delivery outcomes are distinct"
+    )]
+    async fn deliver_converted_buffered(
+        &mut self,
+        bytes: Bytes,
+        headers: hyper::HeaderMap,
+        model: &str,
+        upstream_status: StatusCode,
+        upstream_id: String,
+        first_token: Option<i64>,
+        conversion: super::supply::ResponseConversion,
+    ) -> Response<GatewayBody> {
+        const MAX_CONVERTED_RESPONSE_BYTES: usize = 4 << 20;
+        // Observe only the validated top-level native object before any output
+        // rewrite. A valid usage fact survives an unrepresentable client body.
+        let native = super::protocol_adapter::parse_native_usage(conversion.kind, &bytes);
+        let reliable_usage = native.is_some();
+        let (parsed, usage_present) = match native {
+            Some(parsed) => (parsed, true),
+            None => unverified_conversion_facts(conversion.kind, &bytes),
+        };
+        // A provider HTTP error can still contain billable native usage. Its
+        // request identity is required just as it is for a successful result;
+        // otherwise retain the facts for reconciliation without settling them.
+        let billable_fields: &[&str] = match parsed.family {
+            Family::Anthropic => &[
+                "input_tokens",
+                "output_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ],
+            Family::OpenAi => &["prompt_tokens", "completion_tokens"],
+            _ => &[],
+        };
+        let billable_usage = billable_fields.iter().any(|field| {
+            parsed
+                .usage
+                .get(*field)
+                .and_then(Value::as_i64)
+                .is_some_and(|count| count > 0)
+        });
+        let missing_request_id =
+            (upstream_status.is_success() || billable_usage) && upstream_id.is_empty();
+        let supported_encoding = headers
+            .get("content-encoding")
+            .is_none_or(|value| value.as_bytes().eq_ignore_ascii_case(b"identity"));
+        let converted = if upstream_status.is_success()
+            && reliable_usage
+            && !missing_request_id
+            && supported_encoding
+        {
+            super::protocol_adapter::convert_response(
+                conversion.kind,
+                &bytes,
+                conversion.context.as_ref(),
+            )
+            .ok()
+            .filter(|converted| converted.native_usage == parsed.usage)
+            .and_then(|converted| {
+                let mut body: Value = serde_json::from_slice(&converted.body).ok()?;
+                body["model"] = Value::String(self.requested_model.clone());
+                serde_json::to_vec(&body)
+                    .ok()
+                    .filter(|body| body.len() <= MAX_CONVERTED_RESPONSE_BYTES)
+                    .map(Bytes::from)
+            })
+        } else {
+            None
+        };
+        let definite_rejection = !upstream_status.is_success() && explicit_supply_rejection(&bytes);
+        let known_outcome =
+            !missing_request_id && (reliable_usage || (definite_rejection && !usage_present));
+        let delivery_status = if !known_outcome {
+            DELIVERY_UNKNOWN
+        } else if upstream_status.is_success() && converted.is_none() {
+            DELIVERY_INTERRUPTED
+        } else {
+            DELIVERY_COMPLETED
+        };
+        let outcome = if missing_request_id || (upstream_status.is_success() && !reliable_usage) {
+            "upstream_error".to_owned()
+        } else {
+            super::delivery::status_label(upstream_status)
+        };
+        let mut finalizer = self.finalizer(model, self.stream, upstream_status);
+        finalizer.upstream_request_id = upstream_id;
+        if !known_outcome || !reliable_usage {
+            finalizer = finalizer.without_usage_reconciliation();
+        }
+        if finalizer
+            .finish(&outcome, parsed, first_token, delivery_status)
+            .await
+            .is_err()
+        {
+            return usage_report_error_response(&self.path, &self.metadata.request_id);
+        }
+        if let Some(converted) = converted {
+            // The original headers may contain credentials, provider URLs,
+            // cookies, content hashes, or framing for the unconverted body.
+            let mut safe_headers = hyper::HeaderMap::new();
+            safe_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            self.prepare_response_headers(&mut safe_headers, 0);
+            let body = Full::new(converted)
+                .map_err(|never: std::convert::Infallible| match never {})
+                .boxed_unsync();
+            return self.response(body, safe_headers, upstream_status);
+        }
+        let (status, message, code) = if !upstream_status.is_success() {
+            (
+                if upstream_status.is_client_error() || upstream_status.is_server_error() {
+                    upstream_status
+                } else {
+                    StatusCode::BAD_GATEWAY
+                },
+                "upstream provider rejected the request",
+                "upstream_request_failed",
+            )
+        } else if missing_request_id {
+            (
+                StatusCode::BAD_GATEWAY,
+                "upstream request identity could not be confirmed",
+                "upstream_request_identity_unavailable",
+            )
+        } else if !reliable_usage {
+            (
+                StatusCode::BAD_GATEWAY,
+                "upstream usage could not be verified",
+                "upstream_usage_unavailable",
+            )
+        } else {
+            (
+                StatusCode::BAD_GATEWAY,
+                "upstream response cannot be represented in the requested protocol",
+                "protocol_conversion_failed",
+            )
+        };
+        with_request_id(
+            protocol_error(&self.path, status, message, code, &self.metadata.request_id),
+            &self.metadata.request_id,
+        )
+    }
+
+    fn upstream_path(&self) -> &str {
+        self.supply_dispatch
+            .as_ref()
+            .and_then(|dispatch| {
+                dispatch
+                    .decision
+                    .as_ref()
+                    .map(|decision| decision.prepared.upstream_path)
+                    .or_else(|| {
+                        dispatch
+                            .conversion
+                            .as_ref()
+                            .map(|conversion| conversion.kind.upstream_path())
+                    })
+            })
+            .unwrap_or(self.path.as_str())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the provider send fact is recorded once with explicit attribution"
+    )]
+    fn record_provider_send(
+        &self,
+        model: &str,
+        attempt: usize,
+        status: Option<StatusCode>,
+        duration: Duration,
+        upstream_id: &str,
+        failure: &'static str,
+    ) {
+        let entry_protocol = request_protocol(&self.path);
+        let upstream_path = self.upstream_path();
+        let upstream_protocol = request_protocol(upstream_path);
+        let execution_mode = if !self.snapshot.config.supply_enabled {
+            "direct"
+        } else if entry_protocol == upstream_protocol {
+            "native"
+        } else {
+            "converted"
+        };
+        self.runtime
+            .observability
+            .metrics
+            .observe_provider_send_attempt(
+                entry_protocol,
+                upstream_protocol,
+                execution_mode,
+                status.map_or(0, |status| status.as_u16()),
+                failure,
+            );
+        if self.snapshot.config.supply_enabled {
+            self.runtime.observability.metrics.observe_supply_attempt(
+                &self.snapshot.config.user_id,
+                &self.snapshot.config.api_key_id,
+                model,
+                &self.snapshot.config.supply_provider_id,
+                &self.snapshot.config.supply_offer_id,
+                status.map_or(0, |status| status.as_u16()),
+                duration,
+            );
+        }
+        let error_kind = if !failure.is_empty() {
+            failure
+        } else if status.is_some_and(|status| !status.is_success()) {
+            "upstream_http_error"
+        } else {
+            ""
+        };
+        log_upstream_attempt(
+            &self.snapshot,
+            &self.metadata,
+            upstream_path,
+            model,
+            attempt,
+            status,
+            duration,
+            upstream_id,
+            error_kind,
+        );
+    }
+
+    fn response_request_id(&self, headers: &hyper::HeaderMap) -> String {
+        if self
+            .supply_dispatch
+            .as_ref()
+            .is_some_and(|dispatch| dispatch.conversion.is_some())
+        {
+            let id = upstream_request_id(headers, &self.metadata.request_id);
+            if id == self.metadata.request_id || id.chars().count() > 512 || id.contains('\0') {
+                String::new()
+            } else {
+                id
+            }
+        } else {
+            upstream_request_id(headers, &self.metadata.request_id)
+        }
     }
 
     async fn finish_stream_error(
@@ -1226,6 +1880,28 @@ struct CollectedBody {
     first_chunk: Option<Instant>,
 }
 
+fn parse_decision_facts(path: &str, bytes: &[u8]) -> (ParseResult, Option<Value>, bool) {
+    let native = crate::usage::parse_decision_body(path, bytes);
+    let raw: Option<Value> = serde_json::from_slice(bytes).ok();
+    let native_valid = native.is_some();
+    let parsed = native.unwrap_or_else(|| ParseResult {
+        family: crate::usage::detect_family(path),
+        usage: raw
+            .as_ref()
+            .and_then(|value| value.get("usage"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+        response_model: raw
+            .as_ref()
+            .and_then(|value| value.get("model"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    });
+    (parsed, raw, native_valid)
+}
+
 async fn collect_body_with_idle_timeout<B>(
     mut body: B,
     idle_timeout: Duration,
@@ -1282,6 +1958,7 @@ fn log_upstream_attempt(
         Family::OpenAi => "openai",
         Family::Anthropic => "anthropic",
         Family::Gemini => "gemini",
+        Family::TypeSafe => "typesafe",
         Family::Unknown => "unknown",
     };
     let trace_id = metadata.trace_id.as_deref().unwrap_or_default();

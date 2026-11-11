@@ -14,6 +14,8 @@ pub enum Family {
     OpenAi,
     #[serde(rename = "gemini")]
     Gemini,
+    #[serde(rename = "typesafe")]
+    TypeSafe,
     #[default]
     #[serde(rename = "")]
     Unknown,

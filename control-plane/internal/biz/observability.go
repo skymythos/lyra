@@ -385,6 +385,6 @@ func buildObservabilityResult(
 }
 
 func observabilityCacheHitPercent(tokens TokenTrendRawTokens) *float64 {
-	prompt := tokens.InputTokens + tokens.CachedInputTokens + tokens.CacheWrite5mTokens + tokens.CacheWrite1hTokens
+	prompt := tokens.InputTokens + tokens.CachedInputTokens + tokens.CacheWrite5mTokens + tokens.CacheWrite1hTokens + tokens.CacheWriteTokens
 	return percentFloatValue(tokens.CachedInputTokens, prompt)
 }

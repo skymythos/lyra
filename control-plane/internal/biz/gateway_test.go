@@ -51,6 +51,10 @@ func (r *gatewayTestRepo) ReportUsage(_ context.Context, report *GatewayReportIn
 	return nil
 }
 
+func (r *gatewayTestRepo) RecordUnpriceableSupplyUsage(_ context.Context, _ *GatewayUnpriceableSupplyUsage) error {
+	return r.err
+}
+
 func TestProcessUsageReturnsSynchronousSupplySettlement(t *testing.T) {
 	repo := &gatewayTestRepo{mutate: func(report *GatewayReportInput) {
 		report.CostUSD = "0.123456789012345678"
@@ -69,6 +73,19 @@ func TestProcessUsageReturnsSynchronousSupplySettlement(t *testing.T) {
 	}
 	if !result.Settled || result.CostUSD != "0.123456789012345678" || result.OriginalCostUSD != "0.2" || result.CostUSDCents != 12 {
 		t.Fatalf("result=%+v", result)
+	}
+}
+
+func TestProcessTypeSafeFailureWithoutUsageRemainsUnknown(t *testing.T) {
+	repo := &gatewayTestRepo{}
+	uc := NewGatewayUsecase(repo, gatewayKeyLookupStub{key: &APIKey{ID: 7, UserID: 9}}, nil, log.NewStdLogger(io.Discard))
+	result, err := uc.ProcessUsage(context.Background(), GatewayRawReport{
+		SchemaVersion: 3, DeliveryStatus: "completed", APIKeyID: 7,
+		RequestID:           "71111111-1111-1111-1111-111111111111",
+		SupplyReservationID: "reservation", Model: "model", Family: "typesafe", Status: "upstream_error",
+	})
+	if err != nil || result.Settled || len(repo.reports) != 1 || repo.reports[0].DeliveryStatus != "unknown" || repo.reports[0].UnpriceableReason != "usage_pricing_unsupported" {
+		t.Fatalf("result=%+v err=%v reports=%+v", result, err, repo.reports)
 	}
 }
 

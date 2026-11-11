@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ func RegisterSupplyRoutes(public, inner *gin.RouterGroup, svc *SupplyService) {
 	public.POST("/supply/model-offers/status", svc.setOfferStatus)
 	public.POST("/supply/model-offers/delete", svc.deleteOffer)
 	inner.POST("/supply/reserve", svc.reserve)
+	inner.POST("/supply/reserve-v2", svc.reserveV2)
 	inner.POST("/supply/claim", svc.claim)
 	inner.POST("/supply/settle", svc.settle)
 }
@@ -132,14 +134,14 @@ func providerView(v *biz.SupplyProvider) gin.H {
 	return gin.H{"id": strconv.FormatInt(v.ID, 10), "name": v.Name, "slug": v.Slug, "vendor": v.Vendor, "protocols": v.Protocols, "protocol": v.Protocol, "base_url": v.BaseURL, "base_urls": v.BaseURLs, "api_key_configured": v.APIKeyConfigured, "enabled": v.Enabled, "available_balance": v.AvailableBalance, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
 }
 func offerView(v biz.SupplyOffer) gin.H {
-	return gin.H{"id": strconv.FormatInt(v.ID, 10), "model_id": strconv.FormatInt(v.ModelID, 10), "provider_id": strconv.FormatInt(v.ProviderID, 10), "provider_name": v.ProviderName, "protocol": v.Protocol, "protocols": v.Protocols, "upstream_model": v.UpstreamModel, "input_price": v.InputPrice.String(), "output_price": v.OutputPrice.String(), "cached_input_price": v.CachedInputPrice.String(), "weight": v.Weight, "max_input_tokens": v.MaxInputTokens, "max_output_tokens": v.MaxOutputTokens, "enabled": v.Enabled, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
+	return gin.H{"id": strconv.FormatInt(v.ID, 10), "model_id": strconv.FormatInt(v.ModelID, 10), "provider_id": strconv.FormatInt(v.ProviderID, 10), "provider_name": v.ProviderName, "protocol": v.Protocol, "protocols": v.Protocols, "upstream_model": v.UpstreamModel, "input_price": v.InputPrice.String(), "output_price": v.OutputPrice.String(), "cached_input_price": v.CachedInputPrice.String(), "cache_write_price": supplyPriceString(v.CacheWritePrice), "cache_write_flat_price": supplyPriceString(v.CacheWriteFlatPrice), "cache_write_pricing_contract": v.CacheWritePricingContract, "weight": v.Weight, "max_input_tokens": v.MaxInputTokens, "max_output_tokens": v.MaxOutputTokens, "max_billable_input_tokens": v.MaxBillableInputTokens, "enabled": v.Enabled, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
 }
 func supplyModelView(v *biz.SupplyModel) gin.H {
 	offers := make([]gin.H, 0, len(v.Offers))
 	for _, o := range v.Offers {
 		offers = append(offers, offerView(o))
 	}
-	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "modalities": v.Modalities, "context_window": v.ContextWindow, "manufacturer": v.Manufacturer, "manufacturer_source": v.ManufacturerSource, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
+	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "modalities": v.Modalities, "exposed_protocols": v.ExposedProtocols, "context_window": v.ContextWindow, "manufacturer": v.Manufacturer, "manufacturer_source": v.ManufacturerSource, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "employee_cache_write_price": supplyPriceString(v.EmployeeCacheWritePrice), "employee_cache_write_flat_price": supplyPriceString(v.EmployeeCacheWriteFlatPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
 }
 
 func (s *SupplyService) listProviders(c *gin.Context) {
@@ -449,14 +451,17 @@ func (s *SupplyService) listModels(c *gin.Context) {
 func (s *SupplyService) upsertModel(c *gin.Context) {
 	u, e := supplyUserID(c)
 	var q struct {
-		ID                       string   `json:"id"`
-		Slug                     string   `json:"slug"`
-		DisplayName              string   `json:"display_name"`
-		Modalities               []string `json:"modalities"`
-		ContextWindow            int64    `json:"context_window"`
-		EmployeeInputPrice       string   `json:"employee_input_price"`
-		EmployeeOutputPrice      string   `json:"employee_output_price"`
-		EmployeeCachedInputPrice string   `json:"employee_cached_input_price"`
+		ID                          string          `json:"id"`
+		Slug                        string          `json:"slug"`
+		DisplayName                 string          `json:"display_name"`
+		Modalities                  []string        `json:"modalities"`
+		ExposedProtocols            json.RawMessage `json:"exposed_protocols"`
+		ContextWindow               int64           `json:"context_window"`
+		EmployeeInputPrice          string          `json:"employee_input_price"`
+		EmployeeOutputPrice         string          `json:"employee_output_price"`
+		EmployeeCachedInputPrice    string          `json:"employee_cached_input_price"`
+		EmployeeCacheWritePrice     json.RawMessage `json:"employee_cache_write_price"`
+		EmployeeCacheWriteFlatPrice json.RawMessage `json:"employee_cache_write_flat_price"`
 		// Optional manual manufacturer override; empty keeps the stored value.
 		Manufacturer string `json:"manufacturer"`
 	}
@@ -479,13 +484,72 @@ func (s *SupplyService) upsertModel(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, Modalities: q.Modalities, ContextWindow: q.ContextWindow, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp, Manufacturer: q.Manufacturer})
+	ewp, ewpSet, ewpErr := parseOptionalSupplyPrice(q.EmployeeCacheWritePrice)
+	if ewpErr != nil {
+		supplyFail(c, ewpErr)
+		return
+	}
+	eflat, eflatSet, eflatErr := parseOptionalSupplyPrice(q.EmployeeCacheWriteFlatPrice)
+	if eflatErr != nil {
+		supplyFail(c, eflatErr)
+		return
+	}
+	exposed, exposedSet, parseErr := parseExposedProtocols(q.ExposedProtocols)
+	if parseErr != nil {
+		supplyFail(c, parseErr)
+		return
+	}
+	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, Modalities: q.Modalities, ExposedProtocols: exposed, ExposedProtocolsSet: exposedSet, ContextWindow: q.ContextWindow, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp, EmployeeCacheWritePrice: ewp, EmployeeCacheWritePriceSet: ewpSet, EmployeeCacheWriteFlatPrice: eflat, EmployeeCacheWriteFlatPriceSet: eflatSet, Manufacturer: q.Manufacturer})
 	if e != nil {
 		supplyFail(c, e)
 		return
 	}
 	supplySuccess(c, supplyModelView(v))
 }
+
+func parseExposedProtocols(raw json.RawMessage) ([]string, bool, error) {
+	if raw == nil {
+		return nil, false, nil
+	}
+	var protocols []string
+	if err := json.Unmarshal(raw, &protocols); err != nil {
+		return nil, false, apierr.New(apierr.ValidationFailed, "exposed_protocols must be an array or null")
+	}
+	return protocols, true, nil
+}
+
+func parseOptionalSupplyPrice(raw json.RawMessage) (*money.Decimal, bool, error) {
+	if raw == nil {
+		return nil, false, nil
+	}
+	if string(raw) == "null" {
+		return nil, true, nil
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, true, apierr.New(apierr.ValidationFailed, "cache write price must be a decimal string or null")
+	}
+	price, err := money.ParseDecimal(value)
+	if err != nil || price.Sign() < 0 {
+		return nil, true, apierr.New(apierr.ValidationFailed, "cache write price must be non-negative")
+	}
+	return &price, true, nil
+}
+
+func parseSupplyCacheWriteContract(raw json.RawMessage) (string, bool, error) {
+	if raw == nil {
+		return "", false, nil
+	}
+	if string(raw) == "null" {
+		return "", true, apierr.New(apierr.ValidationFailed, "unsupported cache write pricing contract")
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil || (value != "" && value != "flat_total_v1") {
+		return "", true, apierr.New(apierr.ValidationFailed, "unsupported cache write pricing contract")
+	}
+	return value, true, nil
+}
+
 func (s *SupplyService) upsertOffer(c *gin.Context) {
 	u, e := supplyUserID(c)
 	var q supplyOfferRequest
@@ -501,7 +565,10 @@ func (s *SupplyService) upsertOffer(c *gin.Context) {
 	ip, ie := money.ParseDecimal(q.InputPrice)
 	op, oe := money.ParseDecimal(q.OutputPrice)
 	cp, ce := money.ParseDecimal(q.CachedInputPrice)
-	for _, x := range []error{me, pe, ie, oe, ce} {
+	wp, wpSet, we := parseOptionalSupplyPrice(q.CacheWritePrice)
+	flat, flatSet, fe := parseOptionalSupplyPrice(q.CacheWriteFlatPrice)
+	contract, contractSet, contractErr := parseSupplyCacheWriteContract(q.CacheWritePricingContract)
+	for _, x := range []error{me, pe, ie, oe, ce, we, fe, contractErr} {
 		if e == nil {
 			e = x
 		}
@@ -510,7 +577,7 @@ func (s *SupplyService) upsertOffer(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	v, e := s.uc.UpsertOffer(c.Request.Context(), u, biz.SupplyOffer{ID: id, ModelID: m, ProviderID: p, UpstreamModel: q.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, Weight: q.Weight, MaxInputTokens: q.MaxInputTokens, MaxOutputTokens: q.MaxOutputTokens, Enabled: q.Enabled, Protocols: q.Protocols})
+	v, e := s.uc.UpsertOffer(c.Request.Context(), u, biz.SupplyOffer{ID: id, ModelID: m, ProviderID: p, UpstreamModel: q.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, CacheWritePrice: wp, CacheWritePriceSet: wpSet, CacheWriteFlatPrice: flat, CacheWriteFlatPriceSet: flatSet, CacheWritePricingContract: contract, CacheWritePricingContractSet: contractSet, Weight: q.Weight, MaxInputTokens: q.MaxInputTokens, MaxOutputTokens: q.MaxOutputTokens, MaxBillableInputTokens: q.MaxBillableInputTokens, Enabled: q.Enabled, Protocols: q.Protocols})
 	if e != nil {
 		supplyFail(c, e)
 		return
@@ -565,6 +632,35 @@ func (s *SupplyService) reserve(c *gin.Context) {
 	supplySuccess(c, gin.H{"reservation_id": v.ReservationID, "provider_id": strconv.FormatInt(v.ProviderID, 10), "offer_id": strconv.FormatInt(v.OfferID, 10), "attempt": v.Attempt, "affinity_version": v.AffinityVersion, "replayed": v.Replayed, "protocol": v.Protocol, "base_url": v.BaseURL, "api_key": v.APIKey, "upstream_model": v.UpstreamModel, "max_input_tokens": v.MaxInputTokens, "max_output_tokens": v.MaxOutputTokens})
 }
 
+func (s *SupplyService) reserveV2(c *gin.Context) {
+	var q struct {
+		APIKeyID              int64    `json:"apikey_id"`
+		RequestID             string   `json:"request_id"`
+		Model                 string   `json:"model"`
+		EntryProtocol         string   `json:"entry_protocol"`
+		CandidateProtocols    []string `json:"candidate_protocols"`
+		Stream                bool     `json:"stream"`
+		ConversionContract    string   `json:"conversion_contract"`
+		CacheWriteTTL         string   `json:"cache_write_ttl"`
+		BudgetMode            string   `json:"budget_mode"`
+		MaxOutputTokens       *int64   `json:"max_output_tokens"`
+		InputBound            *int64   `json:"input_bound"`
+		PreviousReservationID string   `json:"previous_reservation_id"`
+		PreviousStatus        uint16   `json:"previous_status"`
+		RequireAffinity       bool     `json:"require_affinity"`
+	}
+	if err := c.ShouldBindJSON(&q); err != nil {
+		supplyInnerFail(c, apierr.New(apierr.ValidationFailed, "invalid request body"))
+		return
+	}
+	v, err := s.uc.Reserve(c.Request.Context(), biz.SupplyReserveInput{ContractVersion: 2, APIKeyID: q.APIKeyID, RequestID: q.RequestID, Model: q.Model, Protocol: q.EntryProtocol, CandidateProtocols: q.CandidateProtocols, Stream: q.Stream, ConversionContract: q.ConversionContract, CacheWriteTTL: q.CacheWriteTTL, BudgetMode: q.BudgetMode, MaxOutputTokens: q.MaxOutputTokens, InputBound: q.InputBound, PreviousReservationID: q.PreviousReservationID, PreviousStatus: q.PreviousStatus, RequireAffinity: q.RequireAffinity})
+	if err != nil {
+		supplyInnerFail(c, err)
+		return
+	}
+	supplySuccess(c, gin.H{"contract_version": v.ContractVersion, "entry_protocol": v.EntryProtocol, "upstream_protocol": v.UpstreamProtocol, "stream": v.Stream, "conversion_contract": v.ConversionContract, "budget_mode": v.BudgetMode, "reservation_id": v.ReservationID, "provider_id": strconv.FormatInt(v.ProviderID, 10), "offer_id": strconv.FormatInt(v.OfferID, 10), "attempt": v.Attempt, "affinity_version": v.AffinityVersion, "replayed": v.Replayed, "protocol": v.Protocol, "base_url": v.BaseURL, "api_key": v.APIKey, "upstream_model": v.UpstreamModel, "max_input_tokens": v.MaxInputTokens, "max_output_tokens": v.MaxOutputTokens})
+}
+
 func (s *SupplyService) settle(c *gin.Context) {
 	var q struct {
 		ReservationID      string `json:"reservation_id"`
@@ -576,12 +672,13 @@ func (s *SupplyService) settle(c *gin.Context) {
 		ReasoningTokens    int    `json:"reasoning_tokens"`
 		CacheWrite5mTokens int    `json:"cache_write_5m_tokens"`
 		CacheWrite1hTokens int    `json:"cache_write_1h_tokens"`
+		CacheWriteTokens   int    `json:"cache_write_tokens"`
 	}
 	if e := c.ShouldBindJSON(&q); e != nil {
 		supplyInnerFail(c, apierr.New(apierr.ValidationFailed, "invalid request body"))
 		return
 	}
-	e := s.uc.Settle(c.Request.Context(), biz.SupplySettleInput{ReservationID: q.ReservationID, RequestID: q.RequestID, InputTokens: int64(q.InputTokens), OutputTokens: int64(q.OutputTokens), CachedInputTokens: int64(q.CachedInputTokens), ReasoningTokens: int64(q.ReasoningTokens), CacheWrite5mTokens: int64(q.CacheWrite5mTokens), CacheWrite1hTokens: int64(q.CacheWrite1hTokens), Outcome: q.Outcome})
+	e := s.uc.Settle(c.Request.Context(), biz.SupplySettleInput{ReservationID: q.ReservationID, RequestID: q.RequestID, InputTokens: int64(q.InputTokens), OutputTokens: int64(q.OutputTokens), CachedInputTokens: int64(q.CachedInputTokens), ReasoningTokens: int64(q.ReasoningTokens), CacheWrite5mTokens: int64(q.CacheWrite5mTokens), CacheWrite1hTokens: int64(q.CacheWrite1hTokens), CacheWriteTokens: int64(q.CacheWriteTokens), Outcome: q.Outcome})
 	if e != nil {
 		supplyInnerFail(c, e)
 		return

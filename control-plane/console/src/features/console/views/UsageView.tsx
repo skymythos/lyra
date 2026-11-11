@@ -6,18 +6,13 @@ import {
 } from '@/components/ui/icons'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { Table as TDesignTable, type PrimaryTableCol } from 'tdesign-react'
 
 import {
   MessageBar,
   MessageBarBody,
   Spinner,
-  Table,
-  TableBody,
-  TableCell,
   TableCellLayout,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import { Tab, TabList } from '@/components/ui/tabs'
@@ -33,7 +28,6 @@ import { InteractiveTrendChart } from '@/components/common/InteractiveTrendChart
 import { SkeletonBlock, SkeletonLine } from '@/components/common/PageSkeleton'
 import { DataFreshnessInfo } from '@/components/common/DataFreshnessInfo'
 import { DataTableViewport } from '@/components/table/DataTable'
-import { dataTableClassName } from '@/components/table/dataTableStyles'
 import { FamilyModelPicker } from '@/components/models/FamilyModelPicker'
 import { KpiCard } from '@/features/console/components/KpiCard'
 import { ConsoleInlineFilterBar } from '@/features/console/components/ConsoleInlineFilterBar'
@@ -282,125 +276,25 @@ function UsageViewSkeleton({ label }: { label: string }) {
   )
 }
 
-function EmptyTableRow({
-  hasQuery,
-  colSpan,
-  copy
-}: {
-  hasQuery: boolean
-  colSpan: number
-  copy: (zh: string, en: string) => string
-}) {
-  return (
-    <TableRow>
-      <TableCell
-        colSpan={colSpan}
-        style={{
-          paddingTop: 48,
-          paddingBottom: 48,
-          textAlign: 'center',
-          color: tokens.colorNeutralForeground3
-        }}>
-        {hasQuery
-          ? copy('没有符合搜索条件的数据。', 'No data matches your search.')
-          : copy('当前范围内还没有用量数据。', 'No usage data in this range yet.')}
-      </TableCell>
-    </TableRow>
-  )
-}
-
-function SplitTable({
-  rows,
-  group,
-  query,
-  copy,
-  lang
-}: {
+function SplitTable({ rows, group, query, copy, lang }: {
   rows: UsageSplitRow[]
   group: Group
   query: string
   copy: (zh: string, en: string) => string
   lang: 'zh' | 'en'
 }) {
-  const showCacheMetrics = group === 'model'
-  // Fixed percentage widths per column, each variant summing to 100%; the
-  // cache hit rate column only exists for the model grouping.
-  const columnWidths = showCacheMetrics
-    ? ['w-[22%]', 'w-[10%]', 'w-[13%]', 'w-[13%]', 'w-[14%]', 'w-[12%]', 'w-[16%]']
-    : ['w-[26%]', 'w-[12%]', 'w-[15%]', 'w-[15%]', 'w-[14%]', 'w-[18%]']
-  // Cost and share always trail the optional cache column.
-  const costWidth = showCacheMetrics ? columnWidths[5] : columnWidths[4]
-  const shareWidth = showCacheMetrics ? columnWidths[6] : columnWidths[5]
-  return (
-    <Table
-      size="small"
-      className={dataTableClassName('table-fixed')}
-      style={{ width: '100%', minWidth: showCacheMetrics ? 1020 : 900 }}>
-      <TableHeader>
-        <TableRow>
-          <TableHeaderCell className={columnWidths[0]}>
-            {GROUP_LABEL[group][lang]}
-          </TableHeaderCell>
-          <TableHeaderCell className={columnWidths[1]}>
-            {copy('请求', 'Requests')}
-          </TableHeaderCell>
-          <TableHeaderCell className={columnWidths[2]}>
-            {copy('输入 Token', 'Input tokens')}
-          </TableHeaderCell>
-          <TableHeaderCell className={columnWidths[3]}>
-            {copy('输出 Token', 'Output tokens')}
-          </TableHeaderCell>
-          {showCacheMetrics ? (
-            <TableHeaderCell className={columnWidths[4]}>
-              {copy('缓存命中率', 'Cache hit rate')}
-            </TableHeaderCell>
-          ) : null}
-          <TableHeaderCell className={costWidth}>{copy('费用', 'Cost')}</TableHeaderCell>
-          <TableHeaderCell className={shareWidth}>{copy('占比', 'Share')}</TableHeaderCell>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map(row => {
-          const cacheMetric = usageCacheMetric(row, lang)
-          return (
-            <TableRow key={row.id}>
-              <TableCell>
-                <TableCellLayout description={row.subtitle || undefined}>
-                  {row.label}
-                </TableCellLayout>
-              </TableCell>
-              <TableCell style={mono}>{formatNumber(row.requests)}</TableCell>
-              <TableCell style={mono}>{formatNumber(row.input_tokens ?? 0)}</TableCell>
-              <TableCell style={mono}>{formatNumber(row.output_tokens ?? 0)}</TableCell>
-              {showCacheMetrics ? (
-                <TableCell>
-                  <TableCellLayout description={cacheMetric.description}>
-                    <span style={mono}>{cacheMetric.value}</span>
-                  </TableCellLayout>
-                </TableCell>
-              ) : null}
-              <TableCell style={{ ...mono, color: tokens.colorNeutralForeground1 }}>
-                {formatUsd(row.cost_usd)}
-              </TableCell>
-              <TableCell>
-                <ShareCell
-                  label={copy(`${row.label} 费用占比`, `${row.label} cost share`)}
-                  percent={row.share_pct}
-                />
-              </TableCell>
-            </TableRow>
-          )
-        })}
-        {rows.length === 0 ? (
-          <EmptyTableRow
-            hasQuery={Boolean(query.trim())}
-            colSpan={showCacheMetrics ? 7 : 6}
-            copy={copy}
-          />
-        ) : null}
-      </TableBody>
-    </Table>
-  )
+  const columns: PrimaryTableCol<UsageSplitRow>[] = [
+    { colKey: 'label', title: GROUP_LABEL[group][lang], width: group === 'model' ? '22%' : '26%', cell: ({ row }) => <TableCellLayout description={row.subtitle || undefined}>{row.label}</TableCellLayout> },
+    { colKey: 'requests', title: copy('请求', 'Requests'), cell: ({ row }) => <span style={mono}>{formatNumber(row.requests)}</span> },
+    { colKey: 'input_tokens', title: copy('输入 Token', 'Input tokens'), cell: ({ row }) => <span style={mono}>{formatNumber(row.input_tokens ?? 0)}</span> },
+    { colKey: 'output_tokens', title: copy('输出 Token', 'Output tokens'), cell: ({ row }) => <span style={mono}>{formatNumber(row.output_tokens ?? 0)}</span> },
+    ...(group === 'model' ? [{ colKey: 'cache', title: copy('缓存命中率', 'Cache hit rate'), cell: ({ row }: { row: UsageSplitRow }) => { const metric = usageCacheMetric(row, lang); return <TableCellLayout description={metric.description}><span style={mono}>{metric.value}</span></TableCellLayout> } }] : []),
+    { colKey: 'cost_usd', title: copy('费用', 'Cost'), cell: ({ row }) => <span style={{ ...mono, color: tokens.colorNeutralForeground1 }}>{formatUsd(row.cost_usd)}</span> },
+    { colKey: 'share_pct', title: copy('占比', 'Share'), cell: ({ row }) => <ShareCell label={copy(`${row.label} 费用占比`, `${row.label} cost share`)} percent={row.share_pct} /> }
+  ]
+  return <div role="region" aria-label={copy('用量明细', 'Usage breakdown')} ref={node => { node?.querySelector('table')?.setAttribute('aria-label', copy('用量明细', 'Usage breakdown')) }}><TDesignTable rowKey="id" data={rows} columns={columns} size="small" tableLayout="fixed"
+    style={{ width: '100%', minWidth: group === 'model' ? 1020 : 900 }}
+    empty={query.trim() ? copy('没有符合搜索条件的数据。', 'No data matches your search.') : copy('当前范围内还没有用量数据。', 'No usage data in this range yet.')} /></div>
 }
 
 export default function UsageView() {

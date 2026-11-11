@@ -37,6 +37,7 @@ PG_DATABASE = "usage_e2e"
 UPSTREAM_MODEL = "upstream-model"
 MODEL_SLUG = "usage-e2e-model"
 USAGE_PATH = "/inner/api/v1/gateway/usage/report"
+RESERVE_PATH = "/inner/api/v1/supply/reserve-v2"
 
 
 def check(condition, message):
@@ -143,6 +144,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
     calls = []
     lock = threading.Lock()
     stream_first_frame_event = None
+    fail_next = False
 
     def log_message(self, *_args):
         pass
@@ -152,7 +154,17 @@ class ProviderHandler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(size))
         with self.lock:
             self.calls.append((self.path, payload))
+            fail = self.fail_next
+            type(self).fail_next = False
         check(self.path == "/v1/chat/completions", "unexpected provider path")
+        if fail:
+            raw = b'{"error":{"message":"temporarily unavailable"}}'
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if payload.get("stream"):
             frames = [
                 b'data: {"model":"upstream-model","choices":[{"delta":{"content":"settled"},"finish_reason":null}]}\n\n',
@@ -201,6 +213,9 @@ class CallbackState:
         self.retry_ack = None
         self.reject_ack = None
         self.mode = "drop_first"
+        self.reserve_mode = "forward"
+        self.reserves = []
+        self.paths = []
 
 
 class CallbackHandler(BaseHTTPRequestHandler):
@@ -212,14 +227,23 @@ class CallbackHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         state = self.state
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        with state.lock:
+            state.paths.append(self.path)
+        if self.path == RESERVE_PATH and state.reserve_mode == "missing":
+            self._respond(404, b'{}')
+            return
         if self.path == USAGE_PATH:
             with state.lock:
                 state.reports.append(raw)
                 attempt = len(state.reports)
                 mode = state.mode
-            if mode == "reject":
+            if mode in ("reject", "reject_family"):
                 invalid = json.loads(raw)
-                invalid["schema_version"] = 99
+                if mode == "reject":
+                    invalid["schema_version"] = 99
+                else:
+                    detail = invalid["token_detail"]
+                    detail["family"] = "openai" if detail["family"] == "anthropic" else "anthropic"
                 forwarded = json.dumps(invalid).encode()
             else:
                 forwarded = raw
@@ -227,7 +251,7 @@ class CallbackHandler(BaseHTTPRequestHandler):
             attempt = 0
             mode = "forward"
             forwarded = raw
-            check(self.path in ("/inner/api/v1/supply/reserve", "/inner/api/v1/supply/claim"),
+            check(self.path in (RESERVE_PATH, "/inner/api/v1/supply/claim"),
                   "unexpected callback path")
         parsed = urllib.parse.urlparse(state.platform_url)
         connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=15)
@@ -243,7 +267,15 @@ class CallbackHandler(BaseHTTPRequestHandler):
             status = response.status
         finally:
             connection.close()
-        if self.path == USAGE_PATH and mode == "reject":
+        if self.path == RESERVE_PATH:
+            with state.lock:
+                state.reserves.append((json.loads(raw), status, json.loads(result)))
+            if state.reserve_mode == "legacy":
+                detail = json.loads(result)
+                if detail.get("data"):
+                    detail["data"].pop("contract_version", None)
+                result = json.dumps(detail).encode()
+        if self.path == USAGE_PATH and mode in ("reject", "reject_family"):
             state.reject_ack = (status, json.loads(result))
         if self.path == USAGE_PATH and mode == "drop_first" and attempt == 1:
             detail = json.loads(result)
@@ -319,7 +351,7 @@ def provision(public, provider_url):
          "input_price": "1", "output_price": "2", "cached_input_price": "0.5",
          "weight": 1, "protocols": ["openai_chat_completions"], "max_input_tokens": 128000,
          "max_output_tokens": 4096, "enabled": True}, admin_token)
-    return {"admin_token": admin_token, "member_token": member_token, "key": key,
+    return {"admin_token": admin_token, "member_token": member_token, "key": key, "model": model,
             "secret": secret, "provider": provider, "member": created}
 
 
@@ -391,7 +423,7 @@ def duplicate_raw_report(platform_url, token, raw):
 
 
 def gateway_request(gateway_url, secret, request_id, stream=False,
-                    first_frame_event=None, terminal_event=None):
+                    first_frame_event=None, terminal_event=None, output_limit=100):
     content = "Answer " * 220
     if stream:
         headers = {"Authorization": "Bearer " + secret, "Content-Type": "application/json",
@@ -418,9 +450,11 @@ def gateway_request(gateway_url, secret, request_id, stream=False,
                         terminal_event.frame = frame
                         terminal_event.set()
             return response.status, b"".join(frames)
-    return http_json(gateway_url, "/v1/chat/completions",
-                     {"model": MODEL_SLUG, "messages": [{"role": "user", "content": content}],
-                      "max_tokens": 100, "stream": False}, secret, request_id, timeout=25)
+    payload = {"model": MODEL_SLUG, "messages": [{"role": "user", "content": content}],
+               "stream": False}
+    if output_limit is not None:
+        payload["max_tokens"] = output_limit
+    return http_json(gateway_url, "/v1/chat/completions", payload, secret, request_id, timeout=25)
 
 
 def run_case(gateway_url, platform_url, pg, fixture, state):
@@ -532,7 +566,78 @@ def run_stream_case(gateway_url, platform_url, pg, fixture, state):
                       "0.9978", "0.0062")
 
 
-def main():
+def run_reserve_v2_cases(gateway_url, public, pg, fixture, state, provider_url):
+    state.mode = "forward"
+    request_id = str(uuid.uuid4())
+    before = len(ProviderHandler.calls)
+    status, body = gateway_request(gateway_url, fixture["secret"], request_id, output_limit=None)
+    check(status == 200, f"omitted output request failed: HTTP {status}, {body}")
+    check(len(ProviderHandler.calls) == before + 1 and
+          ProviderHandler.calls[-1][1].get("max_completion_tokens") == 4096,
+          "Gateway did not enforce the first offer's default output limit")
+    rows = [row for row in state.reserves if row[0]["request_id"] == request_id]
+    check(len(rows) == 1 and rows[0][0]["max_output_tokens"] is None and
+          rows[0][0]["candidate_protocols"] == ["openai_chat_completions"] and
+          rows[0][2]["data"]["contract_version"] == 2,
+          "Gateway did not send an omitted native-only v2 request")
+
+    admin_token = fixture["admin_token"]
+    api(public, "/api/v1/supply/providers/upsert",
+        {"name": "Retry provider", "slug": "retry-provider", "base_urls": {"openai": provider_url},
+         "api_key": "fixture-" + secrets.token_hex(16), "enabled": True}, admin_token)
+    provider = next(item for item in api(public, "/api/v1/supply/providers", token=admin_token)["items"]
+                    if item["slug"] == "retry-provider")
+    api(public, "/api/v1/supply/providers/credit",
+        {"provider_id": provider["id"], "amount": "1", "idempotency_key": str(uuid.uuid4())}, admin_token)
+    api(public, "/api/v1/supply/model-offers/upsert",
+        {"model_id": fixture["model"]["id"], "provider_id": provider["id"], "upstream_model": UPSTREAM_MODEL,
+         "input_price": "1", "output_price": "2", "cached_input_price": "0.5",
+         "weight": 1, "protocols": ["openai_chat_completions"], "max_input_tokens": 128000,
+         "max_output_tokens": 8192, "enabled": True}, admin_token)
+    retry_id = str(uuid.uuid4())
+    before = len(ProviderHandler.calls)
+    ProviderHandler.fail_next = True
+    status, body = gateway_request(gateway_url, fixture["secret"], retry_id, output_limit=None)
+    rows = [row for row in state.reserves if row[0]["request_id"] == retry_id]
+    reserve_statuses = [(row[1], row[2].get("message"), row[2].get("details")) for row in rows]
+    check(status == 200, f"native v2 retry failed: HTTP {status}, {body}, reserves={reserve_statuses}")
+    check(len(rows) == 2 and all(row[1] == 200 for row in rows),
+          "native retry did not make exactly two successful v2 reserves")
+    first, child = rows
+    check(first[0]["max_output_tokens"] is None and child[0]["max_output_tokens"] is None and
+          first[0]["input_bound"] == child[0]["input_bound"] and
+          child[0]["previous_reservation_id"] == first[2]["data"]["reservation_id"] and
+          child[0]["previous_status"] == 503,
+          "retry changed the original request contract")
+    first_limit = first[2]["data"]["max_output_tokens"]
+    check(first_limit == 4096 and child[2]["data"]["max_output_tokens"] == first_limit and
+          len(ProviderHandler.calls) == before + 2 and
+          all(call[1].get("max_completion_tokens") == first_limit for call in ProviderHandler.calls[before:]),
+          "retry did not freeze the first offer output ceiling")
+    check(sql_request(pg, retry_id,
+        "SELECT string_agg(status, ',' ORDER BY attempt) FROM supply_reservations WHERE request_id='{request_id}'") == "released,settled",
+          "retry did not release the first reservation and settle its replacement")
+    check(sql_request(pg, retry_id,
+        "SELECT count(*) FROM usage_records WHERE request_id='{request_id}' AND settled") == "1",
+          "retried request did not settle exactly one usage record")
+    check(sql_request(pg, retry_id,
+        "SELECT count(*) FROM spend_budget_reservations WHERE request_id='{request_id}' AND status='settled'") == "1",
+          "retry did not reuse the employee budget reservation")
+    check(Decimal(sql(pg, f"SELECT available_balance::text FROM supply_providers WHERE id={int(provider['id'])}")) == Decimal("0.9989"),
+          "retry provider did not receive exactly one procurement charge")
+
+    for mode in ("missing", "legacy"):
+        state.reserve_mode = mode
+        before_calls, before_paths = len(ProviderHandler.calls), len(state.paths)
+        status, _ = gateway_request(gateway_url, fixture["secret"], str(uuid.uuid4()))
+        paths = [path for path in state.paths[before_paths:] if path != USAGE_PATH]
+        check(status in (404, 502) and len(ProviderHandler.calls) == before_calls and
+              paths == [RESERVE_PATH],
+              f"{mode} control plane caused a v1 fallback, claim, or upstream dispatch: HTTP {status}, paths={paths}")
+    state.reserve_mode = "forward"
+
+
+def main(extra_cases=None, run_baseline=True):
     go_binary = Path(os.environ.get("USAGE_E2E_PLATFORM_BINARY", PLATFORM / "bin/server")).resolve()
     gateway_binary = Path(os.environ.get("USAGE_E2E_GATEWAY_BINARY", ROOT / "target/debug/tclaw-gateway")).resolve()
     check(go_binary.is_file() and gateway_binary.is_file(),
@@ -611,12 +716,16 @@ def main():
             gateway_proc = process(gateway_binary, fixture_dir, gateway_env, gateway_log)
             processes.append(gateway_proc)
             wait_until(lambda: urllib.request.urlopen(gateway + "/health", timeout=1).status == 200, "Gateway")
-            run_case(gateway, inner, pg_name, fixture, state)
-            stream_state = CallbackState(inner)
-            states.append(stream_state)
-            CallbackHandler.state = stream_state
-            run_stream_case(gateway, inner, pg_name, fixture, stream_state)
-            run_rejection_case(gateway, pg_name, fixture, stream_state)
+            if run_baseline:
+                run_case(gateway, inner, pg_name, fixture, state)
+                stream_state = CallbackState(inner)
+                states.append(stream_state)
+                CallbackHandler.state = stream_state
+                run_stream_case(gateway, inner, pg_name, fixture, stream_state)
+                run_rejection_case(gateway, pg_name, fixture, stream_state)
+                run_reserve_v2_cases(gateway, public, pg_name, fixture, stream_state, upstream.url)
+            if extra_cases is not None:
+                extra_cases(gateway, inner, public, pg_name, fixture)
         finally:
             for state in states:
                 state.release_ack.set()
@@ -633,7 +742,8 @@ def main():
                 if result.returncode:
                     cleanup_errors.append(name)
             check(not cleanup_errors, f"failed to remove isolated fixture containers: {cleanup_errors}")
-    print("PASS: real Gateway/Platform/PG/Redis non-stream and stream lost-ack retries, exact settlement, concurrent duplicates, deterministic rejection")
+    if run_baseline:
+        print("PASS: real Gateway/Platform/PG/Redis lost-ack retries, exact settlement, concurrent duplicates, deterministic rejection, native Reserve v2 defaults/failover/old-server rejection")
 
 
 if __name__ == "__main__":

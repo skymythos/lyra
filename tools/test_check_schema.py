@@ -3,7 +3,7 @@
 import unittest
 from pathlib import Path
 
-from check_schema import check_schema_text
+from check_schema import check_schema_text, check_integration_upgrade, check_protocol_upgrade, check_reservation_upgrade, check_reservation_v2_upgrade, check_decisions_cache_upgrade, check_usage_review_upgrade, check_decision_budget_upgrade, check_upstream_review_upgrade, check_text_cache_write_flat_upgrade
 
 
 class SchemaPublicationTests(unittest.TestCase):
@@ -45,9 +45,66 @@ class SchemaPublicationTests(unittest.TestCase):
         errors = check_schema_text(self.schema + "\nINSERT INTO users (id) VALUES (1);")
         self.assertTrue(any("sample rows" in error for error in errors))
 
+    def test_additive_integration_upgrade_matches_canonical_and_rejects_backfills(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/003_platform_integration.sql").read_text()
+        self.assertEqual(check_integration_upgrade(self.schema, upgrade), [])
+        for extra in ("DELETE FROM users;", "DROP TABLE api_keys;", "CREATE TABLE archive (id bigint);", "UPDATE users SET role = 'admin';"):
+            with self.subTest(extra=extra):
+                self.assertTrue(check_integration_upgrade(self.schema, upgrade + extra))
+        self.assertTrue(check_integration_upgrade(self.schema, upgrade.replace("subject varchar(255)", "subject varchar(64)")))
+
     def test_rejects_loss_of_supply_reservations(self):
         errors = check_schema_text(self.schema.replace("CREATE TABLE IF NOT EXISTS supply_reservations", "CREATE TABLE IF NOT EXISTS removed_reservations"))
         self.assertTrue(any("missing core table: supply_reservations" in error for error in errors))
+
+    def test_protocol_upgrade_is_additive_and_matches_canonical(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/004_supply_exposed_protocols.sql").read_text()
+        self.assertEqual(check_protocol_upgrade(self.schema, upgrade), [])
+        self.assertTrue(check_protocol_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
+        self.assertTrue(check_protocol_upgrade(self.schema.replace("exposed_protocols jsonb", "other_protocols jsonb"), upgrade))
+
+    def test_reservation_upgrade_is_additive_and_matches_canonical(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/005_supply_reservation_entry_protocol.sql").read_text()
+        self.assertEqual(check_reservation_upgrade(self.schema, upgrade), [])
+        self.assertTrue(check_reservation_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
+        self.assertTrue(check_reservation_upgrade(self.schema.replace("entry_protocol varchar(64)", "other_protocol varchar(64)"), upgrade))
+
+    def test_reservation_v2_upgrade_is_additive_and_matches_canonical(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/006_supply_reservation_v2.sql").read_text()
+        self.assertEqual(check_reservation_v2_upgrade(self.schema, upgrade), [])
+        self.assertTrue(check_reservation_v2_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
+        self.assertTrue(check_reservation_v2_upgrade(self.schema.replace("candidate_protocols jsonb", "other_protocols jsonb"), upgrade))
+
+    def test_decisions_cache_upgrade_is_additive_and_matches_canonical(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/007_decisions_cache_write.sql").read_text()
+        self.assertEqual(check_decisions_cache_upgrade(self.schema, upgrade), [])
+        self.assertTrue(check_decisions_cache_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
+        self.assertTrue(check_decisions_cache_upgrade(self.schema.replace("cache_write_tokens   integer", "other_tokens   integer"), upgrade))
+
+    def test_usage_review_upgrade_is_additive_and_matches_canonical(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/008_supply_usage_review_facts.sql").read_text()
+        self.assertEqual(check_usage_review_upgrade(self.schema, upgrade), [])
+        self.assertTrue(check_usage_review_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
+        self.assertTrue(check_usage_review_upgrade(self.schema.replace("reason varchar(100)", "reason varchar(20)"), upgrade))
+
+    def test_decision_budget_upgrade_is_additive_and_matches_canonical(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/009_decision_input_budget.sql").read_text()
+        self.assertEqual(check_decision_budget_upgrade(self.schema, upgrade), [])
+        self.assertTrue(check_decision_budget_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
+        self.assertTrue(check_decision_budget_upgrade(self.schema.replace("max_billable_input_tokens bigint", "other_tokens bigint"), upgrade))
+        self.assertTrue(check_decision_budget_upgrade(self.schema.replace("'gemini','typesafe'", "'gemini'"), upgrade))
+
+    def test_upstream_review_upgrade_matches_canonical(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/010_supply_upstream_request_review.sql").read_text()
+        self.assertEqual(check_upstream_review_upgrade(self.schema, upgrade), [])
+        self.assertTrue(check_upstream_review_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
+        self.assertTrue(check_upstream_review_upgrade(self.schema.replace(",'supply_upstream_request_id_untrusted'", ""), upgrade))
+
+    def test_text_cache_write_flat_upgrade_matches_canonical(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/011_text_cache_write_flat.sql").read_text()
+        self.assertEqual(check_text_cache_write_flat_upgrade(self.schema, upgrade), [])
+        self.assertTrue(check_text_cache_write_flat_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
+        self.assertTrue(check_text_cache_write_flat_upgrade(self.schema.replace("employee_cache_write_flat_price numeric(38,18)", "other_price numeric(38,18)"), upgrade))
 
 
 if __name__ == "__main__":

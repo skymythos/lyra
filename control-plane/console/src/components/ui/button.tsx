@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { Slot } from '@radix-ui/react-slot'
+import { Button as TDesignButton } from 'tdesign-react'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from './utils'
 
@@ -15,7 +16,7 @@ export const buttonVariants = cva(
           'border border-ui-border bg-ui-background shadow-xs hover:bg-ui-accent hover:text-ui-accent-foreground dark:border-ui-input dark:bg-ui-input/30 dark:hover:bg-ui-input/50',
         secondary: 'bg-ui-secondary text-ui-secondary-foreground hover:bg-ui-secondary/80',
         ghost: 'hover:bg-ui-accent hover:text-ui-accent-foreground dark:hover:bg-ui-accent/50',
-        link: 'text-ui-primary underline-offset-4 hover:underline'
+        link: 'text-ui-primary-text underline-offset-4 hover:underline'
       },
       size: {
         default: 'h-9 px-4 py-2 has-[>svg]:px-3',
@@ -106,7 +107,7 @@ export const Button = React.forwardRef<
   },
   ref
 ) {
-  const Comp: React.ElementType = asChild ? Slot : (as ?? 'button')
+  const Comp: React.ElementType = asChild ? Slot : TDesignButton
   const iconOnly = !children
   const resolvedVariant = variant ?? (appearance ? appearanceVariants[appearance] : 'default')
   const resolvedSize = resolveButtonSize(size, iconOnly)
@@ -119,6 +120,12 @@ export const Button = React.forwardRef<
       'data-variant': resolvedVariant,
       'data-size': resolvedSize,
       type: as === 'a' ? undefined : type,
+      ...(!asChild && {
+        tag: as ?? 'button',
+        theme: resolvedVariant === 'destructive' ? 'danger' : resolvedVariant === 'default' ? 'primary' : 'default',
+        variant: resolvedVariant === 'outline' ? 'outline' : resolvedVariant === 'ghost' || resolvedVariant === 'link' ? 'text' : 'base',
+        size: resolvedSize === 'lg' || resolvedSize === 'icon-lg' ? 'large' : resolvedSize === 'sm' || resolvedSize === 'xs' || resolvedSize === 'icon-sm' || resolvedSize === 'icon-xs' ? 'small' : 'medium'
+      }),
       className: cn(
         buttonVariants({ variant: resolvedVariant, size: resolvedSize }),
         icon && buttonIconPadding(resolvedSize, Boolean(children)),

@@ -17,7 +17,11 @@ fn snapshot() -> ApiKeySnapshot {
 }
 
 async fn payload(snapshot: &ApiKeySnapshot) -> (String, Value) {
-    let response = models_response(&Method::GET, snapshot, "models-test");
+    payload_with_decisions(snapshot, false).await
+}
+
+async fn payload_with_decisions(snapshot: &ApiKeySnapshot, enabled: bool) -> (String, Value) {
+    let response = models_response(&Method::GET, snapshot, "models-test", enabled);
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
     assert_eq!(response.headers()["x-request-id"], "models-test");
@@ -45,6 +49,7 @@ async fn preserves_catalog_fields_and_exact_prices_from_go_projection() {
         .insert("model-a".into(), "managed".into());
     let (raw, body) = payload(&snapshot).await;
     assert_eq!(body["object"], "list");
+    assert_eq!(body["catalog_version"], "ai-gateway.v1");
     let model = &body["data"][0];
     assert_eq!(model["id"], "model-a");
     assert_eq!(model["created"], 1780000000_u64);
@@ -128,6 +133,59 @@ async fn metadata_never_expands_authorization_or_routing_scope() {
 }
 
 #[tokio::test]
+async fn decision_catalog_requires_runtime_opt_in_supply_and_explicit_model_projection() {
+    let mut snapshot = snapshot();
+    snapshot.config.supply_enabled = true;
+    snapshot
+        .config
+        .authorized_models
+        .push("decision-only".into());
+    snapshot.config.model_protocols.insert(
+        "model-a".into(),
+        vec!["openai_responses".into(), "openai_decisions".into()],
+    );
+    snapshot
+        .config
+        .model_protocols
+        .insert("decision-only".into(), vec!["typesafe_systemone".into()]);
+    snapshot
+        .config
+        .model_protocols
+        .insert("unapproved".into(), vec!["openai_decisions".into()]);
+    snapshot
+        .config
+        .model_metadata
+        .get_mut("model-a")
+        .unwrap()
+        .capabilities
+        .push("decisions".into());
+
+    let (_, closed) = payload(&snapshot).await;
+    assert_eq!(closed["data"].as_array().unwrap().len(), 1);
+    assert_eq!(closed["data"][0]["id"], "model-a");
+    assert_eq!(closed["data"][0]["capabilities"]["responses"], true);
+    assert!(closed["data"][0]["capabilities"].get("decisions").is_none());
+
+    let (_, open) = payload_with_decisions(&snapshot, true).await;
+    assert_eq!(open["data"].as_array().unwrap().len(), 2);
+    assert_eq!(open["data"][0]["id"], "decision-only");
+    assert_eq!(open["data"][0]["capabilities"]["systemone"], true);
+    assert_eq!(open["data"][0]["capabilities"]["decisions"], false);
+    assert_eq!(open["data"][1]["id"], "model-a");
+    assert_eq!(open["data"][1]["capabilities"]["decisions"], true);
+    assert_eq!(open["data"][1]["capabilities"]["responses"], true);
+
+    snapshot.config.supply_enabled = false;
+    assert_eq!(payload_with_decisions(&snapshot, true).await.1, closed);
+    snapshot.config.supply_enabled = true;
+    snapshot.config.authorized_models_present = false;
+    assert_eq!(
+        payload_with_decisions(&snapshot, true).await.1["data"],
+        json!([])
+    );
+}
+
+#[tokio::test]
 async fn legacy_snapshots_have_unknown_owner_and_no_invented_catalog_facts() {
     let mut snapshot = snapshot();
     snapshot.config.model_metadata.clear();
@@ -186,7 +244,7 @@ async fn web_search_requires_binding_and_supported_protocols() {
 fn methods_and_inactive_key_rejections_are_unchanged() {
     let mut snapshot = snapshot();
     for method in [Method::POST, Method::HEAD, Method::DELETE] {
-        let response = models_response(&method, &snapshot, "models-test");
+        let response = models_response(&method, &snapshot, "models-test", false);
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(response.headers()["allow"], "GET");
         assert_eq!(response.headers()["x-request-id"], "models-test");
@@ -194,7 +252,7 @@ fn methods_and_inactive_key_rejections_are_unchanged() {
     for status in [ApiKeyStatus::Disabled, ApiKeyStatus::Rotating] {
         snapshot.config.status = status;
         assert_eq!(
-            models_response(&Method::GET, &snapshot, "models-test").status(),
+            models_response(&Method::GET, &snapshot, "models-test", false).status(),
             StatusCode::FORBIDDEN
         );
     }

@@ -1,0 +1,15 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Atomic decision fixture</title></head><body><div id="root"></div><script>
+window.__calls=[]; window.__failImport=true;
+window.fetch=async(input,init={})=>{
+  const url=String(input), body=init.body?JSON.parse(String(init.body)):null;
+  window.__calls.push({url,body});
+  const provider={id:'p1',name:'Fixture Provider',slug:'fixture',vendor:'custom',protocol:'openai',base_urls:{openai:'https://example.test/v1'},base_url:'https://example.test/v1',protocols:['openai_chat_completions'],api_key_configured:true,enabled:true,available_balance:'100',created_at:'',updated_at:''};
+  let data={items:[]};
+  if(url.includes('/supply/providers/import')) {
+    if(window.__failImport) return new Response(JSON.stringify({code:422,message:'fixture import rejected'}),{status:422,headers:{'Content-Type':'application/json'}});
+    data={items:[]};
+  } else if(url.includes('/supply/providers')&&!url.includes('/templates')) data={items:[provider]};
+  else if(url.includes('/supply/provider-templates')) data={templates:[]};
+  return new Response(JSON.stringify({code:0,data}),{status:200,headers:{'Content-Type':'application/json'}});
+};
+</script><script type="module" src="/tests/fixtures/console-compat.tsx"></script></body></html>

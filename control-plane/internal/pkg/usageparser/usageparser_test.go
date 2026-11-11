@@ -8,6 +8,66 @@ import (
 	"testing"
 )
 
+func TestTypeSafeNativeUsageRequiresKnownExactCounters(t *testing.T) {
+	good := Parse(FamilyTypeSafe, map[string]any{"input_tokens": json.Number("80"), "output_tokens": json.Number("7")})
+	if good.PricingIssue != "" || good.InputTokens != 80 || good.OutputTokens != 7 || good.CachedTokens != 0 {
+		t.Fatalf("native TypeSafe usage=%+v", good)
+	}
+	for _, usage := range []map[string]any{
+		{"input_tokens": 80},
+		{"input_tokens": 80, "output_tokens": 7, "cached_tokens": 1},
+		{"input_tokens": "80", "output_tokens": 7},
+		{"input_tokens": -1, "output_tokens": 7},
+	} {
+		if got := Parse(FamilyTypeSafe, usage); got.PricingIssue == "" {
+			t.Fatalf("unrecognized TypeSafe usage was priced: %+v", usage)
+		}
+	}
+}
+
+func TestOpenAICacheWritesAreDisjointAndChecked(t *testing.T) {
+	usage := map[string]any{
+		"input_tokens": 100, "output_tokens": 10,
+		"input_tokens_details":  map[string]any{"cached_tokens": 20, "cache_write_tokens": 30},
+		"output_tokens_details": map[string]any{"reasoning_tokens": 2},
+	}
+	got := Parse(FamilyOpenAI, usage)
+	if got.InputTokens != 50 || got.CachedTokens != 20 || got.CacheWriteTokens != 30 || got.OutputTokens != 8 || got.ReasoningTokens != 2 || got.PricingIssue != "" {
+		t.Fatalf("incorrect disjoint usage: %+v", got)
+	}
+	usage["input_tokens_details"] = map[string]any{"cached_tokens": 80, "cache_write_tokens": 30}
+	got = Parse(FamilyOpenAI, usage)
+	if got.PricingIssue == "" || got.InputTokens != 0 {
+		t.Fatalf("invalid totals must fail closed: %+v", got)
+	}
+}
+
+func TestOpenAITotalTokensMustMatchNativeInputAndOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		usage map[string]any
+		valid bool
+	}{
+		{"chat matching", map[string]any{"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}, true},
+		{"responses matching", map[string]any{"input_tokens": 1000, "output_tokens": 100, "total_tokens": 1100}, true},
+		{"legacy absent", map[string]any{"prompt_tokens": 1000, "completion_tokens": 100}, true},
+		{"chat mismatch", map[string]any{"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1101}, false},
+		{"responses mismatch", map[string]any{"input_tokens": 1000, "output_tokens": 100, "total_tokens": 1099}, false},
+		{"null", map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": nil}, false},
+		{"negative", map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": -1}, false},
+		{"fraction", map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2.5}, false},
+		{"malformed", map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": "two"}, false},
+		{"overflow", map[string]any{"prompt_tokens": maxInt, "completion_tokens": 1, "total_tokens": maxInt}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Parse(FamilyOpenAI, tc.usage)
+			if (got.PricingIssue == "") != tc.valid {
+				t.Fatalf("total validation: %+v", got)
+			}
+		})
+	}
+}
+
 func TestParse(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -158,8 +218,8 @@ func TestParse(t *testing.T) {
 			},
 		},
 		{
-			// Defensive: cached larger than prompt must not go negative.
-			name:   "openai cached exceeds prompt clamps to zero",
+			// Cached tokens beyond the prompt must enter pricing review.
+			name:   "openai cached exceeds prompt requires review",
 			family: FamilyOpenAI,
 			usage: map[string]any{
 				"prompt_tokens":     float64(100),
@@ -168,7 +228,7 @@ func TestParse(t *testing.T) {
 					"cached_tokens": float64(150),
 				},
 			},
-			want: TokenCounts{InputTokens: 0, OutputTokens: 50, CachedTokens: 150},
+			want: TokenCounts{InputTokens: 0, OutputTokens: 50, CachedTokens: 150, PricingIssue: "cache or reasoning tokens exceed the reported total"},
 		},
 		{
 			name:   "unknown family is zero",
@@ -293,6 +353,27 @@ func TestParsePreservesIntegerAboveFloatSafeRange(t *testing.T) {
 	}
 	if got.InputTokens != 9007199254740993 {
 		t.Fatalf("InputTokens = %d, want 9007199254740993", got.InputTokens)
+	}
+}
+
+func TestOpenAIRejectsOverflowWithoutCacheWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		usage map[string]any
+	}{
+		{"cached overflow", map[string]any{"prompt_tokens": 10, "completion_tokens": 4, "prompt_tokens_details": map[string]any{"cached_tokens": 11}}},
+		{"reasoning overflow", map[string]any{"prompt_tokens": 10, "completion_tokens": 4, "completion_tokens_details": map[string]any{"reasoning_tokens": 5}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Parse(FamilyOpenAI, tc.usage)
+			if got.PricingIssue == "" {
+				t.Fatalf("invalid zero-write buckets accepted: %+v", got)
+			}
+		})
+	}
+	valid := Parse(FamilyOpenAI, map[string]any{"prompt_tokens": 10, "completion_tokens": 4, "prompt_tokens_details": map[string]any{"cached_tokens": 2}, "completion_tokens_details": map[string]any{"reasoning_tokens": 1}})
+	if valid.PricingIssue != "" || valid.InputTokens != 8 || valid.CachedTokens != 2 || valid.OutputTokens != 3 || valid.ReasoningTokens != 1 {
+		t.Fatalf("valid zero-write usage changed: %+v", valid)
 	}
 }
 

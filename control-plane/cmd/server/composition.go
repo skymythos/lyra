@@ -105,7 +105,7 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 	webSearchRuntimeProjector := data.NewWebSearchRuntimeProjector(dataData)
 	webSearchRegistryUsecase := biz.NewWebSearchRegistryUsecase(systemConfigRepo, manager, webSearchRuntimeProjector)
 	systemConfigService := service.NewSystemConfigService(systemConfigUsecase, webSearchRegistryUsecase, bootstrap)
-	supplyRepo := data.NewSupplyRepo(dataData, manager)
+	supplyRepo := data.NewSupplyRepo(dataData, manager, data.SupplyRepoOptions{DecisionProjectionEnabled: confData.SupplyDecisionProjectionEnabled})
 	supplyProjectionSource, ok := supplyRepo.(biz.SupplyProjectionSource)
 	if !ok {
 		cleanup()
@@ -134,7 +134,13 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 		cleanup()
 		return nil, nil, err
 	}
+	integrationOption, err := composeIntegration(dataData, apiKeyCacheWriter, authUsecase)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
 	httpServerOptions := []server.HTTPServersOption{
+		integrationOption,
 		server.WithRouteRegistrar(func(public, gateway *gin.RouterGroup) {
 			service.RegisterSupplyRoutes(public, gateway, supplyService)
 			service.RegisterLyraRoutes(public, lyraService)

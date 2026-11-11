@@ -82,6 +82,7 @@ func toLogItemView(it *biz.LogItem) logItemView {
 			"input": it.InputTokens, "output": it.OutputTokens,
 			"cached": it.CachedTokens, "reasoning": it.ReasoningTokens,
 			"cache_write_5m": it.CacheWrite5mTokens, "cache_write_1h": it.CacheWrite1hTokens,
+			"cache_write": it.CacheWriteTokens,
 		},
 	}
 	if !it.OK {

@@ -51,6 +51,10 @@ cargo run --release --bin tclaw-gateway -- \
 
 `REDIS_PASSWORD`、`REDIS_DB` 和 `REDIS_TLS` 分别配置 Redis 认证、数据库和 TLS。除非配置了另一种运行时 secret 来源，否则进程需要 `REDIS_ADDR`；同时还需要 `PLATFORM_USAGE_REPORT_URL` 和 `GATEWAY_INSTANCE_ID`。在编排环境中，`POD_NAME` 和 `POD_UID` 可以提供实例 ID。
 
+决策协议路由默认启用，网关允许 `/v1/decisions` 和 `/v1/systemone`，并在 `GET /v1/models` 中展示相应能力。API Key 快照还必须明确授权该模型、投影对应决策协议，且为该快照启用 Platform 供给。设置 `DECISION_ROUTING_ENABLED=false` 或传入 `--decision.routing-enabled=false` 可关闭该功能。
+
+跨协议文本流式转换默认启用：当模型公开协议和上游协议需要转换时，支持 Responses 转 Messages、Responses 转 Chat Completions，以及 Messages 转 Chat Completions。原生流式请求不需要此设置。Messages 转 Chat Completions 会先缓冲上游输出，再交付转换后的流；转换流不会自动重试其他供应商。设置 `TEXT_STREAM_CONVERSION_ENABLED=false` 或传入 `--protocol.text-stream-conversion-enabled=false` 可关闭转换。
+
 代理监听器提供 `/health` 和 `/ready`。Prometheus 指标仅在
 `http://<metrics-address>/metrics` 提供；代理监听器上不会暴露指标。
 

@@ -318,8 +318,8 @@ func TestHydrateSupplyMetadataAndReadFailure(t *testing.T) {
 	ctx := context.Background()
 	expectBase()
 	created := time.Unix(1700000000, 0).UTC()
-	mock.ExpectQuery(`SELECT "id","slug","manufacturer","context_window","employee_input_price","employee_output_price","employee_cached_input_price","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"id", "slug", "manufacturer", "context_window", "employee_input_price", "employee_output_price", "employee_cached_input_price", "created_at"}).AddRow(1, "catalog", " Supply owner ", 200, "1.125", "2", "0.1", created).AddRow(2, "supply", "Maker", 0, "0.000000000000000001", "3", "0", created))
-	mock.ExpectQuery(`SELECT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens FROM supply_model_offers AS o`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"slug", "protocol", "base_url", "base_urls", "protocols", "max_input_tokens", "max_output_tokens"}).AddRow("supply", "openai", "https://example.com/v1", nil, `[]`, 16000, 4000).AddRow("supply", "openai", "https://example.com/v1", nil, `[]`, 8000, 2000).AddRow("supply", "anthropic", "https://example.com", nil, `["anthropic_messages"]`, 10, 10))
+	mock.ExpectQuery(`SELECT "id","slug","manufacturer","context_window","employee_input_price","employee_output_price","employee_cached_input_price","employee_cache_write_price","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"id", "slug", "manufacturer", "context_window", "employee_input_price", "employee_output_price", "employee_cached_input_price", "employee_cache_write_price", "created_at"}).AddRow(1, "catalog", " Supply owner ", 200, "1.125", "2", "0.1", nil, created).AddRow(2, "supply", "Maker", 0, "0.000000000000000001", "3", "0", nil, created))
+	mock.ExpectQuery(`SELECT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens, o.max_billable_input_tokens, o.weight, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price, m.exposed_protocols FROM supply_model_offers AS o`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"slug", "protocol", "base_url", "base_urls", "protocols", "max_input_tokens", "max_output_tokens"}).AddRow("supply", "openai", "https://example.com/v1", nil, `[]`, 16000, 4000).AddRow("supply", "openai", "https://example.com/v1", nil, `[]`, 8000, 2000).AddRow("supply", "anthropic", "https://example.com", nil, `["anthropic_messages"]`, 10, 10))
 	mock.ExpectQuery(`SELECT \* FROM "api_key_secret_history"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	if _, err := writer.hydrateReplacingHashesForTimezoneUnlocked(ctx, 42, nil, nil); err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func TestHydrateSupplyMetadataAndReadFailure(t *testing.T) {
 		t.Fatalf("metadata = %s", before["model_metadata"])
 	}
 	expectBase()
-	mock.ExpectQuery(`SELECT "id","slug","manufacturer","context_window","employee_input_price","employee_output_price","employee_cached_input_price","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnError(errors.New("database unavailable"))
+	mock.ExpectQuery(`SELECT "id","slug","manufacturer","context_window","employee_input_price","employee_output_price","employee_cached_input_price","employee_cache_write_price","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnError(errors.New("database unavailable"))
 	if _, err := writer.hydrateReplacingHashesForTimezoneUnlocked(ctx, 42, nil, nil); err == nil {
 		t.Fatal("expected metadata read failure")
 	}
@@ -348,8 +348,8 @@ func TestHydrateSupplyMetadataAndReadFailure(t *testing.T) {
 		t.Fatalf("snapshot changed after failed read")
 	}
 	expectBase()
-	mock.ExpectQuery(`SELECT "id","slug","manufacturer","context_window","employee_input_price","employee_output_price","employee_cached_input_price","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"id", "slug", "manufacturer", "context_window", "employee_input_price", "employee_output_price", "employee_cached_input_price", "created_at"}).AddRow(2, "supply", "Maker", 0, "1", "2", "0", created))
-	mock.ExpectQuery(`SELECT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens FROM supply_model_offers AS o`).WithArgs("catalog", "supply").WillReturnError(errors.New("offers unavailable"))
+	mock.ExpectQuery(`SELECT "id","slug","manufacturer","context_window","employee_input_price","employee_output_price","employee_cached_input_price","employee_cache_write_price","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"id", "slug", "manufacturer", "context_window", "employee_input_price", "employee_output_price", "employee_cached_input_price", "employee_cache_write_price", "created_at"}).AddRow(2, "supply", "Maker", 0, "1", "2", "0", nil, created))
+	mock.ExpectQuery(`SELECT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens, o.max_billable_input_tokens, o.weight, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price, m.exposed_protocols FROM supply_model_offers AS o`).WithArgs("catalog", "supply").WillReturnError(errors.New("offers unavailable"))
 	if _, err := writer.hydrateReplacingHashesForTimezoneUnlocked(ctx, 42, nil, nil); err == nil {
 		t.Fatal("expected offer read failure")
 	}

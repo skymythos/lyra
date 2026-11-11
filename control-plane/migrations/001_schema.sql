@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS platform_settings (
   created_at               timestamptz NOT NULL DEFAULT now(),
   updated_at               timestamptz NOT NULL DEFAULT now()
 );
--- The bootstrap administrator remains active and retains administrator access.
+-- Local bootstrap administrators retain access; trusted identity sync can revoke managed access.
 CREATE OR REPLACE FUNCTION protect_platform_creator() RETURNS trigger AS $$
 DECLARE creator_id bigint;
 BEGIN
@@ -126,8 +126,13 @@ BEGIN
     IF TG_OP = 'DELETE' THEN
       RAISE EXCEPTION 'platform creator cannot be deleted';
     END IF;
-    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.role <> 'admin' OR
-       NEW.status <> 'active' OR NEW.access_status <> 'active' OR NEW.removed_at IS NOT NULL THEN
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.status <> 'active' OR NEW.removed_at IS NOT NULL THEN
+      RAISE EXCEPTION 'platform creator cannot be removed';
+    END IF;
+    IF (NEW.role <> 'admin' OR NEW.access_status <> 'active') AND NOT (
+      COALESCE(current_setting('app.managed_identity_sync', true), '') = OLD.id::text AND
+      EXISTS (SELECT 1 FROM platform_identities WHERE user_id = OLD.id)
+    ) THEN
       RAISE EXCEPTION 'platform creator must remain active admin';
     END IF;
   END IF;
@@ -369,6 +374,7 @@ CREATE TABLE IF NOT EXISTS usage_records (
   input_tokens         int NOT NULL,
   output_tokens        int NOT NULL,
   cached_tokens        int NOT NULL DEFAULT 0,
+  cache_write_tokens   integer NOT NULL DEFAULT 0 CHECK (cache_write_tokens >= 0),
   reasoning_tokens     int NOT NULL DEFAULT 0,
   cache_write_5m_tokens int NOT NULL DEFAULT 0,
   cache_write_1h_tokens int NOT NULL DEFAULT 0,
@@ -514,17 +520,19 @@ CREATE TABLE IF NOT EXISTS supply_providers (
     protocols jsonb NOT NULL DEFAULT '[]'::jsonb,
     base_urls jsonb NOT NULL CHECK (
         jsonb_typeof(base_urls) = 'object'
-        AND base_urls - ARRAY['openai', 'anthropic', 'gemini']::text[] = '{}'::jsonb
+        AND base_urls - ARRAY['openai', 'anthropic', 'gemini', 'typesafe']::text[] = '{}'::jsonb
         AND (NOT base_urls ? 'openai' OR jsonb_typeof(base_urls -> 'openai') = 'string')
         AND (NOT base_urls ? 'anthropic' OR jsonb_typeof(base_urls -> 'anthropic') = 'string')
         AND (NOT base_urls ? 'gemini' OR jsonb_typeof(base_urls -> 'gemini') = 'string')
+        AND (NOT base_urls ? 'typesafe' OR jsonb_typeof(base_urls -> 'typesafe') = 'string')
         AND COALESCE(
             NULLIF(btrim(base_urls ->> 'openai'), ''),
             NULLIF(btrim(base_urls ->> 'anthropic'), ''),
-            NULLIF(btrim(base_urls ->> 'gemini'), '')
+            NULLIF(btrim(base_urls ->> 'gemini'), ''),
+            NULLIF(btrim(base_urls ->> 'typesafe'), '')
         ) IS NOT NULL
     ),
-    protocol varchar(32) NOT NULL CHECK (protocol IN ('openai','anthropic','gemini')),
+    protocol varchar(32) NOT NULL CHECK (protocol IN ('openai','anthropic','gemini','typesafe')),
     base_url text NOT NULL,
     api_key_encrypted text NOT NULL,
     enabled boolean NOT NULL DEFAULT true,
@@ -545,10 +553,13 @@ CREATE TABLE IF NOT EXISTS supply_models (
         AND jsonb_array_length(modalities) > 0
         AND modalities <@ '["text", "image", "file", "audio", "video"]'::jsonb
     ),
+    exposed_protocols jsonb CONSTRAINT supply_models_exposed_protocols_array CHECK (exposed_protocols IS NULL OR jsonb_typeof(exposed_protocols) = 'array'),
     context_window bigint NOT NULL DEFAULT 0 CHECK (context_window >= 0),
     employee_input_price numeric(38,18) NOT NULL CHECK (employee_input_price >= 0),
     employee_output_price numeric(38,18) NOT NULL CHECK (employee_output_price >= 0),
     employee_cached_input_price numeric(38,18) NOT NULL CHECK (employee_cached_input_price >= 0),
+    employee_cache_write_price numeric(38,18) CHECK (employee_cache_write_price >= 0),
+    employee_cache_write_flat_price numeric(38,18) CHECK (employee_cache_write_flat_price >= 0),
     manufacturer varchar(64) NOT NULL DEFAULT '',
     manufacturer_source varchar(16) NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -567,10 +578,14 @@ CREATE TABLE IF NOT EXISTS supply_model_offers (
     input_price numeric(38,18) NOT NULL CHECK (input_price >= 0),
     output_price numeric(38,18) NOT NULL CHECK (output_price >= 0),
     cached_input_price numeric(38,18) NOT NULL CHECK (cached_input_price >= 0),
+    cache_write_price numeric(38,18) CHECK (cache_write_price >= 0),
+    cache_write_flat_price numeric(38,18) CHECK (cache_write_flat_price >= 0),
+    cache_write_pricing_contract text NOT NULL DEFAULT '' CHECK (cache_write_pricing_contract IN ('', 'flat_total_v1')),
     protocols jsonb NOT NULL DEFAULT '[]'::jsonb,
     weight integer NOT NULL DEFAULT 100 CHECK (weight >= 0),
     max_input_tokens bigint NOT NULL CHECK (max_input_tokens > 0),
     max_output_tokens bigint NOT NULL CHECK (max_output_tokens > 0),
+    max_billable_input_tokens bigint CONSTRAINT supply_model_offers_max_billable_input_tokens_check CHECK (max_billable_input_tokens IS NULL OR max_billable_input_tokens > 0),
     enabled boolean NOT NULL DEFAULT true,
     version bigint NOT NULL DEFAULT 1,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -611,15 +626,27 @@ CREATE TABLE IF NOT EXISTS supply_reservations (
     offer_id bigint NOT NULL REFERENCES supply_model_offers(id),
     offer_version bigint NOT NULL,
     protocol varchar(32) NOT NULL,
+    entry_protocol varchar(64),
+    contract_version integer NOT NULL DEFAULT 1,
+    candidate_protocols jsonb,
+    request_contract jsonb,
+    upstream_protocol varchar(64),
+    target_base_url text,
+    target_credential_digest varchar(64),
     upstream_model varchar(200) NOT NULL,
     input_price numeric(38,18) NOT NULL,
     output_price numeric(38,18) NOT NULL,
     cached_input_price numeric(38,18) NOT NULL,
+    cache_write_price numeric(38,18) CHECK (cache_write_price >= 0),
+    cache_write_flat_price numeric(38,18) CHECK (cache_write_flat_price >= 0),
+    cache_write_pricing_contract text NOT NULL DEFAULT '' CHECK (cache_write_pricing_contract IN ('', 'flat_total_v1')),
     max_input_tokens bigint NOT NULL,
     max_output_tokens bigint NOT NULL,
     employee_input_price numeric(38,18) NOT NULL,
     employee_output_price numeric(38,18) NOT NULL,
     employee_cached_input_price numeric(38,18) NOT NULL,
+    employee_cache_write_price numeric(38,18) CHECK (employee_cache_write_price >= 0),
+    employee_cache_write_flat_price numeric(38,18) CHECK (employee_cache_write_flat_price >= 0),
     employee_reserved_amount numeric(38,18) NOT NULL,
     employee_settled_amount numeric(38,18),
     reserved_amount numeric(38,18) NOT NULL CHECK (reserved_amount >= 0),
@@ -630,6 +657,15 @@ CREATE TABLE IF NOT EXISTS supply_reservations (
     created_at timestamptz NOT NULL DEFAULT now(),
     prepared_expires_at timestamptz NOT NULL,
     settled_at timestamptz,
+    CONSTRAINT supply_reservations_v2_contract CHECK (
+      (contract_version = 1 AND candidate_protocols IS NULL AND request_contract IS NULL AND upstream_protocol IS NULL AND target_base_url IS NULL AND target_credential_digest IS NULL)
+      OR (contract_version = 2 AND entry_protocol IS NOT NULL AND candidate_protocols IS NOT NULL AND jsonb_typeof(candidate_protocols) = 'array' AND request_contract IS NOT NULL AND jsonb_typeof(request_contract) = 'object' AND upstream_protocol IS NOT NULL AND target_base_url IS NOT NULL AND target_credential_digest IS NOT NULL)
+    ),
+    CONSTRAINT supply_reservations_decision_output_check CHECK (
+      contract_version <> 2 OR
+      CASE WHEN request_contract->>'budget_mode' = 'decision_input'
+           THEN max_output_tokens = 0 ELSE max_output_tokens > 0 END
+    ),
     UNIQUE (api_key_id, request_id, attempt),
     UNIQUE (previous_reservation_id),
     FOREIGN KEY (root_reservation_id) REFERENCES supply_reservations(id),
@@ -638,6 +674,24 @@ CREATE TABLE IF NOT EXISTS supply_reservations (
 CREATE INDEX IF NOT EXISTS idx_supply_reservations_pending
     ON supply_reservations (status, created_at)
     WHERE status IN ('reserved','unknown');
+CREATE TABLE IF NOT EXISTS supply_usage_review_facts (
+    reservation_id uuid NOT NULL REFERENCES supply_reservations(id),
+    api_key_id bigint NOT NULL REFERENCES api_keys(id),
+    request_id uuid NOT NULL,
+    payload_hash char(64) NOT NULL,
+    provider_usage jsonb NOT NULL,
+    tool_facts jsonb,
+    report_facts jsonb NOT NULL,
+    reason varchar(100) NOT NULL,
+    received_at timestamptz NOT NULL DEFAULT now(),
+    resolved_at timestamptz,
+    PRIMARY KEY (reservation_id, payload_hash),
+    CONSTRAINT supply_usage_review_usage_object CHECK (jsonb_typeof(provider_usage) = 'object' AND octet_length(provider_usage::text) <= 65536),
+    CONSTRAINT supply_usage_review_tool_facts_object CHECK (tool_facts IS NULL OR (jsonb_typeof(tool_facts) = 'object' AND octet_length(tool_facts::text) <= 65536)),
+    CONSTRAINT supply_usage_review_facts_object CHECK (jsonb_typeof(report_facts) = 'object' AND octet_length(report_facts::text) <= 16384),
+    CONSTRAINT supply_usage_review_reason CHECK (reason IN ('usage_pricing_unsupported','supply_usage_family_mismatch','supply_upstream_request_id_untrusted'))
+);
+CREATE INDEX IF NOT EXISTS idx_supply_usage_review_pending ON supply_usage_review_facts (received_at, reservation_id) WHERE resolved_at IS NULL;
 CREATE TABLE IF NOT EXISTS supply_ledger (
     id bigint PRIMARY KEY,
     provider_id bigint NOT NULL REFERENCES supply_providers(id),
@@ -716,3 +770,23 @@ CREATE TABLE IF NOT EXISTS spend_budget_allocations (
 );
 CREATE INDEX IF NOT EXISTS idx_spend_budget_reservations_key
   ON spend_budget_reservations (api_key_id, created_at DESC);
+
+-- Stable external identity and installation-owned project bindings.
+CREATE TABLE IF NOT EXISTS platform_identities (
+ installation_id varchar(128) NOT NULL,
+ external_id varchar(255) NOT NULL,
+ issuer text NOT NULL,
+ subject varchar(255) NOT NULL,
+ user_id bigint NOT NULL REFERENCES users(id),
+ suspended_key_id bigint REFERENCES api_keys(id),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY (installation_id, external_id),
+ UNIQUE (issuer, subject),
+ UNIQUE (user_id)
+);
+CREATE TABLE IF NOT EXISTS integration_projects (
+ installation_id varchar(128) PRIMARY KEY,
+ project_id bigint NOT NULL UNIQUE REFERENCES projects(id),
+ created_at timestamptz NOT NULL DEFAULT now()
+);

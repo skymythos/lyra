@@ -39,6 +39,7 @@ func (r *usageRepo) Summary(ctx context.Context, userScope biz.UserScope, rng bi
 	var row struct {
 		Requests             int64
 		InputTokens          int64
+		CacheWriteTokens     int64
 		OutputTokens         int64
 		CostUsdCents         int64
 		CostUSD              float64
@@ -55,6 +56,7 @@ func (r *usageRepo) Summary(ctx context.Context, userScope biz.UserScope, rng bi
 		SELECT
 			COUNT(*)                                   AS requests,
 			COALESCE(SUM(input_tokens),0)              AS input_tokens,
+			COALESCE(SUM(cache_write_tokens),0)        AS cache_write_tokens,
 			COALESCE(SUM(output_tokens),0)             AS output_tokens,
 			COALESCE(SUM(cost_usd_cents),0)            AS cost_usd_cents,
 			COALESCE(SUM(cost_usd),0)::double precision AS cost_usd,
@@ -70,6 +72,7 @@ func (r *usageRepo) Summary(ctx context.Context, userScope biz.UserScope, rng bi
 	return &biz.UsageSummary{
 		Requests:             row.Requests,
 		InputTokens:          row.InputTokens,
+		CacheWriteTokens:     row.CacheWriteTokens,
 		OutputTokens:         row.OutputTokens,
 		CostUsdCents:         row.CostUsdCents,
 		CostUSD:              row.CostUSD,
@@ -187,6 +190,7 @@ func (r *usageRepo) Split(ctx context.Context, userScope biz.UserScope, rng biz.
 		       COALESCE(SUM(ur.cached_tokens),0) AS cached_tokens,
 		       COALESCE(SUM(ur.cache_write_5m_tokens),0) AS cache_write_5m_tokens,
 		       COALESCE(SUM(ur.cache_write_1h_tokens),0) AS cache_write_1h_tokens,
+		       COALESCE(SUM(ur.cache_write_tokens),0) AS cache_write_tokens,
 		       COALESCE(SUM(ur.cost_usd_cents),0) AS cost_usd_cents,
 		       COALESCE(SUM(ur.cost_usd),0)::double precision AS cost_usd,
 		       COALESCE(SUM(ur.cost_usd),0)::text AS cost_usd_exact,
@@ -204,6 +208,7 @@ func (r *usageRepo) Split(ctx context.Context, userScope biz.UserScope, rng biz.
 		CachedTokens       int64
 		CacheWrite5mTokens int64 `gorm:"column:cache_write_5m_tokens"`
 		CacheWrite1hTokens int64 `gorm:"column:cache_write_1h_tokens"`
+		CacheWriteTokens   int64 `gorm:"column:cache_write_tokens"`
 		CostUsdCents       int64
 		CostUSD            float64
 		CostUSDExact       string
@@ -237,6 +242,7 @@ func (r *usageRepo) Split(ctx context.Context, userScope biz.UserScope, rng biz.
 			CachedTokens:       row.CachedTokens,
 			CacheWrite5mTokens: row.CacheWrite5mTokens,
 			CacheWrite1hTokens: row.CacheWrite1hTokens,
+			CacheWriteTokens:   row.CacheWriteTokens,
 			CostUsdCents:       row.CostUsdCents,
 			CostUSD:            row.CostUSD,
 			CostUSDExact:       row.CostUSDExact,
@@ -265,6 +271,7 @@ func (r *usageRepo) ModelMetrics(ctx context.Context, userScope biz.UserScope, r
 		CachedTokens       int64
 		CacheWrite5mTokens int64 `gorm:"column:cache_write_5m_tokens"`
 		CacheWrite1hTokens int64 `gorm:"column:cache_write_1h_tokens"`
+		CacheWriteTokens   int64 `gorm:"column:cache_write_tokens"`
 		CostUsdCents       int64
 		CostUSD            float64
 		CostUSDExact       string
@@ -284,6 +291,7 @@ func (r *usageRepo) ModelMetrics(ctx context.Context, userScope biz.UserScope, r
 			COALESCE(SUM(cached_tokens),0)                                  AS cached_tokens,
 			COALESCE(SUM(cache_write_5m_tokens),0)                           AS cache_write_5m_tokens,
 			COALESCE(SUM(cache_write_1h_tokens),0)                           AS cache_write_1h_tokens,
+			COALESCE(SUM(cache_write_tokens),0)                              AS cache_write_tokens,
 			COALESCE(SUM(cost_usd_cents),0)                                 AS cost_usd_cents,
 			COALESCE(SUM(cost_usd),0)::double precision                     AS cost_usd,
 			COALESCE(SUM(cost_usd),0)::text                                 AS cost_usd_exact
@@ -311,6 +319,7 @@ func (r *usageRepo) ModelMetrics(ctx context.Context, userScope biz.UserScope, r
 			CachedTokens:       row.CachedTokens,
 			CacheWrite5mTokens: row.CacheWrite5mTokens,
 			CacheWrite1hTokens: row.CacheWrite1hTokens,
+			CacheWriteTokens:   row.CacheWriteTokens,
 			CostUsdCents:       row.CostUsdCents,
 			CostUSD:            row.CostUSD,
 			CostUSDExact:       row.CostUSDExact,
