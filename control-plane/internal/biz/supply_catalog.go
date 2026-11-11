@@ -94,16 +94,20 @@ type SupplyCatalogRepo interface {
 // creates it with employee prices defaulting to the procurement prices.
 type SupplyImportEntry struct {
 	SupplyOffer
-	ModelSlug                      string
-	ModelDisplayName               string
-	ModelModalities                []string
-	EmployeeInputPrice             *money.Decimal
-	EmployeeOutputPrice            *money.Decimal
-	EmployeeCachedInputPrice       *money.Decimal
-	EmployeeCacheWritePrice        *money.Decimal
-	EmployeeCacheWritePriceSet     bool
-	EmployeeCacheWriteFlatPrice    *money.Decimal
-	EmployeeCacheWriteFlatPriceSet bool
+	ModelSlug                                                    string
+	ModelDisplayName                                             string
+	ModelModalities                                              []string
+	EmployeeInputPrice                                           *money.Decimal
+	EmployeeOutputPrice                                          *money.Decimal
+	EmployeeCachedInputPrice                                     *money.Decimal
+	EmployeeCacheWritePrice                                      *money.Decimal
+	EmployeeCacheWritePriceSet                                   bool
+	EmployeeCacheWriteFlatPrice                                  *money.Decimal
+	EmployeeCacheWriteFlatPriceSet                               bool
+	EmployeeCacheWrite5mPrice, EmployeeCacheWrite1hPrice         *money.Decimal
+	EmployeeCacheWrite30mPrice, EmployeeCacheWrite12hPrice       *money.Decimal
+	EmployeeCacheWrite5mPriceSet, EmployeeCacheWrite1hPriceSet   bool
+	EmployeeCacheWrite30mPriceSet, EmployeeCacheWrite12hPriceSet bool
 	// Manufacturer is inferred from the slug and upstream model name; the
 	// repository applies it to newly created models and refreshes
 	// non-manual values on re-import.
@@ -630,7 +634,7 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 			}
 			entry.ModelModalities = modalities
 		}
-		for _, price := range []*money.Decimal{entry.EmployeeInputPrice, entry.EmployeeOutputPrice, entry.EmployeeCachedInputPrice, entry.EmployeeCacheWritePrice, entry.EmployeeCacheWriteFlatPrice} {
+		for _, price := range []*money.Decimal{entry.EmployeeInputPrice, entry.EmployeeOutputPrice, entry.EmployeeCachedInputPrice, entry.EmployeeCacheWritePrice, entry.EmployeeCacheWriteFlatPrice, entry.EmployeeCacheWrite5mPrice, entry.EmployeeCacheWrite1hPrice, entry.EmployeeCacheWrite30mPrice, entry.EmployeeCacheWrite12hPrice} {
 			if price != nil && price.Sign() < 0 {
 				return nil, apierr.New(apierr.ValidationFailed, "employee prices must be non-negative")
 			}

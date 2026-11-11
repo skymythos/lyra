@@ -58,3 +58,21 @@ func TestFlatCacheWriteContractWire(t *testing.T) {
 		t.Fatalf("flat import wire lost semantics: %+v", e)
 	}
 }
+
+func TestTTLCacheWriteImportWireKeepsZeroAndNull(t *testing.T) {
+	var models []supplyImportModelRequest
+	const payload = `[{"model_slug":"ttl","upstream_model":"m","input_price":"1","output_price":"2","cached_input_price":"0","max_input_tokens":100,"max_output_tokens":10,"cache_write_pricing_contract":"ttl_split_v1","cache_write_5m_price":"0","cache_write_1h_price":"3","employee_cache_write_5m_price":"0","employee_cache_write_1h_price":null}]`
+	if err := json.Unmarshal([]byte(payload), &models); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := parseSupplyImportEntries(models)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("TTL import=%+v %v", entries, err)
+	}
+	e := entries[0]
+	if e.CacheWritePricingContract != "ttl_split_v1" || e.CacheWrite5mPrice == nil || e.CacheWrite5mPrice.String() != "0" || !e.CacheWrite5mPriceSet ||
+		e.CacheWrite1hPrice == nil || e.CacheWrite1hPrice.String() != "3" || e.CacheWrite30mPriceSet ||
+		e.EmployeeCacheWrite5mPrice == nil || e.EmployeeCacheWrite5mPrice.String() != "0" || !e.EmployeeCacheWrite1hPriceSet || e.EmployeeCacheWrite1hPrice != nil {
+		t.Fatalf("TTL import lost zero/null semantics: %+v", e)
+	}
+}

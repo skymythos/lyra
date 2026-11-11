@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Table as TDesignTable } from 'tdesign-react'
 import {
   ChevronDown,
@@ -75,6 +75,7 @@ import ModalityCheckboxes from './ModalityCheckboxes'
 import ProtocolExposureControl from './ProtocolExposureControl'
 import ContextWindowBar from './ContextWindowBar'
 import { decisionModelIssue, flatRetailClearIssue, flatRetailEdit, isSupplyPrice } from './decisionValidation'
+import { cacheWriteTtls, ttlRetailClearUnsafe, ttlPricesValid, type TtlRetailPrices } from './cacheWriteTtl'
 
 type Mode = 'providers' | 'models' | 'ledger'
 type Copy = (zh: string, en: string) => string
@@ -90,7 +91,7 @@ type ModelDraft = Parameters<typeof realSupply.workspaceSupplyUpsertModel>[0]
 // "create a new logical model from this dialog" path. model_id holds the
 // literal `new:` placeholder while that path is active; the slug resolves
 // from the upstream model name at submit time.
-type OfferDraftState = OfferDraft & {
+type OfferDraftState = OfferDraft & TtlRetailPrices & {
   new_display_name?: string
   new_modalities?: string[]
   new_employee_cache_write_price?: string | null
@@ -320,6 +321,10 @@ function offerDraftFrom(offer: Offer): OfferDraft {
     cached_input_price: offer.cached_input_price,
     cache_write_price: offer.cache_write_price,
     cache_write_flat_price: offer.cache_write_flat_price,
+    cache_write_5m_price: offer.cache_write_5m_price,
+    cache_write_1h_price: offer.cache_write_1h_price,
+    cache_write_30m_price: offer.cache_write_30m_price,
+    cache_write_12h_price: offer.cache_write_12h_price,
     cache_write_pricing_contract: offer.cache_write_pricing_contract,
     max_billable_input_tokens: offer.max_billable_input_tokens,
     weight: offer.weight,
@@ -680,6 +685,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   const [highlightModels, setHighlightModels] = useState<Set<string>>(new Set())
   const [offerDraft, setOfferDraft] = useState<OfferDraftState | null>(null)
   const [modelDraft, setModelDraft] = useState<ModelDraft | null>(null)
+  const [modelTtlDraft, setModelTtlDraft] = useState<TtlRetailPrices>({})
   const [modelFlatWriteTouched, setModelFlatWriteTouched] = useState(false)
   const [modelProtocolValue, setModelProtocolValue] = useState<string[] | null>(null)
   // The catalog wizard opens from either page, with or without a preselected
@@ -1296,6 +1302,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             cached_input_price: pending.offer.cached_input_price || '0.0000',
             ...(pending.offer.cache_write_price !== undefined ? {cache_write_price: pending.offer.cache_write_price} : {}),
             ...(pending.offer.cache_write_flat_price !== undefined ? {cache_write_flat_price: pending.offer.cache_write_flat_price} : {}),
+            ...Object.fromEntries(cacheWriteTtls.map(ttl => [`cache_write_${ttl}_price`, pending.offer[`cache_write_${ttl}_price`]]).filter(([, value]) => value !== undefined)),
             ...(pending.offer.cache_write_pricing_contract !== undefined ? {cache_write_pricing_contract: pending.offer.cache_write_pricing_contract} : {}),
             ...(pending.offer.max_billable_input_tokens !== undefined ? {max_billable_input_tokens: pending.offer.max_billable_input_tokens} : {}),
             ...(pending.offer.protocols !== undefined ? {protocols: pending.offer.protocols} : {}),
@@ -1310,7 +1317,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
               ...base,
               model_slug: modelId.slice(4),
               model_display_name: pending.displayName,
-              employee_cache_write_flat_price: pending.offer.new_employee_cache_write_flat_price ?? null
+              employee_cache_write_flat_price: pending.offer.new_employee_cache_write_flat_price ?? null,
+              ...Object.fromEntries(cacheWriteTtls.map(ttl => [`employee_cache_write_${ttl}_price`, pending.offer[`employee_cache_write_${ttl}_price`] ?? null]))
             }
           }
           return { ...base, model_id: modelId }
@@ -1608,6 +1616,10 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     if (draft.id && draft.provider_id !== PENDING_PROVIDER_ID && (draft.max_billable_input_tokens === undefined || draft.cache_write_pricing_contract === undefined || draft.cache_write_flat_price === undefined))
       return copy('未读取完整报价配置，不能安全保存。', 'Offer configuration was not fully loaded; saving is disabled.')
     if (draft.cache_write_flat_price != null && !isNonNegativeDecimal(draft.cache_write_flat_price)) return copy('文本缓存写价格式无效。', 'Invalid text cache-write price.')
+    if (cacheWriteTtls.some(ttl => {
+      const price = draft[`cache_write_${ttl}_price`]
+      return price != null && !isNonNegativeDecimal(price)
+    })) return copy('分档缓存写价格式无效。', 'Invalid tiered cache-write price.')
     if (draft.cache_write_price != null && !isNonNegativeDecimal(draft.cache_write_price))
       return copy('缓存写入价格必须为非负十进制，且不能有多余前导零。', 'Cache-write price must be a non-negative decimal without leading zeros.')
     const provider = providers.find(item => item.id === draft.provider_id)
@@ -1615,8 +1627,12 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       ? derivedOfferProtocols(providerDraft.base_urls, draft.upstream_model)
       : provider ? derivedOfferProtocols(providerBaseURLs(provider), draft.upstream_model) : []
     const actualProtocols = draft.protocols?.length ? draft.protocols : inferred
-    if (draft.cache_write_pricing_contract && draft.cache_write_pricing_contract !== 'flat_total_v1')
+    if (draft.cache_write_pricing_contract && draft.cache_write_pricing_contract !== 'flat_total_v1' && draft.cache_write_pricing_contract !== 'ttl_split_v1')
       return copy('未知的缓存写入计价合同，不能安全保存。', 'Unknown cache-write pricing contract; saving is disabled.')
+    if (draft.cache_write_pricing_contract === 'ttl_split_v1') {
+      const retail = draft.model_id.startsWith('new:') ? draft : models.find(item => item.id === draft.model_id)
+      if (!retail || !ttlPricesValid(actualProtocols, draft, retail)) return copy('分时长计价需要实际 Anthropic 或 Responses 上游对应档位的采购和零售价，0 有效；不支持 Chat 上游。', 'Tiered pricing requires purchase and retail prices for every actual Anthropic or Responses upstream tier; 0 is valid. Chat upstream is unsupported.')
+    }
     if (draft.cache_write_pricing_contract === 'flat_total_v1') {
       if (!actualProtocols.includes('openai_chat_completions')) return copy('固定总价仅支持 OpenAI Chat Completions 上游。', 'Flat pricing requires OpenAI Chat Completions upstream.')
       const model = models.find(item => item.id === draft.model_id)
@@ -1691,20 +1707,24 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           setDialogError(copy(`模型标识 ${slug} 已存在，请在「模型」中搜索并选择该模型。`, `Model slug ${slug} already exists; search for it in "Model" and pick it instead.`))
           return
         }
-        const {new_display_name:_name, new_modalities, new_employee_cache_write_price, new_employee_cache_write_flat_price, model_id:_id, provider_id, id:_offerId, ...offer} = offerDraft
+        const {new_display_name:_name, new_modalities, new_employee_cache_write_price, new_employee_cache_write_flat_price, employee_cache_write_5m_price, employee_cache_write_1h_price, employee_cache_write_30m_price, employee_cache_write_12h_price, model_id:_id, provider_id, id:_offerId, ...offer} = offerDraft
         await supply.workspaceSupplyImportProviderCatalog({provider_id, models:[{
           ...offer, model_slug:slug, model_display_name:displayName,
           model_modalities:new_modalities?.length ? new_modalities : ['text'],
           employee_input_price:'0', employee_output_price:'0', employee_cached_input_price:'0',
           employee_cache_write_price:new_employee_cache_write_price ?? null,
-          employee_cache_write_flat_price:new_employee_cache_write_flat_price ?? null
+          employee_cache_write_flat_price:new_employee_cache_write_flat_price ?? null,
+          employee_cache_write_5m_price:employee_cache_write_5m_price ?? null,
+          employee_cache_write_1h_price:employee_cache_write_1h_price ?? null,
+          employee_cache_write_30m_price:employee_cache_write_30m_price ?? null,
+          employee_cache_write_12h_price:employee_cache_write_12h_price ?? null
         }]}, {error:false})
         await load()
         setOfferDraft(null)
         return
       }
       // UI-only fields never reach the offer payload.
-      const { new_display_name: _newName, new_modalities: _newModalities, new_employee_cache_write_price: _newWrite, new_employee_cache_write_flat_price: _newFlat, ...payload } = offerDraft
+      const { new_display_name: _newName, new_modalities: _newModalities, new_employee_cache_write_price: _newWrite, new_employee_cache_write_flat_price: _newFlat, employee_cache_write_5m_price: _r5, employee_cache_write_1h_price: _r1, employee_cache_write_30m_price: _r30, employee_cache_write_12h_price: _r12, ...payload } = offerDraft
       await supply.workspaceSupplyUpsertOffer({ ...payload, model_id: modelId }, { error: false })
       await load()
       setOfferDraft(null)
@@ -1743,6 +1763,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       setDialogError(copy('未读取模型报价，无法安全校验。', 'Model offers were not loaded; validation cannot be completed.'))
       return
     }
+    for (const ttl of cacheWriteTtls) {
+      const price = modelTtlDraft[`employee_cache_write_${ttl}_price`]
+      if (price != null && !isNonNegativeDecimal(price)) { setDialogError(copy('分档缓存写价格式无效。', 'Invalid tiered cache-write price.')); return }
+      if (price === null && ttlRetailClearUnsafe(storedModel.offers, ttl)) { setDialogError(copy('已有分档报价或报价合同未知，无法清空该零售价。', 'An active tiered offer or unknown contract prevents clearing this retail price.')); return }
+    }
     const flatWriteEdit = flatRetailEdit(modelDraft.employee_cache_write_flat_price, modelFlatWriteTouched)
     const flatClearIssue = flatRetailClearIssue(storedModel.offers, flatWriteEdit)
     if (flatClearIssue) {
@@ -1762,7 +1787,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setDialogError(null)
     try {
       const { employee_cache_write_flat_price: _flatPrice, ...otherFields } = modelDraft
-      await supply.workspaceSupplyUpsertModel({ ...otherFields, ...(flatWriteEdit !== undefined ? { employee_cache_write_flat_price: flatWriteEdit } : {}) }, { error: false })
+      await supply.workspaceSupplyUpsertModel({ ...otherFields, ...modelTtlDraft, ...(flatWriteEdit !== undefined ? { employee_cache_write_flat_price: flatWriteEdit } : {}) }, { error: false })
       await load()
       setModelDraft(null)
     } catch (cause) {
@@ -2502,6 +2527,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   }
                   onEditModel={model => {
                     setDialogError(null)
+                    setModelTtlDraft({})
                     setModelFlatWriteTouched(false)
                     setModelProtocolValue(model.exposed_protocols ?? null)
                     setModelDraft({
@@ -3853,6 +3879,12 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                 <Input inputMode="decimal" value={modelDraft.employee_cache_write_price ?? ''} onChange={(_, data) => setModelDraft({ ...modelDraft, employee_cache_write_price: data.value === '' ? null : data.value })} />
               </Field>
               <Field label={copy('文本缓存写入零售价 USD/M', 'Text cache-write retail price USD/M')} hint={modelDraft.employee_cache_write_flat_price === undefined ? copy('未加载；不修改时保持原值。', 'Not loaded; leaving unchanged preserves it.') : copy('留空未配置，0 免费；所有写入不区分 TTL 使用同一单价。', 'Blank is unset, 0 is free; all writes use the same price regardless of TTL.')}><Input inputMode="decimal" disabled={modelDraft.employee_cache_write_flat_price === undefined} value={modelDraft.employee_cache_write_flat_price ?? ''} onChange={(_, data) => { setModelFlatWriteTouched(true); setModelDraft({...modelDraft,employee_cache_write_flat_price:data.value === '' ? null : data.value}) }} /></Field>
+              {cacheWriteTtls.map(ttl => {
+                const key = `employee_cache_write_${ttl}_price` as const
+                const stored = models.find(item => item.id === modelDraft.id)
+                const available = stored !== undefined && key in stored
+                return <Field key={ttl} label={copy(`缓存写入 ${ttl} 零售价 USD/M`, `Cache-write ${ttl} retail price USD/M`)} hint={available ? copy('留空未配置；0 有效。', 'Blank is unset; 0 is valid.') : copy('未加载；不修改时保持原值。', 'Not loaded; leaving unchanged preserves it.')}><Input inputMode="decimal" disabled={!available} value={modelTtlDraft[key] !== undefined ? modelTtlDraft[key] ?? '' : stored?.[key] ?? ''} onChange={(_, data) => setModelTtlDraft(previous => ({ ...previous, [key]: data.value === '' ? null : data.value }))} /></Field>
+              })}
             </DialogContent>
             <DialogActions>
               <Button
@@ -4444,6 +4476,7 @@ function ModelsTable({
                           {formatPrice(offer.cached_input_price)}
                           {offer.cache_write_price != null ? ` / ${copy('30m 写入', '30m write')} $${offer.cache_write_price}` : ''}
                           {offer.cache_write_pricing_contract === 'flat_total_v1' ? ` / ${copy('文本写入', 'text write')} ${offer.cache_write_flat_price == null ? copy('未配置', 'unset') : `$${offer.cache_write_flat_price}`}` : ''}
+                          {offer.cache_write_pricing_contract === 'ttl_split_v1' ? cacheWriteTtls.map(ttl => ` / ${ttl} ${copy('写入', 'write')} ${offer[`cache_write_${ttl}_price`] == null ? copy('未配置', 'unset') : `$${offer[`cache_write_${ttl}_price`]}`}`).join('') : ''}
                         </Text>
                         <Text size={200} className="min-w-0 font-mono whitespace-nowrap">
                           {formatTokenLimit(offer.max_input_tokens)}/
@@ -4566,6 +4599,7 @@ function ModelsTable({
               {copy('缓存', 'cache')} ${formatPrice(row.model.employee_cached_input_price)}
               {row.model.employee_cache_write_price != null ? ` / ${copy('30m 写入', '30m write')} $${row.model.employee_cache_write_price}` : ''}
               {row.model.employee_cache_write_flat_price != null ? ` / ${copy('文本写入', 'text write')} $${row.model.employee_cache_write_flat_price}` : ''}
+              {cacheWriteTtls.map(ttl => row.model[`employee_cache_write_${ttl}_price`] != null ? ` / ${ttl} ${copy('写入', 'write')} $${row.model[`employee_cache_write_${ttl}_price`]}` : '').join('')}
             </Text>
           )
         },
@@ -5016,7 +5050,13 @@ function catalogDraftValid(draft: CatalogDraft | undefined, logicalModels: Model
   }
   if (draft.cache_write_price != null && !isNonNegativeDecimal(draft.cache_write_price)) return false
   if (draft.cache_write_flat_price != null && !isNonNegativeDecimal(draft.cache_write_flat_price)) return false
-  if (draft.cache_write_pricing_contract && draft.cache_write_pricing_contract !== 'flat_total_v1') return false
+  if (cacheWriteTtls.some(ttl => {
+    const purchase = draft[`cache_write_${ttl}_price`]
+    const retail = draft[`employee_cache_write_${ttl}_price`]
+    return (purchase != null && !isNonNegativeDecimal(purchase)) || (retail != null && !isNonNegativeDecimal(retail))
+  })) return false
+  if (draft.cache_write_pricing_contract && draft.cache_write_pricing_contract !== 'flat_total_v1' && draft.cache_write_pricing_contract !== 'ttl_split_v1') return false
+  if (draft.cache_write_pricing_contract === 'ttl_split_v1' && !ttlPricesValid(draft.protocols, draft, draft.model_id.startsWith('new:') ? draft : model ?? {})) return false
   if (draft.cache_write_pricing_contract === 'flat_total_v1') {
     const retail = draft.model_id.startsWith('new:') ? draft.employee_cache_write_flat_price : model?.employee_cache_write_flat_price
     if (!draft.protocols.includes('openai_chat_completions') || draft.cache_write_flat_price == null || retail == null || !isNonNegativeDecimal(retail)) return false
@@ -5231,7 +5271,8 @@ function CatalogImportWizard({
             employee_input_price:draft.input_price || '0', employee_output_price:draft.output_price || '0',
             employee_cached_input_price:draft.cached_input_price || '0',
             employee_cache_write_price: decision ? draft.cache_write_price ?? null : null,
-            employee_cache_write_flat_price: draft.employee_cache_write_flat_price ?? null
+            employee_cache_write_flat_price: draft.employee_cache_write_flat_price ?? null,
+            ...Object.fromEntries(cacheWriteTtls.map(ttl => [`employee_cache_write_${ttl}_price`, draft[`employee_cache_write_${ttl}_price`] ?? null]))
           } : {model_id:modelId}),
           upstream_model: draft.upstream_model,
           // Explicit (possibly narrowed) protocol selection; the backend
@@ -5242,6 +5283,7 @@ function CatalogImportWizard({
           cached_input_price: draft.cached_input_price || '0',
           ...(draft.cache_write_price !== undefined ? {cache_write_price:draft.cache_write_price} : {}),
           ...(draft.cache_write_flat_price !== undefined ? {cache_write_flat_price:draft.cache_write_flat_price} : {}),
+          ...Object.fromEntries(cacheWriteTtls.map(ttl => [`cache_write_${ttl}_price`, draft[`cache_write_${ttl}_price`]]).filter(([, value]) => value !== undefined)),
           ...(draft.cache_write_pricing_contract !== undefined ? {cache_write_pricing_contract:draft.cache_write_pricing_contract} : {}),
           ...(draft.max_billable_input_tokens !== undefined ? {max_billable_input_tokens:draft.max_billable_input_tokens} : {}),
           max_input_tokens: draft.max_input_tokens,
@@ -5421,8 +5463,8 @@ function CatalogImportWizard({
               {invalidCount > 0 ? (
                 <Text size={200} className="text-ui-destructive" role="alert">
                   {copy(
-                    `${invalidCount} 行校验未通过：请检查价格、tokens、决策协议要求及统一单价的采购和零售缓存写价（0 有效，留空不可用）。`,
-                    `${invalidCount} rows invalid: check prices, tokens, decision requirements, and both flat cache-write prices (0 is valid, blank is not).`
+                    `${invalidCount} 行校验未通过：请检查价格、tokens、决策协议及缓存写入合同；分档须配置实际上游每档采购和零售价（0 有效，留空不可用）。`,
+                    `${invalidCount} rows invalid: check prices, tokens, decision requirements and cache-write contracts. Every actual upstream tier needs purchase and retail prices (0 is valid, blank is not).`
                   )}
                 </Text>
               ) : null}
@@ -5506,6 +5548,12 @@ function CatalogImportWizard({
                       />
                     </Field>
                     <Field className="sm:col-span-3" label={copy('文本缓存写入计价', 'Text cache-write pricing')} hint={copy('启用表示管理员保证所有写入不区分 TTL 使用同一单价；仅 OpenAI Chat Completions 上游支持。', 'Enabling confirms all cache writes use one price regardless of TTL; only OpenAI Chat Completions upstream is supported.')}><Checkbox checked={draft?.cache_write_pricing_contract === 'flat_total_v1'} label={copy('启用统一单价', 'Enable flat pricing')} onChange={(_,data)=>update(model.id,'cache_write_pricing_contract',data.checked === true ? 'flat_total_v1' : '')} /></Field>
+                    <Field label={copy('按时长分档计价', 'Price by TTL')} hint={copy('仅按实际上游配置；采购价和零售价均须明确，0 有效。', 'Uses actual upstream; purchase and retail prices must both be explicit, 0 is valid.')}><Checkbox checked={draft?.cache_write_pricing_contract === 'ttl_split_v1'} label={copy('启用时长分档', 'Enable TTL pricing')} onChange={(_,data)=>update(model.id,'cache_write_pricing_contract',data.checked === true ? 'ttl_split_v1' : '')} /></Field>
+                    {draft?.cache_write_pricing_contract === 'ttl_split_v1' && cacheWriteTtls.map(ttl => {
+                      const purchaseKey = `cache_write_${ttl}_price` as const
+                      const retailKey = `employee_cache_write_${ttl}_price` as const
+                      return <Fragment key={ttl}><Field label={copy(`缓存写入 ${ttl} 采购价 USD/M`, `Cache-write ${ttl} purchase price USD/M`)}><Input inputMode="decimal" value={draft[purchaseKey] ?? ''} onChange={(_,data)=>update(model.id,purchaseKey,data.value === '' ? null : data.value)} /></Field>{draft.model_id.startsWith('new:') ? <Field label={copy(`缓存写入 ${ttl} 零售价 USD/M`, `Cache-write ${ttl} retail price USD/M`)}><Input inputMode="decimal" value={draft[retailKey] ?? ''} onChange={(_,data)=>update(model.id,retailKey,data.value === '' ? null : data.value)} /></Field> : null}</Fragment>
+                    })}
                     <Field label={copy('文本缓存写入采购价 USD/M', 'Text cache-write purchase price USD/M')} hint={copy('留空未配置，0 免费。', 'Blank is unset; 0 is free.')}><Input inputMode="decimal" value={draft?.cache_write_flat_price ?? ''} onChange={(_,data)=>update(model.id,'cache_write_flat_price',data.value === '' ? null : data.value)} /></Field>
                     {draft?.model_id.startsWith('new:') ? <Field label={copy('文本缓存写入零售价 USD/M', 'Text cache-write retail price USD/M')} hint={copy('留空未配置，0 免费。', 'Blank is unset; 0 is free.')}><Input inputMode="decimal" value={draft.employee_cache_write_flat_price ?? ''} onChange={(_,data)=>update(model.id,'employee_cache_write_flat_price',data.value === '' ? null : data.value)} /></Field> : null}
                     <Field label={copy('30 分钟缓存写入采购价 USD/M', '30-minute cache-write purchase price USD/M')} hint={copy('留空未设置，0 免费；新建模型零售价初始相同。', 'Blank means unset, 0 means free; new models start at the same retail price.')}><Input inputMode="decimal" value={draft?.cache_write_price ?? ''} onChange={(_,data)=>update(model.id,'cache_write_price',data.value === '' ? null : data.value)} /></Field>
@@ -5826,7 +5874,13 @@ function OfferForm({
         </Field>
         <Field className="sm:col-span-2" label={copy('文本缓存写入计价', 'Text cache-write pricing')} hint={copy('启用表示管理员保证该报价的所有缓存写入不区分 TTL 使用同一单价；仅 OpenAI Chat Completions 上游支持。', 'Enabling confirms that all cache writes on this offer use the same price regardless of TTL; only OpenAI Chat Completions upstream is supported.')}>
           <Checkbox checked={draft.cache_write_pricing_contract === 'flat_total_v1'} disabled={Boolean(draft.id && draft.provider_id !== PENDING_PROVIDER_ID && draft.cache_write_pricing_contract === undefined)} label={copy('启用统一单价', 'Enable flat pricing')} onChange={(_,data)=>update('cache_write_pricing_contract', data.checked === true ? 'flat_total_v1' : '')} />
+          <Checkbox checked={draft.cache_write_pricing_contract === 'ttl_split_v1'} disabled={Boolean(draft.id && draft.provider_id !== PENDING_PROVIDER_ID && cacheWriteTtls.some(ttl => draft[`cache_write_${ttl}_price`] === undefined))} label={copy('按时长分档', 'Price by TTL')} onChange={(_,data)=>update('cache_write_pricing_contract', data.checked === true ? 'ttl_split_v1' : '')} />
         </Field>
+        {draft.cache_write_pricing_contract === 'ttl_split_v1' && cacheWriteTtls.map(ttl => {
+          const purchaseKey = `cache_write_${ttl}_price` as const
+          const retailKey = `employee_cache_write_${ttl}_price` as const
+          return <Fragment key={ttl}><Field label={copy(`缓存写入 ${ttl} 采购价 USD/M`, `Cache-write ${ttl} purchase price USD/M`)}><Input inputMode="decimal" value={draft[purchaseKey] ?? ''} onChange={(_, data) => update(purchaseKey, data.value === '' ? null : data.value)} /></Field>{creatingModel || (draft.provider_id === PENDING_PROVIDER_ID && draft.model_id.startsWith('new:')) ? <Field label={copy(`缓存写入 ${ttl} 零售价 USD/M`, `Cache-write ${ttl} retail price USD/M`)}><Input inputMode="decimal" value={draft[retailKey] ?? ''} onChange={(_, data) => update(retailKey, data.value === '' ? null : data.value)} /></Field> : null}</Fragment>
+        })}
         <Field label={copy('文本缓存写入采购价 USD/M', 'Text cache-write purchase price USD/M')} hint={copy('留空未配置，0 免费。', 'Blank is unset; 0 is free.')}><Input inputMode="decimal" value={draft.cache_write_flat_price ?? ''} disabled={Boolean(draft.id && draft.provider_id !== PENDING_PROVIDER_ID && draft.cache_write_flat_price === undefined)} onChange={(_,data)=>update('cache_write_flat_price', data.value === '' ? null : data.value)} /></Field>
         {creatingModel || (draft.provider_id === PENDING_PROVIDER_ID && draft.model_id.startsWith('new:')) ? <Field label={copy('文本缓存写入零售价 USD/M', 'Text cache-write retail price USD/M')} hint={copy('留空未配置，0 免费。', 'Blank is unset; 0 is free.')}><Input inputMode="decimal" value={draft.new_employee_cache_write_flat_price ?? ''} onChange={(_,data)=>update('new_employee_cache_write_flat_price', data.value === '' ? null : data.value)} /></Field> : null}
         <Field label={copy('30 分钟缓存写入采购价 (USD/M)', '30-minute cache-write purchase price (USD/M)')} hint={draft.provider_id === PENDING_PROVIDER_ID && draft.model_id.startsWith('new:') ? copy('留空表示未设置，0 表示免费；新模型导入时零售价初始等于采购价。', 'Blank means unset; 0 means free. A newly imported model starts with the same retail price.') : copy('留空表示未设置，0 表示免费。', 'Blank means unset; 0 means free.')} >

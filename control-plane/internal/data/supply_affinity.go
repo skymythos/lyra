@@ -283,12 +283,31 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 			if selectedURL == "" {
 				continue
 			}
-			flatContract := ""
+			if in.ContractVersion != 2 && c.CacheWritePricingContract == "ttl_split_v1" {
+				continue
+			}
+			pricingContract := ""
 			if in.ContractVersion == 2 && upstreamProtocol == "openai_chat_completions" && c.CacheWritePricingContract == "flat_total_v1" {
-				flatContract = "flat_total_v1"
+				pricingContract = "flat_total_v1"
 				// Older or externally written incomplete quotes must not reserve
 				// against ordinary input prices when flat writes may arrive.
 				if c.CacheWriteFlatPrice == nil || (previous == nil && model.EmployeeCacheWriteFlatPrice == nil) {
+					continue
+				}
+			}
+			if in.ContractVersion == 2 && c.CacheWritePricingContract == "ttl_split_v1" {
+				switch upstreamProtocol {
+				case "anthropic_messages":
+					if c.CacheWrite5mPrice == nil || c.CacheWrite1hPrice == nil || previous == nil && (model.EmployeeCacheWrite5mPrice == nil || model.EmployeeCacheWrite1hPrice == nil) {
+						continue
+					}
+					pricingContract = "ttl_split_v1"
+				case "openai_responses":
+					if c.CacheWrite30mPrice == nil || c.CacheWrite12hPrice == nil || previous == nil && (model.EmployeeCacheWrite30mPrice == nil || model.EmployeeCacheWrite12hPrice == nil) {
+						continue
+					}
+					pricingContract = "ttl_split_v1"
+				case "openai_chat_completions":
 					continue
 				}
 			}
@@ -326,6 +345,13 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 			if upstreamProtocol == "openai_decisions" {
 				purchaseHold = supplyDecisionsPriceHold(c.InputPrice, c.OutputPrice, c.CachedInputPrice, c.CacheWritePrice, maxInput, maxOutput)
 			}
+			if pricingContract == "ttl_split_v1" {
+				if upstreamProtocol == "anthropic_messages" {
+					purchaseHold = supplyTTLPriceHold(c.InputPrice, c.OutputPrice, c.CachedInputPrice, c.CacheWrite5mPrice, c.CacheWrite1hPrice, maxInput, maxOutput)
+				} else {
+					purchaseHold = supplyTTLPriceHold(c.InputPrice, c.OutputPrice, c.CachedInputPrice, c.CacheWrite30mPrice, c.CacheWrite12hPrice, maxInput, maxOutput)
+				}
+			}
 			var provider SupplyProvider
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", c.ProviderID).Take(&provider).Error; err != nil {
 				return err
@@ -333,6 +359,8 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 			balance := decimal.RequireFromString(provider.AvailableBalance.String())
 			employeeInput, employeeOutput, employeeCached, employeeWrite := model.EmployeeInputPrice, model.EmployeeOutputPrice, model.EmployeeCachedInputPrice, model.EmployeeCacheWritePrice
 			employeeFlat := model.EmployeeCacheWriteFlatPrice
+			employee5m, employee1h := model.EmployeeCacheWrite5mPrice, model.EmployeeCacheWrite1hPrice
+			employee30m, employee12h := model.EmployeeCacheWrite30mPrice, model.EmployeeCacheWrite12hPrice
 			rootID, previousID := (*string)(nil), (*string)(nil)
 			var root SupplyReservation
 			if previous != nil {
@@ -347,14 +375,19 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 				}
 				employeeInput, employeeOutput, employeeCached, employeeWrite = root.EmployeeInputPrice, root.EmployeeOutputPrice, root.EmployeeCachedInputPrice, root.EmployeeCacheWritePrice
 				employeeFlat = root.EmployeeCacheWriteFlatPrice
-				if root.CacheWritePricingContract != flatContract {
+				employee5m, employee1h = root.EmployeeCacheWrite5mPrice, root.EmployeeCacheWrite1hPrice
+				employee30m, employee12h = root.EmployeeCacheWrite30mPrice, root.EmployeeCacheWrite12hPrice
+				if root.CacheWritePricingContract != pricingContract || pricingContract == "ttl_split_v1" && (root.UpstreamProtocol == nil || *root.UpstreamProtocol != upstreamProtocol) {
 					continue
 				}
-				if flatContract != "" && employeeFlat == nil {
+				if pricingContract == "flat_total_v1" && employeeFlat == nil {
 					continue
 				}
 			}
-			if flatContract != "" && c.CacheWriteFlatPrice != nil && employeeFlat != nil {
+			if pricingContract == "ttl_split_v1" && (upstreamProtocol == "anthropic_messages" && (employee5m == nil || employee1h == nil) || upstreamProtocol == "openai_responses" && (employee30m == nil || employee12h == nil)) {
+				continue
+			}
+			if pricingContract == "flat_total_v1" && c.CacheWriteFlatPrice != nil && employeeFlat != nil {
 				purchaseHold = supplyFlatPriceHold(c.InputPrice, c.OutputPrice, c.CachedInputPrice, *c.CacheWriteFlatPrice, maxInput, maxOutput)
 			}
 			employeeHold := supplyPriceHold(employeeInput, employeeOutput, employeeCached, maxInput, maxOutput)
@@ -364,7 +397,14 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 				}
 				employeeHold = supplyDecisionsPriceHold(employeeInput, employeeOutput, employeeCached, employeeWrite, maxInput, maxOutput)
 			}
-			if flatContract != "" && c.CacheWriteFlatPrice != nil && employeeFlat != nil {
+			if pricingContract == "ttl_split_v1" {
+				if upstreamProtocol == "anthropic_messages" {
+					employeeHold = supplyTTLPriceHold(employeeInput, employeeOutput, employeeCached, employee5m, employee1h, maxInput, maxOutput)
+				} else {
+					employeeHold = supplyTTLPriceHold(employeeInput, employeeOutput, employeeCached, employee30m, employee12h, maxInput, maxOutput)
+				}
+			}
+			if pricingContract == "flat_total_v1" && c.CacheWriteFlatPrice != nil && employeeFlat != nil {
 				employeeHold = supplyFlatPriceHold(employeeInput, employeeOutput, employeeCached, *employeeFlat, maxInput, maxOutput)
 			}
 			if previous != nil && employeeHold.GreaterThan(decimal.RequireFromString(root.EmployeeReservedAmount.String())) {
@@ -394,7 +434,7 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 			}
 			rid := uuid.NewString()
 			now := time.Now().UTC()
-			reservation := SupplyReservation{ContractVersion: 1, ID: rid, APIKeyID: in.APIKeyID, RequestID: in.RequestID, RootReservationID: rootID, PreviousReservationID: previousID, Attempt: attempt, AffinityVersion: affinityVersion, ModelSlug: in.Model, ProviderID: c.ProviderID, OfferID: c.ID, OfferVersion: c.Version, Protocol: supplyProtocolFamily(upstreamProtocol), EntryProtocol: &in.Protocol, UpstreamModel: c.UpstreamModel, InputPrice: c.InputPrice, OutputPrice: c.OutputPrice, CachedInputPrice: c.CachedInputPrice, CacheWritePrice: c.CacheWritePrice, CacheWriteFlatPrice: c.CacheWriteFlatPrice, CacheWritePricingContract: flatContract, MaxInputTokens: maxInput, MaxOutputTokens: maxOutput, EmployeeInputPrice: employeeInput, EmployeeOutputPrice: employeeOutput, EmployeeCachedInputPrice: employeeCached, EmployeeCacheWritePrice: employeeWrite, EmployeeCacheWriteFlatPrice: employeeFlat, EmployeeReservedAmount: employeeValue, ReservedAmount: purchaseValue, Status: "reserved", DispatchStatus: "prepared", CreatedAt: now, PreparedExpiresAt: now.Add(30 * time.Second)}
+			reservation := SupplyReservation{ContractVersion: 1, ID: rid, APIKeyID: in.APIKeyID, RequestID: in.RequestID, RootReservationID: rootID, PreviousReservationID: previousID, Attempt: attempt, AffinityVersion: affinityVersion, ModelSlug: in.Model, ProviderID: c.ProviderID, OfferID: c.ID, OfferVersion: c.Version, Protocol: supplyProtocolFamily(upstreamProtocol), EntryProtocol: &in.Protocol, UpstreamModel: c.UpstreamModel, InputPrice: c.InputPrice, OutputPrice: c.OutputPrice, CachedInputPrice: c.CachedInputPrice, CacheWritePrice: c.CacheWritePrice, CacheWriteFlatPrice: c.CacheWriteFlatPrice, CacheWritePricingContract: pricingContract, CacheWrite5mPrice: c.CacheWrite5mPrice, CacheWrite1hPrice: c.CacheWrite1hPrice, CacheWrite30mPrice: c.CacheWrite30mPrice, CacheWrite12hPrice: c.CacheWrite12hPrice, MaxInputTokens: maxInput, MaxOutputTokens: maxOutput, EmployeeInputPrice: employeeInput, EmployeeOutputPrice: employeeOutput, EmployeeCachedInputPrice: employeeCached, EmployeeCacheWritePrice: employeeWrite, EmployeeCacheWriteFlatPrice: employeeFlat, EmployeeCacheWrite5mPrice: employee5m, EmployeeCacheWrite1hPrice: employee1h, EmployeeCacheWrite30mPrice: employee30m, EmployeeCacheWrite12hPrice: employee12h, EmployeeReservedAmount: employeeValue, ReservedAmount: purchaseValue, Status: "reserved", DispatchStatus: "prepared", CreatedAt: now, PreparedExpiresAt: now.Add(30 * time.Second)}
 			if in.ContractVersion == 2 {
 				contract, err := json.Marshal(reserveContract(in))
 				if err != nil {

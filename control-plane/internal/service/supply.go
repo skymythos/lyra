@@ -134,14 +134,14 @@ func providerView(v *biz.SupplyProvider) gin.H {
 	return gin.H{"id": strconv.FormatInt(v.ID, 10), "name": v.Name, "slug": v.Slug, "vendor": v.Vendor, "protocols": v.Protocols, "protocol": v.Protocol, "base_url": v.BaseURL, "base_urls": v.BaseURLs, "api_key_configured": v.APIKeyConfigured, "enabled": v.Enabled, "available_balance": v.AvailableBalance, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
 }
 func offerView(v biz.SupplyOffer) gin.H {
-	return gin.H{"id": strconv.FormatInt(v.ID, 10), "model_id": strconv.FormatInt(v.ModelID, 10), "provider_id": strconv.FormatInt(v.ProviderID, 10), "provider_name": v.ProviderName, "protocol": v.Protocol, "protocols": v.Protocols, "upstream_model": v.UpstreamModel, "input_price": v.InputPrice.String(), "output_price": v.OutputPrice.String(), "cached_input_price": v.CachedInputPrice.String(), "cache_write_price": supplyPriceString(v.CacheWritePrice), "cache_write_flat_price": supplyPriceString(v.CacheWriteFlatPrice), "cache_write_pricing_contract": v.CacheWritePricingContract, "weight": v.Weight, "max_input_tokens": v.MaxInputTokens, "max_output_tokens": v.MaxOutputTokens, "max_billable_input_tokens": v.MaxBillableInputTokens, "enabled": v.Enabled, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
+	return gin.H{"id": strconv.FormatInt(v.ID, 10), "model_id": strconv.FormatInt(v.ModelID, 10), "provider_id": strconv.FormatInt(v.ProviderID, 10), "provider_name": v.ProviderName, "protocol": v.Protocol, "protocols": v.Protocols, "upstream_model": v.UpstreamModel, "input_price": v.InputPrice.String(), "output_price": v.OutputPrice.String(), "cached_input_price": v.CachedInputPrice.String(), "cache_write_price": supplyPriceString(v.CacheWritePrice), "cache_write_flat_price": supplyPriceString(v.CacheWriteFlatPrice), "cache_write_pricing_contract": v.CacheWritePricingContract, "cache_write_5m_price": supplyPriceString(v.CacheWrite5mPrice), "cache_write_1h_price": supplyPriceString(v.CacheWrite1hPrice), "cache_write_30m_price": supplyPriceString(v.CacheWrite30mPrice), "cache_write_12h_price": supplyPriceString(v.CacheWrite12hPrice), "weight": v.Weight, "max_input_tokens": v.MaxInputTokens, "max_output_tokens": v.MaxOutputTokens, "max_billable_input_tokens": v.MaxBillableInputTokens, "enabled": v.Enabled, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
 }
 func supplyModelView(v *biz.SupplyModel) gin.H {
 	offers := make([]gin.H, 0, len(v.Offers))
 	for _, o := range v.Offers {
 		offers = append(offers, offerView(o))
 	}
-	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "modalities": v.Modalities, "exposed_protocols": v.ExposedProtocols, "context_window": v.ContextWindow, "manufacturer": v.Manufacturer, "manufacturer_source": v.ManufacturerSource, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "employee_cache_write_price": supplyPriceString(v.EmployeeCacheWritePrice), "employee_cache_write_flat_price": supplyPriceString(v.EmployeeCacheWriteFlatPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
+	return gin.H{"id": strconv.FormatInt(v.ID, 10), "slug": v.Slug, "display_name": v.DisplayName, "modalities": v.Modalities, "exposed_protocols": v.ExposedProtocols, "context_window": v.ContextWindow, "manufacturer": v.Manufacturer, "manufacturer_source": v.ManufacturerSource, "employee_input_price": supplyPriceString(v.EmployeeInputPrice), "employee_output_price": supplyPriceString(v.EmployeeOutputPrice), "employee_cached_input_price": supplyPriceString(v.EmployeeCachedInputPrice), "employee_cache_write_price": supplyPriceString(v.EmployeeCacheWritePrice), "employee_cache_write_flat_price": supplyPriceString(v.EmployeeCacheWriteFlatPrice), "employee_cache_write_5m_price": supplyPriceString(v.EmployeeCacheWrite5mPrice), "employee_cache_write_1h_price": supplyPriceString(v.EmployeeCacheWrite1hPrice), "employee_cache_write_30m_price": supplyPriceString(v.EmployeeCacheWrite30mPrice), "employee_cache_write_12h_price": supplyPriceString(v.EmployeeCacheWrite12hPrice), "offers": offers, "created_at": supplyTime(v.CreatedAt), "updated_at": supplyTime(v.UpdatedAt)}
 }
 
 func (s *SupplyService) listProviders(c *gin.Context) {
@@ -462,6 +462,10 @@ func (s *SupplyService) upsertModel(c *gin.Context) {
 		EmployeeCachedInputPrice    string          `json:"employee_cached_input_price"`
 		EmployeeCacheWritePrice     json.RawMessage `json:"employee_cache_write_price"`
 		EmployeeCacheWriteFlatPrice json.RawMessage `json:"employee_cache_write_flat_price"`
+		EmployeeCacheWrite5mPrice   json.RawMessage `json:"employee_cache_write_5m_price"`
+		EmployeeCacheWrite1hPrice   json.RawMessage `json:"employee_cache_write_1h_price"`
+		EmployeeCacheWrite30mPrice  json.RawMessage `json:"employee_cache_write_30m_price"`
+		EmployeeCacheWrite12hPrice  json.RawMessage `json:"employee_cache_write_12h_price"`
 		// Optional manual manufacturer override; empty keeps the stored value.
 		Manufacturer string `json:"manufacturer"`
 	}
@@ -494,12 +498,17 @@ func (s *SupplyService) upsertModel(c *gin.Context) {
 		supplyFail(c, eflatErr)
 		return
 	}
+	ttl, ttlSet, ttlErr := parseSupplyTTLPrices(q.EmployeeCacheWrite5mPrice, q.EmployeeCacheWrite1hPrice, q.EmployeeCacheWrite30mPrice, q.EmployeeCacheWrite12hPrice)
+	if ttlErr != nil {
+		supplyFail(c, ttlErr)
+		return
+	}
 	exposed, exposedSet, parseErr := parseExposedProtocols(q.ExposedProtocols)
 	if parseErr != nil {
 		supplyFail(c, parseErr)
 		return
 	}
-	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, Modalities: q.Modalities, ExposedProtocols: exposed, ExposedProtocolsSet: exposedSet, ContextWindow: q.ContextWindow, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp, EmployeeCacheWritePrice: ewp, EmployeeCacheWritePriceSet: ewpSet, EmployeeCacheWriteFlatPrice: eflat, EmployeeCacheWriteFlatPriceSet: eflatSet, Manufacturer: q.Manufacturer})
+	v, e := s.uc.UpsertModel(c.Request.Context(), u, biz.SupplyModel{ID: id, Slug: q.Slug, DisplayName: q.DisplayName, Modalities: q.Modalities, ExposedProtocols: exposed, ExposedProtocolsSet: exposedSet, ContextWindow: q.ContextWindow, EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp, EmployeeCacheWritePrice: ewp, EmployeeCacheWritePriceSet: ewpSet, EmployeeCacheWriteFlatPrice: eflat, EmployeeCacheWriteFlatPriceSet: eflatSet, EmployeeCacheWrite5mPrice: ttl[0], EmployeeCacheWrite1hPrice: ttl[1], EmployeeCacheWrite30mPrice: ttl[2], EmployeeCacheWrite12hPrice: ttl[3], EmployeeCacheWrite5mPriceSet: ttlSet[0], EmployeeCacheWrite1hPriceSet: ttlSet[1], EmployeeCacheWrite30mPriceSet: ttlSet[2], EmployeeCacheWrite12hPriceSet: ttlSet[3], Manufacturer: q.Manufacturer})
 	if e != nil {
 		supplyFail(c, e)
 		return
@@ -536,6 +545,22 @@ func parseOptionalSupplyPrice(raw json.RawMessage) (*money.Decimal, bool, error)
 	return &price, true, nil
 }
 
+func parseSupplyTTLPrices(raw ...json.RawMessage) ([4]*money.Decimal, [4]bool, error) {
+	var prices [4]*money.Decimal
+	var set [4]bool
+	if len(raw) != 4 {
+		return prices, set, apierr.New(apierr.ValidationFailed, "four TTL prices are required")
+	}
+	for i := range raw {
+		var err error
+		prices[i], set[i], err = parseOptionalSupplyPrice(raw[i])
+		if err != nil {
+			return prices, set, err
+		}
+	}
+	return prices, set, nil
+}
+
 func parseSupplyCacheWriteContract(raw json.RawMessage) (string, bool, error) {
 	if raw == nil {
 		return "", false, nil
@@ -544,7 +569,7 @@ func parseSupplyCacheWriteContract(raw json.RawMessage) (string, bool, error) {
 		return "", true, apierr.New(apierr.ValidationFailed, "unsupported cache write pricing contract")
 	}
 	var value string
-	if err := json.Unmarshal(raw, &value); err != nil || (value != "" && value != "flat_total_v1") {
+	if err := json.Unmarshal(raw, &value); err != nil || (value != "" && value != "flat_total_v1" && value != "ttl_split_v1") {
 		return "", true, apierr.New(apierr.ValidationFailed, "unsupported cache write pricing contract")
 	}
 	return value, true, nil
@@ -567,8 +592,9 @@ func (s *SupplyService) upsertOffer(c *gin.Context) {
 	cp, ce := money.ParseDecimal(q.CachedInputPrice)
 	wp, wpSet, we := parseOptionalSupplyPrice(q.CacheWritePrice)
 	flat, flatSet, fe := parseOptionalSupplyPrice(q.CacheWriteFlatPrice)
+	ttl, ttlSet, ttlErr := parseSupplyTTLPrices(q.CacheWrite5mPrice, q.CacheWrite1hPrice, q.CacheWrite30mPrice, q.CacheWrite12hPrice)
 	contract, contractSet, contractErr := parseSupplyCacheWriteContract(q.CacheWritePricingContract)
-	for _, x := range []error{me, pe, ie, oe, ce, we, fe, contractErr} {
+	for _, x := range []error{me, pe, ie, oe, ce, we, fe, ttlErr, contractErr} {
 		if e == nil {
 			e = x
 		}
@@ -577,7 +603,7 @@ func (s *SupplyService) upsertOffer(c *gin.Context) {
 		supplyFail(c, e)
 		return
 	}
-	v, e := s.uc.UpsertOffer(c.Request.Context(), u, biz.SupplyOffer{ID: id, ModelID: m, ProviderID: p, UpstreamModel: q.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, CacheWritePrice: wp, CacheWritePriceSet: wpSet, CacheWriteFlatPrice: flat, CacheWriteFlatPriceSet: flatSet, CacheWritePricingContract: contract, CacheWritePricingContractSet: contractSet, Weight: q.Weight, MaxInputTokens: q.MaxInputTokens, MaxOutputTokens: q.MaxOutputTokens, MaxBillableInputTokens: q.MaxBillableInputTokens, Enabled: q.Enabled, Protocols: q.Protocols})
+	v, e := s.uc.UpsertOffer(c.Request.Context(), u, biz.SupplyOffer{ID: id, ModelID: m, ProviderID: p, UpstreamModel: q.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, CacheWritePrice: wp, CacheWritePriceSet: wpSet, CacheWriteFlatPrice: flat, CacheWriteFlatPriceSet: flatSet, CacheWritePricingContract: contract, CacheWritePricingContractSet: contractSet, CacheWrite5mPrice: ttl[0], CacheWrite1hPrice: ttl[1], CacheWrite30mPrice: ttl[2], CacheWrite12hPrice: ttl[3], CacheWrite5mPriceSet: ttlSet[0], CacheWrite1hPriceSet: ttlSet[1], CacheWrite30mPriceSet: ttlSet[2], CacheWrite12hPriceSet: ttlSet[3], Weight: q.Weight, MaxInputTokens: q.MaxInputTokens, MaxOutputTokens: q.MaxOutputTokens, MaxBillableInputTokens: q.MaxBillableInputTokens, Enabled: q.Enabled, Protocols: q.Protocols})
 	if e != nil {
 		supplyFail(c, e)
 		return
@@ -663,22 +689,25 @@ func (s *SupplyService) reserveV2(c *gin.Context) {
 
 func (s *SupplyService) settle(c *gin.Context) {
 	var q struct {
-		ReservationID      string `json:"reservation_id"`
-		RequestID          string `json:"request_id"`
-		Outcome            string `json:"outcome"`
-		InputTokens        int    `json:"input_tokens"`
-		OutputTokens       int    `json:"output_tokens"`
-		CachedInputTokens  int    `json:"cached_input_tokens"`
-		ReasoningTokens    int    `json:"reasoning_tokens"`
-		CacheWrite5mTokens int    `json:"cache_write_5m_tokens"`
-		CacheWrite1hTokens int    `json:"cache_write_1h_tokens"`
-		CacheWriteTokens   int    `json:"cache_write_tokens"`
+		ReservationID       string          `json:"reservation_id"`
+		RequestID           string          `json:"request_id"`
+		Outcome             string          `json:"outcome"`
+		InputTokens         int             `json:"input_tokens"`
+		OutputTokens        int             `json:"output_tokens"`
+		CachedInputTokens   int             `json:"cached_input_tokens"`
+		ReasoningTokens     int             `json:"reasoning_tokens"`
+		CacheWrite5mTokens  int             `json:"cache_write_5m_tokens"`
+		CacheWrite1hTokens  int             `json:"cache_write_1h_tokens"`
+		CacheWriteTokens    int             `json:"cache_write_tokens"`
+		CacheWrite30mTokens int             `json:"cache_write_30m_tokens"`
+		CacheWrite12hTokens int             `json:"cache_write_12h_tokens"`
+		ProviderUsage       json.RawMessage `json:"provider_usage"`
 	}
 	if e := c.ShouldBindJSON(&q); e != nil {
 		supplyInnerFail(c, apierr.New(apierr.ValidationFailed, "invalid request body"))
 		return
 	}
-	e := s.uc.Settle(c.Request.Context(), biz.SupplySettleInput{ReservationID: q.ReservationID, RequestID: q.RequestID, InputTokens: int64(q.InputTokens), OutputTokens: int64(q.OutputTokens), CachedInputTokens: int64(q.CachedInputTokens), ReasoningTokens: int64(q.ReasoningTokens), CacheWrite5mTokens: int64(q.CacheWrite5mTokens), CacheWrite1hTokens: int64(q.CacheWrite1hTokens), CacheWriteTokens: int64(q.CacheWriteTokens), Outcome: q.Outcome})
+	e := s.uc.Settle(c.Request.Context(), biz.SupplySettleInput{ReservationID: q.ReservationID, RequestID: q.RequestID, InputTokens: int64(q.InputTokens), OutputTokens: int64(q.OutputTokens), CachedInputTokens: int64(q.CachedInputTokens), ReasoningTokens: int64(q.ReasoningTokens), CacheWrite5mTokens: int64(q.CacheWrite5mTokens), CacheWrite1hTokens: int64(q.CacheWrite1hTokens), CacheWriteTokens: int64(q.CacheWriteTokens), CacheWrite30mTokens: int64(q.CacheWrite30mTokens), CacheWrite12hTokens: int64(q.CacheWrite12hTokens), ProviderUsage: q.ProviderUsage, Outcome: q.Outcome})
 	if e != nil {
 		supplyInnerFail(c, e)
 		return

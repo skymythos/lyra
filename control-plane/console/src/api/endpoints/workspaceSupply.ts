@@ -32,6 +32,10 @@ export interface WorkspaceSupplyOffer {
   cached_input_price: string
   cache_write_price?: string | null
   cache_write_flat_price?: string | null
+  cache_write_5m_price?: string | null
+  cache_write_1h_price?: string | null
+  cache_write_30m_price?: string | null
+  cache_write_12h_price?: string | null
   cache_write_pricing_contract?: string
   max_billable_input_tokens?: number | null
   weight: number
@@ -53,6 +57,10 @@ export interface WorkspaceSupplyModel {
   employee_cached_input_price: string
   employee_cache_write_price?: string | null
   employee_cache_write_flat_price?: string | null
+  employee_cache_write_5m_price?: string | null
+  employee_cache_write_1h_price?: string | null
+  employee_cache_write_30m_price?: string | null
+  employee_cache_write_12h_price?: string | null
   /** Supported input modalities. Older backends omit this field; treat missing as ['text']. */
   modalities?: string[]
   /** Null inherits available native protocols; an empty list exposes none. */
@@ -220,6 +228,10 @@ export function workspaceSupplyUpsertModel(input: {
   employee_cached_input_price: string
   employee_cache_write_price?: string | null
   employee_cache_write_flat_price?: string | null
+  employee_cache_write_5m_price?: string | null
+  employee_cache_write_1h_price?: string | null
+  employee_cache_write_30m_price?: string | null
+  employee_cache_write_12h_price?: string | null
   modalities?: string[]
   exposed_protocols?: string[] | null
   /** Manual manufacturer override; empty keeps the stored value. */
@@ -246,6 +258,10 @@ export function workspaceSupplyUpsertOffer(input: {
   cached_input_price: string
   cache_write_price?: string | null
   cache_write_flat_price?: string | null
+  cache_write_5m_price?: string | null
+  cache_write_1h_price?: string | null
+  cache_write_30m_price?: string | null
+  cache_write_12h_price?: string | null
   cache_write_pricing_contract?: string
   max_billable_input_tokens?: number | null
   weight: number
@@ -389,6 +405,10 @@ export interface ProviderCatalogImportModel {
   employee_cached_input_price?: string
   employee_cache_write_price?: string | null
   employee_cache_write_flat_price?: string | null
+  employee_cache_write_5m_price?: string | null
+  employee_cache_write_1h_price?: string | null
+  employee_cache_write_30m_price?: string | null
+  employee_cache_write_12h_price?: string | null
   upstream_model: string
   /**
    * Optional operator-narrowed protocol subset for this offer. The backend
@@ -401,6 +421,10 @@ export interface ProviderCatalogImportModel {
   cached_input_price: string
   cache_write_price?: string | null
   cache_write_flat_price?: string | null
+  cache_write_5m_price?: string | null
+  cache_write_1h_price?: string | null
+  cache_write_30m_price?: string | null
+  cache_write_12h_price?: string | null
   cache_write_pricing_contract?: string
   max_billable_input_tokens?: number | null
   max_input_tokens: number

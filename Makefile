@@ -84,7 +84,7 @@ upgrade-lyra: init
 
 # Each migration is atomic and the sequence stops on the first failure.
 migrate-upgrade:
-	@set -e; for pattern in 004 005 006 007 008 009 010 011; do \
+	@set -e; for pattern in 004 005 006 007 008 009 010 011 012; do \
 	  set -- control-plane/migrations/$${pattern}_*.sql; \
 	  test -f "$$1" && test "$$#" -eq 1 || { echo "Expected exactly one migration for $$pattern" >&2; exit 1; }; \
 	  echo "Applying $$1"; \

@@ -96,26 +96,28 @@ type GatewayReportInput struct {
 	ResourceStatus         string
 	DeliveryStatus         string
 	// UpstreamRequestID is opaque even when the provider returns digits only.
-	UpstreamRequestID  string
-	ClientIP           string
-	IsStream           *bool
-	RequestPath        string
-	RouteTrace         *RoutingTrace
-	APIKeyID           int64
-	UserID             int64
-	Model              string
-	ResponseModel      string
-	Family             string
-	Vendor             string
-	FirstTokenMs       int
-	DurationMs         int
-	InputTokens        int
-	OutputTokens       int
-	CachedTokens       int
-	ReasoningTokens    int
-	CacheWrite5mTokens int
-	CacheWrite1hTokens int
-	CacheWriteTokens   int
+	UpstreamRequestID   string
+	ClientIP            string
+	IsStream            *bool
+	RequestPath         string
+	RouteTrace          *RoutingTrace
+	APIKeyID            int64
+	UserID              int64
+	Model               string
+	ResponseModel       string
+	Family              string
+	Vendor              string
+	FirstTokenMs        int
+	DurationMs          int
+	InputTokens         int
+	OutputTokens        int
+	CachedTokens        int
+	ReasoningTokens     int
+	CacheWrite5mTokens  int
+	CacheWrite1hTokens  int
+	CacheWriteTokens    int
+	CacheWrite30mTokens int
+	CacheWrite12hTokens int
 	// ProviderUsage is the immutable semantic JSON snapshot of the provider's
 	// native usage object. Normalized token fields and Billing remain the only
 	// inputs to settlement and historical billing display.
@@ -494,6 +496,8 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 		CachedTokens: tc.CachedTokens, ReasoningTokens: tc.ReasoningTokens,
 		CacheWrite5mTokens: tc.CacheWrite5mTokens, CacheWrite1hTokens: tc.CacheWrite1hTokens,
 		CacheWriteTokens:    tc.CacheWriteTokens,
+		CacheWrite30mTokens: tc.CacheWrite30mTokens,
+		CacheWrite12hTokens: tc.CacheWrite12hTokens,
 		ProviderUsage:       providerUsage,
 		ToolFacts:           toolFacts,
 		ToolSuccessfulCalls: toolCharge.SuccessfulCalls,
@@ -554,7 +558,7 @@ func usagePersistedIntegerIssue(tc usageparser.TokenCounts, durationMs int64, fi
 		return "usage latency exceeds PostgreSQL integer range"
 	}
 	for _, value := range []int{tc.InputTokens, tc.OutputTokens, tc.CachedTokens, tc.ReasoningTokens,
-		tc.CacheWriteTokens, tc.CacheWrite5mTokens, tc.CacheWrite1hTokens} {
+		tc.CacheWriteTokens, tc.CacheWrite5mTokens, tc.CacheWrite1hTokens, tc.CacheWrite30mTokens, tc.CacheWrite12hTokens} {
 		if !withinRange(int64(value)) {
 			return "usage tokens exceed PostgreSQL integer range"
 		}

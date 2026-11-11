@@ -210,6 +210,7 @@ func confirmUnknownSupplyUsage(tx *gorm.DB, table string, in *biz.GatewayReportI
 	columns := []string{
 		"resource_status", "delivery_status", "upstream_request_id", "first_token_ms", "duration_ms", "input_tokens", "output_tokens",
 		"cached_tokens", "reasoning_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens", "cache_write_tokens",
+		"cache_write_30m_tokens", "cache_write_12h_tokens",
 		"original_cost_usd_cents", "cost_usd_cents", "original_cost_usd", "cost_usd",
 		"billing_breakdown", "billing_failure_reason", "billing_status", "settled", "ok", "error_code", "provider_usage",
 	}
@@ -284,6 +285,7 @@ func sameTerminalUsageFacts(a, b *UsageRecord) bool {
 		a.FirstTokenMs == b.FirstTokenMs && a.DurationMs == b.DurationMs && a.InputTokens == b.InputTokens &&
 		a.OutputTokens == b.OutputTokens && a.CachedTokens == b.CachedTokens && a.ReasoningTokens == b.ReasoningTokens &&
 		a.CacheWrite5mTokens == b.CacheWrite5mTokens && a.CacheWrite1hTokens == b.CacheWrite1hTokens && a.CacheWriteTokens == b.CacheWriteTokens &&
+		a.CacheWrite30mTokens == b.CacheWrite30mTokens && a.CacheWrite12hTokens == b.CacheWrite12hTokens &&
 		sameOptionalAmount(a.OriginalCostUSD, b.OriginalCostUSD) && sameUsageAmount(a.CostUSD, b.CostUSD) &&
 		sameJSONValue(a.BillingBreakdown, b.BillingBreakdown) && a.IsFallback == b.IsFallback && a.OK == b.OK &&
 		sameOptionalString(a.ErrorCode, b.ErrorCode) && sameJSONValue(a.ProviderUsage, b.ProviderUsage) &&
@@ -531,6 +533,8 @@ func usageRecordFromReport(in *biz.GatewayReportInput) (*UsageRecord, error) {
 		CacheWrite5mTokens:   in.CacheWrite5mTokens,
 		CacheWrite1hTokens:   in.CacheWrite1hTokens,
 		CacheWriteTokens:     in.CacheWriteTokens,
+		CacheWrite30mTokens:  in.CacheWrite30mTokens,
+		CacheWrite12hTokens:  in.CacheWrite12hTokens,
 		ProviderUsage:        append([]byte(nil), in.ProviderUsage...),
 		ToolFacts:            append([]byte(nil), in.ToolFacts...),
 		ToolPricingSnapshot:  append([]byte(nil), in.ToolPricingSnapshot...),

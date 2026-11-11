@@ -416,3 +416,21 @@ test('flat pricing disable and absent legacy fields remain distinct on the wire'
     assert.equal(bodies[1].cache_write_flat_price,null)
   } finally {globalThis.fetch=original}
 })
+
+test('TTL import and model updates preserve zero, null and omitted tier prices', async () => {
+  const { workspaceSupplyImportProviderCatalog, workspaceSupplyUpsertModel } = await import('./workspaceSupply')
+  const original = globalThis.fetch
+  const bodies: Array<Record<string, unknown>> = []
+  globalThis.fetch = async (_input, init) => { const body = JSON.parse(String(init?.body)); bodies.push(body); return Response.json({code:0,data:body}) }
+  try {
+    await workspaceSupplyUpsertModel({slug:'text',display_name:'Text',employee_input_price:'0',employee_output_price:'0',employee_cached_input_price:'0',employee_cache_write_5m_price:'0',employee_cache_write_1h_price:null},false)
+    await workspaceSupplyImportProviderCatalog({provider_id:'p',models:[{model_slug:'text',upstream_model:'text',protocols:['anthropic_messages','openai_responses'],input_price:'1',output_price:'1',cached_input_price:'0',cache_write_pricing_contract:'ttl_split_v1',cache_write_5m_price:'0',cache_write_1h_price:'1',cache_write_30m_price:'2',cache_write_12h_price:'3',employee_cache_write_5m_price:'0',employee_cache_write_1h_price:'1',employee_cache_write_30m_price:'2',employee_cache_write_12h_price:'3',weight:1,max_input_tokens:100,max_output_tokens:10,enabled:true}]},false)
+    assert.equal(bodies[0].employee_cache_write_5m_price,'0')
+    assert.equal(bodies[0].employee_cache_write_1h_price,null)
+    assert.equal('employee_cache_write_30m_price' in bodies[0],false)
+    const imported=(bodies[1].models as Array<Record<string,unknown>>)[0]
+    assert.equal(imported.cache_write_pricing_contract,'ttl_split_v1')
+    assert.equal(imported.cache_write_5m_price,'0')
+    assert.equal(imported.employee_cache_write_12h_price,'3')
+  } finally { globalThis.fetch=original }
+})

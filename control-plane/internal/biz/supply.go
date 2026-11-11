@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -34,6 +35,10 @@ type SupplyModel struct {
 	EmployeeCacheWritePriceSet                                        bool
 	EmployeeCacheWriteFlatPrice                                       *money.Decimal
 	EmployeeCacheWriteFlatPriceSet                                    bool
+	EmployeeCacheWrite5mPrice, EmployeeCacheWrite1hPrice              *money.Decimal
+	EmployeeCacheWrite30mPrice, EmployeeCacheWrite12hPrice            *money.Decimal
+	EmployeeCacheWrite5mPriceSet, EmployeeCacheWrite1hPriceSet        bool
+	EmployeeCacheWrite30mPriceSet, EmployeeCacheWrite12hPriceSet      bool
 	ID                                                                int64
 	Slug, DisplayName                                                 string
 	Modalities                                                        []string
@@ -52,24 +57,28 @@ type SupplyModel struct {
 }
 
 type SupplyOffer struct {
-	Protocols                       []string
-	ID, ModelID, ProviderID         int64
-	ProviderName, Protocol          string
-	UpstreamModel                   string
-	InputPrice, OutputPrice         money.Decimal
-	CachedInputPrice                money.Decimal
-	CacheWritePrice                 *money.Decimal
-	CacheWritePriceSet              bool
-	CacheWriteFlatPrice             *money.Decimal
-	CacheWriteFlatPriceSet          bool
-	CacheWritePricingContract       string
-	CacheWritePricingContractSet    bool
-	Weight                          int
-	MaxInputTokens, MaxOutputTokens int64
-	MaxBillableInputTokens          *int64
-	Enabled                         bool
-	Version                         int64
-	CreatedAt, UpdatedAt            time.Time
+	Protocols                                    []string
+	ID, ModelID, ProviderID                      int64
+	ProviderName, Protocol                       string
+	UpstreamModel                                string
+	InputPrice, OutputPrice                      money.Decimal
+	CachedInputPrice                             money.Decimal
+	CacheWritePrice                              *money.Decimal
+	CacheWritePriceSet                           bool
+	CacheWriteFlatPrice                          *money.Decimal
+	CacheWriteFlatPriceSet                       bool
+	CacheWritePricingContract                    string
+	CacheWritePricingContractSet                 bool
+	CacheWrite5mPrice, CacheWrite1hPrice         *money.Decimal
+	CacheWrite30mPrice, CacheWrite12hPrice       *money.Decimal
+	CacheWrite5mPriceSet, CacheWrite1hPriceSet   bool
+	CacheWrite30mPriceSet, CacheWrite12hPriceSet bool
+	Weight                                       int
+	MaxInputTokens, MaxOutputTokens              int64
+	MaxBillableInputTokens                       *int64
+	Enabled                                      bool
+	Version                                      int64
+	CreatedAt, UpdatedAt                         time.Time
 }
 
 type SupplyLedgerEntry struct {
@@ -127,6 +136,8 @@ type SupplySettleInput struct {
 	InputTokens, OutputTokens, CachedInputTokens            int64
 	ReasoningTokens, CacheWrite5mTokens, CacheWrite1hTokens int64
 	CacheWriteTokens                                        int64
+	CacheWrite30mTokens, CacheWrite12hTokens                int64
+	ProviderUsage                                           json.RawMessage
 	Outcome                                                 string
 }
 
@@ -482,6 +493,11 @@ func (uc *SupplyUsecase) UpsertModel(ctx context.Context, userID int64, in Suppl
 	if in.EmployeeCacheWriteFlatPrice != nil && in.EmployeeCacheWriteFlatPrice.Sign() < 0 {
 		return nil, apierr.New(apierr.ValidationFailed, "flat cache write price cannot be negative")
 	}
+	for _, price := range []*money.Decimal{in.EmployeeCacheWrite5mPrice, in.EmployeeCacheWrite1hPrice, in.EmployeeCacheWrite30mPrice, in.EmployeeCacheWrite12hPrice} {
+		if price != nil && price.Sign() < 0 {
+			return nil, apierr.New(apierr.ValidationFailed, "TTL cache write price cannot be negative")
+		}
+	}
 	// An omitted modality list on update keeps the stored value; an explicit
 	// empty list still means text-only.
 	if in.Modalities == nil && in.ID != 0 {
@@ -589,7 +605,12 @@ func validateSupplyOfferPurchase(in SupplyOffer) error {
 	if in.CacheWriteFlatPrice != nil && in.CacheWriteFlatPrice.Sign() < 0 {
 		return apierr.New(apierr.ValidationFailed, "flat cache write price cannot be negative")
 	}
-	if in.CacheWritePricingContract != "" && in.CacheWritePricingContract != "flat_total_v1" {
+	for _, price := range []*money.Decimal{in.CacheWrite5mPrice, in.CacheWrite1hPrice, in.CacheWrite30mPrice, in.CacheWrite12hPrice} {
+		if price != nil && price.Sign() < 0 {
+			return apierr.New(apierr.ValidationFailed, "TTL cache write price cannot be negative")
+		}
+	}
+	if in.CacheWritePricingContract != "" && in.CacheWritePricingContract != "flat_total_v1" && in.CacheWritePricingContract != "ttl_split_v1" {
 		return apierr.New(apierr.ValidationFailed, "unsupported cache write pricing contract")
 	}
 	for _, protocol := range in.Protocols {
@@ -752,7 +773,7 @@ func (uc *SupplyUsecase) Reserve(ctx context.Context, in SupplyReserveInput) (*S
 }
 
 func (uc *SupplyUsecase) Settle(ctx context.Context, in SupplySettleInput) error {
-	if in.InputTokens < 0 || in.OutputTokens < 0 || in.CachedInputTokens < 0 || in.ReasoningTokens < 0 || in.CacheWrite5mTokens < 0 || in.CacheWrite1hTokens < 0 || in.CacheWriteTokens < 0 {
+	if in.InputTokens < 0 || in.OutputTokens < 0 || in.CachedInputTokens < 0 || in.ReasoningTokens < 0 || in.CacheWrite5mTokens < 0 || in.CacheWrite1hTokens < 0 || in.CacheWriteTokens < 0 || in.CacheWrite30mTokens < 0 || in.CacheWrite12hTokens < 0 {
 		return apierr.New(apierr.ValidationFailed, "token counts are invalid")
 	}
 	if in.Outcome != SupplyOutcomeSucceeded && in.Outcome != SupplyOutcomeFailed && in.Outcome != SupplyOutcomeUnknown {

@@ -29,13 +29,17 @@ func settleSupplyUsageCost(tx *gorm.DB, in *biz.GatewayReportInput) error {
 	if in.CacheWriteTokens > 0 && !reservationCanPriceWrite(&reservation) {
 		return &biz.GatewayReportError{HTTPStatus: 400, Code: "usage_pricing_unsupported", Message: "cache-write usage has no frozen pricing contract"}
 	}
+	if err := validateNativeTTLWriteUsage(&reservation, biz.SupplySettleInput{CacheWriteTokens: int64(in.CacheWriteTokens), CacheWrite5mTokens: int64(in.CacheWrite5mTokens), CacheWrite1hTokens: int64(in.CacheWrite1hTokens), CacheWrite30mTokens: int64(in.CacheWrite30mTokens), CacheWrite12hTokens: int64(in.CacheWrite12hTokens), ProviderUsage: in.ProviderUsage}); err != nil {
+		return &biz.GatewayReportError{HTTPStatus: 400, Code: "usage_pricing_unsupported", Message: err.Error()}
+	}
 	if reservation.UpstreamProtocol != nil && *reservation.UpstreamProtocol == "openai_decisions" {
 		if err := validateNativeDecisionsWriteUsage(in.ProviderUsage, in.CacheWriteTokens); err != nil {
 			return &biz.GatewayReportError{HTTPStatus: 400, Code: "usage_pricing_unsupported", Message: err.Error()}
 		}
 	}
 	if decisionInputUsageExceedsBound(&reservation, biz.SupplySettleInput{InputTokens: int64(in.InputTokens), CachedInputTokens: int64(in.CachedTokens), CacheWriteTokens: int64(in.CacheWriteTokens)}) ||
-		flatInputUsageExceedsBound(&reservation, biz.SupplySettleInput{InputTokens: int64(in.InputTokens), CachedInputTokens: int64(in.CachedTokens), CacheWriteTokens: int64(in.CacheWriteTokens), CacheWrite5mTokens: int64(in.CacheWrite5mTokens), CacheWrite1hTokens: int64(in.CacheWrite1hTokens)}) {
+		flatInputUsageExceedsBound(&reservation, biz.SupplySettleInput{InputTokens: int64(in.InputTokens), CachedInputTokens: int64(in.CachedTokens), CacheWriteTokens: int64(in.CacheWriteTokens), CacheWrite5mTokens: int64(in.CacheWrite5mTokens), CacheWrite1hTokens: int64(in.CacheWrite1hTokens)}) ||
+		ttlInputUsageExceedsBound(&reservation, biz.SupplySettleInput{InputTokens: int64(in.InputTokens), CachedInputTokens: int64(in.CachedTokens), CacheWriteTokens: int64(in.CacheWriteTokens), CacheWrite5mTokens: int64(in.CacheWrite5mTokens), CacheWrite1hTokens: int64(in.CacheWrite1hTokens)}) {
 		return &biz.GatewayReportError{HTTPStatus: 400, Code: "usage_pricing_unsupported", Message: "input usage exceeds the frozen offer ceiling"}
 	}
 	outcome := biz.SupplyOutcomeFailed
@@ -47,7 +51,7 @@ func settleSupplyUsageCost(tx *gorm.DB, in *biz.GatewayReportInput) error {
 	if err := settleSupplyTx(tx, biz.SupplySettleInput{
 		ReservationID: in.SupplyReservationID, RequestID: in.RequestID,
 		InputTokens: int64(in.InputTokens), OutputTokens: int64(in.OutputTokens), CachedInputTokens: int64(in.CachedTokens),
-		ReasoningTokens: int64(in.ReasoningTokens), CacheWrite5mTokens: int64(in.CacheWrite5mTokens), CacheWrite1hTokens: int64(in.CacheWrite1hTokens), CacheWriteTokens: int64(in.CacheWriteTokens), Outcome: outcome,
+		ReasoningTokens: int64(in.ReasoningTokens), CacheWrite5mTokens: int64(in.CacheWrite5mTokens), CacheWrite1hTokens: int64(in.CacheWrite1hTokens), CacheWriteTokens: int64(in.CacheWriteTokens), CacheWrite30mTokens: int64(in.CacheWrite30mTokens), CacheWrite12hTokens: int64(in.CacheWrite12hTokens), ProviderUsage: in.ProviderUsage, Outcome: outcome,
 	}); err != nil {
 		return err
 	}
@@ -97,7 +101,7 @@ func validateSupplyUsageFamily(reservation *SupplyReservation, in *biz.GatewayRe
 
 func supplyReportHasUsageFacts(in *biz.GatewayReportInput) bool {
 	if in.OK || in.InputTokens != 0 || in.OutputTokens != 0 || in.CachedTokens != 0 || in.ReasoningTokens != 0 ||
-		in.CacheWrite5mTokens != 0 || in.CacheWrite1hTokens != 0 || in.CacheWriteTokens != 0 {
+		in.CacheWrite5mTokens != 0 || in.CacheWrite1hTokens != 0 || in.CacheWriteTokens != 0 || in.CacheWrite30mTokens != 0 || in.CacheWrite12hTokens != 0 {
 		return true
 	}
 	if len(in.ProviderUsage) == 0 {

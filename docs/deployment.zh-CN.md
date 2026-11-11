@@ -56,9 +56,9 @@ make smoke
 
 升级前备份 PostgreSQL、Redis 数据和 Lyra 报告卷并保留密钥。运行 `make init` 补充缺失的 Lyra 设置，不轮换已有值；参见 [Lyra 升级指南](lyra.zh-CN.md#升级已有安装)。独立执行经过审查的数据库升级；权威初始化 Schema 不承担增量迁移。替换旧版网关前，先用旧版本排空待上报用量或人工核对。新版不会读取旧队列，也不会自动迁移和补报其中的数据。替换实例期间保持新旧协议兼容。回滚镜像 digest 不会回滚数据库 Schema。停止或升级 TLS 部署时使用相同的 Compose 文件组合。[Compose 单机部署](https://docs.docker.com/compose/how-tos/production/)
 
-使用 Compose 时，备份 PostgreSQL 并启动现有数据库后，在仓库根目录运行 `make migrate-upgrade`，按顺序执行 004–011 迁移。每个迁移独立事务，遇错立即停止。其他部署方式应按相同顺序执行这些 SQL 文件。
+使用 Compose 时，备份 PostgreSQL 并启动现有数据库后，在仓库根目录运行 `make migrate-upgrade`，按顺序执行 004–012 迁移。每个迁移独立事务，遇错立即停止。其他部署方式应按相同顺序执行这些 SQL 文件。
 
-使用供应预留 v2 契约前，先执行 004–011 迁移并升级控制面，再升级 Gateway。新版 Gateway 要求 v2 预留接口，不会回退到旧接口；旧版 Gateway 仍可使用已升级控制面的 v1 接口。
+使用供应预留 v2 契约前，先执行 004–012 迁移并升级控制面，再升级 Gateway。新版 Gateway 要求 v2 预留接口，不会回退到旧接口；旧版 Gateway 仍可使用已升级控制面的 v1 接口。
 
 ## 旧版网关 outbox 维护
 

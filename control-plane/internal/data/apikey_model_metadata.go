@@ -91,10 +91,19 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 		MaxBillableInputTokens                   *int64
 		OutputPrice, EmployeeOutputPrice         money.Decimal
 		CacheWritePrice, EmployeeCacheWritePrice *money.Decimal
+		CacheWritePricingContract                string
+		CacheWrite5mPrice                        *money.Decimal `gorm:"column:cache_write_5m_price"`
+		CacheWrite1hPrice                        *money.Decimal `gorm:"column:cache_write_1h_price"`
+		CacheWrite30mPrice                       *money.Decimal `gorm:"column:cache_write_30m_price"`
+		CacheWrite12hPrice                       *money.Decimal `gorm:"column:cache_write_12h_price"`
+		EmployeeCacheWrite5mPrice                *money.Decimal `gorm:"column:employee_cache_write_5m_price"`
+		EmployeeCacheWrite1hPrice                *money.Decimal `gorm:"column:employee_cache_write_1h_price"`
+		EmployeeCacheWrite30mPrice               *money.Decimal `gorm:"column:employee_cache_write_30m_price"`
+		EmployeeCacheWrite12hPrice               *money.Decimal `gorm:"column:employee_cache_write_12h_price"`
 	}
 	var offers []offerRow
 	if err := w.data.primaryDB().WithContext(ctx).Table("supply_model_offers AS o").
-		Select("m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens, o.max_billable_input_tokens, o.weight, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price, m.exposed_protocols").
+		Select("m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens, o.max_billable_input_tokens, o.weight, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price, m.exposed_protocols, o.cache_write_pricing_contract, o.cache_write_5m_price, o.cache_write_1h_price, o.cache_write_30m_price, o.cache_write_12h_price, m.employee_cache_write_5m_price, m.employee_cache_write_1h_price, m.employee_cache_write_30m_price, m.employee_cache_write_12h_price").
 		Joins("JOIN supply_models AS m ON m.id=o.model_id").Joins("JOIN supply_providers AS p ON p.id=o.provider_id").
 		Where("m.slug IN ? AND o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0", slugs).
 		Scan(&offers).Error; err != nil {
@@ -110,7 +119,9 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 		quote := decisionProjectionQuote{Enabled: containsAnyString(inventory[offer.Slug], "openai_decisions", "typesafe_systemone"),
 			Weight: offer.Weight, MaxInputTokens: offer.MaxInputTokens, MaxBillableInputTokens: offer.MaxBillableInputTokens,
 			OutputPrice: offer.OutputPrice, EmployeeOutputPrice: offer.EmployeeOutputPrice,
-			CacheWritePrice: offer.CacheWritePrice, EmployeeCacheWritePrice: offer.EmployeeCacheWritePrice}
+			CacheWritePrice: offer.CacheWritePrice, EmployeeCacheWritePrice: offer.EmployeeCacheWritePrice, CacheWritePricingContract: offer.CacheWritePricingContract,
+			CacheWrite5mPrice: offer.CacheWrite5mPrice, CacheWrite1hPrice: offer.CacheWrite1hPrice, CacheWrite30mPrice: offer.CacheWrite30mPrice, CacheWrite12hPrice: offer.CacheWrite12hPrice,
+			EmployeeCacheWrite5mPrice: offer.EmployeeCacheWrite5mPrice, EmployeeCacheWrite1hPrice: offer.EmployeeCacheWrite1hPrice, EmployeeCacheWrite30mPrice: offer.EmployeeCacheWrite30mPrice, EmployeeCacheWrite12hPrice: offer.EmployeeCacheWrite12hPrice}
 		eligible, decisionEligible, textEligible := false, false, false
 		for _, protocol := range supplyProjectedProtocols(provider, offer.Protocols, exposed, quote) {
 			if containsString(inventory[offer.Slug], protocol) {

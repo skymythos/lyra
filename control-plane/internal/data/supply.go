@@ -56,13 +56,22 @@ func (r *supplyRepo) SupplyProjection(ctx context.Context) (bool, []string, map[
 		MaxBillableInputTokens                   *int64
 		OutputPrice, EmployeeOutputPrice         money.Decimal
 		CacheWritePrice, EmployeeCacheWritePrice *money.Decimal
+		CacheWritePricingContract                string
+		CacheWrite5mPrice                        *money.Decimal `gorm:"column:cache_write_5m_price"`
+		CacheWrite1hPrice                        *money.Decimal `gorm:"column:cache_write_1h_price"`
+		CacheWrite30mPrice                       *money.Decimal `gorm:"column:cache_write_30m_price"`
+		CacheWrite12hPrice                       *money.Decimal `gorm:"column:cache_write_12h_price"`
+		EmployeeCacheWrite5mPrice                *money.Decimal `gorm:"column:employee_cache_write_5m_price"`
+		EmployeeCacheWrite1hPrice                *money.Decimal `gorm:"column:employee_cache_write_1h_price"`
+		EmployeeCacheWrite30mPrice               *money.Decimal `gorm:"column:employee_cache_write_30m_price"`
+		EmployeeCacheWrite12hPrice               *money.Decimal `gorm:"column:employee_cache_write_12h_price"`
 	}
 	var rows []row
 	// Zero-weight offers and keyless or zero-balance providers cannot serve traffic, so their offers
 	// are excluded up front: a model whose every provider fails these checks
 	// drops out of the gateway snapshot entirely instead of admitting requests
 	// that would fail at dispatch.
-	if err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select("DISTINCT m.slug, m.modalities, p.protocol, p.base_url, p.base_urls, o.protocols, m.exposed_protocols, o.weight, o.max_input_tokens, o.max_billable_input_tokens, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price").Joins("LEFT JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("LEFT JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0").Order("m.slug").Scan(&rows).Error; err != nil {
+	if err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select("DISTINCT m.slug, m.modalities, p.protocol, p.base_url, p.base_urls, o.protocols, m.exposed_protocols, o.weight, o.max_input_tokens, o.max_billable_input_tokens, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price, o.cache_write_pricing_contract, o.cache_write_5m_price, o.cache_write_1h_price, o.cache_write_30m_price, o.cache_write_12h_price, m.employee_cache_write_5m_price, m.employee_cache_write_1h_price, m.employee_cache_write_30m_price, m.employee_cache_write_12h_price").Joins("LEFT JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("LEFT JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0").Order("m.slug").Scan(&rows).Error; err != nil {
 		return false, nil, nil, err
 	}
 	slugs := make([]string, 0)
@@ -76,7 +85,9 @@ func (r *supplyRepo) SupplyProjection(ctx context.Context) (bool, []string, map[
 		provider := SupplyProvider{Protocol: row.Protocol, BaseURL: row.BaseURL, BaseURLs: row.BaseURLs}
 		quote := decisionProjectionQuote{Enabled: r.decisionProjectionEnabled && supplyModelSupportsText(row.Modalities), Weight: row.Weight, MaxInputTokens: row.MaxInputTokens,
 			MaxBillableInputTokens: row.MaxBillableInputTokens, OutputPrice: row.OutputPrice, EmployeeOutputPrice: row.EmployeeOutputPrice,
-			CacheWritePrice: row.CacheWritePrice, EmployeeCacheWritePrice: row.EmployeeCacheWritePrice}
+			CacheWritePrice: row.CacheWritePrice, EmployeeCacheWritePrice: row.EmployeeCacheWritePrice, CacheWritePricingContract: row.CacheWritePricingContract,
+			CacheWrite5mPrice: row.CacheWrite5mPrice, CacheWrite1hPrice: row.CacheWrite1hPrice, CacheWrite30mPrice: row.CacheWrite30mPrice, CacheWrite12hPrice: row.CacheWrite12hPrice,
+			EmployeeCacheWrite5mPrice: row.EmployeeCacheWrite5mPrice, EmployeeCacheWrite1hPrice: row.EmployeeCacheWrite1hPrice, EmployeeCacheWrite30mPrice: row.EmployeeCacheWrite30mPrice, EmployeeCacheWrite12hPrice: row.EmployeeCacheWrite12hPrice}
 		protocols[row.Slug] = appendUniqueSupply(protocols[row.Slug], supplyProjectedProtocols(provider, row.Protocols, exposed, quote)...)
 		if len(protocols[row.Slug]) == 0 {
 			delete(protocols, row.Slug)
@@ -334,7 +345,7 @@ func (r *supplyRepo) ListLedger(ctx context.Context, providerID int64) ([]biz.Su
 }
 
 func toSupplyOffer(row *SupplyModelOffer, providerName, protocol string) biz.SupplyOffer {
-	return biz.SupplyOffer{Protocols: decodeAllowedModels(row.Protocols), ID: row.ID, ModelID: row.ModelID, ProviderID: row.ProviderID, ProviderName: providerName, Protocol: protocol, UpstreamModel: row.UpstreamModel, InputPrice: row.InputPrice, OutputPrice: row.OutputPrice, CachedInputPrice: row.CachedInputPrice, CacheWritePrice: row.CacheWritePrice, CacheWriteFlatPrice: row.CacheWriteFlatPrice, CacheWritePricingContract: row.CacheWritePricingContract, Weight: row.Weight, MaxInputTokens: row.MaxInputTokens, MaxOutputTokens: row.MaxOutputTokens, MaxBillableInputTokens: row.MaxBillableInputTokens, Enabled: row.Enabled, Version: row.Version, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+	return biz.SupplyOffer{Protocols: decodeAllowedModels(row.Protocols), ID: row.ID, ModelID: row.ModelID, ProviderID: row.ProviderID, ProviderName: providerName, Protocol: protocol, UpstreamModel: row.UpstreamModel, InputPrice: row.InputPrice, OutputPrice: row.OutputPrice, CachedInputPrice: row.CachedInputPrice, CacheWritePrice: row.CacheWritePrice, CacheWriteFlatPrice: row.CacheWriteFlatPrice, CacheWritePricingContract: row.CacheWritePricingContract, CacheWrite5mPrice: row.CacheWrite5mPrice, CacheWrite1hPrice: row.CacheWrite1hPrice, CacheWrite30mPrice: row.CacheWrite30mPrice, CacheWrite12hPrice: row.CacheWrite12hPrice, Weight: row.Weight, MaxInputTokens: row.MaxInputTokens, MaxOutputTokens: row.MaxOutputTokens, MaxBillableInputTokens: row.MaxBillableInputTokens, Enabled: row.Enabled, Version: row.Version, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 }
 
 func (r *supplyRepo) ListModels(ctx context.Context) ([]biz.SupplyModel, error) {
@@ -361,7 +372,7 @@ func (r *supplyRepo) ListModels(ctx context.Context) ([]biz.SupplyModel, error) 
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, biz.SupplyModel{ExposedProtocols: exposed, EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, EmployeeCacheWritePrice: models[i].EmployeeCacheWritePrice, EmployeeCacheWriteFlatPrice: models[i].EmployeeCacheWriteFlatPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Modalities: decodeSupplyModalities(models[i].Modalities), ContextWindow: models[i].ContextWindow, Manufacturer: models[i].Manufacturer, ManufacturerSource: models[i].ManufacturerSource, Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
+		out = append(out, biz.SupplyModel{ExposedProtocols: exposed, EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, EmployeeCacheWritePrice: models[i].EmployeeCacheWritePrice, EmployeeCacheWriteFlatPrice: models[i].EmployeeCacheWriteFlatPrice, EmployeeCacheWrite5mPrice: models[i].EmployeeCacheWrite5mPrice, EmployeeCacheWrite1hPrice: models[i].EmployeeCacheWrite1hPrice, EmployeeCacheWrite30mPrice: models[i].EmployeeCacheWrite30mPrice, EmployeeCacheWrite12hPrice: models[i].EmployeeCacheWrite12hPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Modalities: decodeSupplyModalities(models[i].Modalities), ContextWindow: models[i].ContextWindow, Manufacturer: models[i].Manufacturer, ManufacturerSource: models[i].ManufacturerSource, Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
 	}
 	return out, nil
 }
@@ -378,7 +389,7 @@ func (r *supplyRepo) GetModel(ctx context.Context, id int64) (*biz.SupplyModel, 
 	if err != nil {
 		return nil, err
 	}
-	return &biz.SupplyModel{ExposedProtocols: exposed, EmployeeInputPrice: &row.EmployeeInputPrice, EmployeeOutputPrice: &row.EmployeeOutputPrice, EmployeeCachedInputPrice: &row.EmployeeCachedInputPrice, EmployeeCacheWritePrice: row.EmployeeCacheWritePrice, EmployeeCacheWriteFlatPrice: row.EmployeeCacheWriteFlatPrice, ID: row.ID, Slug: row.Slug, DisplayName: row.DisplayName, Modalities: decodeSupplyModalities(row.Modalities), ContextWindow: row.ContextWindow, Manufacturer: row.Manufacturer, ManufacturerSource: row.ManufacturerSource, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
+	return &biz.SupplyModel{ExposedProtocols: exposed, EmployeeInputPrice: &row.EmployeeInputPrice, EmployeeOutputPrice: &row.EmployeeOutputPrice, EmployeeCachedInputPrice: &row.EmployeeCachedInputPrice, EmployeeCacheWritePrice: row.EmployeeCacheWritePrice, EmployeeCacheWriteFlatPrice: row.EmployeeCacheWriteFlatPrice, EmployeeCacheWrite5mPrice: row.EmployeeCacheWrite5mPrice, EmployeeCacheWrite1hPrice: row.EmployeeCacheWrite1hPrice, EmployeeCacheWrite30mPrice: row.EmployeeCacheWrite30mPrice, EmployeeCacheWrite12hPrice: row.EmployeeCacheWrite12hPrice, ID: row.ID, Slug: row.Slug, DisplayName: row.DisplayName, Modalities: decodeSupplyModalities(row.Modalities), ContextWindow: row.ContextWindow, Manufacturer: row.Manufacturer, ManufacturerSource: row.ManufacturerSource, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
 }
 
 func (r *supplyRepo) CountProviderOffers(ctx context.Context, providerID int64) (int64, error) {
@@ -459,7 +470,7 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		}
 		return *value
 	}
-	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, Modalities: supplyJSON(in.Modalities), ContextWindow: in.ContextWindow, EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), EmployeeCacheWritePrice: in.EmployeeCacheWritePrice, EmployeeCacheWriteFlatPrice: in.EmployeeCacheWriteFlatPrice, Manufacturer: in.Manufacturer, ManufacturerSource: in.ManufacturerSource, CreatedAt: now, UpdatedAt: now}
+	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, Modalities: supplyJSON(in.Modalities), ContextWindow: in.ContextWindow, EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), EmployeeCacheWritePrice: in.EmployeeCacheWritePrice, EmployeeCacheWriteFlatPrice: in.EmployeeCacheWriteFlatPrice, EmployeeCacheWrite5mPrice: in.EmployeeCacheWrite5mPrice, EmployeeCacheWrite1hPrice: in.EmployeeCacheWrite1hPrice, EmployeeCacheWrite30mPrice: in.EmployeeCacheWrite30mPrice, EmployeeCacheWrite12hPrice: in.EmployeeCacheWrite12hPrice, Manufacturer: in.Manufacturer, ManufacturerSource: in.ManufacturerSource, CreatedAt: now, UpdatedAt: now}
 	if in.ExposedProtocols != nil {
 		row.ExposedProtocols = supplyJSON(in.ExposedProtocols)
 	}
@@ -500,6 +511,20 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		if in.EmployeeCacheWriteFlatPriceSet || in.EmployeeCacheWriteFlatPrice != nil {
 			effective.EmployeeCacheWriteFlatPrice = row.EmployeeCacheWriteFlatPrice
 		}
+		for _, field := range []struct {
+			set    bool
+			value  *money.Decimal
+			target **money.Decimal
+		}{
+			{in.EmployeeCacheWrite5mPriceSet, in.EmployeeCacheWrite5mPrice, &effective.EmployeeCacheWrite5mPrice},
+			{in.EmployeeCacheWrite1hPriceSet, in.EmployeeCacheWrite1hPrice, &effective.EmployeeCacheWrite1hPrice},
+			{in.EmployeeCacheWrite30mPriceSet, in.EmployeeCacheWrite30mPrice, &effective.EmployeeCacheWrite30mPrice},
+			{in.EmployeeCacheWrite12hPriceSet, in.EmployeeCacheWrite12hPrice, &effective.EmployeeCacheWrite12hPrice},
+		} {
+			if field.set || field.value != nil {
+				*field.target = field.value
+			}
+		}
 		if err := validateDecisionModelUpdateTx(tx, effective); err != nil {
 			return err
 		}
@@ -511,6 +536,20 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		}
 		if in.EmployeeCacheWriteFlatPriceSet || in.EmployeeCacheWriteFlatPrice != nil {
 			updates["employee_cache_write_flat_price"] = row.EmployeeCacheWriteFlatPrice
+		}
+		for _, field := range []struct {
+			name  string
+			set   bool
+			value *money.Decimal
+		}{
+			{"employee_cache_write_5m_price", in.EmployeeCacheWrite5mPriceSet, in.EmployeeCacheWrite5mPrice},
+			{"employee_cache_write_1h_price", in.EmployeeCacheWrite1hPriceSet, in.EmployeeCacheWrite1hPrice},
+			{"employee_cache_write_30m_price", in.EmployeeCacheWrite30mPriceSet, in.EmployeeCacheWrite30mPrice},
+			{"employee_cache_write_12h_price", in.EmployeeCacheWrite12hPriceSet, in.EmployeeCacheWrite12hPrice},
+		} {
+			if field.set || field.value != nil {
+				updates[field.name] = field.value
+			}
 		}
 		if in.ExposedProtocolsSet || in.ExposedProtocols != nil {
 			if in.ExposedProtocols == nil {
@@ -585,6 +624,14 @@ func validateDecisionModelUpdateTx(tx *gorm.DB, model SupplyModel) error {
 		return err
 	}
 	for _, offer := range offers {
+		if offer.CacheWritePricingContract == "ttl_split_v1" {
+			anthropic := supplyOfferProtocol(offer.Protocols, offer.Protocol, "anthropic_messages")
+			responses := supplyOfferProtocol(offer.Protocols, offer.Protocol, "openai_responses")
+			if anthropic && (model.EmployeeCacheWrite5mPrice == nil || model.EmployeeCacheWrite1hPrice == nil) ||
+				responses && (model.EmployeeCacheWrite30mPrice == nil || model.EmployeeCacheWrite12hPrice == nil) {
+				return apierr.New(apierr.ValidationFailed, "TTL cache-write offer requires both employee bucket prices")
+			}
+		}
 		if offer.CacheWritePricingContract == "flat_total_v1" &&
 			supplyOfferProtocol(offer.Protocols, offer.Protocol, "openai_chat_completions") &&
 			model.EmployeeCacheWriteFlatPrice == nil {
@@ -607,7 +654,7 @@ func validateDecisionModelUpdateTx(tx *gorm.DB, model SupplyModel) error {
 
 func (r *supplyRepo) UpsertOffer(ctx context.Context, in biz.SupplyOffer) (*biz.SupplyOffer, error) {
 	now := time.Now().UTC()
-	row := SupplyModelOffer{Protocols: supplyJSON(in.Protocols), ID: in.ID, ModelID: in.ModelID, ProviderID: in.ProviderID, UpstreamModel: strings.TrimSpace(in.UpstreamModel), InputPrice: in.InputPrice, OutputPrice: in.OutputPrice, CachedInputPrice: in.CachedInputPrice, CacheWritePrice: in.CacheWritePrice, CacheWriteFlatPrice: in.CacheWriteFlatPrice, CacheWritePricingContract: in.CacheWritePricingContract, Weight: in.Weight, MaxInputTokens: in.MaxInputTokens, MaxOutputTokens: in.MaxOutputTokens, MaxBillableInputTokens: in.MaxBillableInputTokens, Enabled: in.Enabled, Version: 1, CreatedAt: now, UpdatedAt: now}
+	row := SupplyModelOffer{Protocols: supplyJSON(in.Protocols), ID: in.ID, ModelID: in.ModelID, ProviderID: in.ProviderID, UpstreamModel: strings.TrimSpace(in.UpstreamModel), InputPrice: in.InputPrice, OutputPrice: in.OutputPrice, CachedInputPrice: in.CachedInputPrice, CacheWritePrice: in.CacheWritePrice, CacheWriteFlatPrice: in.CacheWriteFlatPrice, CacheWritePricingContract: in.CacheWritePricingContract, CacheWrite5mPrice: in.CacheWrite5mPrice, CacheWrite1hPrice: in.CacheWrite1hPrice, CacheWrite30mPrice: in.CacheWrite30mPrice, CacheWrite12hPrice: in.CacheWrite12hPrice, Weight: in.Weight, MaxInputTokens: in.MaxInputTokens, MaxOutputTokens: in.MaxOutputTokens, MaxBillableInputTokens: in.MaxBillableInputTokens, Enabled: in.Enabled, Version: 1, CreatedAt: now, UpdatedAt: now}
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var model SupplyModel
 		if err := tx.Select("slug").Where("id=?", in.ModelID).Take(&model).Error; err != nil {
@@ -648,6 +695,18 @@ func (r *supplyRepo) UpsertOffer(ctx context.Context, in biz.SupplyOffer) (*biz.
 			if !in.CacheWritePricingContractSet {
 				effective.CacheWritePricingContract = existing.CacheWritePricingContract
 			}
+			if !in.CacheWrite5mPriceSet && in.CacheWrite5mPrice == nil {
+				effective.CacheWrite5mPrice = existing.CacheWrite5mPrice
+			}
+			if !in.CacheWrite1hPriceSet && in.CacheWrite1hPrice == nil {
+				effective.CacheWrite1hPrice = existing.CacheWrite1hPrice
+			}
+			if !in.CacheWrite30mPriceSet && in.CacheWrite30mPrice == nil {
+				effective.CacheWrite30mPrice = existing.CacheWrite30mPrice
+			}
+			if !in.CacheWrite12hPriceSet && in.CacheWrite12hPrice == nil {
+				effective.CacheWrite12hPrice = existing.CacheWrite12hPrice
+			}
 		}
 		if len(in.Protocols) > 0 {
 			if err := validateProviderOffer(provider, in); err != nil {
@@ -658,6 +717,9 @@ func (r *supplyRepo) UpsertOffer(ctx context.Context, in biz.SupplyOffer) (*biz.
 			}
 		}
 		if err := validateFlatOfferModelPricing(model, effective, provider); err != nil {
+			return err
+		}
+		if err := validateTTLOfferModelPricing(model, effective, provider); err != nil {
 			return err
 		}
 		if row.ID == 0 {
@@ -673,6 +735,20 @@ func (r *supplyRepo) UpsertOffer(ctx context.Context, in biz.SupplyOffer) (*biz.
 		}
 		if in.CacheWritePricingContractSet {
 			updates["cache_write_pricing_contract"] = row.CacheWritePricingContract
+		}
+		for _, field := range []struct {
+			name  string
+			set   bool
+			value *money.Decimal
+		}{
+			{"cache_write_5m_price", in.CacheWrite5mPriceSet, in.CacheWrite5mPrice},
+			{"cache_write_1h_price", in.CacheWrite1hPriceSet, in.CacheWrite1hPrice},
+			{"cache_write_30m_price", in.CacheWrite30mPriceSet, in.CacheWrite30mPrice},
+			{"cache_write_12h_price", in.CacheWrite12hPriceSet, in.CacheWrite12hPrice},
+		} {
+			if field.set || field.value != nil {
+				updates[field.name] = field.value
+			}
 		}
 		res := tx.Model(&SupplyModelOffer{}).Where("id=?", row.ID).Updates(updates)
 		if res.Error != nil {
@@ -715,6 +791,23 @@ func validateFlatOfferModelPricing(model SupplyModel, offer biz.SupplyOffer, pro
 	}
 	if offer.CacheWriteFlatPrice == nil || model.EmployeeCacheWriteFlatPrice == nil {
 		return apierr.New(apierr.ValidationFailed, "flat cache-write offer requires explicit purchase and employee flat prices")
+	}
+	return nil
+}
+
+func validateTTLOfferModelPricing(model SupplyModel, offer biz.SupplyOffer, provider SupplyProvider) error {
+	if offer.CacheWritePricingContract != "ttl_split_v1" {
+		return nil
+	}
+	protocols := supplyJSON(offer.Protocols)
+	anthropic := supplyOfferProtocol(protocols, provider.Protocol, "anthropic_messages")
+	responses := supplyOfferProtocol(protocols, provider.Protocol, "openai_responses")
+	if !anthropic && !responses {
+		return apierr.New(apierr.ValidationFailed, "TTL cache-write contract requires Messages or Responses")
+	}
+	if anthropic && (offer.CacheWrite5mPrice == nil || offer.CacheWrite1hPrice == nil || model.EmployeeCacheWrite5mPrice == nil || model.EmployeeCacheWrite1hPrice == nil) ||
+		responses && (offer.CacheWrite30mPrice == nil || offer.CacheWrite12hPrice == nil || model.EmployeeCacheWrite30mPrice == nil || model.EmployeeCacheWrite12hPrice == nil) {
+		return apierr.New(apierr.ValidationFailed, "TTL cache-write contract requires both purchase and employee bucket prices")
 	}
 	return nil
 }
@@ -775,6 +868,9 @@ func settleSupplyTx(tx *gorm.DB, in biz.SupplySettleInput) error {
 	if in.CacheWriteTokens > 0 && !reservationCanPriceWrite(&res) {
 		return apierr.New(apierr.ValidationFailed, "cache-write usage requires a frozen pricing contract")
 	}
+	if err := validateNativeTTLWriteUsage(&res, in); err != nil {
+		return apierr.New(apierr.ValidationFailed, err.Error())
+	}
 	if res.UpstreamProtocol != nil && *res.UpstreamProtocol == "openai_decisions" && (in.CacheWrite5mTokens > 0 || in.CacheWrite1hTokens > 0) {
 		return apierr.New(apierr.ValidationFailed, "Anthropic cache-write usage is invalid for Decisions")
 	}
@@ -834,10 +930,25 @@ func settleSupplyTx(tx *gorm.DB, in biz.SupplySettleInput) error {
 	employeeReserved, _ := decimal.NewFromString(res.EmployeeReservedAmount.String())
 	status, kind := "released", "release"
 	if supplyHasBillableUsage(in) {
-		actual = supplyCost(res.InputPrice, res.OutputPrice, res.CachedInputPrice, in)
-		employeeActual = supplyCost(res.EmployeeInputPrice, res.EmployeeOutputPrice, res.EmployeeCachedInputPrice, in)
+		ordinary := in
+		if reservationHasTTLWriteContract(&res) {
+			ordinary.CacheWrite5mTokens, ordinary.CacheWrite1hTokens = 0, 0
+		}
+		actual = supplyCost(res.InputPrice, res.OutputPrice, res.CachedInputPrice, ordinary)
+		employeeActual = supplyCost(res.EmployeeInputPrice, res.EmployeeOutputPrice, res.EmployeeCachedInputPrice, ordinary)
+		if reservationHasTTLWriteContract(&res) {
+			if *res.UpstreamProtocol == "anthropic_messages" {
+				actual = actual.Add(supplyWriteCost(res.CacheWrite5mPrice, in.CacheWrite5mTokens)).Add(supplyWriteCost(res.CacheWrite1hPrice, in.CacheWrite1hTokens))
+				employeeActual = employeeActual.Add(supplyWriteCost(res.EmployeeCacheWrite5mPrice, in.CacheWrite5mTokens)).Add(supplyWriteCost(res.EmployeeCacheWrite1hPrice, in.CacheWrite1hTokens))
+			} else {
+				actual = actual.Add(supplyWriteCost(res.CacheWrite30mPrice, in.CacheWrite30mTokens)).Add(supplyWriteCost(res.CacheWrite12hPrice, in.CacheWrite12hTokens))
+				employeeActual = employeeActual.Add(supplyWriteCost(res.EmployeeCacheWrite30mPrice, in.CacheWrite30mTokens)).Add(supplyWriteCost(res.EmployeeCacheWrite12hPrice, in.CacheWrite12hTokens))
+			}
+		}
 		if in.CacheWriteTokens > 0 {
-			if reservationHasFlatWriteContract(&res) {
+			if reservationHasTTLWriteContract(&res) {
+				// TTL buckets were charged above.
+			} else if reservationHasFlatWriteContract(&res) {
 				actual = actual.Add(supplyWriteCost(res.CacheWriteFlatPrice, in.CacheWriteTokens))
 				employeeActual = employeeActual.Add(supplyWriteCost(res.EmployeeCacheWriteFlatPrice, in.CacheWriteTokens))
 			} else {
@@ -847,7 +958,7 @@ func settleSupplyTx(tx *gorm.DB, in biz.SupplySettleInput) error {
 		}
 		status, kind = "settled", "settle"
 	}
-	inputOverrun := decisionInputUsageExceedsBound(&res, in) || flatInputUsageExceedsBound(&res, in)
+	inputOverrun := decisionInputUsageExceedsBound(&res, in) || flatInputUsageExceedsBound(&res, in) || ttlInputUsageExceedsBound(&res, in)
 	if inputOverrun || actual.GreaterThan(reserved) || employeeActual.GreaterThan(employeeReserved) {
 		budgetOutcome := "overrun"
 		if inputOverrun {
@@ -916,6 +1027,23 @@ func flatInputUsageExceedsBound(row *SupplyReservation, in biz.SupplySettleInput
 		remaining -= count
 	}
 	return false
+}
+
+func ttlInputUsageExceedsBound(row *SupplyReservation, in biz.SupplySettleInput) bool {
+	if !reservationHasTTLWriteContract(row) {
+		return false
+	}
+	write := in.CacheWriteTokens
+	if *row.UpstreamProtocol == "anthropic_messages" {
+		write = in.CacheWrite5mTokens + in.CacheWrite1hTokens
+	}
+	if in.InputTokens < 0 || in.CachedInputTokens < 0 || write < 0 {
+		return true
+	}
+	if in.InputTokens > row.MaxInputTokens || in.CachedInputTokens > row.MaxInputTokens-in.InputTokens {
+		return true
+	}
+	return write > row.MaxInputTokens-in.InputTokens-in.CachedInputTokens
 }
 
 func supplyHasBillableUsage(in biz.SupplySettleInput) bool {

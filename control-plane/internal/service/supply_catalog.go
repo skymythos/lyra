@@ -22,6 +22,10 @@ type supplyOfferRequest struct {
 	CacheWritePrice           json.RawMessage `json:"cache_write_price"`
 	CacheWriteFlatPrice       json.RawMessage `json:"cache_write_flat_price"`
 	CacheWritePricingContract json.RawMessage `json:"cache_write_pricing_contract"`
+	CacheWrite5mPrice         json.RawMessage `json:"cache_write_5m_price"`
+	CacheWrite1hPrice         json.RawMessage `json:"cache_write_1h_price"`
+	CacheWrite30mPrice        json.RawMessage `json:"cache_write_30m_price"`
+	CacheWrite12hPrice        json.RawMessage `json:"cache_write_12h_price"`
 	Weight                    int             `json:"weight"`
 	MaxInputTokens            int64           `json:"max_input_tokens"`
 	MaxOutputTokens           int64           `json:"max_output_tokens"`
@@ -43,6 +47,10 @@ type supplyImportModelRequest struct {
 	EmployeeCachedInputPrice    json.RawMessage `json:"employee_cached_input_price"`
 	EmployeeCacheWritePrice     json.RawMessage `json:"employee_cache_write_price"`
 	EmployeeCacheWriteFlatPrice json.RawMessage `json:"employee_cache_write_flat_price"`
+	EmployeeCacheWrite5mPrice   json.RawMessage `json:"employee_cache_write_5m_price"`
+	EmployeeCacheWrite1hPrice   json.RawMessage `json:"employee_cache_write_1h_price"`
+	EmployeeCacheWrite30mPrice  json.RawMessage `json:"employee_cache_write_30m_price"`
+	EmployeeCacheWrite12hPrice  json.RawMessage `json:"employee_cache_write_12h_price"`
 }
 
 func parseImportEmployeePrice(raw json.RawMessage) (*money.Decimal, error) {
@@ -209,6 +217,14 @@ func parseSupplyImportEntries(models []supplyImportModelRequest) ([]biz.SupplyIm
 		if err != nil {
 			return nil, err
 		}
+		ttl, ttlSet, err := parseSupplyTTLPrices(m.CacheWrite5mPrice, m.CacheWrite1hPrice, m.CacheWrite30mPrice, m.CacheWrite12hPrice)
+		if err != nil {
+			return nil, err
+		}
+		retailTTL, retailTTLSet, err := parseSupplyTTLPrices(m.EmployeeCacheWrite5mPrice, m.EmployeeCacheWrite1hPrice, m.EmployeeCacheWrite30mPrice, m.EmployeeCacheWrite12hPrice)
+		if err != nil {
+			return nil, err
+		}
 		eflat, eflatSet, err := parseOptionalSupplyPrice(m.EmployeeCacheWriteFlatPrice)
 		if err != nil {
 			return nil, err
@@ -221,13 +237,15 @@ func parseSupplyImportEntries(models []supplyImportModelRequest) ([]biz.SupplyIm
 			}
 		}
 		entries = append(entries, biz.SupplyImportEntry{
-			SupplyOffer:        biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, CacheWritePrice: wp, CacheWritePriceSet: wpSet, CacheWriteFlatPrice: flat, CacheWriteFlatPriceSet: flatSet, CacheWritePricingContract: flatContract, CacheWritePricingContractSet: flatContractSet, Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, MaxBillableInputTokens: m.MaxBillableInputTokens, Enabled: m.Enabled, Protocols: m.Protocols},
+			SupplyOffer:        biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, CacheWritePrice: wp, CacheWritePriceSet: wpSet, CacheWriteFlatPrice: flat, CacheWriteFlatPriceSet: flatSet, CacheWritePricingContract: flatContract, CacheWritePricingContractSet: flatContractSet, CacheWrite5mPrice: ttl[0], CacheWrite1hPrice: ttl[1], CacheWrite30mPrice: ttl[2], CacheWrite12hPrice: ttl[3], CacheWrite5mPriceSet: ttlSet[0], CacheWrite1hPriceSet: ttlSet[1], CacheWrite30mPriceSet: ttlSet[2], CacheWrite12hPriceSet: ttlSet[3], Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, MaxBillableInputTokens: m.MaxBillableInputTokens, Enabled: m.Enabled, Protocols: m.Protocols},
 			ModelSlug:          m.ModelSlug,
 			ModelDisplayName:   m.ModelDisplayName,
 			ModelModalities:    m.ModelModalities,
 			EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp,
 			EmployeeCacheWritePrice: ewp, EmployeeCacheWritePriceSet: ewpSet,
 			EmployeeCacheWriteFlatPrice: eflat, EmployeeCacheWriteFlatPriceSet: eflatSet,
+			EmployeeCacheWrite5mPrice: retailTTL[0], EmployeeCacheWrite1hPrice: retailTTL[1], EmployeeCacheWrite30mPrice: retailTTL[2], EmployeeCacheWrite12hPrice: retailTTL[3],
+			EmployeeCacheWrite5mPriceSet: retailTTLSet[0], EmployeeCacheWrite1hPriceSet: retailTTLSet[1], EmployeeCacheWrite30mPriceSet: retailTTLSet[2], EmployeeCacheWrite12hPriceSet: retailTTLSet[3],
 		})
 	}
 	return entries, nil

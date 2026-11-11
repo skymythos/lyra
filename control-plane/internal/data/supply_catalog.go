@@ -98,6 +98,14 @@ func supplyFlatPriceHold(input, output, cached, flat money.Decimal, maxInput, ma
 	return ip.Mul(decimal.NewFromInt(maxInput)).Add(op.Mul(decimal.NewFromInt(maxOutput))).Div(decimal.NewFromInt(1_000_000))
 }
 
+func supplyTTLPriceHold(input, output, cached money.Decimal, first, second *money.Decimal, maxInput, maxOutput int64) decimal.Decimal {
+	max := *first
+	if second.Cmp(max) > 0 {
+		max = *second
+	}
+	return supplyFlatPriceHold(input, output, cached, max, maxInput, maxOutput)
+}
+
 func supplyDecisionsPriceHold(input, output, cached money.Decimal, write *money.Decimal, maxInput, maxOutput int64) decimal.Decimal {
 	// Reserve validates the explicit write price before calling this function.
 	bound := supplyPriceHold(input, output, cached, maxInput, maxOutput)
@@ -234,12 +242,24 @@ func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, entries
 					if modalities == nil {
 						modalities = []string{"text"}
 					}
-					model = SupplyModel{ID: idcodec.New(), Slug: entry.ModelSlug, DisplayName: entry.ModelDisplayName, Modalities: supplyJSON(modalities), EmployeeInputPrice: importEmployeePrice(entry.EmployeeInputPrice, offer.InputPrice), EmployeeOutputPrice: importEmployeePrice(entry.EmployeeOutputPrice, offer.OutputPrice), EmployeeCachedInputPrice: importEmployeePrice(entry.EmployeeCachedInputPrice, offer.CachedInputPrice), EmployeeCacheWritePrice: offer.CacheWritePrice, EmployeeCacheWriteFlatPrice: offer.CacheWriteFlatPrice, Manufacturer: entry.Manufacturer, ManufacturerSource: entry.ManufacturerSource, CreatedAt: now, UpdatedAt: now}
+					model = SupplyModel{ID: idcodec.New(), Slug: entry.ModelSlug, DisplayName: entry.ModelDisplayName, Modalities: supplyJSON(modalities), EmployeeInputPrice: importEmployeePrice(entry.EmployeeInputPrice, offer.InputPrice), EmployeeOutputPrice: importEmployeePrice(entry.EmployeeOutputPrice, offer.OutputPrice), EmployeeCachedInputPrice: importEmployeePrice(entry.EmployeeCachedInputPrice, offer.CachedInputPrice), EmployeeCacheWritePrice: offer.CacheWritePrice, EmployeeCacheWriteFlatPrice: offer.CacheWriteFlatPrice, EmployeeCacheWrite5mPrice: offer.CacheWrite5mPrice, EmployeeCacheWrite1hPrice: offer.CacheWrite1hPrice, EmployeeCacheWrite30mPrice: offer.CacheWrite30mPrice, EmployeeCacheWrite12hPrice: offer.CacheWrite12hPrice, Manufacturer: entry.Manufacturer, ManufacturerSource: entry.ManufacturerSource, CreatedAt: now, UpdatedAt: now}
 					if entry.EmployeeCacheWritePriceSet {
 						model.EmployeeCacheWritePrice = entry.EmployeeCacheWritePrice
 					}
 					if entry.EmployeeCacheWriteFlatPriceSet {
 						model.EmployeeCacheWriteFlatPrice = entry.EmployeeCacheWriteFlatPrice
+					}
+					if entry.EmployeeCacheWrite5mPriceSet {
+						model.EmployeeCacheWrite5mPrice = entry.EmployeeCacheWrite5mPrice
+					}
+					if entry.EmployeeCacheWrite1hPriceSet {
+						model.EmployeeCacheWrite1hPrice = entry.EmployeeCacheWrite1hPrice
+					}
+					if entry.EmployeeCacheWrite30mPriceSet {
+						model.EmployeeCacheWrite30mPrice = entry.EmployeeCacheWrite30mPrice
+					}
+					if entry.EmployeeCacheWrite12hPriceSet {
+						model.EmployeeCacheWrite12hPrice = entry.EmployeeCacheWrite12hPrice
 					}
 					if err := tx.Create(&model).Error; err != nil {
 						return err
@@ -263,13 +283,16 @@ func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, entries
 			if err := validateFlatOfferModelPricing(model, offer, provider); err != nil {
 				return err
 			}
-			row := SupplyModelOffer{ID: idcodec.New(), ModelID: model.ID, ProviderID: providerID, UpstreamModel: offer.UpstreamModel, Protocols: supplyJSON(offer.Protocols), InputPrice: offer.InputPrice, OutputPrice: offer.OutputPrice, CachedInputPrice: offer.CachedInputPrice, CacheWritePrice: offer.CacheWritePrice, CacheWriteFlatPrice: offer.CacheWriteFlatPrice, CacheWritePricingContract: offer.CacheWritePricingContract, Weight: offer.Weight, MaxInputTokens: offer.MaxInputTokens, MaxOutputTokens: offer.MaxOutputTokens, MaxBillableInputTokens: offer.MaxBillableInputTokens, Enabled: offer.Enabled, Version: 1, CreatedAt: now, UpdatedAt: now}
+			if err := validateTTLOfferModelPricing(model, offer, provider); err != nil {
+				return err
+			}
+			row := SupplyModelOffer{ID: idcodec.New(), ModelID: model.ID, ProviderID: providerID, UpstreamModel: offer.UpstreamModel, Protocols: supplyJSON(offer.Protocols), InputPrice: offer.InputPrice, OutputPrice: offer.OutputPrice, CachedInputPrice: offer.CachedInputPrice, CacheWritePrice: offer.CacheWritePrice, CacheWriteFlatPrice: offer.CacheWriteFlatPrice, CacheWritePricingContract: offer.CacheWritePricingContract, CacheWrite5mPrice: offer.CacheWrite5mPrice, CacheWrite1hPrice: offer.CacheWrite1hPrice, CacheWrite30mPrice: offer.CacheWrite30mPrice, CacheWrite12hPrice: offer.CacheWrite12hPrice, Weight: offer.Weight, MaxInputTokens: offer.MaxInputTokens, MaxOutputTokens: offer.MaxOutputTokens, MaxBillableInputTokens: offer.MaxBillableInputTokens, Enabled: offer.Enabled, Version: 1, CreatedAt: now, UpdatedAt: now}
 			// Re-import keeps existing bindings and administrator prices unchanged.
 			result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "model_id"}, {Name: "provider_id"}}, DoNothing: true}).Create(&row)
 			if result.Error != nil {
 				return result.Error
 			}
-			if result.RowsAffected == 0 && importContainsDecision(offer.Protocols) {
+			if result.RowsAffected == 0 && (importContainsDecision(offer.Protocols) || offer.CacheWritePricingContract == "ttl_split_v1") {
 				var existing SupplyModelOffer
 				if err := tx.Where("model_id=? AND provider_id=?", model.ID, providerID).Take(&existing).Error; err != nil {
 					return err
@@ -281,6 +304,15 @@ func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, entries
 				}
 				if err := validateDecisionOfferModelPricing(model, biz.SupplyOffer{Protocols: offer.Protocols, OutputPrice: existing.OutputPrice, CacheWritePrice: existing.CacheWritePrice, MaxBillableInputTokens: existing.MaxBillableInputTokens}); err != nil {
 					return err
+				}
+				if offer.CacheWritePricingContract == "ttl_split_v1" {
+					if existing.CacheWritePricingContract != "ttl_split_v1" {
+						return apierr.New(apierr.ValidationFailed, "existing import binding has a different cache-write contract")
+					}
+					stored := toSupplyOffer(&existing, "", "")
+					if err := validateTTLOfferModelPricing(model, stored, provider); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -337,6 +369,19 @@ func validateImportModelFields(model SupplyModel, entry biz.SupplyImportEntry) e
 			return conflict()
 		}
 		if entry.EmployeeCacheWriteFlatPrice != nil && entry.EmployeeCacheWriteFlatPrice.Cmp(*model.EmployeeCacheWriteFlatPrice) != 0 {
+			return conflict()
+		}
+	}
+	for _, pair := range []struct {
+		set               bool
+		requested, stored *money.Decimal
+	}{
+		{entry.EmployeeCacheWrite5mPriceSet, entry.EmployeeCacheWrite5mPrice, model.EmployeeCacheWrite5mPrice},
+		{entry.EmployeeCacheWrite1hPriceSet, entry.EmployeeCacheWrite1hPrice, model.EmployeeCacheWrite1hPrice},
+		{entry.EmployeeCacheWrite30mPriceSet, entry.EmployeeCacheWrite30mPrice, model.EmployeeCacheWrite30mPrice},
+		{entry.EmployeeCacheWrite12hPriceSet, entry.EmployeeCacheWrite12hPrice, model.EmployeeCacheWrite12hPrice},
+	} {
+		if pair.set && ((pair.requested == nil) != (pair.stored == nil) || pair.requested != nil && pair.requested.Cmp(*pair.stored) != 0) {
 			return conflict()
 		}
 	}

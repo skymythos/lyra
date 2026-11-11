@@ -7,6 +7,22 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 )
 
+func TestTTLProjectedProtocolsExcludeChatAndIncompletePrices(t *testing.T) {
+	provider := SupplyProvider{Protocol: "openai", BaseURLs: []byte(`{"openai":"https://example.com"}`)}
+	quote := decisionProjectionQuote{CacheWritePricingContract: "ttl_split_v1"}
+	price, _ := money.ParseDecimal("0")
+	quote.CacheWrite30mPrice, quote.CacheWrite12hPrice = &price, &price
+	quote.EmployeeCacheWrite30mPrice, quote.EmployeeCacheWrite12hPrice = &price, &price
+	got := supplyProjectedProtocols(provider, supplyJSON([]string{"openai_responses", "openai_chat_completions"}), nil, quote)
+	if !slices.Equal(got, []string{"openai_responses"}) {
+		t.Fatalf("TTL projection=%v", got)
+	}
+	quote.EmployeeCacheWrite12hPrice = nil
+	if got := supplyProjectedProtocols(provider, supplyJSON([]string{"openai_responses", "openai_chat_completions"}), nil, quote); len(got) != 0 {
+		t.Fatalf("incomplete TTL quote advertised=%v", got)
+	}
+}
+
 func TestSupplyProjectedProtocolsUsesExplicitExecutableEntries(t *testing.T) {
 	provider := SupplyProvider{Protocol: "openai", BaseURLs: []byte(`{"openai":"https://openai.example.com","anthropic":"https://anthropic.example.com","gemini":"https://gemini.example.com"}`)}
 	for _, tc := range []struct {

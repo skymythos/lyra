@@ -3,7 +3,7 @@
 import unittest
 from pathlib import Path
 
-from check_schema import check_schema_text, check_protocol_upgrade, check_reservation_upgrade, check_reservation_v2_upgrade, check_decisions_cache_upgrade, check_usage_review_upgrade, check_decision_budget_upgrade, check_upstream_review_upgrade, check_text_cache_write_flat_upgrade
+from check_schema import check_schema_text, check_protocol_upgrade, check_reservation_upgrade, check_reservation_v2_upgrade, check_decisions_cache_upgrade, check_usage_review_upgrade, check_decision_budget_upgrade, check_upstream_review_upgrade, check_text_cache_write_flat_upgrade, check_text_cache_write_ttl_upgrade
 
 
 class SchemaPublicationTests(unittest.TestCase):
@@ -97,6 +97,13 @@ class SchemaPublicationTests(unittest.TestCase):
         self.assertEqual(check_text_cache_write_flat_upgrade(self.schema, upgrade), [])
         self.assertTrue(check_text_cache_write_flat_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
         self.assertTrue(check_text_cache_write_flat_upgrade(self.schema.replace("employee_cache_write_flat_price numeric(38,18)", "other_price numeric(38,18)"), upgrade))
+
+    def test_text_cache_write_ttl_upgrade_matches_canonical(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/012_text_cache_write_ttl.sql").read_text()
+        self.assertEqual(check_text_cache_write_ttl_upgrade(self.schema, upgrade), [])
+        self.assertTrue(check_text_cache_write_ttl_upgrade(self.schema, upgrade + "\nDROP TABLE users;"))
+        self.assertTrue(check_text_cache_write_ttl_upgrade(self.schema.replace("employee_cache_write_12h_price numeric(38,18)", "other_price numeric(38,18)"), upgrade))
+        self.assertTrue(check_text_cache_write_ttl_upgrade(self.schema.replace("'flat_total_v1', 'ttl_split_v1'", "'flat_total_v1'"), upgrade))
 
 
 if __name__ == "__main__":

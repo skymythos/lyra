@@ -214,6 +214,8 @@ type UsageRecord struct {
 	CacheWrite5mTokens   int `gorm:"column:cache_write_5m_tokens"`
 	CacheWrite1hTokens   int `gorm:"column:cache_write_1h_tokens"`
 	CacheWriteTokens     int `gorm:"column:cache_write_tokens"`
+	CacheWrite30mTokens  int `gorm:"column:cache_write_30m_tokens"`
+	CacheWrite12hTokens  int `gorm:"column:cache_write_12h_tokens"`
 	OriginalCostUsdCents *int64
 	CostUsdCents         int64
 	OriginalCostUSD      *string `gorm:"column:original_cost_usd;type:numeric(38,18)"`
@@ -351,6 +353,10 @@ type SupplyModel struct {
 	EmployeeCachedInputPrice    money.Decimal  `gorm:"type:numeric(38,18)"`
 	EmployeeCacheWritePrice     *money.Decimal `gorm:"type:numeric(38,18)"`
 	EmployeeCacheWriteFlatPrice *money.Decimal `gorm:"type:numeric(38,18)"`
+	EmployeeCacheWrite5mPrice   *money.Decimal `gorm:"column:employee_cache_write_5m_price;type:numeric(38,18)"`
+	EmployeeCacheWrite1hPrice   *money.Decimal `gorm:"column:employee_cache_write_1h_price;type:numeric(38,18)"`
+	EmployeeCacheWrite30mPrice  *money.Decimal `gorm:"column:employee_cache_write_30m_price;type:numeric(38,18)"`
+	EmployeeCacheWrite12hPrice  *money.Decimal `gorm:"column:employee_cache_write_12h_price;type:numeric(38,18)"`
 	Manufacturer                string
 	ManufacturerSource          string
 	CreatedAt                   time.Time
@@ -370,6 +376,10 @@ type SupplyModelOffer struct {
 	CachedInputPrice          money.Decimal  `gorm:"type:numeric(38,18)"`
 	CacheWritePrice           *money.Decimal `gorm:"type:numeric(38,18)"`
 	CacheWriteFlatPrice       *money.Decimal `gorm:"type:numeric(38,18)"`
+	CacheWrite5mPrice         *money.Decimal `gorm:"column:cache_write_5m_price;type:numeric(38,18)"`
+	CacheWrite1hPrice         *money.Decimal `gorm:"column:cache_write_1h_price;type:numeric(38,18)"`
+	CacheWrite30mPrice        *money.Decimal `gorm:"column:cache_write_30m_price;type:numeric(38,18)"`
+	CacheWrite12hPrice        *money.Decimal `gorm:"column:cache_write_12h_price;type:numeric(38,18)"`
 	CacheWritePricingContract string
 	Weight                    int
 	MaxInputTokens            int64
@@ -409,6 +419,10 @@ type SupplyReservation struct {
 	EmployeeCachedInputPrice    money.Decimal  `gorm:"type:numeric(38,18)"`
 	EmployeeCacheWritePrice     *money.Decimal `gorm:"type:numeric(38,18)"`
 	EmployeeCacheWriteFlatPrice *money.Decimal `gorm:"type:numeric(38,18)"`
+	EmployeeCacheWrite5mPrice   *money.Decimal `gorm:"column:employee_cache_write_5m_price;type:numeric(38,18)"`
+	EmployeeCacheWrite1hPrice   *money.Decimal `gorm:"column:employee_cache_write_1h_price;type:numeric(38,18)"`
+	EmployeeCacheWrite30mPrice  *money.Decimal `gorm:"column:employee_cache_write_30m_price;type:numeric(38,18)"`
+	EmployeeCacheWrite12hPrice  *money.Decimal `gorm:"column:employee_cache_write_12h_price;type:numeric(38,18)"`
 	EmployeeReservedAmount      money.Decimal  `gorm:"type:numeric(38,18)"`
 	EmployeeSettledAmount       *money.Decimal `gorm:"type:numeric(38,18)"`
 	ID                          string         `gorm:"primaryKey;type:uuid"`
@@ -436,6 +450,10 @@ type SupplyReservation struct {
 	CachedInputPrice            money.Decimal  `gorm:"type:numeric(38,18)"`
 	CacheWritePrice             *money.Decimal `gorm:"type:numeric(38,18)"`
 	CacheWriteFlatPrice         *money.Decimal `gorm:"type:numeric(38,18)"`
+	CacheWrite5mPrice           *money.Decimal `gorm:"column:cache_write_5m_price;type:numeric(38,18)"`
+	CacheWrite1hPrice           *money.Decimal `gorm:"column:cache_write_1h_price;type:numeric(38,18)"`
+	CacheWrite30mPrice          *money.Decimal `gorm:"column:cache_write_30m_price;type:numeric(38,18)"`
+	CacheWrite12hPrice          *money.Decimal `gorm:"column:cache_write_12h_price;type:numeric(38,18)"`
 	CacheWritePricingContract   string
 	MaxInputTokens              int64
 	MaxOutputTokens             int64

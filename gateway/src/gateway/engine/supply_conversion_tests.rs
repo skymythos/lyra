@@ -797,3 +797,200 @@ async fn unverified_buffered_usage_keeps_bounded_native_facts_and_model() {
         }
     }
 }
+
+fn native_ttl_stream(upstream: &str) -> String {
+    let source = String::from_utf8(native_stream(upstream).to_vec()).unwrap();
+    if upstream == "anthropic_messages" {
+        source.replace(
+            "\"input_tokens\":8,\"output_tokens\":0",
+            "\"input_tokens\":8,\"output_tokens\":0,\"cache_creation_input_tokens\":5,\"cache_creation\":{\"ephemeral_5m_input_tokens\":2,\"ephemeral_1h_input_tokens\":4}",
+        ).replace(
+            "\"output_tokens\":3",
+            "\"output_tokens\":3,\"cache_creation\":{\"ephemeral_1h_input_tokens\":3}",
+        )
+    } else {
+        source.replace(
+            "\"prompt_tokens\":11",
+            "\"prompt_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":2,\"cache_write_tokens\":5,\"cache_write_tokens_details\":{\"ttl_30m_tokens\":2,\"ttl_12h_tokens\":3}}",
+        )
+    }
+}
+
+fn expected_ttl_usage(upstream: &str) -> Value {
+    if upstream == "anthropic_messages" {
+        json!({"input_tokens":8,"output_tokens":3,"cache_creation_input_tokens":5,
+            "cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}})
+    } else {
+        json!({"prompt_tokens":11,"completion_tokens":3,"total_tokens":14,
+            "prompt_tokens_details":{"cached_tokens":2,"cache_write_tokens":5,
+                "cache_write_tokens_details":{"ttl_30m_tokens":2,"ttl_12h_tokens":3}}})
+    }
+}
+
+#[tokio::test]
+async fn converted_stream_partial_ttl_usage_reports_native_buckets() {
+    for (path, entry, upstream) in conversion_cases() {
+        let wire = Bytes::from(native_ttl_stream(upstream));
+        let supplier = http_fixture_with_headers(provider_headers(), move |_, _| {
+            (StatusCode::OK, "text/event-stream", wire.clone())
+        })
+        .await;
+        let (mut harness, _callback) =
+            supply_harness_for_routes(vec![(supplier.url.clone(), upstream)], true, entry).await;
+        harness.engine.text_stream_conversion_enabled = true;
+        let mut input = client_input(path);
+        input["stream"] = json!(true);
+        let (status, _, body, reports) = run_at_path(&harness, path, input).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("hello"));
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].delivery_status, "completed");
+        assert_eq!(
+            Value::Object(reports[0].token_detail.usage.clone()),
+            expected_ttl_usage(upstream)
+        );
+    }
+}
+
+#[tokio::test]
+async fn truncated_converted_stream_reports_only_known_ttl_facts() {
+    use crate::gateway::{
+        delivery::{ConvertedStreamBody, ConvertedStreamOwner},
+        protocol_adapter::{AdapterKind, StreamAdapter, convert_request},
+    };
+    for upstream in ["anthropic_messages", "openai_chat_completions"] {
+        let (_reporter, uploader, _, mut finalizer) =
+            cancellation_drain_harness("ttl-truncated", true);
+        finalizer.upstream_request_id = "provider-request-id".into();
+        let (kind, context, usage_path, terminal) = if upstream == "anthropic_messages" {
+            let kind = AdapterKind::ResponsesToMessages;
+            let context = convert_request(
+                kind,
+                br#"{"model":"m","input":"hi","max_output_tokens":16}"#,
+            )
+            .unwrap()
+            .response_context;
+            (kind, context, "/v1/messages", "event: message_stop")
+        } else {
+            (
+                AdapterKind::MessagesToChat,
+                None,
+                "/v1/chat/completions",
+                "data: [DONE]",
+            )
+        };
+        let source = native_ttl_stream(upstream);
+        let (wire, _) = source.split_once(terminal).unwrap();
+        let wire = wire.replace("\"ephemeral_5m_input_tokens\":2", "\"ephemeral_5m_input_tokens\":2,\"secret\":\"provider-secret\",\"ttl_future_tokens\":99")
+            .replace("\"ttl_30m_tokens\":2", "\"ttl_30m_tokens\":2,\"secret\":\"provider-secret\",\"ttl_future_tokens\":99");
+        let adapter = StreamAdapter::new(kind, context).unwrap();
+        let body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+            Full::new(Bytes::from(wire)),
+            adapter,
+            finalizer.with_usage_path(usage_path),
+            Duration::from_secs(1),
+        ));
+        assert!(body.collect().await.is_err());
+        let reports = uploader.0.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].delivery_status, "unknown");
+        assert_eq!(
+            Value::Object(reports[0].token_detail.usage.clone()),
+            expected_ttl_usage(upstream)
+        );
+        assert!(
+            !serde_json::to_string(&reports[0])
+                .unwrap()
+                .contains("provider-secret")
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_buffered_conversion_reports_only_known_ttl_facts() {
+    for (path, entry, upstream) in conversion_cases() {
+        let mut native = native_response(upstream);
+        let mut expected = expected_ttl_usage(upstream);
+        if upstream == "anthropic_messages" {
+            expected["cache_creation_input_tokens"] = json!(6);
+            expected["cache_creation_input_1h_tokens"] = json!(3);
+        } else {
+            expected["prompt_tokens_details"]["cached_tokens"] = json!(12);
+        }
+        native["usage"] = expected.clone();
+        let details = if upstream == "anthropic_messages" {
+            &mut native["usage"]["cache_creation"]
+        } else {
+            &mut native["usage"]["prompt_tokens_details"]["cache_write_tokens_details"]
+        };
+        details["secret"] = json!("provider-secret");
+        details["ttl_future_tokens"] = json!(99);
+        details["nested"] = json!({"ttl_30m_tokens":123});
+        // Extra Responses-shaped details cannot establish native settlement,
+        // but bounded review facts still retain their numeric TTL leaves.
+        native["usage"]["input_tokens_details"] = json!({
+            "cache_write_tokens":5,
+            "cache_write_tokens_details":{"ttl_30m_tokens":2,"ttl_12h_tokens":"provider-secret","ttl_future_tokens":9},
+        });
+        expected["input_tokens_details"] = json!({
+            "cache_write_tokens":5,"cache_write_tokens_details":{"ttl_30m_tokens":2},
+        });
+        let provider_body = json_bytes(native);
+        let supplier = http_fixture_with_headers(provider_headers(), move |_, _| {
+            (StatusCode::OK, "application/json", provider_body.clone())
+        })
+        .await;
+        let (harness, _callback) =
+            supply_harness_for_routes(vec![(supplier.url.clone(), upstream)], true, entry).await;
+        let (status, _, _, reports) = run_at_path(&harness, path, client_input(path)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].delivery_status, "unknown");
+        assert_eq!(
+            Value::Object(reports[0].token_detail.usage.clone()),
+            expected
+        );
+        assert!(
+            !serde_json::to_string(&reports[0])
+                .unwrap()
+                .contains("provider-secret")
+        );
+    }
+}
+
+#[tokio::test]
+async fn conflicting_stream_ttl_facts_are_omitted_from_failure_report() {
+    use crate::gateway::{
+        delivery::{ConvertedStreamBody, ConvertedStreamOwner},
+        protocol_adapter::{AdapterKind, StreamAdapter},
+    };
+    let (_reporter, uploader, _, mut finalizer) = cancellation_drain_harness("ttl-conflict", true);
+    finalizer.upstream_request_id = "provider-request-id".into();
+    let source = native_ttl_stream("openai_chat_completions");
+    let (prefix, _) = source.split_once("data: [DONE]").unwrap();
+    // A named Chat event is invalid. Its observed usage conflicts with the
+    // earlier authoritative TTL, so neither value may become a review fact.
+    let wire = format!(
+        "{prefix}event: unexpected\ndata: {{\"usage\":{{\"prompt_tokens_details\":{{\"cache_write_tokens_details\":{{\"ttl_30m_tokens\":4,\"ttl_12h_tokens\":3}}}}}}}}\n\n"
+    );
+    let adapter = StreamAdapter::new(AdapterKind::MessagesToChat, None).unwrap();
+    let body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+        Full::new(Bytes::from(wire)),
+        adapter,
+        finalizer.with_usage_path("/v1/chat/completions"),
+        Duration::from_secs(1),
+    ));
+    assert!(body.collect().await.is_err());
+    let reports = uploader.0.lock().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].delivery_status, "unknown");
+    let mut expected = expected_ttl_usage("openai_chat_completions");
+    expected["prompt_tokens_details"]["cache_write_tokens_details"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ttl_30m_tokens");
+    assert_eq!(
+        Value::Object(reports[0].token_detail.usage.clone()),
+        expected
+    );
+}

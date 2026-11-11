@@ -1,0 +1,23 @@
+-- Tier prices are optional until an offer explicitly selects TTL pricing.
+ALTER TABLE supply_models ADD COLUMN IF NOT EXISTS employee_cache_write_5m_price numeric(38,18) CHECK (employee_cache_write_5m_price >= 0);
+ALTER TABLE supply_models ADD COLUMN IF NOT EXISTS employee_cache_write_1h_price numeric(38,18) CHECK (employee_cache_write_1h_price >= 0);
+ALTER TABLE supply_models ADD COLUMN IF NOT EXISTS employee_cache_write_30m_price numeric(38,18) CHECK (employee_cache_write_30m_price >= 0);
+ALTER TABLE supply_models ADD COLUMN IF NOT EXISTS employee_cache_write_12h_price numeric(38,18) CHECK (employee_cache_write_12h_price >= 0);
+ALTER TABLE supply_model_offers ADD COLUMN IF NOT EXISTS cache_write_5m_price numeric(38,18) CHECK (cache_write_5m_price >= 0);
+ALTER TABLE supply_model_offers ADD COLUMN IF NOT EXISTS cache_write_1h_price numeric(38,18) CHECK (cache_write_1h_price >= 0);
+ALTER TABLE supply_model_offers ADD COLUMN IF NOT EXISTS cache_write_30m_price numeric(38,18) CHECK (cache_write_30m_price >= 0);
+ALTER TABLE supply_model_offers ADD COLUMN IF NOT EXISTS cache_write_12h_price numeric(38,18) CHECK (cache_write_12h_price >= 0);
+ALTER TABLE supply_reservations ADD COLUMN IF NOT EXISTS cache_write_5m_price numeric(38,18) CHECK (cache_write_5m_price >= 0);
+ALTER TABLE supply_reservations ADD COLUMN IF NOT EXISTS cache_write_1h_price numeric(38,18) CHECK (cache_write_1h_price >= 0);
+ALTER TABLE supply_reservations ADD COLUMN IF NOT EXISTS cache_write_30m_price numeric(38,18) CHECK (cache_write_30m_price >= 0);
+ALTER TABLE supply_reservations ADD COLUMN IF NOT EXISTS cache_write_12h_price numeric(38,18) CHECK (cache_write_12h_price >= 0);
+ALTER TABLE supply_reservations ADD COLUMN IF NOT EXISTS employee_cache_write_5m_price numeric(38,18) CHECK (employee_cache_write_5m_price >= 0);
+ALTER TABLE supply_reservations ADD COLUMN IF NOT EXISTS employee_cache_write_1h_price numeric(38,18) CHECK (employee_cache_write_1h_price >= 0);
+ALTER TABLE supply_reservations ADD COLUMN IF NOT EXISTS employee_cache_write_30m_price numeric(38,18) CHECK (employee_cache_write_30m_price >= 0);
+ALTER TABLE supply_reservations ADD COLUMN IF NOT EXISTS employee_cache_write_12h_price numeric(38,18) CHECK (employee_cache_write_12h_price >= 0);
+ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS cache_write_30m_tokens integer NOT NULL DEFAULT 0 CHECK (cache_write_30m_tokens >= 0);
+ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS cache_write_12h_tokens integer NOT NULL DEFAULT 0 CHECK (cache_write_12h_tokens >= 0);
+ALTER TABLE supply_model_offers DROP CONSTRAINT IF EXISTS supply_model_offers_cache_write_pricing_contract_check;
+ALTER TABLE supply_model_offers ADD CONSTRAINT supply_model_offers_cache_write_pricing_contract_check CHECK (cache_write_pricing_contract IN ('', 'flat_total_v1', 'ttl_split_v1'));
+ALTER TABLE supply_reservations DROP CONSTRAINT IF EXISTS supply_reservations_cache_write_pricing_contract_check;
+ALTER TABLE supply_reservations ADD CONSTRAINT supply_reservations_cache_write_pricing_contract_check CHECK (cache_write_pricing_contract IN ('', 'flat_total_v1', 'ttl_split_v1'));

@@ -378,9 +378,7 @@ impl StreamAdapter {
     fn merge_authoritative_usage(&mut self, usage: &Value) -> Result<(), ConversionError> {
         if let Some(fields) = usage.as_object() {
             let mut merged = self.usage_accumulator.clone();
-            for (name, value) in fields {
-                merged.insert(name.clone(), value.clone());
-            }
+            merge_usage_snapshot(&mut merged, fields);
             let bytes = serde_json::to_vec(&merged)
                 .map_err(|_| error("$.usage", "cannot encode usage snapshot"))?;
             if merged.len() > MAX_NATIVE_USAGE_FIELDS || bytes.len() > MAX_NATIVE_USAGE_BYTES {
@@ -392,6 +390,21 @@ impl StreamAdapter {
             self.usage_accumulator = merged;
         }
         Ok(())
+    }
+}
+
+// A partial provider update replaces observed leaves, including corrections,
+// while omitted nested counters retain their last authoritative values.
+fn merge_usage_snapshot(destination: &mut Map<String, Value>, source: &Map<String, Value>) {
+    for (name, value) in source {
+        match (destination.get_mut(name), value) {
+            (Some(Value::Object(existing)), Value::Object(update)) => {
+                merge_usage_snapshot(existing, update);
+            }
+            _ => {
+                destination.insert(name.clone(), value.clone());
+            }
+        }
     }
 }
 
@@ -910,9 +923,7 @@ impl AnthropicState {
             if tokens < previous {
                 return Err(error("$.usage.output_tokens", "cumulative usage decreased"));
             }
-            for (name, value) in usage {
-                self.usage.insert(name.clone(), value.clone());
-            }
+            merge_usage_snapshot(&mut self.usage, usage);
         }
         Ok(())
     }

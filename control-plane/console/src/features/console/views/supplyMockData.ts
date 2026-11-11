@@ -590,7 +590,12 @@ export async function workspaceSupplyModels(_signal?: AbortSignal) {
   await delay()
   return { items: clone(store.models.map(model => ({...model,
     employee_cache_write_price: model.employee_cache_write_price ?? null, employee_cache_write_flat_price: model.employee_cache_write_flat_price ?? null,
-    offers: model.offers.map(offer => ({...offer, cache_write_price: offer.cache_write_price ?? null, cache_write_flat_price: offer.cache_write_flat_price ?? null, cache_write_pricing_contract: offer.cache_write_pricing_contract ?? '', max_billable_input_tokens: offer.max_billable_input_tokens ?? null}))
+    employee_cache_write_5m_price: model.employee_cache_write_5m_price ?? null,
+    employee_cache_write_1h_price: model.employee_cache_write_1h_price ?? null,
+    employee_cache_write_30m_price: model.employee_cache_write_30m_price ?? null,
+    employee_cache_write_12h_price: model.employee_cache_write_12h_price ?? null,
+
+    offers: model.offers.map(offer => ({...offer, cache_write_price: offer.cache_write_price ?? null, cache_write_flat_price: offer.cache_write_flat_price ?? null, cache_write_5m_price: offer.cache_write_5m_price ?? null, cache_write_1h_price: offer.cache_write_1h_price ?? null, cache_write_30m_price: offer.cache_write_30m_price ?? null, cache_write_12h_price: offer.cache_write_12h_price ?? null, cache_write_pricing_contract: offer.cache_write_pricing_contract ?? '', max_billable_input_tokens: offer.max_billable_input_tokens ?? null}))
   }))) }
 }
 
@@ -878,6 +883,10 @@ export async function workspaceSupplyUpsertModel(input: {
   employee_cached_input_price: string
   employee_cache_write_price?: string | null
   employee_cache_write_flat_price?: string | null
+  employee_cache_write_5m_price?: string | null
+  employee_cache_write_1h_price?: string | null
+  employee_cache_write_30m_price?: string | null
+  employee_cache_write_12h_price?: string | null
   modalities?: string[]
   exposed_protocols?: string[] | null
 }) {
@@ -891,6 +900,10 @@ export async function workspaceSupplyUpsertModel(input: {
     existing.employee_cached_input_price = input.employee_cached_input_price
     if (input.employee_cache_write_price !== undefined) existing.employee_cache_write_price = input.employee_cache_write_price
     if (input.employee_cache_write_flat_price !== undefined) existing.employee_cache_write_flat_price = input.employee_cache_write_flat_price
+    if (input.employee_cache_write_5m_price !== undefined) existing.employee_cache_write_5m_price = input.employee_cache_write_5m_price
+    if (input.employee_cache_write_1h_price !== undefined) existing.employee_cache_write_1h_price = input.employee_cache_write_1h_price
+    if (input.employee_cache_write_30m_price !== undefined) existing.employee_cache_write_30m_price = input.employee_cache_write_30m_price
+    if (input.employee_cache_write_12h_price !== undefined) existing.employee_cache_write_12h_price = input.employee_cache_write_12h_price
     existing.modalities = input.modalities
     if (input.exposed_protocols !== undefined) existing.exposed_protocols = input.exposed_protocols
     existing.updated_at = new Date().toISOString()
@@ -906,6 +919,10 @@ export async function workspaceSupplyUpsertModel(input: {
     employee_cached_input_price: input.employee_cached_input_price,
     employee_cache_write_price: input.employee_cache_write_price ?? null,
     employee_cache_write_flat_price: input.employee_cache_write_flat_price ?? null,
+    employee_cache_write_5m_price: input.employee_cache_write_5m_price ?? null,
+    employee_cache_write_1h_price: input.employee_cache_write_1h_price ?? null,
+    employee_cache_write_30m_price: input.employee_cache_write_30m_price ?? null,
+    employee_cache_write_12h_price: input.employee_cache_write_12h_price ?? null,
     modalities: input.modalities,
     exposed_protocols: input.exposed_protocols ?? null,
     offers: [],
@@ -926,6 +943,10 @@ export async function workspaceSupplyUpsertOffer(input: {
   cached_input_price: string
   cache_write_price?: string | null
   cache_write_flat_price?: string | null
+  cache_write_5m_price?: string | null
+  cache_write_1h_price?: string | null
+  cache_write_30m_price?: string | null
+  cache_write_12h_price?: string | null
   cache_write_pricing_contract?: string
   max_billable_input_tokens?: number | null
   weight: number
@@ -961,6 +982,10 @@ export async function workspaceSupplyUpsertOffer(input: {
       cached_input_price: input.cached_input_price,
       ...(input.cache_write_price !== undefined ? {cache_write_price:input.cache_write_price} : {}),
       ...(input.cache_write_flat_price !== undefined ? {cache_write_flat_price:input.cache_write_flat_price} : {}),
+      ...(input.cache_write_5m_price !== undefined ? {cache_write_5m_price:input.cache_write_5m_price} : {}),
+      ...(input.cache_write_1h_price !== undefined ? {cache_write_1h_price:input.cache_write_1h_price} : {}),
+      ...(input.cache_write_30m_price !== undefined ? {cache_write_30m_price:input.cache_write_30m_price} : {}),
+      ...(input.cache_write_12h_price !== undefined ? {cache_write_12h_price:input.cache_write_12h_price} : {}),
       ...(input.cache_write_pricing_contract !== undefined ? {cache_write_pricing_contract:input.cache_write_pricing_contract} : {}),
       max_billable_input_tokens: input.max_billable_input_tokens ?? null,
       weight: input.weight,
@@ -983,6 +1008,10 @@ export async function workspaceSupplyUpsertOffer(input: {
     cached_input_price: input.cached_input_price,
     cache_write_price: input.cache_write_price ?? null,
     cache_write_flat_price: input.cache_write_flat_price ?? null,
+    cache_write_5m_price: input.cache_write_5m_price ?? null,
+    cache_write_1h_price: input.cache_write_1h_price ?? null,
+    cache_write_30m_price: input.cache_write_30m_price ?? null,
+    cache_write_12h_price: input.cache_write_12h_price ?? null,
     cache_write_pricing_contract: input.cache_write_pricing_contract ?? '',
     max_billable_input_tokens: input.max_billable_input_tokens ?? null,
     weight: input.weight,
@@ -1121,6 +1150,10 @@ export async function workspaceSupplyImportProviderCatalog(input: {
           employee_cached_input_price: item.employee_cached_input_price ?? item.cached_input_price ?? '0',
           employee_cache_write_price: item.employee_cache_write_price === undefined ? item.cache_write_price ?? null : item.employee_cache_write_price,
           employee_cache_write_flat_price: item.employee_cache_write_flat_price ?? null,
+          employee_cache_write_5m_price: item.employee_cache_write_5m_price ?? null,
+          employee_cache_write_1h_price: item.employee_cache_write_1h_price ?? null,
+          employee_cache_write_30m_price: item.employee_cache_write_30m_price ?? null,
+          employee_cache_write_12h_price: item.employee_cache_write_12h_price ?? null,
           modalities: item.model_modalities ?? ['text'],
           offers: [],
           created_at: new Date().toISOString(),
@@ -1150,6 +1183,10 @@ export async function workspaceSupplyImportProviderCatalog(input: {
       cached_input_price: item.cached_input_price,
       cache_write_price: item.cache_write_price ?? null,
       cache_write_flat_price: item.cache_write_flat_price ?? null,
+      cache_write_5m_price: item.cache_write_5m_price ?? null,
+      cache_write_1h_price: item.cache_write_1h_price ?? null,
+      cache_write_30m_price: item.cache_write_30m_price ?? null,
+      cache_write_12h_price: item.cache_write_12h_price ?? null,
       cache_write_pricing_contract: item.cache_write_pricing_contract ?? '',
       max_billable_input_tokens: item.max_billable_input_tokens ?? null,
       weight: item.weight,

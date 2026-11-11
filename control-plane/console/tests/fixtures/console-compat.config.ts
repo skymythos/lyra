@@ -29,6 +29,13 @@ export default defineConfig({
             fixture = fixture.replace("cache_write_pricing_contract: offer.cache_write_pricing_contract ?? '', ", '')
             fixture = fixture.replace('  await delay(300)\n  const existing = input.id ? findModel(input.id) : undefined', '  ;(window as any).__lastModelInput = input\n  await delay(300)\n  const existing = input.id ? findModel(input.id) : undefined')
           }
+          if (process.env.LEGACY_TTL_FIXTURE) {
+            for (const ttl of ['5m', '1h', '30m', '12h']) {
+              fixture = fixture.replace(`    employee_cache_write_${ttl}_price: model.employee_cache_write_${ttl}_price ?? null,\n`, '')
+              fixture = fixture.replace(`cache_write_${ttl}_price: offer.cache_write_${ttl}_price ?? null, `, '')
+            }
+            fixture = fixture.replace('  await delay(300)\n  const existing = input.id ? findModel(input.id) : undefined', '  ;(window as any).__lastModelInput = input\n  await delay(300)\n  const existing = input.id ? findModel(input.id) : undefined')
+          }
           return fixture
         }
       }

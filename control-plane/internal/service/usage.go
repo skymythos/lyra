@@ -20,19 +20,21 @@ type UsageService struct {
 }
 
 type usageSplitRowView struct {
-	ID                 string  `json:"id"`
-	Label              string  `json:"label"`
-	Subtitle           string  `json:"subtitle,omitempty"`
-	CostUsd            float64 `json:"cost_usd"`
-	CostUsdExact       string  `json:"cost_usd_exact"`
-	Requests           int64   `json:"requests"`
-	InputTokens        int64   `json:"input_tokens"`
-	OutputTokens       int64   `json:"output_tokens"`
-	CachedTokens       int64   `json:"cached_tokens"`
-	CacheWrite5mTokens int64   `json:"cache_write_5m_tokens"`
-	CacheWrite1hTokens int64   `json:"cache_write_1h_tokens"`
-	CacheWriteTokens   int64   `json:"cache_write_tokens"`
-	SharePct           float64 `json:"share_pct"`
+	ID                  string  `json:"id"`
+	Label               string  `json:"label"`
+	Subtitle            string  `json:"subtitle,omitempty"`
+	CostUsd             float64 `json:"cost_usd"`
+	CostUsdExact        string  `json:"cost_usd_exact"`
+	Requests            int64   `json:"requests"`
+	InputTokens         int64   `json:"input_tokens"`
+	OutputTokens        int64   `json:"output_tokens"`
+	CachedTokens        int64   `json:"cached_tokens"`
+	CacheWrite5mTokens  int64   `json:"cache_write_5m_tokens"`
+	CacheWrite1hTokens  int64   `json:"cache_write_1h_tokens"`
+	CacheWriteTokens    int64   `json:"cache_write_tokens"`
+	CacheWrite30mTokens int64   `json:"cache_write_30m_tokens"`
+	CacheWrite12hTokens int64   `json:"cache_write_12h_tokens"`
+	SharePct            float64 `json:"share_pct"`
 }
 
 func usageSplitResponse(rows []usageSplitRowView, totalCost float64, totalCostExact string, total int64, page pagination.Params, explicitPage bool) map[string]any {
@@ -165,7 +167,9 @@ func (s *UsageService) Split(ctx transporthttp.Context) error {
 			Requests: r.Requests, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens,
 			CachedTokens: r.CachedTokens, CacheWrite5mTokens: r.CacheWrite5mTokens,
 			CacheWrite1hTokens: r.CacheWrite1hTokens, SharePct: share,
-			CacheWriteTokens: r.CacheWriteTokens,
+			CacheWriteTokens:    r.CacheWriteTokens,
+			CacheWrite30mTokens: r.CacheWrite30mTokens,
+			CacheWrite12hTokens: r.CacheWrite12hTokens,
 		})
 	}
 	freshnessHeader(ctx)
@@ -194,22 +198,24 @@ func (s *UsageService) ModelMetrics(ctx transporthttp.Context) error {
 		FullMsP95          *float64 `json:"full_ms_p95"`
 	}
 	type metricView struct {
-		Model              string           `json:"model"`
-		Requests           int64            `json:"requests"`
-		FirstTokenMsP50    float64          `json:"first_token_ms_p50"`
-		FirstTokenMsP95    float64          `json:"first_token_ms_p95"`
-		FullP50Ms          float64          `json:"full_p50_ms"`
-		FullP95Ms          float64          `json:"full_p95_ms"`
-		SuccessRatePercent float64          `json:"success_rate_percent"`
-		InputTokens        int64            `json:"input_tokens"`
-		OutputTokens       int64            `json:"output_tokens"`
-		CachedTokens       int64            `json:"cached_tokens"`
-		CacheWrite5mTokens int64            `json:"cache_write_5m_tokens"`
-		CacheWrite1hTokens int64            `json:"cache_write_1h_tokens"`
-		CacheWriteTokens   int64            `json:"cache_write_tokens"`
-		CostUsd            float64          `json:"cost_usd"`
-		CostUsdExact       string           `json:"cost_usd_exact"`
-		Health             *modelHealthView `json:"health"`
+		Model               string           `json:"model"`
+		Requests            int64            `json:"requests"`
+		FirstTokenMsP50     float64          `json:"first_token_ms_p50"`
+		FirstTokenMsP95     float64          `json:"first_token_ms_p95"`
+		FullP50Ms           float64          `json:"full_p50_ms"`
+		FullP95Ms           float64          `json:"full_p95_ms"`
+		SuccessRatePercent  float64          `json:"success_rate_percent"`
+		InputTokens         int64            `json:"input_tokens"`
+		OutputTokens        int64            `json:"output_tokens"`
+		CachedTokens        int64            `json:"cached_tokens"`
+		CacheWrite5mTokens  int64            `json:"cache_write_5m_tokens"`
+		CacheWrite1hTokens  int64            `json:"cache_write_1h_tokens"`
+		CacheWriteTokens    int64            `json:"cache_write_tokens"`
+		CacheWrite30mTokens int64            `json:"cache_write_30m_tokens"`
+		CacheWrite12hTokens int64            `json:"cache_write_12h_tokens"`
+		CostUsd             float64          `json:"cost_usd"`
+		CostUsdExact        string           `json:"cost_usd_exact"`
+		Health              *modelHealthView `json:"health"`
 	}
 	out := make([]metricView, 0, len(result.Items))
 	for _, m := range result.Items {
@@ -223,22 +229,24 @@ func (s *UsageService) ModelMetrics(ctx transporthttp.Context) error {
 			}
 		}
 		out = append(out, metricView{
-			Model:              m.Model,
-			Requests:           m.Requests,
-			FirstTokenMsP50:    m.FirstTokenMsP50,
-			FirstTokenMsP95:    m.FirstTokenMsP95,
-			FullP50Ms:          m.FullP50Ms,
-			FullP95Ms:          m.FullP95Ms,
-			SuccessRatePercent: m.SuccessRatePercent,
-			InputTokens:        m.InputTokens,
-			OutputTokens:       m.OutputTokens,
-			CachedTokens:       m.CachedTokens,
-			CacheWrite5mTokens: m.CacheWrite5mTokens,
-			CacheWrite1hTokens: m.CacheWrite1hTokens,
-			CacheWriteTokens:   m.CacheWriteTokens,
-			CostUsd:            m.CostUSD,
-			CostUsdExact:       m.CostUSDExact,
-			Health:             health,
+			Model:               m.Model,
+			Requests:            m.Requests,
+			FirstTokenMsP50:     m.FirstTokenMsP50,
+			FirstTokenMsP95:     m.FirstTokenMsP95,
+			FullP50Ms:           m.FullP50Ms,
+			FullP95Ms:           m.FullP95Ms,
+			SuccessRatePercent:  m.SuccessRatePercent,
+			InputTokens:         m.InputTokens,
+			OutputTokens:        m.OutputTokens,
+			CachedTokens:        m.CachedTokens,
+			CacheWrite5mTokens:  m.CacheWrite5mTokens,
+			CacheWrite1hTokens:  m.CacheWrite1hTokens,
+			CacheWriteTokens:    m.CacheWriteTokens,
+			CacheWrite30mTokens: m.CacheWrite30mTokens,
+			CacheWrite12hTokens: m.CacheWrite12hTokens,
+			CostUsd:             m.CostUSD,
+			CostUsdExact:        m.CostUSDExact,
+			Health:              health,
 		})
 	}
 	freshnessHeader(ctx)

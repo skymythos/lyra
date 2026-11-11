@@ -40,40 +40,44 @@ type TrendPoint struct {
 
 // SplitRow is one grouped row of the cost/request split (§7.3).
 type SplitRow struct {
-	ID                 string
-	Label              string
-	Subtitle           string
-	InputTokens        int64
-	OutputTokens       int64
-	CachedTokens       int64
-	CacheWrite5mTokens int64
-	CacheWrite1hTokens int64
-	CacheWriteTokens   int64
-	CostUsdCents       int64
-	CostUSD            float64
-	CostUSDExact       string
-	Requests           int64
+	ID                  string
+	Label               string
+	Subtitle            string
+	InputTokens         int64
+	OutputTokens        int64
+	CachedTokens        int64
+	CacheWrite5mTokens  int64
+	CacheWrite1hTokens  int64
+	CacheWriteTokens    int64
+	CacheWrite30mTokens int64
+	CacheWrite12hTokens int64
+	CostUsdCents        int64
+	CostUSD             float64
+	CostUSDExact        string
+	Requests            int64
 }
 
 // ModelMetric is a per-model performance row (§7.4).
 type ModelMetric struct {
-	Model              string
-	Requests           int64
-	FirstTokenMsP50    float64
-	FirstTokenMsP95    float64
-	FullP50Ms          float64
-	FullP95Ms          float64
-	SuccessRatePercent float64
-	InputTokens        int64
-	OutputTokens       int64
-	CachedTokens       int64
-	CacheWrite5mTokens int64
-	CacheWrite1hTokens int64
-	CacheWriteTokens   int64
-	CostUsdCents       int64
-	CostUSD            float64
-	CostUSDExact       string
-	Health             *ModelHealth
+	Model               string
+	Requests            int64
+	FirstTokenMsP50     float64
+	FirstTokenMsP95     float64
+	FullP50Ms           float64
+	FullP95Ms           float64
+	SuccessRatePercent  float64
+	InputTokens         int64
+	OutputTokens        int64
+	CachedTokens        int64
+	CacheWrite5mTokens  int64
+	CacheWrite1hTokens  int64
+	CacheWriteTokens    int64
+	CacheWrite30mTokens int64
+	CacheWrite12hTokens int64
+	CostUsdCents        int64
+	CostUSD             float64
+	CostUSDExact        string
+	Health              *ModelHealth
 }
 
 type ModelHealthWindow struct {

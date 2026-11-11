@@ -118,6 +118,21 @@ func TestSupplyReserveRejectsNonUUIDBeforeRepository(t *testing.T) {
 	}
 }
 
+func TestSupplySettleRejectsNegativeTTLBucketsForAnyContract(t *testing.T) {
+	uc := &SupplyUsecase{repo: &supplyRepoProbe{}}
+	for _, field := range []string{"30m", "12h"} {
+		in := SupplySettleInput{Outcome: SupplyOutcomeSucceeded}
+		if field == "30m" {
+			in.CacheWrite30mTokens = -1
+		} else {
+			in.CacheWrite12hTokens = -1
+		}
+		if err := uc.Settle(context.Background(), in); err == nil {
+			t.Fatalf("negative %s bucket accepted", field)
+		}
+	}
+}
+
 func TestSupplyProviderBaseURLsValidationAndLegacyInput(t *testing.T) {
 	identities := NewIdentityUsecase(routingIdentityRepo{RoleAdmin})
 	tests := []struct {

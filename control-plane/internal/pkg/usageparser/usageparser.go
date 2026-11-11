@@ -29,19 +29,21 @@ const maxInt = int(^uint(0) >> 1)
 // TokenCounts is the flattened per-request token breakdown used for cost
 // computation and for the persisted usage record. Unset fields are 0.
 type TokenCounts struct {
-	InputTokens        int
-	OutputTokens       int
-	CachedTokens       int // cache-hit input tokens (billed at cached_input rate if catalog has one)
-	CacheWriteTokens   int // OpenAI cache writes, included in the provider's input total
-	ReasoningTokens    int // OpenAI o-series / Gemini thoughts — model reasoning rate, falling back to output
-	CacheWrite5mTokens int // Anthropic ephemeral 5m — separate rate in catalog if configured
-	CacheWrite1hTokens int // Anthropic ephemeral 1h
-	InputAudioTokens   int // subset of InputTokens with a modality-specific rate
-	OutputAudioTokens  int // subset of OutputTokens with a modality-specific rate
-	InputImageTokens   int // subset of InputTokens with a modality-specific rate
-	OutputImageTokens  int // subset of OutputTokens with a modality-specific rate
-	CachedOutputTokens int // cached output tokens, disjoint from OutputTokens
-	PricingIssue       string
+	InputTokens         int
+	OutputTokens        int
+	CachedTokens        int // cache-hit input tokens (billed at cached_input rate if catalog has one)
+	CacheWriteTokens    int // OpenAI cache writes, included in the provider's input total
+	ReasoningTokens     int // OpenAI o-series / Gemini thoughts — model reasoning rate, falling back to output
+	CacheWrite5mTokens  int // Anthropic ephemeral 5m — separate rate in catalog if configured
+	CacheWrite1hTokens  int // Anthropic ephemeral 1h
+	CacheWrite30mTokens int // OpenAI Responses cache write TTL detail, included in CacheWriteTokens
+	CacheWrite12hTokens int // OpenAI Responses cache write TTL detail, included in CacheWriteTokens
+	InputAudioTokens    int // subset of InputTokens with a modality-specific rate
+	OutputAudioTokens   int // subset of OutputTokens with a modality-specific rate
+	InputImageTokens    int // subset of InputTokens with a modality-specific rate
+	OutputImageTokens   int // subset of OutputTokens with a modality-specific rate
+	CachedOutputTokens  int // cached output tokens, disjoint from OutputTokens
+	PricingIssue        string
 }
 
 // Parse dispatches by family and returns disjoint billable buckets. Unknown
@@ -125,11 +127,15 @@ func parseOpenAI(u map[string]any) TokenCounts {
 			reader.fail("total_tokens does not match input and output tokens")
 		}
 	}
-	var cached, cacheWrite, reasoning, inputAudio, outputAudio, inputImage, outputImage int
+	var cached, cacheWrite, cacheWrite30m, cacheWrite12h, reasoning, inputAudio, outputAudio, inputImage, outputImage int
 	pricingIssue := ""
 	if details, ok := readFirstMap(u, "prompt_tokens_details", "input_tokens_details", "input_token_details"); ok {
 		cached = reader.readInt(details, "cached_tokens")
 		cacheWrite = reader.readInt(details, "cache_write_tokens")
+		if ttl, ok := readFirstMap(details, "cache_write_tokens_details"); ok {
+			cacheWrite30m = reader.readInt(ttl, "ttl_30m_tokens")
+			cacheWrite12h = reader.readInt(ttl, "ttl_12h_tokens")
+		}
 		inputAudio = reader.readInt(details, "audio_tokens")
 		inputImage = reader.readInt(details, "image_tokens")
 		if cached > 0 && (inputAudio > 0 || inputImage > 0) {
@@ -157,16 +163,18 @@ func parseOpenAI(u map[string]any) TokenCounts {
 	// INCLUSIVE of reasoning. Subtract so each bucket is disjoint and priced
 	// exactly once (cached at cached_input rate, reasoning at output rate).
 	return reader.finish(TokenCounts{
-		InputTokens:       ordinaryInput,
-		OutputTokens:      clampNonNeg(completion - reasoning),
-		CachedTokens:      cached,
-		CacheWriteTokens:  cacheWrite,
-		ReasoningTokens:   reasoning,
-		InputAudioTokens:  inputAudio,
-		OutputAudioTokens: outputAudio,
-		InputImageTokens:  inputImage,
-		OutputImageTokens: outputImage,
-		PricingIssue:      pricingIssue,
+		InputTokens:         ordinaryInput,
+		OutputTokens:        clampNonNeg(completion - reasoning),
+		CachedTokens:        cached,
+		CacheWriteTokens:    cacheWrite,
+		CacheWrite30mTokens: cacheWrite30m,
+		CacheWrite12hTokens: cacheWrite12h,
+		ReasoningTokens:     reasoning,
+		InputAudioTokens:    inputAudio,
+		OutputAudioTokens:   outputAudio,
+		InputImageTokens:    inputImage,
+		OutputImageTokens:   outputImage,
+		PricingIssue:        pricingIssue,
 	})
 }
 

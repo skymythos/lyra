@@ -1320,6 +1320,7 @@ pub(super) fn bounded_usage_facts(observations: &[Map<String, Value>]) -> Map<St
             "output_tokens",
             "cache_read_input_tokens",
             "cache_creation_input_tokens",
+            "cache_creation_input_1h_tokens",
             "prompt_tokens",
             "completion_tokens",
             "total_tokens",
@@ -1327,16 +1328,39 @@ pub(super) fn bounded_usage_facts(observations: &[Map<String, Value>]) -> Map<St
     );
     for (name, allowed) in [
         (
+            "cache_creation",
+            &["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"][..],
+        ),
+        (
             "prompt_tokens_details",
             &["cached_tokens", "cache_write_tokens"][..],
         ),
+        (
+            "input_tokens_details",
+            &["cached_tokens", "cache_write_tokens"][..],
+        ),
         ("completion_tokens_details", &["reasoning_tokens"][..]),
+        ("output_tokens_details", &["reasoning_tokens"][..]),
     ] {
         let nested: Vec<_> = observations
             .iter()
             .filter_map(|fields| fields.get(name).and_then(Value::as_object))
             .collect();
-        let fields = merge(&nested, allowed);
+        let mut fields = merge(&nested, allowed);
+        if matches!(name, "prompt_tokens_details" | "input_tokens_details") {
+            let ttl_observations: Vec<_> = nested
+                .iter()
+                .filter_map(|fields| {
+                    fields
+                        .get("cache_write_tokens_details")
+                        .and_then(Value::as_object)
+                })
+                .collect();
+            let ttl = merge(&ttl_observations, &["ttl_30m_tokens", "ttl_12h_tokens"]);
+            if !ttl.is_empty() {
+                fields.insert("cache_write_tokens_details".to_owned(), Value::Object(ttl));
+            }
+        }
         if !fields.is_empty() {
             result.insert(name.to_owned(), Value::Object(fields));
         }

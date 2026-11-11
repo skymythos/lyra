@@ -16,6 +16,7 @@ USAGE_REVIEW_UPGRADE = Path("control-plane/migrations/008_supply_usage_review_fa
 DECISION_BUDGET_UPGRADE = Path("control-plane/migrations/009_decision_input_budget.sql")
 UPSTREAM_REVIEW_UPGRADE = Path("control-plane/migrations/010_supply_upstream_request_review.sql")
 TEXT_CACHE_WRITE_FLAT_UPGRADE = Path("control-plane/migrations/011_text_cache_write_flat.sql")
+TEXT_CACHE_WRITE_TTL_UPGRADE = Path("control-plane/migrations/012_text_cache_write_ttl.sql")
 REQUIRED_TABLES = {
     "users", "sessions", "platform_settings",
     "api_keys", "usage_records",
@@ -242,8 +243,40 @@ def check_text_cache_write_flat_upgrade(canonical: str, content: str) -> list[st
         return ["flat cache-write upgrade must only add the canonical contract and price fields"]
     for table, field in fields:
         match = re.search(rf"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+{table}\s*\(.*?\n\);", canonical, re.IGNORECASE | re.DOTALL)
-        if match is None or normalize(field) not in normalize(match.group()):
+        canonical_field = field.replace("'flat_total_v1'))", "'flat_total_v1', 'ttl_split_v1'))")
+        if match is None or normalize(canonical_field) not in normalize(match.group()):
             return [f"canonical {table} must contain the flat cache-write contract field"]
+    return []
+
+
+def check_text_cache_write_ttl_upgrade(canonical: str, content: str) -> list[str]:
+    """Check the TTL prices, usage counters, and pricing contract upgrade."""
+    normalize = lambda value: re.sub(r"\s+", "", re.sub(r"(?m)^\s*--[^\n]*", "", value)).lower()
+    fields = []
+    for table, prefix in (("supply_models", "employee_"), ("supply_model_offers", ""),
+                          ("supply_reservations", ""), ("supply_reservations", "employee_")):
+        for tier in ("5m", "1h", "30m", "12h"):
+            name = f"{prefix}cache_write_{tier}_price"
+            fields.append((table, f"{name} numeric(38,18) CHECK ({name} >= 0)"))
+    for tier in ("30m", "12h"):
+        name = f"cache_write_{tier}_tokens"
+        fields.append(("usage_records", f"{name} integer NOT NULL DEFAULT 0 CHECK ({name} >= 0)"))
+    statements = [f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {field};" for table, field in fields]
+    for table in ("supply_model_offers", "supply_reservations"):
+        name = f"{table}_cache_write_pricing_contract_check"
+        statements.extend((f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name};",
+                           f"ALTER TABLE {table} ADD CONSTRAINT {name} CHECK (cache_write_pricing_contract IN ('', 'flat_total_v1', 'ttl_split_v1'));"))
+    if normalize(content) != normalize("\n".join(statements)):
+        return ["TTL cache-write upgrade must match the canonical prices, counters, and contract"]
+    for table, field in fields:
+        match = re.search(rf"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+{table}\s*\(.*?\n\);", canonical, re.IGNORECASE | re.DOTALL)
+        if match is None or normalize(field) not in normalize(match.group()):
+            return [f"canonical {table} must contain the TTL cache-write field"]
+    contract = "cache_write_pricing_contract text NOT NULL DEFAULT '' CHECK (cache_write_pricing_contract IN ('', 'flat_total_v1', 'ttl_split_v1'))"
+    for table in ("supply_model_offers", "supply_reservations"):
+        match = re.search(rf"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+{table}\s*\(.*?\n\);", canonical, re.IGNORECASE | re.DOTALL)
+        if match is None or normalize(contract) not in normalize(match.group()):
+            return [f"canonical {table} must contain the TTL cache-write contract"]
     return []
 
 
@@ -269,6 +302,8 @@ def check_schema(root: Path) -> list[str]:
             errors.extend(check_upstream_review_upgrade(schema.read_text(encoding="utf-8"), path.read_text(encoding="utf-8")))
         elif path == root / TEXT_CACHE_WRITE_FLAT_UPGRADE:
             errors.extend(check_text_cache_write_flat_upgrade(schema.read_text(encoding="utf-8"), path.read_text(encoding="utf-8")))
+        elif path == root / TEXT_CACHE_WRITE_TTL_UPGRADE:
+            errors.extend(check_text_cache_write_ttl_upgrade(schema.read_text(encoding="utf-8"), path.read_text(encoding="utf-8")))
         elif path != schema:
             errors.append(f"unexpected duplicate or historical SQL artifact: {path.relative_to(root)}")
     return errors

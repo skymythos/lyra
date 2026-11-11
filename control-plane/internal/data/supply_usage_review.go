@@ -77,6 +77,8 @@ type reviewReportFacts struct {
 	CacheWriteTokens        int    `json:"cache_write_tokens"`
 	CacheWrite5mTokens      int    `json:"cache_write_5m_tokens"`
 	CacheWrite1hTokens      int    `json:"cache_write_1h_tokens"`
+	CacheWrite30mTokens     int    `json:"cache_write_30m_tokens"`
+	CacheWrite12hTokens     int    `json:"cache_write_12h_tokens"`
 	OutputTokens            int    `json:"output_tokens"`
 	ReasoningTokens         int    `json:"reasoning_tokens"`
 	FirstTokenMs            int    `json:"first_token_ms"`
@@ -143,6 +145,7 @@ func recordUnpriceableSupplyUsageTx(tx *gorm.DB, fact *biz.GatewayUnpriceableSup
 		RedactedFields: redactedUsage + redactedTool,
 		InputTokens:    in.InputTokens, CachedTokens: in.CachedTokens, CacheWriteTokens: in.CacheWriteTokens,
 		CacheWrite5mTokens: in.CacheWrite5mTokens, CacheWrite1hTokens: in.CacheWrite1hTokens,
+		CacheWrite30mTokens: in.CacheWrite30mTokens, CacheWrite12hTokens: in.CacheWrite12hTokens,
 		OutputTokens: in.OutputTokens, ReasoningTokens: in.ReasoningTokens,
 		FirstTokenMs: in.FirstTokenMs, DurationMs: in.DurationMs,
 	}
@@ -193,6 +196,7 @@ func recordUnpriceableSupplyUsageTx(tx *gorm.DB, fact *biz.GatewayUnpriceableSup
 	placeholder.InputTokens, placeholder.OutputTokens = 0, 0
 	placeholder.CachedTokens, placeholder.ReasoningTokens = 0, 0
 	placeholder.CacheWriteTokens, placeholder.CacheWrite5mTokens, placeholder.CacheWrite1hTokens = 0, 0, 0
+	placeholder.CacheWrite30mTokens, placeholder.CacheWrite12hTokens = 0, 0
 	placeholder.FirstTokenMs, placeholder.DurationMs = 0, 0
 	placeholder.CostUSD, placeholder.OriginalCostUSD = "0", "0"
 	placeholder.CostUsdCents, placeholder.OriginalCostUsdCents = 0, nil

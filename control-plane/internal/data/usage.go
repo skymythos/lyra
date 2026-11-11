@@ -191,6 +191,8 @@ func (r *usageRepo) Split(ctx context.Context, userScope biz.UserScope, rng biz.
 		       COALESCE(SUM(ur.cache_write_5m_tokens),0) AS cache_write_5m_tokens,
 		       COALESCE(SUM(ur.cache_write_1h_tokens),0) AS cache_write_1h_tokens,
 		       COALESCE(SUM(ur.cache_write_tokens),0) AS cache_write_tokens,
+		       COALESCE(SUM(ur.cache_write_30m_tokens),0) AS cache_write_30m_tokens,
+		       COALESCE(SUM(ur.cache_write_12h_tokens),0) AS cache_write_12h_tokens,
 		       COALESCE(SUM(ur.cost_usd_cents),0) AS cost_usd_cents,
 		       COALESCE(SUM(ur.cost_usd),0)::double precision AS cost_usd,
 		       COALESCE(SUM(ur.cost_usd),0)::text AS cost_usd_exact,
@@ -201,18 +203,20 @@ func (r *usageRepo) Split(ctx context.Context, userScope biz.UserScope, rng biz.
 		spec.idExpr, spec.subtitleExpr, table, spec.joins, where,
 	)
 	var rows []struct {
-		ID                 string
-		Subtitle           string
-		InputTokens        int64
-		OutputTokens       int64
-		CachedTokens       int64
-		CacheWrite5mTokens int64 `gorm:"column:cache_write_5m_tokens"`
-		CacheWrite1hTokens int64 `gorm:"column:cache_write_1h_tokens"`
-		CacheWriteTokens   int64 `gorm:"column:cache_write_tokens"`
-		CostUsdCents       int64
-		CostUSD            float64
-		CostUSDExact       string
-		Requests           int64
+		ID                  string
+		Subtitle            string
+		InputTokens         int64
+		OutputTokens        int64
+		CachedTokens        int64
+		CacheWrite5mTokens  int64 `gorm:"column:cache_write_5m_tokens"`
+		CacheWrite1hTokens  int64 `gorm:"column:cache_write_1h_tokens"`
+		CacheWriteTokens    int64 `gorm:"column:cache_write_tokens"`
+		CacheWrite30mTokens int64 `gorm:"column:cache_write_30m_tokens"`
+		CacheWrite12hTokens int64 `gorm:"column:cache_write_12h_tokens"`
+		CostUsdCents        int64
+		CostUSD             float64
+		CostUSDExact        string
+		Requests            int64
 	}
 	rowArgs := append(append([]any{}, args...), limit, offset)
 	if err := db.Raw(rowQuery, rowArgs...).Scan(&rows).Error; err != nil {
@@ -234,19 +238,21 @@ func (r *usageRepo) Split(ctx context.Context, userScope biz.UserScope, rng biz.
 	out := make([]biz.SplitRow, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, biz.SplitRow{
-			ID:                 row.ID,
-			Label:              row.ID,
-			Subtitle:           row.Subtitle,
-			InputTokens:        row.InputTokens,
-			OutputTokens:       row.OutputTokens,
-			CachedTokens:       row.CachedTokens,
-			CacheWrite5mTokens: row.CacheWrite5mTokens,
-			CacheWrite1hTokens: row.CacheWrite1hTokens,
-			CacheWriteTokens:   row.CacheWriteTokens,
-			CostUsdCents:       row.CostUsdCents,
-			CostUSD:            row.CostUSD,
-			CostUSDExact:       row.CostUSDExact,
-			Requests:           row.Requests,
+			ID:                  row.ID,
+			Label:               row.ID,
+			Subtitle:            row.Subtitle,
+			InputTokens:         row.InputTokens,
+			OutputTokens:        row.OutputTokens,
+			CachedTokens:        row.CachedTokens,
+			CacheWrite5mTokens:  row.CacheWrite5mTokens,
+			CacheWrite1hTokens:  row.CacheWrite1hTokens,
+			CacheWriteTokens:    row.CacheWriteTokens,
+			CacheWrite30mTokens: row.CacheWrite30mTokens,
+			CacheWrite12hTokens: row.CacheWrite12hTokens,
+			CostUsdCents:        row.CostUsdCents,
+			CostUSD:             row.CostUSD,
+			CostUSDExact:        row.CostUSDExact,
+			Requests:            row.Requests,
 		})
 	}
 	return out, totals.CostUSD, totals.CostUSDExact, total, nil
@@ -259,22 +265,24 @@ func (r *usageRepo) ModelMetrics(ctx context.Context, userScope biz.UserScope, r
 		return nil, err
 	}
 	var rows []struct {
-		Model              string
-		Requests           int64
-		FirstTokenP50      float64
-		FirstTokenP95      float64
-		FullP50            float64
-		FullP95            float64
-		SuccessRate        float64
-		InputTokens        int64
-		OutputTokens       int64
-		CachedTokens       int64
-		CacheWrite5mTokens int64 `gorm:"column:cache_write_5m_tokens"`
-		CacheWrite1hTokens int64 `gorm:"column:cache_write_1h_tokens"`
-		CacheWriteTokens   int64 `gorm:"column:cache_write_tokens"`
-		CostUsdCents       int64
-		CostUSD            float64
-		CostUSDExact       string
+		Model               string
+		Requests            int64
+		FirstTokenP50       float64
+		FirstTokenP95       float64
+		FullP50             float64
+		FullP95             float64
+		SuccessRate         float64
+		InputTokens         int64
+		OutputTokens        int64
+		CachedTokens        int64
+		CacheWrite5mTokens  int64 `gorm:"column:cache_write_5m_tokens"`
+		CacheWrite1hTokens  int64 `gorm:"column:cache_write_1h_tokens"`
+		CacheWriteTokens    int64 `gorm:"column:cache_write_tokens"`
+		CacheWrite30mTokens int64 `gorm:"column:cache_write_30m_tokens"`
+		CacheWrite12hTokens int64 `gorm:"column:cache_write_12h_tokens"`
+		CostUsdCents        int64
+		CostUSD             float64
+		CostUSDExact        string
 	}
 	scope, scopeArgs := usageScope("", userScope)
 	query := fmt.Sprintf(`
@@ -292,6 +300,8 @@ func (r *usageRepo) ModelMetrics(ctx context.Context, userScope biz.UserScope, r
 			COALESCE(SUM(cache_write_5m_tokens),0)                           AS cache_write_5m_tokens,
 			COALESCE(SUM(cache_write_1h_tokens),0)                           AS cache_write_1h_tokens,
 			COALESCE(SUM(cache_write_tokens),0)                              AS cache_write_tokens,
+			COALESCE(SUM(cache_write_30m_tokens),0) AS cache_write_30m_tokens,
+			COALESCE(SUM(cache_write_12h_tokens),0) AS cache_write_12h_tokens,
 			COALESCE(SUM(cost_usd_cents),0)                                 AS cost_usd_cents,
 			COALESCE(SUM(cost_usd),0)::double precision                     AS cost_usd,
 			COALESCE(SUM(cost_usd),0)::text                                 AS cost_usd_exact
@@ -307,22 +317,24 @@ func (r *usageRepo) ModelMetrics(ctx context.Context, userScope biz.UserScope, r
 	out := make([]biz.ModelMetric, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, biz.ModelMetric{
-			Model:              row.Model,
-			Requests:           row.Requests,
-			FirstTokenMsP50:    row.FirstTokenP50,
-			FirstTokenMsP95:    row.FirstTokenP95,
-			FullP50Ms:          row.FullP50,
-			FullP95Ms:          row.FullP95,
-			SuccessRatePercent: row.SuccessRate,
-			InputTokens:        row.InputTokens,
-			OutputTokens:       row.OutputTokens,
-			CachedTokens:       row.CachedTokens,
-			CacheWrite5mTokens: row.CacheWrite5mTokens,
-			CacheWrite1hTokens: row.CacheWrite1hTokens,
-			CacheWriteTokens:   row.CacheWriteTokens,
-			CostUsdCents:       row.CostUsdCents,
-			CostUSD:            row.CostUSD,
-			CostUSDExact:       row.CostUSDExact,
+			Model:               row.Model,
+			Requests:            row.Requests,
+			FirstTokenMsP50:     row.FirstTokenP50,
+			FirstTokenMsP95:     row.FirstTokenP95,
+			FullP50Ms:           row.FullP50,
+			FullP95Ms:           row.FullP95,
+			SuccessRatePercent:  row.SuccessRate,
+			InputTokens:         row.InputTokens,
+			OutputTokens:        row.OutputTokens,
+			CachedTokens:        row.CachedTokens,
+			CacheWrite5mTokens:  row.CacheWrite5mTokens,
+			CacheWrite1hTokens:  row.CacheWrite1hTokens,
+			CacheWriteTokens:    row.CacheWriteTokens,
+			CacheWrite30mTokens: row.CacheWrite30mTokens,
+			CacheWrite12hTokens: row.CacheWrite12hTokens,
+			CostUsdCents:        row.CostUsdCents,
+			CostUSD:             row.CostUSD,
+			CostUSDExact:        row.CostUSDExact,
 		})
 	}
 	return out, nil
