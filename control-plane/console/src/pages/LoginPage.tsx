@@ -6,6 +6,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { initializeAdministrator } from '@/api/endpoints/bootstrap'
 import { requestErrorMessage } from '@/api/errors'
 import { Button } from '@/components/ui/button'
+import { Alert } from 'tdesign-react'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { Checkbox, Field, Input } from '@/components/ui/forms'
 import { SphereBackground } from '@/components/auth/SphereBackground'
@@ -64,13 +65,13 @@ function LoginCard({ initialized }: { initialized: boolean }) {
       <h1>{copy('登录', 'Sign in')}</h1>
       <p>{copy('使用管理员创建的账户登录。', 'Use the account created by an administrator.')}</p>
       {initialized ? (
-        <p role="status" className="auth-status">{copy('管理员初始化成功，请登录。', 'Administrator initialized. Please sign in.')}</p>
+        <div role="status"><Alert theme="success" message={copy('管理员初始化成功，请登录。', 'Administrator initialized. Please sign in.')} /></div>
       ) : null}
       <form onSubmit={submit} className="auth-form">
         <Field label={copy('邮箱', 'Email')}><Input autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} type="email" /></Field>
         <Field label={copy('密码', 'Password')}><div className="auth-password"><Input autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} type={showPassword ? 'text' : 'password'} /><Button type="button" appearance="subtle" aria-label={copy('显示或隐藏密码', 'Show or hide password')} onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff /> : <Eye />}</Button></div></Field>
         <Checkbox checked={remember} onCheckedChange={value => setRemember(value === true)} label={copy('保持登录', 'Keep me signed in')} />
-        {error ? <p role="alert" className="auth-error">{error}</p> : null}
+        {error ? <div role="alert"><Alert theme="error" message={error} /></div> : null}
         <Button type="submit" appearance="primary" disabled={submitting}>{submitting ? copy('正在登录…', 'Signing in…') : copy('登录', 'Sign in')}</Button>
       </form>
       </section>
@@ -157,7 +158,7 @@ function SetupCard({ onInitialized }: { onInitialized: () => void }) {
             <Button type="button" appearance="subtle" aria-label={copy('显示或隐藏密码', 'Show or hide password')} onClick={() => setVisible(value => !value)}>{visible ? <EyeOff /> : <Eye />}</Button>
           </div>
         </Field>
-        {error ? <p role="alert" className="auth-error">{error}</p> : null}
+        {error ? <div role="alert"><Alert theme="error" message={error} /></div> : null}
         <Button type="submit" appearance="primary" disabled={submitting}>{submitting ? copy('正在初始化…', 'Initializing…') : copy('创建管理员账户', 'Create administrator account')}</Button>
       </form>
       <p>{copy('初始化仅需完成一次，完成后即可登录。', 'Initialization is required only once. You can sign in as soon as it completes.')}</p>

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,12 +20,22 @@ import (
 )
 
 type supplyRepo struct {
-	data  *Data
-	crypt *configcrypt.Manager
+	data                      *Data
+	crypt                     *configcrypt.Manager
+	decisionProjectionEnabled bool
 }
 
-func NewSupplyRepo(data *Data, crypt *configcrypt.Manager) biz.SupplyRepo {
-	return &supplyRepo{data: data, crypt: crypt}
+// SupplyRepoOptions freezes startup-only supply projection controls.
+type SupplyRepoOptions struct {
+	DecisionProjectionEnabled bool
+}
+
+func NewSupplyRepo(data *Data, crypt *configcrypt.Manager, options ...SupplyRepoOptions) biz.SupplyRepo {
+	repo := &supplyRepo{data: data, crypt: crypt}
+	if len(options) > 0 {
+		repo.decisionProjectionEnabled = options[0].DecisionProjectionEnabled
+	}
+	return repo
 }
 
 func (r *supplyRepo) SupplyProjection(ctx context.Context) (bool, []string, map[string][]string, error) {
@@ -36,40 +47,37 @@ func (r *supplyRepo) SupplyProjection(ctx context.Context) (bool, []string, map[
 		return false, nil, nil, err
 	}
 	type row struct {
-		Slug, Protocol      string
-		Protocols, BaseURLs []byte
-		BaseURL             string
+		Slug, Protocol                           string
+		Protocols, BaseURLs, ExposedProtocols    []byte
+		Modalities                               []byte
+		BaseURL                                  string
+		Weight                                   int
+		MaxInputTokens                           int64
+		MaxBillableInputTokens                   *int64
+		OutputPrice, EmployeeOutputPrice         money.Decimal
+		CacheWritePrice, EmployeeCacheWritePrice *money.Decimal
 	}
 	var rows []row
 	// Zero-weight offers and keyless or zero-balance providers cannot serve traffic, so their offers
 	// are excluded up front: a model whose every provider fails these checks
 	// drops out of the gateway snapshot entirely instead of admitting requests
 	// that would fail at dispatch.
-	if err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select("DISTINCT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols").Joins("LEFT JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("LEFT JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0").Order("m.slug").Scan(&rows).Error; err != nil {
+	if err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select("DISTINCT m.slug, m.modalities, p.protocol, p.base_url, p.base_urls, o.protocols, m.exposed_protocols, o.weight, o.max_input_tokens, o.max_billable_input_tokens, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price").Joins("LEFT JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("LEFT JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted <> '' AND p.available_balance > 0").Order("m.slug").Scan(&rows).Error; err != nil {
 		return false, nil, nil, err
 	}
 	slugs := make([]string, 0)
 	protocols := map[string][]string{}
 	seen := map[string]bool{}
 	for _, row := range rows {
-		if declared := decodeAllowedModels(row.Protocols); len(declared) > 0 {
-			provider := SupplyProvider{Protocol: row.Protocol, BaseURL: row.BaseURL, BaseURLs: row.BaseURLs}
-			for _, protocol := range declared {
-				if supplyBaseURLForProtocol(provider, protocol) != "" {
-					protocols[row.Slug] = appendUniqueSupply(protocols[row.Slug], protocol)
-				}
-			}
-		} else {
-			baseURLs := decodeSupplyBaseURLs(row.BaseURLs)
-			if len(baseURLs) == 0 && supplyProtocolFamilyValid(row.Protocol) && strings.TrimSpace(row.BaseURL) != "" {
-				baseURLs[row.Protocol] = row.BaseURL
-			}
-			for _, protocol := range biz.SupplyProtocolsForBaseURLs(baseURLs) {
-				if supplyOfferProtocol(row.Protocols, row.Protocol, protocol) {
-					protocols[row.Slug] = appendUniqueSupply(protocols[row.Slug], protocol)
-				}
-			}
+		exposed, err := decodeExposedProtocols(row.ExposedProtocols)
+		if err != nil {
+			return false, nil, nil, err
 		}
+		provider := SupplyProvider{Protocol: row.Protocol, BaseURL: row.BaseURL, BaseURLs: row.BaseURLs}
+		quote := decisionProjectionQuote{Enabled: r.decisionProjectionEnabled && supplyModelSupportsText(row.Modalities), Weight: row.Weight, MaxInputTokens: row.MaxInputTokens,
+			MaxBillableInputTokens: row.MaxBillableInputTokens, OutputPrice: row.OutputPrice, EmployeeOutputPrice: row.EmployeeOutputPrice,
+			CacheWritePrice: row.CacheWritePrice, EmployeeCacheWritePrice: row.EmployeeCacheWritePrice}
+		protocols[row.Slug] = appendUniqueSupply(protocols[row.Slug], supplyProjectedProtocols(provider, row.Protocols, exposed, quote)...)
 		if len(protocols[row.Slug]) == 0 {
 			delete(protocols, row.Slug)
 			continue
@@ -132,7 +140,7 @@ func (r *supplyRepo) UpsertProvider(ctx context.Context, in biz.SupplyProvider) 
 	if len(in.BaseURLs) > 0 {
 		in.Protocols = biz.SupplyProtocolsForBaseURLs(in.BaseURLs)
 		if !supplyProtocolFamilyValid(in.Protocol) || strings.TrimSpace(in.BaseURLs[in.Protocol]) == "" {
-			for _, family := range []string{"openai", "anthropic", "gemini"} {
+			for _, family := range []string{"openai", "anthropic", "gemini", "typesafe"} {
 				if strings.TrimSpace(in.BaseURLs[family]) != "" {
 					in.Protocol = family
 					break
@@ -326,7 +334,7 @@ func (r *supplyRepo) ListLedger(ctx context.Context, providerID int64) ([]biz.Su
 }
 
 func toSupplyOffer(row *SupplyModelOffer, providerName, protocol string) biz.SupplyOffer {
-	return biz.SupplyOffer{Protocols: decodeAllowedModels(row.Protocols), ID: row.ID, ModelID: row.ModelID, ProviderID: row.ProviderID, ProviderName: providerName, Protocol: protocol, UpstreamModel: row.UpstreamModel, InputPrice: row.InputPrice, OutputPrice: row.OutputPrice, CachedInputPrice: row.CachedInputPrice, Weight: row.Weight, MaxInputTokens: row.MaxInputTokens, MaxOutputTokens: row.MaxOutputTokens, Enabled: row.Enabled, Version: row.Version, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+	return biz.SupplyOffer{Protocols: decodeAllowedModels(row.Protocols), ID: row.ID, ModelID: row.ModelID, ProviderID: row.ProviderID, ProviderName: providerName, Protocol: protocol, UpstreamModel: row.UpstreamModel, InputPrice: row.InputPrice, OutputPrice: row.OutputPrice, CachedInputPrice: row.CachedInputPrice, CacheWritePrice: row.CacheWritePrice, CacheWriteFlatPrice: row.CacheWriteFlatPrice, CacheWritePricingContract: row.CacheWritePricingContract, Weight: row.Weight, MaxInputTokens: row.MaxInputTokens, MaxOutputTokens: row.MaxOutputTokens, MaxBillableInputTokens: row.MaxBillableInputTokens, Enabled: row.Enabled, Version: row.Version, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 }
 
 func (r *supplyRepo) ListModels(ctx context.Context) ([]biz.SupplyModel, error) {
@@ -349,7 +357,11 @@ func (r *supplyRepo) ListModels(ctx context.Context) ([]biz.SupplyModel, error) 
 	}
 	out := make([]biz.SupplyModel, 0, len(models))
 	for i := range models {
-		out = append(out, biz.SupplyModel{EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Modalities: decodeSupplyModalities(models[i].Modalities), ContextWindow: models[i].ContextWindow, Manufacturer: models[i].Manufacturer, ManufacturerSource: models[i].ManufacturerSource, Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
+		exposed, err := decodeExposedProtocols(models[i].ExposedProtocols)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, biz.SupplyModel{ExposedProtocols: exposed, EmployeeInputPrice: &models[i].EmployeeInputPrice, EmployeeOutputPrice: &models[i].EmployeeOutputPrice, EmployeeCachedInputPrice: &models[i].EmployeeCachedInputPrice, EmployeeCacheWritePrice: models[i].EmployeeCacheWritePrice, EmployeeCacheWriteFlatPrice: models[i].EmployeeCacheWriteFlatPrice, ID: models[i].ID, Slug: models[i].Slug, DisplayName: models[i].DisplayName, Modalities: decodeSupplyModalities(models[i].Modalities), ContextWindow: models[i].ContextWindow, Manufacturer: models[i].Manufacturer, ManufacturerSource: models[i].ManufacturerSource, Offers: byModel[models[i].ID], CreatedAt: models[i].CreatedAt, UpdatedAt: models[i].UpdatedAt})
 	}
 	return out, nil
 }
@@ -362,7 +374,11 @@ func (r *supplyRepo) GetModel(ctx context.Context, id int64) (*biz.SupplyModel, 
 		}
 		return nil, err
 	}
-	return &biz.SupplyModel{EmployeeInputPrice: &row.EmployeeInputPrice, EmployeeOutputPrice: &row.EmployeeOutputPrice, EmployeeCachedInputPrice: &row.EmployeeCachedInputPrice, ID: row.ID, Slug: row.Slug, DisplayName: row.DisplayName, Modalities: decodeSupplyModalities(row.Modalities), ContextWindow: row.ContextWindow, Manufacturer: row.Manufacturer, ManufacturerSource: row.ManufacturerSource, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
+	exposed, err := decodeExposedProtocols(row.ExposedProtocols)
+	if err != nil {
+		return nil, err
+	}
+	return &biz.SupplyModel{ExposedProtocols: exposed, EmployeeInputPrice: &row.EmployeeInputPrice, EmployeeOutputPrice: &row.EmployeeOutputPrice, EmployeeCachedInputPrice: &row.EmployeeCachedInputPrice, EmployeeCacheWritePrice: row.EmployeeCacheWritePrice, EmployeeCacheWriteFlatPrice: row.EmployeeCacheWriteFlatPrice, ID: row.ID, Slug: row.Slug, DisplayName: row.DisplayName, Modalities: decodeSupplyModalities(row.Modalities), ContextWindow: row.ContextWindow, Manufacturer: row.Manufacturer, ManufacturerSource: row.ManufacturerSource, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
 }
 
 func (r *supplyRepo) CountProviderOffers(ctx context.Context, providerID int64) (int64, error) {
@@ -443,37 +459,81 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 		}
 		return *value
 	}
-	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, Modalities: supplyJSON(in.Modalities), ContextWindow: in.ContextWindow, EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), Manufacturer: in.Manufacturer, ManufacturerSource: in.ManufacturerSource, CreatedAt: now, UpdatedAt: now}
+	row := SupplyModel{ID: in.ID, Slug: in.Slug, DisplayName: in.DisplayName, Modalities: supplyJSON(in.Modalities), ContextWindow: in.ContextWindow, EmployeeInputPrice: price(in.EmployeeInputPrice), EmployeeOutputPrice: price(in.EmployeeOutputPrice), EmployeeCachedInputPrice: price(in.EmployeeCachedInputPrice), EmployeeCacheWritePrice: in.EmployeeCacheWritePrice, EmployeeCacheWriteFlatPrice: in.EmployeeCacheWriteFlatPrice, Manufacturer: in.Manufacturer, ManufacturerSource: in.ManufacturerSource, CreatedAt: now, UpdatedAt: now}
+	if in.ExposedProtocols != nil {
+		row.ExposedProtocols = supplyJSON(in.ExposedProtocols)
+	}
 	if len(row.Modalities) == 0 || string(row.Modalities) == "[]" {
 		row.Modalities = supplyJSON([]string{"text"})
 	}
-	if row.ID == 0 {
-		row.ID = idcodec.New()
-		if err := r.data.primaryDB().WithContext(ctx).Create(&row).Error; err != nil {
-			return nil, err
+	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if row.ID == 0 {
+			if err := lockSupplyModelSlugsTx(tx, []string{row.Slug}); err != nil {
+				return err
+			}
+			row.ID = idcodec.New()
+			return tx.Create(&row).Error
 		}
-	} else {
+		var identity SupplyModel
+		if err := tx.Select("slug").Where("id=?", row.ID).Take(&identity).Error; err != nil {
+			return err
+		}
+		if identity.Slug != row.Slug {
+			return apierr.New(apierr.ValidationFailed, "model id is immutable")
+		}
+		if err := lockSupplyModelSlugsTx(tx, []string{identity.Slug}); err != nil {
+			return err
+		}
 		var existing SupplyModel
-		if err := r.data.primaryDB().WithContext(ctx).Where("id=?", row.ID).Take(&existing).Error; err != nil {
-			return nil, err
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", row.ID).Take(&existing).Error; err != nil {
+			return err
 		}
 		if existing.Slug != row.Slug {
-			return nil, apierr.New(apierr.ValidationFailed, "model id is immutable")
+			return apierr.New(apierr.ValidationFailed, "model id is immutable")
+		}
+		effective := existing
+		effective.Modalities = row.Modalities
+		effective.EmployeeOutputPrice = row.EmployeeOutputPrice
+		if in.EmployeeCacheWritePriceSet || in.EmployeeCacheWritePrice != nil {
+			effective.EmployeeCacheWritePrice = row.EmployeeCacheWritePrice
+		}
+		if in.EmployeeCacheWriteFlatPriceSet || in.EmployeeCacheWriteFlatPrice != nil {
+			effective.EmployeeCacheWriteFlatPrice = row.EmployeeCacheWriteFlatPrice
+		}
+		if err := validateDecisionModelUpdateTx(tx, effective); err != nil {
+			return err
 		}
 		// An empty manufacturer keeps the stored value (untouched field in
 		// the console drawer); a provided one always wins as a manual edit.
 		updates := map[string]any{"slug": row.Slug, "display_name": row.DisplayName, "modalities": row.Modalities, "context_window": row.ContextWindow, "employee_input_price": row.EmployeeInputPrice, "employee_output_price": row.EmployeeOutputPrice, "employee_cached_input_price": row.EmployeeCachedInputPrice, "updated_at": now}
+		if in.EmployeeCacheWritePriceSet || in.EmployeeCacheWritePrice != nil {
+			updates["employee_cache_write_price"] = row.EmployeeCacheWritePrice
+		}
+		if in.EmployeeCacheWriteFlatPriceSet || in.EmployeeCacheWriteFlatPrice != nil {
+			updates["employee_cache_write_flat_price"] = row.EmployeeCacheWriteFlatPrice
+		}
+		if in.ExposedProtocolsSet || in.ExposedProtocols != nil {
+			if in.ExposedProtocols == nil {
+				updates["exposed_protocols"] = nil
+			} else {
+				updates["exposed_protocols"] = row.ExposedProtocols
+			}
+		}
 		if in.Manufacturer != "" {
 			updates["manufacturer"] = in.Manufacturer
 			updates["manufacturer_source"] = biz.ManufacturerSourceManual
 		}
-		res := r.data.primaryDB().WithContext(ctx).Model(&SupplyModel{}).Where("id = ?", row.ID).Updates(updates)
+		res := tx.Model(&SupplyModel{}).Where("id = ?", row.ID).Updates(updates)
 		if res.Error != nil {
-			return nil, res.Error
+			return res.Error
 		}
 		if res.RowsAffected == 0 {
-			return nil, gorm.ErrRecordNotFound
+			return gorm.ErrRecordNotFound
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	items, err := r.ListModels(ctx)
 	if err != nil {
@@ -487,10 +547,75 @@ func (r *supplyRepo) UpsertModel(ctx context.Context, in biz.SupplyModel) (*biz.
 	return nil, gorm.ErrRecordNotFound
 }
 
+// All model and offer writers acquire these locks before provider row locks.
+// Slugs are immutable; sorting also gives multi-model imports a stable order.
+func lockSupplyModelSlugsTx(tx *gorm.DB, slugs []string) error {
+	ordered := append([]string(nil), slugs...)
+	sort.Strings(ordered)
+	last := ""
+	for _, slug := range ordered {
+		if slug == last {
+			continue
+		}
+		last = slug
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "supply-model:"+slug).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func supplyModelSupportsText(raw []byte) bool {
+	for _, modality := range decodeSupplyModalities(raw) {
+		if modality == "text" {
+			return true
+		}
+	}
+	return false
+}
+
+func validateDecisionModelUpdateTx(tx *gorm.DB, model SupplyModel) error {
+	var offers []struct {
+		Protocol                  string
+		Protocols                 []byte
+		CacheWritePricingContract string
+	}
+	if err := tx.Table("supply_model_offers AS o").Select("p.protocol, o.protocols, o.cache_write_pricing_contract").
+		Joins("JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.model_id=?", model.ID).Scan(&offers).Error; err != nil {
+		return err
+	}
+	for _, offer := range offers {
+		if offer.CacheWritePricingContract == "flat_total_v1" &&
+			supplyOfferProtocol(offer.Protocols, offer.Protocol, "openai_chat_completions") &&
+			model.EmployeeCacheWriteFlatPrice == nil {
+			return apierr.New(apierr.ValidationFailed, "flat cache-write offer requires an explicit employee flat price")
+		}
+		openAI := supplyOfferProtocol(offer.Protocols, offer.Protocol, "openai_decisions")
+		typeSafe := supplyOfferProtocol(offer.Protocols, offer.Protocol, "typesafe_systemone")
+		if !openAI && !typeSafe {
+			continue
+		}
+		if !supplyModelSupportsText(model.Modalities) || model.EmployeeOutputPrice.Sign() != 0 {
+			return apierr.New(apierr.ValidationFailed, "decision model requires text modality and zero employee output price")
+		}
+		if openAI && model.EmployeeCacheWritePrice == nil {
+			return apierr.New(apierr.ValidationFailed, "OpenAI Decisions requires an explicit employee 30m write price")
+		}
+	}
+	return nil
+}
+
 func (r *supplyRepo) UpsertOffer(ctx context.Context, in biz.SupplyOffer) (*biz.SupplyOffer, error) {
 	now := time.Now().UTC()
-	row := SupplyModelOffer{Protocols: supplyJSON(in.Protocols), ID: in.ID, ModelID: in.ModelID, ProviderID: in.ProviderID, UpstreamModel: strings.TrimSpace(in.UpstreamModel), InputPrice: in.InputPrice, OutputPrice: in.OutputPrice, CachedInputPrice: in.CachedInputPrice, Weight: in.Weight, MaxInputTokens: in.MaxInputTokens, MaxOutputTokens: in.MaxOutputTokens, Enabled: in.Enabled, Version: 1, CreatedAt: now, UpdatedAt: now}
+	row := SupplyModelOffer{Protocols: supplyJSON(in.Protocols), ID: in.ID, ModelID: in.ModelID, ProviderID: in.ProviderID, UpstreamModel: strings.TrimSpace(in.UpstreamModel), InputPrice: in.InputPrice, OutputPrice: in.OutputPrice, CachedInputPrice: in.CachedInputPrice, CacheWritePrice: in.CacheWritePrice, CacheWriteFlatPrice: in.CacheWriteFlatPrice, CacheWritePricingContract: in.CacheWritePricingContract, Weight: in.Weight, MaxInputTokens: in.MaxInputTokens, MaxOutputTokens: in.MaxOutputTokens, MaxBillableInputTokens: in.MaxBillableInputTokens, Enabled: in.Enabled, Version: 1, CreatedAt: now, UpdatedAt: now}
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var model SupplyModel
+		if err := tx.Select("slug").Where("id=?", in.ModelID).Take(&model).Error; err != nil {
+			return err
+		}
+		if err := lockSupplyModelSlugsTx(tx, []string{model.Slug}); err != nil {
+			return err
+		}
 		var n int64
 		if err := tx.Model(&SupplyModel{}).Where("id=?", in.ModelID).Count(&n).Error; err != nil || n != 1 {
 			if err != nil {
@@ -504,24 +629,52 @@ func (r *supplyRepo) UpsertOffer(ctx context.Context, in biz.SupplyOffer) (*biz.
 			}
 			return gorm.ErrRecordNotFound
 		}
+		var provider SupplyProvider
+		if err := tx.Where("id=?", in.ProviderID).Take(&provider).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("id=?", in.ModelID).Take(&model).Error; err != nil {
+			return err
+		}
+		effective := in
+		if row.ID != 0 {
+			var existing SupplyModelOffer
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", row.ID).Take(&existing).Error; err != nil {
+				return err
+			}
+			if !in.CacheWriteFlatPriceSet && in.CacheWriteFlatPrice == nil {
+				effective.CacheWriteFlatPrice = existing.CacheWriteFlatPrice
+			}
+			if !in.CacheWritePricingContractSet {
+				effective.CacheWritePricingContract = existing.CacheWritePricingContract
+			}
+		}
 		if len(in.Protocols) > 0 {
-			var provider SupplyProvider
-			var model SupplyModel
-			if err := tx.Where("id=?", in.ProviderID).Take(&provider).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("id=?", in.ModelID).Take(&model).Error; err != nil {
-				return err
-			}
 			if err := validateProviderOffer(provider, in); err != nil {
 				return err
 			}
+			if err := validateDecisionOfferModelPricing(model, in); err != nil {
+				return err
+			}
+		}
+		if err := validateFlatOfferModelPricing(model, effective, provider); err != nil {
+			return err
 		}
 		if row.ID == 0 {
 			row.ID = idcodec.New()
 			return tx.Create(&row).Error
 		}
-		res := tx.Model(&SupplyModelOffer{}).Where("id=?", row.ID).Updates(map[string]any{"protocols": row.Protocols, "model_id": row.ModelID, "provider_id": row.ProviderID, "upstream_model": row.UpstreamModel, "input_price": row.InputPrice, "output_price": row.OutputPrice, "cached_input_price": row.CachedInputPrice, "weight": row.Weight, "max_input_tokens": row.MaxInputTokens, "max_output_tokens": row.MaxOutputTokens, "enabled": row.Enabled, "version": gorm.Expr("version + 1"), "updated_at": now})
+		updates := map[string]any{"protocols": row.Protocols, "model_id": row.ModelID, "provider_id": row.ProviderID, "upstream_model": row.UpstreamModel, "input_price": row.InputPrice, "output_price": row.OutputPrice, "cached_input_price": row.CachedInputPrice, "weight": row.Weight, "max_input_tokens": row.MaxInputTokens, "max_output_tokens": row.MaxOutputTokens, "max_billable_input_tokens": row.MaxBillableInputTokens, "enabled": row.Enabled, "version": gorm.Expr("version + 1"), "updated_at": now}
+		if in.CacheWritePriceSet || in.CacheWritePrice != nil {
+			updates["cache_write_price"] = row.CacheWritePrice
+		}
+		if in.CacheWriteFlatPriceSet || in.CacheWriteFlatPrice != nil {
+			updates["cache_write_flat_price"] = row.CacheWriteFlatPrice
+		}
+		if in.CacheWritePricingContractSet {
+			updates["cache_write_pricing_contract"] = row.CacheWritePricingContract
+		}
+		res := tx.Model(&SupplyModelOffer{}).Where("id=?", row.ID).Updates(updates)
 		if res.Error != nil {
 			return res.Error
 		}
@@ -535,6 +688,35 @@ func (r *supplyRepo) UpsertOffer(ctx context.Context, in biz.SupplyOffer) (*biz.
 	}
 	out := toSupplyOffer(&row, "", "")
 	return &out, nil
+}
+
+func validateDecisionOfferModelPricing(model SupplyModel, offer biz.SupplyOffer) error {
+	for _, protocol := range offer.Protocols {
+		if protocol != "openai_decisions" && protocol != "typesafe_systemone" {
+			continue
+		}
+		if !supplyModelSupportsText(model.Modalities) {
+			return apierr.New(apierr.ValidationFailed, "decision offer requires a text-capable model")
+		}
+		if offer.MaxBillableInputTokens == nil || *offer.MaxBillableInputTokens <= 0 || offer.OutputPrice.Sign() != 0 || model.EmployeeOutputPrice.Sign() != 0 {
+			return apierr.New(apierr.ValidationFailed, "decision offer requires an explicit billable input ceiling and zero purchase and retail output prices")
+		}
+		if protocol == "openai_decisions" && (offer.CacheWritePrice == nil || model.EmployeeCacheWritePrice == nil) {
+			return apierr.New(apierr.ValidationFailed, "OpenAI Decisions requires explicit purchase and retail 30m write prices")
+		}
+	}
+	return nil
+}
+
+func validateFlatOfferModelPricing(model SupplyModel, offer biz.SupplyOffer, provider SupplyProvider) error {
+	if offer.CacheWritePricingContract != "flat_total_v1" ||
+		!supplyOfferProtocol(supplyJSON(offer.Protocols), provider.Protocol, "openai_chat_completions") {
+		return nil
+	}
+	if offer.CacheWriteFlatPrice == nil || model.EmployeeCacheWriteFlatPrice == nil {
+		return apierr.New(apierr.ValidationFailed, "flat cache-write offer requires explicit purchase and employee flat prices")
+	}
+	return nil
 }
 
 // SetOfferEnabled flips a quote's enabled flag without touching pricing or
@@ -565,11 +747,13 @@ func (r *supplyRepo) SetOfferEnabled(ctx context.Context, id int64, enabled bool
 func protocolCompatible(provider, request string) bool {
 	switch provider {
 	case "openai":
-		return strings.HasPrefix(request, "openai_")
+		return request != "openai_decisions" && strings.HasPrefix(request, "openai_")
 	case "anthropic":
 		return request == "anthropic_messages"
 	case "gemini":
 		return request == "gemini_generate_content"
+	case "typesafe":
+		return request == "typesafe_systemone"
 	}
 	return false
 }
@@ -587,6 +771,12 @@ func settleSupplyTx(tx *gorm.DB, in biz.SupplySettleInput) error {
 	var res SupplyReservation
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND request_id=?", in.ReservationID, in.RequestID).Take(&res).Error; err != nil {
 		return err
+	}
+	if in.CacheWriteTokens > 0 && !reservationCanPriceWrite(&res) {
+		return apierr.New(apierr.ValidationFailed, "cache-write usage requires a frozen pricing contract")
+	}
+	if res.UpstreamProtocol != nil && *res.UpstreamProtocol == "openai_decisions" && (in.CacheWrite5mTokens > 0 || in.CacheWrite1hTokens > 0) {
+		return apierr.New(apierr.ValidationFailed, "Anthropic cache-write usage is invalid for Decisions")
 	}
 	budgetReservationID := res.ID
 	if res.RootReservationID != nil {
@@ -646,10 +836,26 @@ func settleSupplyTx(tx *gorm.DB, in biz.SupplySettleInput) error {
 	if supplyHasBillableUsage(in) {
 		actual = supplyCost(res.InputPrice, res.OutputPrice, res.CachedInputPrice, in)
 		employeeActual = supplyCost(res.EmployeeInputPrice, res.EmployeeOutputPrice, res.EmployeeCachedInputPrice, in)
+		if in.CacheWriteTokens > 0 {
+			if reservationHasFlatWriteContract(&res) {
+				actual = actual.Add(supplyWriteCost(res.CacheWriteFlatPrice, in.CacheWriteTokens))
+				employeeActual = employeeActual.Add(supplyWriteCost(res.EmployeeCacheWriteFlatPrice, in.CacheWriteTokens))
+			} else {
+				actual = actual.Add(supplyWriteCost(res.CacheWritePrice, in.CacheWriteTokens))
+				employeeActual = employeeActual.Add(supplyWriteCost(res.EmployeeCacheWritePrice, in.CacheWriteTokens))
+			}
+		}
 		status, kind = "settled", "settle"
 	}
-	if actual.GreaterThan(reserved) || employeeActual.GreaterThan(employeeReserved) {
-		if err := SettleSpendBudgetTx(tx, budgetReservationID, employeeActual, "overrun", time.Now().UTC()); err != nil {
+	inputOverrun := decisionInputUsageExceedsBound(&res, in) || flatInputUsageExceedsBound(&res, in)
+	if inputOverrun || actual.GreaterThan(reserved) || employeeActual.GreaterThan(employeeReserved) {
+		budgetOutcome := "overrun"
+		if inputOverrun {
+			// Token bounds are independent of discount pricing. Keep the employee
+			// hold unresolved even when the calculated charge fits its amount.
+			budgetOutcome = biz.SupplyOutcomeUnknown
+		}
+		if err := SettleSpendBudgetTx(tx, budgetReservationID, employeeActual, budgetOutcome, time.Now().UTC()); err != nil {
 			return err
 		}
 		if err := tx.Model(&res).Updates(map[string]any{"status": "unknown", "outcome": "overrun", "employee_settled_amount": actualValueOrZero(employeeActual), "settled_amount": actualValueOrZero(actual)}).Error; err != nil {
@@ -682,8 +888,42 @@ func settleSupplyTx(tx *gorm.DB, in biz.SupplySettleInput) error {
 	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entry).Error
 }
 
+// decisionInputUsageExceedsBound compares provider-reported billable input
+// tokens with the frozen offer ceiling. Subtraction avoids integer overflow.
+func decisionInputUsageExceedsBound(row *SupplyReservation, in biz.SupplySettleInput) bool {
+	if row.ContractVersion != 2 || decisionBudgetMode(row.RequestContract) != biz.SupplyBudgetDecisionInput {
+		return false
+	}
+	remaining := row.MaxInputTokens
+	for _, count := range []int64{in.InputTokens, in.CachedInputTokens, in.CacheWriteTokens} {
+		if count < 0 || count > remaining {
+			return true
+		}
+		remaining -= count
+	}
+	return false
+}
+
+func flatInputUsageExceedsBound(row *SupplyReservation, in biz.SupplySettleInput) bool {
+	if !reservationHasFlatWriteContract(row) {
+		return false
+	}
+	remaining := row.MaxInputTokens
+	for _, count := range []int64{in.InputTokens, in.CachedInputTokens, in.CacheWriteTokens, in.CacheWrite5mTokens, in.CacheWrite1hTokens} {
+		if count < 0 || count > remaining {
+			return true
+		}
+		remaining -= count
+	}
+	return false
+}
+
 func supplyHasBillableUsage(in biz.SupplySettleInput) bool {
-	return in.Outcome == biz.SupplyOutcomeSucceeded || in.InputTokens > 0 || in.OutputTokens > 0 || in.CachedInputTokens > 0 || in.ReasoningTokens > 0 || in.CacheWrite5mTokens > 0 || in.CacheWrite1hTokens > 0
+	return in.Outcome == biz.SupplyOutcomeSucceeded || in.InputTokens > 0 || in.OutputTokens > 0 || in.CachedInputTokens > 0 || in.ReasoningTokens > 0 || in.CacheWrite5mTokens > 0 || in.CacheWrite1hTokens > 0 || in.CacheWriteTokens > 0
+}
+
+func supplyWriteCost(price *money.Decimal, tokens int64) decimal.Decimal {
+	return decimal.RequireFromString(price.String()).Mul(decimal.NewFromInt(tokens)).Div(decimal.NewFromInt(1_000_000))
 }
 
 func supplyCost(inputPrice, outputPrice, cachedPrice money.Decimal, in biz.SupplySettleInput) decimal.Decimal {
@@ -729,4 +969,36 @@ func supplyAPIKeyAllowsModel(tx *gorm.DB, apiKeyID int64, model string) (bool, e
 		}
 	}
 	return false, nil
+}
+
+func decodeExposedProtocols(raw []byte) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var protocols []string
+	if err := json.Unmarshal(raw, &protocols); err != nil {
+		return nil, fmt.Errorf("decode exposed protocols: %w", err)
+	}
+	if protocols == nil {
+		return nil, fmt.Errorf("invalid exposed protocols")
+	}
+	return protocols, nil
+}
+
+// supplyPublicProtocolAllowed admits only implemented public entry protocols.
+func supplyPublicProtocolAllowed(exposed []string, protocol string) bool {
+	switch protocol {
+	case "openai_chat_completions", "openai_responses", "openai_embeddings", "anthropic_messages", "gemini_generate_content":
+	default:
+		return false
+	}
+	if exposed == nil {
+		return true
+	}
+	for _, p := range exposed {
+		if p == protocol {
+			return true
+		}
+	}
+	return false
 }

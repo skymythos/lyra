@@ -14,6 +14,7 @@ type tokenTrendBucketView struct {
 	CachedInputTokens  int64 `json:"cached_input_tokens"`
 	CacheWrite5mTokens int64 `json:"cache_write_5m_tokens"`
 	CacheWrite1hTokens int64 `json:"cache_write_1h_tokens"`
+	CacheWriteTokens   int64 `json:"cache_write_tokens"`
 	OutputTokens       int64 `json:"output_tokens"`
 	ReasoningTokens    int64 `json:"reasoning_tokens"`
 	TotalTokens        int64 `json:"total_tokens"`
@@ -109,7 +110,7 @@ func toTokenTrendView(result *biz.TokenTrendResult) tokenTrendView {
 func toTokenTrendBucketView(tokens biz.TokenTrendTokens, observations, failures int64) tokenTrendBucketView {
 	return tokenTrendBucketView{
 		InputTokens: tokens.InputTokens, CachedInputTokens: tokens.CachedInputTokens,
-		CacheWrite5mTokens: tokens.CacheWrite5mTokens, CacheWrite1hTokens: tokens.CacheWrite1hTokens,
+		CacheWrite5mTokens: tokens.CacheWrite5mTokens, CacheWrite1hTokens: tokens.CacheWrite1hTokens, CacheWriteTokens: tokens.CacheWriteTokens,
 		OutputTokens: tokens.OutputTokens, ReasoningTokens: tokens.ReasoningTokens,
 		TotalTokens: tokens.TotalTokens, Observations: observations, Failures: failures,
 	}

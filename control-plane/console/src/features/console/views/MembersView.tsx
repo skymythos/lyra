@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, ArrowUpDown, Plus } from 'lucide-react'
+import { Table } from 'tdesign-react'
 
 import { memberList, memberSpendLimits, memberUpdate } from '@/api/endpoints/workspace'
 import type { Member, MemberRole, MemberStatus } from '@/api/types'
@@ -10,12 +11,6 @@ import {
   Badge,
   MessageBar,
   MessageBarBody,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import { Field } from '@/components/ui/forms'
@@ -349,13 +344,59 @@ export default function MembersView() {
             />
           <ConsolePanel style={{ minHeight: 0, overflow: 'hidden', padding: 0 }}>
             <DataTableViewport aria-label={copy('成员列表', 'Member list')}>
-              <Table className="table-fixed" style={{ minWidth: 940 }}>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell className="w-[24%]">{copy('成员', 'Member')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[10%]">{copy('角色', 'Role')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[12%]">{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[14%]">
+              <Table<Member>
+                rowKey="user_id"
+                tableLayout="fixed"
+                style={{ minWidth: 940 }}
+                data={query.isLoading ? [] : members}
+                empty={
+                  query.isLoading
+                    ? copy('正在加载…', 'Loading…')
+                    : hasFilters
+                      ? copy('没有符合筛选条件的成员。', 'No members match these filters.')
+                      : copy('暂无成员。', 'No members yet.')
+                }
+                columns={[
+                  {
+                    colKey: 'name',
+                    width: '24%',
+                    title: copy('成员', 'Member'),
+                    cell: ({ row: member }) => (
+                      <>
+                        <Text weight="semibold">{member.name}</Text>
+                        <Text
+                          size={200}
+                          style={{ color: tokens.colorNeutralForeground3, display: 'block' }}>
+                          {member.email}
+                        </Text>
+                      </>
+                    )
+                  },
+                  { colKey: 'role', width: '10%', title: copy('角色', 'Role') },
+                  {
+                    colKey: 'access_status',
+                    width: '12%',
+                    title: copy('状态', 'Status'),
+                    cell: ({ row: member }) => (
+                      <Badge
+                        appearance="tint"
+                        color={
+                          member.access_status === 'active'
+                            ? 'success'
+                            : member.access_status === 'suspended'
+                              ? 'danger'
+                              : 'warning'
+                        }>
+                        {member.access_status === 'active'
+                          ? copy('启用', 'Active')
+                          : copy('停用', 'Suspended')}
+                      </Badge>
+                    )
+                  },
+                  {
+                    colKey: 'month_spend_usd',
+                    width: '14%',
+                    title: (
                       <button
                         type="button"
                         className="inline-flex items-center gap-1 text-left hover:opacity-80"
@@ -386,97 +427,55 @@ export default function MembersView() {
                           <ArrowUpDown className="size-3.5 opacity-40" aria-hidden="true" />
                         )}
                       </button>
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[22%]">
-                      {copy('金额额度', 'Spending limits')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[18%]">{copy('操作', 'Actions')}</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {query.isLoading ? (
-                    <TableRow>
-                      <TableCell colSpan={6}>
-                        <Text>{copy('正在加载…', 'Loading…')}</Text>
-                      </TableCell>
-                    </TableRow>
-                  ) : members.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6}>
-                        <Text>
-                          {hasFilters
-                            ? copy('没有符合筛选条件的成员。', 'No members match these filters.')
-                            : copy('暂无成员。', 'No members yet.')}
-                        </Text>
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    members.map(member => (
-                      <TableRow key={member.user_id}>
-                        <TableCell>
-                          <Text weight="semibold">{member.name}</Text>
-                          <Text
-                            size={200}
-                            style={{ color: tokens.colorNeutralForeground3, display: 'block' }}>
-                            {member.email}
-                          </Text>
-                        </TableCell>
-                        <TableCell>{member.role}</TableCell>
-                        <TableCell>
-                          <Badge
-                            appearance="tint"
-                            color={
-                              member.access_status === 'active'
-                                ? 'success'
-                                : member.access_status === 'suspended'
-                                  ? 'danger'
-                                  : 'warning'
-                            }>
-                            {member.access_status === 'active'
-                                ? copy('启用', 'Active')
-                                : copy('停用', 'Suspended')}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="font-mono">
-                          {formatUsd(member.month_spend_usd)}
-                        </TableCell>
-                        <TableCell>{limitSummary(member, copy)}</TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-3">
-                            <Button
-                              variant="link"
-                              size="small"
-                              className="h-auto px-0 hover:no-underline hover:opacity-80"
-                              disabled={
-                                isProtectedMember(member) ||
-                                (statusToggle.isPending &&
-                                  statusToggle.variables?.user_id === member.user_id)
-                              }
-                              onClick={() =>
-                                statusToggle.mutate({
-                                  user_id: member.user_id,
-                                  access_status:
-                                    member.access_status === 'active' ? 'suspended' : 'active'
-                                })
-                              }>
-                              {member.access_status === 'active'
-                                ? copy('停用', 'Suspend')
-                                : copy('启用', 'Enable')}
-                            </Button>
-                            <Button
-                              variant="link"
-                              size="small"
-                              className="h-auto px-0 hover:no-underline hover:opacity-80"
-                              onClick={() => setEditing(member)}>
-                              {copy('编辑', 'Edit')}
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
+                    ),
+                    cell: ({ row: member }) => (
+                      <span className="font-mono">{formatUsd(member.month_spend_usd)}</span>
+                    )
+                  },
+                  {
+                    colKey: 'limits',
+                    width: '22%',
+                    title: copy('金额额度', 'Spending limits'),
+                    cell: ({ row: member }) => limitSummary(member, copy)
+                  },
+                  {
+                    colKey: 'actions',
+                    width: '18%',
+                    title: copy('操作', 'Actions'),
+                    cell: ({ row: member }) => (
+                      <div className="flex items-center gap-3">
+                        <Button
+                          variant="link"
+                          size="small"
+                          className="h-auto px-0 hover:no-underline hover:opacity-80"
+                          disabled={
+                            isProtectedMember(member) ||
+                            (statusToggle.isPending &&
+                              statusToggle.variables?.user_id === member.user_id)
+                          }
+                          onClick={() =>
+                            statusToggle.mutate({
+                              user_id: member.user_id,
+                              access_status:
+                                member.access_status === 'active' ? 'suspended' : 'active'
+                            })
+                          }>
+                          {member.access_status === 'active'
+                            ? copy('停用', 'Suspend')
+                            : copy('启用', 'Enable')}
+                        </Button>
+                        <Button
+                          variant="link"
+                          size="small"
+                          className="h-auto px-0 hover:no-underline hover:opacity-80"
+                          onClick={() => setEditing(member)}>
+                          {copy('编辑', 'Edit')}
+                        </Button>
+                      </div>
+                    )
+                  }
+                ]}
+              />
             </DataTableViewport>
             <TablePager
               page={page}

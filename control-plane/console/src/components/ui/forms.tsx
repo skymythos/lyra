@@ -1,15 +1,54 @@
 import * as React from 'react'
 import * as CheckboxPrimitive from '@radix-ui/react-checkbox'
+import { Checkbox as TDesignCheckbox } from 'tdesign-react/cjs/checkbox/index.js'
 import * as SliderPrimitive from '@radix-ui/react-slider'
+import { Slider as TDesignSlider } from 'tdesign-react/cjs/slider/index.js'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
+import { Switch as TDesignSwitch } from 'tdesign-react/cjs/switch/index.js'
+import { Input as TDesignInput } from 'tdesign-react/cjs/input/index.js'
+import { Textarea as TDesignTextarea } from 'tdesign-react/cjs/textarea/index.js'
 import { Check, Minus, Search, X } from 'lucide-react'
 import { cn } from './utils'
+
+const SwitchControl: React.ElementType = TDesignSwitch
+const CheckboxControl: React.ElementType = TDesignCheckbox
+const InputControl: React.ElementType = TDesignInput
+const TextareaControl: React.ElementType = TDesignTextarea
+
+function SwitchFormInput({
+  checked,
+  bubbles,
+  ...props
+}: React.InputHTMLAttributes<HTMLInputElement> & { checked: boolean; bubbles: boolean }) {
+  const ref = React.useRef<HTMLInputElement>(null)
+  const previous = React.useRef(checked)
+  React.useEffect(() => {
+    const input = ref.current
+    if (!input || previous.current === checked) return
+    previous.current = checked
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set
+    setter?.call(input, checked)
+    input.dispatchEvent(new Event('click', { bubbles }))
+  }, [checked, bubbles])
+  return (
+    <input
+      {...props}
+      ref={ref}
+      type="checkbox"
+      defaultChecked={checked}
+      aria-hidden="true"
+      tabIndex={-1}
+      style={{ position: 'absolute', opacity: 0, pointerEvents: 'none', width: 1, height: 1 }}
+    />
+  )
+}
 
 const FieldContext = React.createContext<{
   id: string
   description?: string
   invalid?: boolean
   required?: boolean
+  toggleId?: string
 } | null>(null)
 
 export interface FieldProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -34,7 +73,14 @@ export function Field({
   children,
   ...props
 }: FieldProps) {
-  const id = React.useId()
+  const generatedId = React.useId()
+  const child =
+    React.Children.count(children) === 1 && React.isValidElement(children) ? children : null
+  const toggle =
+    child && (child.type === Checkbox || child.type === Switch)
+      ? (child.props as { id?: string; label?: React.ReactNode })
+      : null
+  const id = toggle?.id ?? generatedId
   const labelNode =
     label && typeof label === 'object' && !React.isValidElement(label) && 'children' in label
       ? label.children
@@ -43,7 +89,13 @@ export function Field({
 
   return (
     <FieldContext.Provider
-      value={{ id, description, invalid: validationState === 'error', required }}>
+      value={{
+        id,
+        description,
+        invalid: validationState === 'error',
+        required,
+        toggleId: toggle && !toggle.label ? id : undefined
+      }}>
       <div
         data-slot="field"
         data-size={size}
@@ -196,11 +248,42 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
     inputClassName
   )
 
+  if (!hasAdornment && !isSearch && appearance === 'outline') {
+    return (
+      <div
+        className={cn(
+          'ui-input-root relative min-w-0 rounded-ui-md focus-within:ring-[3px] focus-within:ring-ui-ring/50',
+          inputSizeClassNames[size ?? 'medium'],
+          className
+        )}
+        style={style}>
+        <div aria-hidden="true" inert className="ui-td-input pointer-events-none h-full">
+          <InputControl
+            value=""
+            placeholder=""
+            size={size ?? 'medium'}
+            status={ariaInvalid && ariaInvalid !== 'false' ? 'error' : undefined}
+            disabled={props.disabled || nestedInputProps.disabled}
+          />
+        </div>
+        <input
+          {...commonInputProps}
+          data-slot="input"
+          className={cn(
+            classes,
+            'absolute inset-0 h-full border-0 bg-transparent shadow-none focus-visible:ring-0',
+            className
+          )}
+          style={{ ...style, ...inputStyle }}
+        />
+      </div>
+    )
+  }
+
   if (!hasAdornment && !isSearch) {
     return (
       <input
         {...commonInputProps}
-        data-slot="input"
         className={cn('ui-input-root', classes, className)}
         style={{ ...style, ...inputStyle }}
       />
@@ -270,6 +353,9 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(fun
   ref
 ) {
   const field = React.useContext(FieldContext)
+  const nativeRef = React.useRef<HTMLTextAreaElement>(null)
+  const tdesignRef = React.useRef<{ textareaElement: HTMLTextAreaElement }>(null)
+  React.useImperativeHandle(ref, () => tdesignRef.current?.textareaElement ?? nativeRef.current!)
   const {
     className: textareaClassName,
     style: textareaStyle,
@@ -284,11 +370,56 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(fun
       .filter(Boolean)
       .join(' ') || undefined
 
+  const nativeProps = { ...props, ...nestedTextareaProps }
+  const eventKeys = Object.keys(nativeProps).filter(key => /^on[A-Z]/.test(key))
+  const supportsTDesign =
+    !resize &&
+    !style &&
+    !textareaStyle &&
+    (!appearance || appearance === 'outline') &&
+    eventKeys.every(key => key === 'onFocus' || key === 'onBlur') &&
+    (nativeProps.value === undefined || typeof nativeProps.value === 'string') &&
+    (nativeProps.defaultValue === undefined || typeof nativeProps.defaultValue === 'string')
+  if (supportsTDesign) {
+    const { onFocus, onBlur, ...controlProps } = nativeProps
+    const invalid = field?.invalid || props['aria-invalid'] || nestedAriaInvalid || undefined
+    return (
+      <TextareaControl
+        {...controlProps}
+        ref={tdesignRef}
+        id={nestedId ?? props.id ?? field?.id}
+        data-slot="textarea"
+        aria-describedby={ariaDescribedBy}
+        aria-invalid={invalid}
+        status={invalid && invalid !== 'false' ? 'error' : undefined}
+        required={field?.required || props.required || nestedRequired || undefined}
+        data-appearance={appearance}
+        data-size={size}
+        className={cn(
+          'ui-textarea min-h-16 w-full',
+          size === 'small' && 'min-h-14',
+          size === 'large' && 'min-h-20',
+          className,
+          textareaClassName
+        )}
+        onFocus={(_value: string, context: { e: React.FocusEvent<HTMLTextAreaElement> }) =>
+          onFocus?.(context.e)
+        }
+        onBlur={(_value: string, context: { e: React.FocusEvent<HTMLTextAreaElement> }) =>
+          onBlur?.(context.e)
+        }
+        onChange={(value: string, context?: { e?: React.ChangeEvent<HTMLTextAreaElement> }) => {
+          if (context?.e) onChange?.(context.e, { value })
+        }}
+      />
+    )
+  }
+
   return (
     <textarea
       {...props}
       {...nestedTextareaProps}
-      ref={ref}
+      ref={nativeRef}
       id={nestedId ?? props.id ?? field?.id}
       data-slot="textarea"
       aria-describedby={ariaDescribedBy}
@@ -329,14 +460,91 @@ export function Checkbox({
   className,
   id,
   size,
+  defaultChecked,
+  asChild,
+  name,
+  value,
+  required,
+  disabled,
+  onClick,
+  children: _children,
   ...props
 }: CheckboxProps) {
   const generated = React.useId()
   const field = React.useContext(FieldContext)
-  // Each checkbox owns a unique id so its inline label toggles only itself;
-  // inheriting the field id would make every checkbox in a group share one id.
-  const inputId = id ?? generated
+  // Only a direct, unlabeled Field child inherits the field id; groups stay unique.
+  const inputId = id ?? (!label ? field?.toggleId : undefined) ?? generated
+  const [localChecked, setLocalChecked] = React.useState<boolean | 'mixed'>(
+    defaultChecked === 'indeterminate' ? 'mixed' : (defaultChecked ?? false)
+  )
+  const current = checked ?? localChecked
+  const [inputBubbles, setInputBubbles] = React.useState(true)
 
+  if (!asChild) {
+    return (
+      <span
+        data-slot="checkbox-field"
+        data-size={size}
+        className={cn(
+          'ui-checkbox-field inline-flex min-h-8 items-center gap-2 text-sm',
+          className
+        )}>
+        <span
+          className={cn('relative inline-flex shrink-0', size === 'large' ? 'size-5' : 'size-4')}>
+          <button
+            {...props}
+            id={inputId}
+            data-slot="checkbox"
+            type="button"
+            role="checkbox"
+            aria-checked={current === 'mixed' ? 'mixed' : current}
+            aria-required={required || undefined}
+            disabled={disabled}
+            aria-describedby={
+              [field?.description, props['aria-describedby']].filter(Boolean).join(' ') || undefined
+            }
+            aria-invalid={field?.invalid || props['aria-invalid'] || undefined}
+            className="peer absolute inset-0 z-10 m-0 size-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+            onClick={event => {
+              onClick?.(event)
+              if (event.defaultPrevented) return
+              setInputBubbles(!event.isPropagationStopped())
+              if (props.form || event.currentTarget.closest('form')) event.stopPropagation()
+              const next = current === 'mixed' ? true : !current
+              setLocalChecked(next)
+              onCheckedChange?.(next)
+              onChange?.(new Event('change'), { checked: next })
+            }}
+          />
+          <span
+            aria-hidden="true"
+            inert
+            className="ui-checkbox-visual pointer-events-none peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-ui-ring">
+            <CheckboxControl
+              tabIndex={-1}
+              checked={current === true}
+              indeterminate={current === 'mixed'}
+              disabled={disabled}
+            />
+          </span>
+        </span>
+        <SwitchFormInput
+          name={name}
+          value={value}
+          form={props.form}
+          checked={current === true}
+          bubbles={inputBubbles}
+          required={required}
+          disabled={disabled}
+        />
+        {label ? (
+          <label htmlFor={inputId} className="cursor-pointer leading-none text-ui-foreground">
+            {label}
+          </label>
+        ) : null}
+      </span>
+    )
+  }
   return (
     <span
       data-slot="checkbox-field"
@@ -344,6 +552,13 @@ export function Checkbox({
       className={cn('ui-checkbox-field inline-flex min-h-8 items-center gap-2 text-sm', className)}>
       <CheckboxPrimitive.Root
         {...props}
+        asChild
+        defaultChecked={defaultChecked}
+        name={name}
+        value={value}
+        required={required}
+        disabled={disabled}
+        onClick={onClick}
         id={inputId}
         data-slot="checkbox"
         className={cn(
@@ -351,8 +566,10 @@ export function Checkbox({
           size === 'large' ? 'size-5' : 'size-4'
         )}
         checked={checked === 'mixed' ? 'indeterminate' : checked}
-        aria-describedby={field?.description}
-        aria-invalid={field?.invalid || undefined}
+        aria-describedby={
+          [field?.description, props['aria-describedby']].filter(Boolean).join(' ') || undefined
+        }
+        aria-invalid={field?.invalid || props['aria-invalid'] || undefined}
         // Never forward the surrounding Field's required flag: native checkbox
         // semantics demand THIS box be checked, which would block submitting a
         // checkbox group (e.g. modalities) while siblings stay unchecked. The
@@ -379,8 +596,18 @@ export function Checkbox({
 export function Switch({
   label,
   onChange,
+  onCheckedChange,
   className,
   id,
+  checked,
+  defaultChecked,
+  name,
+  value,
+  required,
+  disabled,
+  onClick,
+  onClickCapture,
+  asChild,
   ...props
 }: Omit<React.ComponentPropsWithoutRef<typeof SwitchPrimitive.Root>, 'onChange'> & {
   label?: React.ReactNode
@@ -388,28 +615,91 @@ export function Switch({
 }) {
   const generated = React.useId()
   const field = React.useContext(FieldContext)
-  // Each switch owns a unique id so its inline label toggles only itself;
-  // inheriting the field id would make every switch in a group share one id.
-  const inputId = id ?? generated
+  // Only a direct, unlabeled Field child inherits the field id; groups stay unique.
+  const inputId = id ?? (!label ? field?.toggleId : undefined) ?? generated
+  const [localChecked, setLocalChecked] = React.useState(defaultChecked ?? false)
+  const isChecked = checked ?? localChecked
+  const [inputBubbles, setInputBubbles] = React.useState(true)
+
+  if (asChild) {
+    return (
+      <span
+        data-slot="switch-field"
+        className={cn('ui-switch-field inline-flex min-h-8 items-center gap-2 text-sm', className)}>
+        <SwitchPrimitive.Root
+          {...props}
+          id={inputId}
+          data-slot="switch"
+          className="ui-switch peer group/switch inline-flex h-[1.15rem] w-8 shrink-0 items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:border-ui-ring focus-visible:ring-[3px] focus-visible:ring-ui-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-ui-primary data-[state=unchecked]:bg-ui-input dark:data-[state=unchecked]:bg-ui-input/80"
+          asChild
+          checked={checked}
+          defaultChecked={defaultChecked}
+          name={name}
+          value={value}
+          required={field?.required || required}
+          disabled={disabled}
+          aria-describedby={
+            [field?.description, props['aria-describedby']].filter(Boolean).join(' ') || undefined
+          }
+          aria-invalid={field?.invalid || props['aria-invalid'] || undefined}
+          onClick={onClick}
+          onClickCapture={onClickCapture}
+          onCheckedChange={next => {
+            onCheckedChange?.(next)
+            onChange?.(new Event('change'), { checked: next })
+          }}>
+          <SwitchPrimitive.Thumb
+            data-slot="switch-thumb"
+            className="ui-switch-thumb pointer-events-none block size-4 rounded-full bg-ui-background ring-0 transition-transform data-[state=checked]:translate-x-[calc(100%-2px)] data-[state=unchecked]:translate-x-0 dark:data-[state=checked]:bg-ui-primary-foreground dark:data-[state=unchecked]:bg-ui-foreground"
+          />
+        </SwitchPrimitive.Root>
+        {label ? (
+          <label htmlFor={inputId} className="cursor-pointer leading-none text-ui-foreground">
+            {label}
+          </label>
+        ) : null}
+      </span>
+    )
+  }
 
   return (
     <span
       data-slot="switch-field"
       className={cn('ui-switch-field inline-flex min-h-8 items-center gap-2 text-sm', className)}>
-      <SwitchPrimitive.Root
+      <SwitchControl
         {...props}
         id={inputId}
         data-slot="switch"
-        className="ui-switch peer group/switch inline-flex h-[1.15rem] w-8 shrink-0 items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:border-ui-ring focus-visible:ring-[3px] focus-visible:ring-ui-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-ui-primary data-[state=unchecked]:bg-ui-input dark:data-[state=unchecked]:bg-ui-input/80"
-        aria-describedby={field?.description}
-        aria-invalid={field?.invalid || undefined}
-        required={field?.required}
-        onCheckedChange={checked => onChange?.(new Event('change'), { checked })}>
-        <SwitchPrimitive.Thumb
-          data-slot="switch-thumb"
-          className="ui-switch-thumb pointer-events-none block size-4 rounded-full bg-ui-background ring-0 transition-transform data-[state=checked]:translate-x-[calc(100%-2px)] data-[state=unchecked]:translate-x-0 dark:data-[state=checked]:bg-ui-primary-foreground dark:data-[state=unchecked]:bg-ui-foreground"
-        />
-      </SwitchPrimitive.Root>
+        className="ui-switch"
+        value={isChecked}
+        disabled={disabled}
+        aria-checked={isChecked}
+        aria-required={required || field?.required || undefined}
+        aria-describedby={
+          [field?.description, props['aria-describedby']].filter(Boolean).join(' ') || undefined
+        }
+        aria-invalid={field?.invalid || props['aria-invalid'] || undefined}
+        onClickCapture={onClickCapture}
+        onChange={(next: boolean, context: { e: React.MouseEvent<HTMLButtonElement> }) => {
+          onClick?.(context.e)
+          if (context.e.defaultPrevented) return
+          setInputBubbles(!context.e.isPropagationStopped())
+          if (props.form || context.e.currentTarget.closest('form')) context.e.stopPropagation()
+          const nextChecked = next === true
+          setLocalChecked(nextChecked)
+          onCheckedChange?.(nextChecked)
+          onChange?.(new Event('change'), { checked: nextChecked })
+        }}
+      />
+      <SwitchFormInput
+        name={name}
+        value={value}
+        form={props.form}
+        checked={isChecked}
+        bubbles={inputBubbles}
+        required={required || field?.required}
+        disabled={disabled}
+      />
       {label ? (
         <label htmlFor={inputId} className="cursor-pointer leading-none text-ui-foreground">
           {label}
@@ -435,7 +725,25 @@ export function Slider({
   defaultValue?: number
   onChange?: (event: Event, data: { value: number }) => void
 }) {
-  const values = React.useMemo(() => [value ?? defaultValue ?? min], [defaultValue, min, value])
+  const supported = Object.keys(props).every(
+    key =>
+      ['disabled', 'step', 'id', 'onValueChange'].includes(key) ||
+      key.startsWith('aria-') ||
+      key.startsWith('data-')
+  )
+  if (supported)
+    return (
+      <SimpleSlider
+        value={value}
+        defaultValue={defaultValue}
+        onChange={onChange}
+        className={className}
+        min={min}
+        max={max}
+        {...props}
+      />
+    )
+  const values = [value ?? defaultValue ?? min]
 
   return (
     <SliderPrimitive.Root
@@ -466,6 +774,68 @@ export function Slider({
         />
       ))}
     </SliderPrimitive.Root>
+  )
+}
+
+function SimpleSlider({
+  value,
+  defaultValue,
+  onChange,
+  className,
+  min,
+  max,
+  disabled,
+  step,
+  onValueChange,
+  ...props
+}: {
+  value?: number
+  defaultValue?: number
+  onChange?: (event: Event, data: { value: number }) => void
+  className?: string
+  min: number
+  max: number
+  disabled?: boolean
+  step?: number
+  onValueChange?: (value: number[]) => void
+} & Omit<React.HTMLAttributes<HTMLInputElement>, 'onChange'>) {
+  const [internal, setInternal] = React.useState(defaultValue ?? min)
+  const current = value ?? internal
+  return (
+    <span
+      className={cn(
+        'ui-slider relative block w-full focus-within:ring-2 focus-within:ring-ui-ring',
+        className
+      )}
+      data-slot="slider"
+      data-disabled={disabled ? '' : undefined}>
+      <span aria-hidden="true" className="pointer-events-none block">
+        <TDesignSlider
+          value={current}
+          min={min}
+          max={max}
+          step={step}
+          disabled={disabled}
+          label={false}
+        />
+      </span>
+      <input
+        {...props}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        disabled={disabled}
+        value={current}
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+        onChange={event => {
+          const next = event.currentTarget.valueAsNumber
+          if (value === undefined) setInternal(next)
+          onValueChange?.([next])
+          onChange?.(new Event('change'), { value: next })
+        }}
+      />
+    </span>
   )
 }
 

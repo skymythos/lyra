@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Table as TDesignTable } from 'tdesign-react'
 import {
   ChevronDown,
   ChevronRight,
@@ -24,12 +25,6 @@ import {
   MessageBar,
   MessageBarBody,
   Spinner,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
@@ -77,7 +72,9 @@ import {
 } from './providerConfiguration'
 import { MODALITY_LABEL, normalizeModalities } from './modelModalities'
 import ModalityCheckboxes from './ModalityCheckboxes'
+import ProtocolExposureControl from './ProtocolExposureControl'
 import ContextWindowBar from './ContextWindowBar'
+import { decisionModelIssue, flatRetailClearIssue, flatRetailEdit, isSupplyPrice } from './decisionValidation'
 
 type Mode = 'providers' | 'models' | 'ledger'
 type Copy = (zh: string, en: string) => string
@@ -96,6 +93,8 @@ type ModelDraft = Parameters<typeof realSupply.workspaceSupplyUpsertModel>[0]
 type OfferDraftState = OfferDraft & {
   new_display_name?: string
   new_modalities?: string[]
+  new_employee_cache_write_price?: string | null
+  new_employee_cache_write_flat_price?: string | null
 }
 
 // A model staged inside the create-provider drawer: the catalog
@@ -106,7 +105,7 @@ type OfferDraftState = OfferDraft & {
 type PendingOffer = {
   key: string
   displayName: string
-  offer: OfferDraft & { id: string }
+  offer: OfferDraftState & { id: string }
   // True while the zero prices came from catalog fallbacks rather than
   // operator input; cleared once the draft is saved from the edit dialog.
   // Never sent to the backend.
@@ -141,8 +140,7 @@ const LEDGER_PAGE_SIZE = 10
 // Fallbacks for upstream catalogs that omit pricing (a bare /v1/models
 // listing, e.g. Kimi): prices default to zero for later editing and token
 // windows get sane defaults so the offer draft validates instead of blocking
-// creation. Offer protocols are derived server-side from the provider's
-// configured Base URLs, so the console never collects or sends them.
+// creation. Operators can narrow upstream protocols explicitly.
 const DEFAULT_MAX_INPUT_TOKENS = 128000
 const DEFAULT_MAX_OUTPUT_TOKENS = 16384
 // Cap for the offer dialog's model combobox; typing narrows beyond the cap.
@@ -191,7 +189,7 @@ function isPositiveDecimal(value: string): boolean {
 }
 
 function isNonNegativeDecimal(value: string): boolean {
-  return /^\d+(\.\d+)?$/.test(value)
+  return isSupplyPrice(value)
 }
 
 // Slugify a provider name; fall back to a random suffix when the name has no
@@ -244,7 +242,8 @@ function formatTokenLimit(value: number): string {
 const PROTOCOL_FAMILY_LABEL: Record<realSupply.ProviderProtocolFamily, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
-  gemini: 'Gemini'
+  gemini: 'Gemini',
+  typesafe: 'TypeSafe SystemOne'
 }
 
 // Short badges for offer table rows, where full protocol names would not fit.
@@ -253,14 +252,17 @@ const PROTOCOL_SHORT_LABEL: Record<string, string> = {
   openai_responses: 'responses',
   openai_embeddings: 'embeddings',
   anthropic_messages: 'anthropic',
-  gemini_generate_content: 'gemini'
+  gemini_generate_content: 'gemini',
+  openai_decisions: 'decisions',
+  typesafe_systemone: 'systemone'
 }
 
 // Every protocol the console knows, grouped and ordered by family.
 const FAMILY_PROTOCOLS: Record<realSupply.ProviderProtocolFamily, string[]> = {
   openai: ['openai_chat_completions', 'openai_responses', 'openai_embeddings'],
   anthropic: ['anthropic_messages'],
-  gemini: ['gemini_generate_content']
+  gemini: ['gemini_generate_content'],
+  typesafe: ['typesafe_systemone']
 }
 
 // Short display names for endpoint shapes, matching the API-protocol filter
@@ -271,7 +273,9 @@ const ENDPOINT_SHAPE_NAME: Record<string, { zh: string; en: string }> = {
   openai_responses: { zh: 'responses', en: 'responses' },
   openai_embeddings: { zh: 'embeddings', en: 'embeddings' },
   anthropic_messages: { zh: 'messages', en: 'messages' },
-  gemini_generate_content: { zh: 'generateContent', en: 'generateContent' }
+  gemini_generate_content: { zh: 'generateContent', en: 'generateContent' },
+  openai_decisions: { zh: 'OpenAI Decisions', en: 'OpenAI Decisions' },
+  typesafe_systemone: { zh: 'TypeSafe SystemOne', en: 'TypeSafe SystemOne' }
 }
 
 // Display-only mirror of the backend derivation (DeriveOfferProtocols): an
@@ -314,6 +318,10 @@ function offerDraftFrom(offer: Offer): OfferDraft {
     input_price: offer.input_price,
     output_price: offer.output_price,
     cached_input_price: offer.cached_input_price,
+    cache_write_price: offer.cache_write_price,
+    cache_write_flat_price: offer.cache_write_flat_price,
+    cache_write_pricing_contract: offer.cache_write_pricing_contract,
+    max_billable_input_tokens: offer.max_billable_input_tokens,
     weight: offer.weight,
     max_input_tokens: offer.max_input_tokens,
     max_output_tokens: offer.max_output_tokens,
@@ -373,26 +381,21 @@ function OfferTable({
   if (rows.length === 0) return null
   return (
     <div className="overflow-x-auto rounded-ui-md border border-ui-border">
-      <Table size="small" className="table-fixed">
-        <TableHeader>
-          <TableRow>
-            <TableHeaderCell className="w-[30%]">{copy('模型', 'Model')}</TableHeaderCell>
-            <TableHeaderCell className="w-[20%]">{copy('协议', 'Protocols')}</TableHeaderCell>
-            <TableHeaderCell className="w-[18%] whitespace-nowrap">
-              {copy('价格 入/出', 'Price in/out')}
-            </TableHeaderCell>
-            <TableHeaderCell className="w-[12%]">{copy('状态', 'Status')}</TableHeaderCell>
-            <TableHeaderCell className="w-[20%]">{copy('操作', 'Actions')}</TableHeaderCell>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map(row => (
-            <TableRow
-              key={row.key}
-              title={copy('点击设置', 'Click to set up')}
-              className="cursor-pointer"
-              onClick={() => onEdit(row.key)}>
-              <TableCell>
+      <TDesignTable<OfferTableRow>
+        rowKey="key"
+        size="small"
+        tableLayout="fixed"
+        data={rows}
+        rowAttributes={{ title: copy('点击设置', 'Click to set up') }}
+        rowClassName="cursor-pointer"
+        onRowClick={({ row }) => onEdit(row.key)}
+        columns={[
+          {
+            colKey: 'displayName',
+            width: '30%',
+            title: copy('模型', 'Model'),
+            cell: ({ row }) => (
+              <>
                 <Text weight="semibold" size={200}>
                   {row.displayName}
                 </Text>
@@ -401,67 +404,84 @@ function OfferTable({
                     {row.upstreamModel}
                   </Text>
                 ) : null}
-              </TableCell>
-              <TableCell>
-                <div className="flex flex-wrap gap-1">
-                  {row.protocols.map(protocol => (
-                    <Badge key={protocol} appearance="outline" color="informative" size="small">
-                      {PROTOCOL_SHORT_LABEL[protocol] ?? protocol}
-                    </Badge>
-                  ))}
-                </div>
-              </TableCell>
-              <TableCell className="font-mono whitespace-nowrap">
-                <Text size={200}>
-                  ${formatPrice(row.inputPrice)} / ${formatPrice(row.outputPrice)}
-                </Text>
-              </TableCell>
-              <TableCell>
-                <div className="flex flex-wrap items-center gap-1">
-                  <Badge
-                    appearance="tint"
-                    color={row.enabled ? 'success' : 'subtle'}
-                    size="small">
-                    {row.enabled ? copy('启用', 'Enabled') : copy('停用', 'Disabled')}
+              </>
+            )
+          },
+          {
+            colKey: 'protocols',
+            width: '20%',
+            title: copy('协议', 'Protocols'),
+            cell: ({ row }) => (
+              <div className="flex flex-wrap gap-1">
+                {row.protocols.map(protocol => (
+                  <Badge key={protocol} appearance="outline" color="informative" size="small">
+                    {PROTOCOL_SHORT_LABEL[protocol] ?? protocol}
                   </Badge>
-                  {row.priceAssumed ? (
-                    <Badge appearance="tint" color="warning" size="small">
-                      {copy('价格未设置', 'Price not set')}
-                    </Badge>
-                  ) : null}
-                </div>
-              </TableCell>
-              <TableCell>
-                <div className="flex items-center gap-1 whitespace-nowrap">
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="small"
-                    className="h-auto px-0 hover:no-underline hover:opacity-80"
-                    onClick={event => {
-                      event.stopPropagation()
-                      onEdit(row.key)
-                    }}>
-                    {copy('设置', 'Set up')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="small"
-                    className="h-auto px-0 hover:no-underline hover:opacity-80"
-                    aria-label={removeLabel}
-                    onClick={event => {
-                      event.stopPropagation()
-                      onRemove(row.key)
-                    }}>
-                    {copy('移除', 'Remove')}
-                  </Button>
-                </div>
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+                ))}
+              </div>
+            )
+          },
+          {
+            colKey: 'prices',
+            width: '18%',
+            title: copy('价格 入/出', 'Price in/out'),
+            cell: ({ row }) => (
+              <Text size={200} className="font-mono whitespace-nowrap">
+                ${formatPrice(row.inputPrice)} / ${formatPrice(row.outputPrice)}
+              </Text>
+            )
+          },
+          {
+            colKey: 'enabled',
+            width: '12%',
+            title: copy('状态', 'Status'),
+            cell: ({ row }) => (
+              <div className="flex flex-wrap items-center gap-1">
+                <Badge appearance="tint" color={row.enabled ? 'success' : 'subtle'} size="small">
+                  {row.enabled ? copy('启用', 'Enabled') : copy('停用', 'Disabled')}
+                </Badge>
+                {row.priceAssumed ? (
+                  <Badge appearance="tint" color="warning" size="small">
+                    {copy('价格未设置', 'Price not set')}
+                  </Badge>
+                ) : null}
+              </div>
+            )
+          },
+          {
+            colKey: 'actions',
+            width: '20%',
+            title: copy('操作', 'Actions'),
+            cell: ({ row }) => (
+              <div className="flex items-center gap-1 whitespace-nowrap">
+                <Button
+                  type="button"
+                  variant="link"
+                  size="small"
+                  className="h-auto px-0 hover:no-underline hover:opacity-80"
+                  onClick={event => {
+                    event.stopPropagation()
+                    onEdit(row.key)
+                  }}>
+                  {copy('设置', 'Set up')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="small"
+                  className="h-auto px-0 hover:no-underline hover:opacity-80"
+                  aria-label={removeLabel}
+                  onClick={event => {
+                    event.stopPropagation()
+                    onRemove(row.key)
+                  }}>
+                  {copy('移除', 'Remove')}
+                </Button>
+              </div>
+            )
+          }
+        ]}
+      />
     </div>
   )
 }
@@ -564,18 +584,6 @@ function VendorIcon({ vendor, label, logo }: { vendor: string; label: string; lo
   )
 }
 
-function EmptyRow({ columns, children }: { columns: number; children: ReactNode }) {
-  return (
-    <TableRow>
-      <TableCell colSpan={columns}>
-        <div className="flex flex-col items-center gap-3 py-10 text-center text-ui-muted-foreground">
-          {children}
-        </div>
-      </TableCell>
-    </TableRow>
-  )
-}
-
 export default function SupplyView({ mode }: { mode: Mode }) {
   const { copy, locale } = useI18n()
   const { sessionKey } = useConsoleState()
@@ -672,6 +680,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   const [highlightModels, setHighlightModels] = useState<Set<string>>(new Set())
   const [offerDraft, setOfferDraft] = useState<OfferDraftState | null>(null)
   const [modelDraft, setModelDraft] = useState<ModelDraft | null>(null)
+  const [modelFlatWriteTouched, setModelFlatWriteTouched] = useState(false)
+  const [modelProtocolValue, setModelProtocolValue] = useState<string[] | null>(null)
   // The catalog wizard opens from either page, with or without a preselected
   // provider; stayInDialog keeps the operator inside the provider dialog
   // after the import instead of navigating to the models page.
@@ -1284,6 +1294,11 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             input_price: pending.offer.input_price || '0.0000',
             output_price: pending.offer.output_price || '0.0000',
             cached_input_price: pending.offer.cached_input_price || '0.0000',
+            ...(pending.offer.cache_write_price !== undefined ? {cache_write_price: pending.offer.cache_write_price} : {}),
+            ...(pending.offer.cache_write_flat_price !== undefined ? {cache_write_flat_price: pending.offer.cache_write_flat_price} : {}),
+            ...(pending.offer.cache_write_pricing_contract !== undefined ? {cache_write_pricing_contract: pending.offer.cache_write_pricing_contract} : {}),
+            ...(pending.offer.max_billable_input_tokens !== undefined ? {max_billable_input_tokens: pending.offer.max_billable_input_tokens} : {}),
+            ...(pending.offer.protocols !== undefined ? {protocols: pending.offer.protocols} : {}),
             weight: pending.offer.weight,
             max_input_tokens: pending.offer.max_input_tokens,
             max_output_tokens: pending.offer.max_output_tokens,
@@ -1294,7 +1309,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             return {
               ...base,
               model_slug: modelId.slice(4),
-              model_display_name: pending.displayName
+              model_display_name: pending.displayName,
+              employee_cache_write_flat_price: pending.offer.new_employee_cache_write_flat_price ?? null
             }
           }
           return { ...base, model_id: modelId }
@@ -1410,6 +1426,10 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   // ─── Offer / model mutations ───────────────────────────────────────────
 
   async function saveOfferWeight(modelId: string, offer: Offer, weight: number) {
+    if (offer.max_billable_input_tokens === undefined || offer.cache_write_pricing_contract === undefined || offer.cache_write_flat_price === undefined) {
+      setOperationError(copy('未读取完整报价配置，不能安全保存权重。', 'Offer configuration was not fully loaded; weight cannot be saved safely.'))
+      return
+    }
     patchOffer(modelId, offer.id, { weight })
     try {
       // Weight-only saves reuse the offer upsert; silence its generic
@@ -1585,6 +1605,42 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       }
     }
     if (!draft.upstream_model.trim()) return copy('请填写上游模型名。', 'Enter the upstream model.')
+    if (draft.id && draft.provider_id !== PENDING_PROVIDER_ID && (draft.max_billable_input_tokens === undefined || draft.cache_write_pricing_contract === undefined || draft.cache_write_flat_price === undefined))
+      return copy('未读取完整报价配置，不能安全保存。', 'Offer configuration was not fully loaded; saving is disabled.')
+    if (draft.cache_write_flat_price != null && !isNonNegativeDecimal(draft.cache_write_flat_price)) return copy('文本缓存写价格式无效。', 'Invalid text cache-write price.')
+    if (draft.cache_write_price != null && !isNonNegativeDecimal(draft.cache_write_price))
+      return copy('缓存写入价格必须为非负十进制，且不能有多余前导零。', 'Cache-write price must be a non-negative decimal without leading zeros.')
+    const provider = providers.find(item => item.id === draft.provider_id)
+    const inferred = draft.provider_id === PENDING_PROVIDER_ID && providerDraft
+      ? derivedOfferProtocols(providerDraft.base_urls, draft.upstream_model)
+      : provider ? derivedOfferProtocols(providerBaseURLs(provider), draft.upstream_model) : []
+    const actualProtocols = draft.protocols?.length ? draft.protocols : inferred
+    if (draft.cache_write_pricing_contract && draft.cache_write_pricing_contract !== 'flat_total_v1')
+      return copy('未知的缓存写入计价合同，不能安全保存。', 'Unknown cache-write pricing contract; saving is disabled.')
+    if (draft.cache_write_pricing_contract === 'flat_total_v1') {
+      if (!actualProtocols.includes('openai_chat_completions')) return copy('固定总价仅支持 OpenAI Chat Completions 上游。', 'Flat pricing requires OpenAI Chat Completions upstream.')
+      const model = models.find(item => item.id === draft.model_id)
+      const retail = model?.employee_cache_write_flat_price ?? (draft.model_id.startsWith('new:') ? draft.new_employee_cache_write_flat_price : undefined)
+      if (draft.cache_write_flat_price == null || retail == null || !isNonNegativeDecimal(retail)) return copy('统一单价需要明确的采购及零售缓存写价；0 有效，留空不可用。', 'Flat pricing requires explicit purchase and retail cache-write prices; 0 is valid, blank is not.')
+    }
+    if (actualProtocols.some(protocol => protocol === 'openai_decisions' || protocol === 'typesafe_systemone')) {
+      const selectedModel = models.find(item => item.id === draft.model_id)
+      const modalities = draft.model_id.startsWith('new:') ? draft.new_modalities : selectedModel?.modalities
+      if (draft.provider_id !== PENDING_PROVIDER_ID && !normalizeModalities(modalities).includes('text'))
+        return copy('决策模型必须支持文本模态。', 'Decision models must support text modality.')
+      if (!Number.isSafeInteger(draft.max_billable_input_tokens) || (draft.max_billable_input_tokens ?? 0) <= 0 || !/^0+(\.0+)?$/.test(draft.output_price))
+        return copy('决策协议需要正整数计费输入上限及零采购输出价。', 'Decision protocols require a positive billable input limit and zero purchase output price.')
+      const model = models.find(item => item.id === draft.model_id)
+      const retailOutput = model?.employee_output_price ?? (draft.model_id.startsWith('new:') ? '0' : undefined)
+      if (retailOutput === undefined || !/^0+(\.0+)?$/.test(retailOutput))
+        return copy('决策模型的零售输出价必须为零。', 'Decision models require zero retail output price.')
+      if (actualProtocols.includes('openai_decisions')) {
+        const retailWrite = model?.employee_cache_write_price ?? (draft.model_id.startsWith('new:') ? (draft.provider_id === PENDING_PROVIDER_ID ? draft.cache_write_price : draft.new_employee_cache_write_price) : undefined)
+        if (draft.cache_write_price == null || retailWrite == null || !isNonNegativeDecimal(retailWrite))
+          return copy('OpenAI Decisions 需要明确的采购和零售 30 分钟缓存写入价。', 'OpenAI Decisions requires explicit purchase and retail 30-minute cache-write prices.')
+      }
+    }
+
     if (
       !draft.id &&
       draft.model_id === 'new:' &&
@@ -1592,7 +1648,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     )
       return copy('请至少选择一种模态。', 'Select at least one modality.')
     if (![draft.input_price, draft.output_price, draft.cached_input_price].every(isNonNegativeDecimal))
-      return copy('采购价必须是非负数字。', 'Procurement prices must be non-negative numbers.')
+      return copy('采购价必须为非负十进制，且不能有多余前导零。', 'Procurement prices must be non-negative decimals without leading zeros.')
     if (draft.max_input_tokens <= 0 || draft.max_output_tokens <= 0)
       return copy('Token 窗口必须是正整数。', 'Token windows must be positive integers.')
     if (!Number.isSafeInteger(draft.weight) || draft.weight < 0)
@@ -1629,33 +1685,26 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       // logical model; its slug derives from the typed name, falling back to
       // the upstream model name.
       if (modelId === 'new:') {
-        const displayName =
-          offerDraft.new_display_name?.trim() || offerDraft.upstream_model.trim()
+        const displayName = offerDraft.new_display_name?.trim() || offerDraft.upstream_model.trim()
         const slug = sanitizeSlug(displayName)
         if (models.some(model => model.slug === slug)) {
-          setDialogError(
-            copy(
-              `模型标识 ${slug} 已存在，请在「模型」中搜索并选择该模型。`,
-              `Model slug ${slug} already exists; search for it in "Model" and pick it instead.`
-            )
-          )
+          setDialogError(copy(`模型标识 ${slug} 已存在，请在「模型」中搜索并选择该模型。`, `Model slug ${slug} already exists; search for it in "Model" and pick it instead.`))
           return
         }
-        const created = await supply.workspaceSupplyUpsertModel(
-          {
-            slug,
-            display_name: displayName,
-            employee_input_price: '0',
-            employee_output_price: '0',
-            employee_cached_input_price: '0',
-            modalities: offerDraft.new_modalities?.length ? offerDraft.new_modalities : ['text']
-          },
-          { error: false }
-        )
-        modelId = created.id
+        const {new_display_name:_name, new_modalities, new_employee_cache_write_price, new_employee_cache_write_flat_price, model_id:_id, provider_id, id:_offerId, ...offer} = offerDraft
+        await supply.workspaceSupplyImportProviderCatalog({provider_id, models:[{
+          ...offer, model_slug:slug, model_display_name:displayName,
+          model_modalities:new_modalities?.length ? new_modalities : ['text'],
+          employee_input_price:'0', employee_output_price:'0', employee_cached_input_price:'0',
+          employee_cache_write_price:new_employee_cache_write_price ?? null,
+          employee_cache_write_flat_price:new_employee_cache_write_flat_price ?? null
+        }]}, {error:false})
+        await load()
+        setOfferDraft(null)
+        return
       }
       // UI-only fields never reach the offer payload.
-      const { new_display_name: _newName, new_modalities: _newModalities, ...payload } = offerDraft
+      const { new_display_name: _newName, new_modalities: _newModalities, new_employee_cache_write_price: _newWrite, new_employee_cache_write_flat_price: _newFlat, ...payload } = offerDraft
       await supply.workspaceSupplyUpsertOffer({ ...payload, model_id: modelId }, { error: false })
       await load()
       setOfferDraft(null)
@@ -1681,7 +1730,28 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         modelDraft.employee_cached_input_price
       ].every(isNonNegativeDecimal)
     ) {
-      setDialogError(copy('调用价格必须是非负数字。', 'Calling prices must be non-negative numbers.'))
+      setDialogError(copy('调用价格必须为非负十进制，且不能有多余前导零。', 'Calling prices must be non-negative decimals without leading zeros.'))
+      return
+    }
+    if (modelDraft.employee_cache_write_flat_price != null && !isNonNegativeDecimal(modelDraft.employee_cache_write_flat_price)) { setDialogError(copy('文本缓存写价格式无效。', 'Invalid text cache-write price.')); return }
+    if (modelDraft.employee_cache_write_price != null && !isNonNegativeDecimal(modelDraft.employee_cache_write_price)) {
+      setDialogError(copy('缓存写入价格必须为非负十进制，且不能有多余前导零。', 'Cache-write price must be a non-negative decimal without leading zeros.'))
+      return
+    }
+    const storedModel = models.find(item => item.id === modelDraft.id)
+    if (!storedModel || !Array.isArray(storedModel.offers)) {
+      setDialogError(copy('未读取模型报价，无法安全校验。', 'Model offers were not loaded; validation cannot be completed.'))
+      return
+    }
+    const flatWriteEdit = flatRetailEdit(modelDraft.employee_cache_write_flat_price, modelFlatWriteTouched)
+    const flatClearIssue = flatRetailClearIssue(storedModel.offers, flatWriteEdit)
+    if (flatClearIssue) {
+      setDialogError(flatClearIssue === 'required' ? copy('已有统一单价报价，不能清空文本缓存写入零售价；0 有效。请先关闭相关报价的统一单价。', 'A flat-priced offer requires a text cache-write retail price; 0 is valid. Disable flat pricing on the affected offers before clearing it.') : copy('报价计价合同未加载，无法安全清空文本缓存写入零售价。', 'Offer pricing contracts were not loaded; the text cache-write retail price cannot be cleared safely.'))
+      return
+    }
+    const issue = decisionModelIssue({ offers: storedModel.offers, modalities: modelDraft.modalities ?? [], outputPrice: modelDraft.employee_output_price, cacheWritePrice: modelDraft.employee_cache_write_price === undefined ? storedModel.employee_cache_write_price : modelDraft.employee_cache_write_price })
+    if (issue) {
+      setDialogError(issue === 'text' ? copy('已有决策报价的模型必须支持文本。', 'Models with decision offers must support text.') : issue === 'output' ? copy('已有决策报价的模型零售输出价必须为零。', 'Models with decision offers require zero retail output price.') : copy('已有 OpenAI Decisions 报价，必须设置零售缓存写入价。', 'OpenAI Decisions offers require a retail cache-write price.'))
       return
     }
     if (!modelDraft.modalities || modelDraft.modalities.length === 0) {
@@ -1691,7 +1761,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setSaving(true)
     setDialogError(null)
     try {
-      await supply.workspaceSupplyUpsertModel(modelDraft, { error: false })
+      const { employee_cache_write_flat_price: _flatPrice, ...otherFields } = modelDraft
+      await supply.workspaceSupplyUpsertModel({ ...otherFields, ...(flatWriteEdit !== undefined ? { employee_cache_write_flat_price: flatWriteEdit } : {}) }, { error: false })
       await load()
       setModelDraft(null)
     } catch (cause) {
@@ -2431,6 +2502,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   }
                   onEditModel={model => {
                     setDialogError(null)
+                    setModelFlatWriteTouched(false)
+                    setModelProtocolValue(model.exposed_protocols ?? null)
                     setModelDraft({
                       id: model.id,
                       slug: model.slug,
@@ -2439,6 +2512,8 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                       employee_input_price: model.employee_input_price,
                       employee_output_price: model.employee_output_price,
                       employee_cached_input_price: model.employee_cached_input_price,
+                      ...(model.employee_cache_write_price !== undefined ? { employee_cache_write_price: model.employee_cache_write_price } : {}),
+                      ...(model.employee_cache_write_flat_price !== undefined ? { employee_cache_write_flat_price: model.employee_cache_write_flat_price } : {}),
                       modalities: normalizeModalities(model.modalities)
                     })
                   }}
@@ -3736,6 +3811,9 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   onChange={modalities => setModelDraft({ ...modelDraft, modalities })}
                 />
               </Field>
+              <div className="sm:col-span-3">
+                <ProtocolExposureControl value={modelDraft.exposed_protocols === undefined ? modelProtocolValue : modelDraft.exposed_protocols} disabled={saving} copy={copy} onChange={exposed_protocols => setModelDraft({ ...modelDraft, exposed_protocols })} />
+              </div>
               <Field className="sm:col-span-3" label={copy('上下文窗口', 'Context window')} required>
                 <ContextWindowBar
                   value={modelDraft.context_window ?? 0}
@@ -3771,6 +3849,10 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   }
                 />
               </Field>
+              <Field label={copy('30 分钟缓存写入零售价 USD/M', '30-minute cache-write retail price USD/M')} hint={modelDraft.employee_cache_write_price === undefined ? copy('当前价格未加载；不修改时保持原值。', 'Current price was not loaded; leaving it unchanged preserves it.') : copy('留空表示未设置，0 表示免费。', 'Blank means unset; 0 means free.')}>
+                <Input inputMode="decimal" value={modelDraft.employee_cache_write_price ?? ''} onChange={(_, data) => setModelDraft({ ...modelDraft, employee_cache_write_price: data.value === '' ? null : data.value })} />
+              </Field>
+              <Field label={copy('文本缓存写入零售价 USD/M', 'Text cache-write retail price USD/M')} hint={modelDraft.employee_cache_write_flat_price === undefined ? copy('未加载；不修改时保持原值。', 'Not loaded; leaving unchanged preserves it.') : copy('留空未配置，0 免费；所有写入不区分 TTL 使用同一单价。', 'Blank is unset, 0 is free; all writes use the same price regardless of TTL.')}><Input inputMode="decimal" disabled={modelDraft.employee_cache_write_flat_price === undefined} value={modelDraft.employee_cache_write_flat_price ?? ''} onChange={(_, data) => { setModelFlatWriteTouched(true); setModelDraft({...modelDraft,employee_cache_write_flat_price:data.value === '' ? null : data.value}) }} /></Field>
             </DialogContent>
             <DialogActions>
               <Button
@@ -3839,228 +3921,260 @@ function ProvidersTable({
   onDelete: (provider: Provider) => void
 }) {
   return (
-    <Table className="table-fixed">
-      <TableHeader>
-        <TableRow>
-          <TableHeaderCell className="w-[20%]">{copy('名称', 'Name')}</TableHeaderCell>
-          <TableHeaderCell className="w-[14%]">{copy('协议', 'Protocols')}</TableHeaderCell>
-          <TableHeaderCell className="w-[8%]">{copy('模型', 'Models')}</TableHeaderCell>
-          <TableHeaderCell className="w-[16%]">
-            {copy('余额（USD）', 'Balance (USD)')}
-          </TableHeaderCell>
-          <TableHeaderCell className="w-[16%]">{copy('状态', 'Status')}</TableHeaderCell>
-          <TableHeaderCell className="w-[26%]">
-            {copy('操作', 'Actions')}
-          </TableHeaderCell>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {loading ? (
-          <EmptyRow columns={6}>
-            <Text>{copy('正在加载…', 'Loading…')}</Text>
-          </EmptyRow>
-        ) : providers.length === 0 ? (
-          <EmptyRow columns={6}>
-            {searching ? (
-              <Text>{copy('没有匹配的供应商。', 'No providers match the filters.')}</Text>
-            ) : (
-              <>
-                <Text>
-                  {copy(
-                    '还没有供应商。新建一个，或从既有供应商导入模型目录。',
-                    'No providers yet. Create one, or import a model catalog from an existing provider.'
-                  )}
-                </Text>
-                {canManage ? (
-                  <Button appearance="primary" size="small" icon={<Plus />} onClick={onCreate}>
-                    {copy('新建供应商', 'Add provider')}
-                  </Button>
-                ) : null}
-              </>
-            )}
-          </EmptyRow>
+    <TDesignTable<Provider>
+      rowKey="id"
+      tableLayout="fixed"
+      data={loading ? [] : providers}
+      rowClassName={({ row }) => (row.enabled ? '' : 'opacity-60')}
+      empty={
+        loading ? (
+          <Text>{copy('正在加载…', 'Loading…')}</Text>
+        ) : searching ? (
+          <Text>{copy('没有匹配的供应商。', 'No providers match the filters.')}</Text>
         ) : (
-          providers.map(provider => {
-            const lowBalance = Number(provider.available_balance) < LOW_BALANCE_THRESHOLD
-            const offerCount = offerCounts.get(provider.id) ?? 0
-            // Vendor icons are shown only in the template picker; the provider
-            // table lists names as plain text so every row reads the same.
+          <>
+            <Text>
+              {copy(
+                '还没有供应商。新建一个，或从既有供应商导入模型目录。',
+                'No providers yet. Create one, or import a model catalog from an existing provider.'
+              )}
+            </Text>
+            {canManage ? (
+              <Button appearance="primary" size="small" icon={<Plus />} onClick={onCreate}>
+                {copy('新建供应商', 'Add provider')}
+              </Button>
+            ) : null}
+          </>
+        )
+      }
+      columns={[
+        {
+          colKey: 'name',
+          width: '20%',
+          title: copy('名称', 'Name'),
+          cell: ({ row: provider }) => {
             return (
-              <TableRow key={provider.id} className={provider.enabled ? '' : 'opacity-60'}>
-                <TableCell className="overflow-hidden">
-                  <Text weight="semibold" className="truncate">
-                    {provider.name}
-                  </Text>
-                </TableCell>
-                <TableCell>
-                  <div className="flex flex-wrap gap-1">
-                    {providerFamilies(provider).map(family => (
-                      <Tooltip
-                        key={family}
-                        content={copy(
-                          '已配置该协议的 API 地址',
-                          'The API address for this protocol is configured'
-                        )}
-                        relationship="label">
-                        <Badge appearance="outline" color="informative" size="small">
-                          {PROTOCOL_FAMILY_LABEL[family]}
-                        </Badge>
-                      </Tooltip>
-                    ))}
-                  </div>
-                </TableCell>
-                <TableCell>
+              <>
+                <Text weight="semibold" className="truncate">
+                  {provider.name}
+                </Text>
+              </>
+            )
+          }
+        },
+        {
+          colKey: 'protocols',
+          width: '14%',
+          title: copy('协议', 'Protocols'),
+          cell: ({ row: provider }) => {
+            return (
+              <>
+                <div className="flex flex-wrap gap-1">
+                  {providerFamilies(provider).map(family => (
+                    <Tooltip
+                      key={family}
+                      content={copy(
+                        '已配置该协议的 API 地址',
+                        'The API address for this protocol is configured'
+                      )}
+                      relationship="label">
+                      <Badge appearance="outline" color="informative" size="small">
+                        {PROTOCOL_FAMILY_LABEL[family]}
+                      </Badge>
+                    </Tooltip>
+                  ))}
+                </div>
+              </>
+            )
+          }
+        },
+        {
+          colKey: 'models',
+          width: '8%',
+          title: copy('模型', 'Models'),
+          cell: ({ row: provider }) => {
+            return (
+              <>
+                <Button
+                  variant="link"
+                  size="small"
+                  className="h-auto px-0 font-mono tabular-nums hover:no-underline hover:opacity-80"
+                  onClick={() => onViewOffers(provider)}>
+                  {offerCounts.get(provider.id) ?? 0}
+                </Button>
+              </>
+            )
+          }
+        },
+        {
+          colKey: 'balance',
+          width: '16%',
+          title: copy('余额（USD）', 'Balance (USD)'),
+          cell: ({ row: provider }) => {
+            return (
+              <>
+                <div className="flex items-center gap-2">
+                  <Tooltip
+                    content={`$${formatPrice(provider.available_balance)}${
+                      USE_SUPPLY_MOCK ? copy(' · 点击刷新', ' · Click to refresh') : ''
+                    }`}>
+                    {USE_SUPPLY_MOCK ? (
+                      <button
+                        type="button"
+                        className="cursor-pointer rounded-ui-sm px-1 text-left font-mono text-sm tabular-nums hover:bg-ui-muted"
+                        aria-label={copy('刷新余额', 'Refresh balance')}
+                        onClick={() => onRefreshBalance(provider)}>
+                        ${Number(provider.available_balance).toFixed(2)}
+                      </button>
+                    ) : (
+                      <Text className="inline-block text-left font-mono tabular-nums">
+                        ${Number(provider.available_balance).toFixed(2)}
+                      </Text>
+                    )}
+                  </Tooltip>
+                  {canProbeBalance(provider) ? (
+                    <Tooltip
+                      content={copy(
+                        '查询上游余额并同步差额',
+                        'Query upstream balance and sync the gap'
+                      )}
+                      relationship="label">
+                      <Button
+                        appearance="subtle"
+                        size="small"
+                        className="h-6 w-6 px-0"
+                        aria-label={copy('查询上游余额', 'Query upstream balance')}
+                        disabled={probingBalanceId !== ''}
+                        icon={
+                          <RefreshCw
+                            className={
+                              probingBalanceId === provider.id ? 'animate-spin' : undefined
+                            }
+                          />
+                        }
+                        onClick={() => onProbeBalance(provider)}
+                      />
+                    </Tooltip>
+                  ) : null}
+                  {Number(provider.available_balance) < LOW_BALANCE_THRESHOLD ? (
+                    <Tooltip
+                      content={copy(
+                        '余额低于警戒线，该家报价可能随时退出选路，充值后恢复。',
+                        'Below the warning threshold; offers may drop out of routing any time and recover after top-up.'
+                      )}>
+                      <Badge appearance="tint" color="warning">
+                        {copy('余额不足', 'Low balance')}
+                      </Badge>
+                    </Tooltip>
+                  ) : null}
+                </div>
+              </>
+            )
+          }
+        },
+        {
+          colKey: 'enabled',
+          width: '16%',
+          title: copy('状态', 'Status'),
+          cell: ({ row: provider }) => {
+            return (
+              <>
+                <div className="flex items-center gap-2">
+                  <Switch
+                    checked={provider.enabled}
+                    disabled={!canManage}
+                    aria-label={copy('启用供应商', 'Enable provider')}
+                    onChange={(_, data) => onToggle(provider, data.checked)}
+                  />
+                  {!provider.api_key_configured ? (
+                    <Tooltip
+                      content={copy(
+                        '尚未配置 API Key，该供应商无法正常采购。',
+                        'No API key configured; this provider cannot serve traffic.'
+                      )}>
+                      <Badge appearance="tint" color="warning">
+                        {copy('未配置密钥', 'No key')}
+                      </Badge>
+                    </Tooltip>
+                  ) : null}
+                </div>
+              </>
+            )
+          }
+        },
+        {
+          colKey: 'actions',
+          width: '26%',
+          title: copy('操作', 'Actions'),
+          cell: ({ row: provider }) => {
+            return (
+              <>
+                <div className="flex items-center gap-3 whitespace-nowrap">
                   <Button
                     variant="link"
                     size="small"
-                    className="h-auto px-0 font-mono tabular-nums hover:no-underline hover:opacity-80"
-                    onClick={() => onViewOffers(provider)}>
-                    {offerCount}
+                    className="h-auto px-0 hover:no-underline hover:opacity-80"
+                    disabled={!canManage}
+                    onClick={() => onEdit(provider)}>
+                    {copy('编辑', 'Edit')}
                   </Button>
-                </TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-2">
-                    <Tooltip
-                      content={`$${formatPrice(provider.available_balance)}${
-                        USE_SUPPLY_MOCK ? copy(' · 点击刷新', ' · Click to refresh') : ''
-                      }`}>
-                      {USE_SUPPLY_MOCK ? (
-                        <button
-                          type="button"
-                          className="cursor-pointer rounded-ui-sm px-1 text-left font-mono text-sm tabular-nums hover:bg-ui-muted"
-                          aria-label={copy('刷新余额', 'Refresh balance')}
-                          onClick={() => onRefreshBalance(provider)}>
-                          ${Number(provider.available_balance).toFixed(2)}
-                        </button>
-                      ) : (
-                        <Text className="inline-block text-left font-mono tabular-nums">
-                          ${Number(provider.available_balance).toFixed(2)}
-                        </Text>
-                      )}
-                    </Tooltip>
-                    {canProbeBalance(provider) ? (
-                      <Tooltip
-                        content={copy('查询上游余额并同步差额', 'Query upstream balance and sync the gap')}
-                        relationship="label">
-                        <Button
-                          appearance="subtle"
-                          size="small"
-                          className="h-6 w-6 px-0"
-                          aria-label={copy('查询上游余额', 'Query upstream balance')}
-                          disabled={probingBalanceId !== ''}
-                          icon={
-                            <RefreshCw
-                              className={
-                                probingBalanceId === provider.id ? 'animate-spin' : undefined
-                              }
-                            />
-                          }
-                          onClick={() => onProbeBalance(provider)}
-                        />
-                      </Tooltip>
-                    ) : null}
-                    {lowBalance ? (
-                      <Tooltip
-                        content={copy(
-                          '余额低于警戒线，该家报价可能随时退出选路，充值后恢复。',
-                          'Below the warning threshold; offers may drop out of routing any time and recover after top-up.'
-                        )}>
-                        <Badge appearance="tint" color="warning">
-                          {copy('余额不足', 'Low balance')}
-                        </Badge>
-                      </Tooltip>
-                    ) : null}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      checked={provider.enabled}
-                      disabled={!canManage}
-                      aria-label={copy('启用供应商', 'Enable provider')}
-                      onChange={(_, data) => onToggle(provider, data.checked)}
-                    />
-                    {!provider.api_key_configured ? (
-                      <Tooltip
-                        content={copy(
-                          '尚未配置 API Key，该供应商无法正常采购。',
-                          'No API key configured; this provider cannot serve traffic.'
-                        )}>
-                        <Badge appearance="tint" color="warning">
-                          {copy('未配置密钥', 'No key')}
-                        </Badge>
-                      </Tooltip>
-                    ) : null}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-3 whitespace-nowrap">
-                    <Button
-                      variant="link"
-                      size="small"
-                      className="h-auto px-0 hover:no-underline hover:opacity-80"
-                      disabled={!canManage}
-                      onClick={() => onEdit(provider)}>
-                      {copy('编辑', 'Edit')}
-                    </Button>
-                    <Button
-                      variant="link"
-                      size="small"
-                      className="h-auto px-0 hover:no-underline hover:opacity-80"
-                      disabled={!canManage}
-                      onClick={() => onCredit(provider)}>
-                      {copy('充值', 'Top up')}
-                    </Button>
-                    <Button
-                      variant="link"
-                      size="small"
-                      className="h-auto px-0 hover:no-underline hover:opacity-80"
-                      disabled={!canManage}
-                      onClick={() => onCatalog(provider)}>
-                      {copy('导入模型', 'Import models')}
-                    </Button>
-                    <Menu>
-                      <MenuTrigger asChild>
-                        <Button
-                          variant="link"
-                          size="small"
-                          className="h-auto px-0 hover:no-underline hover:opacity-80"
-                          aria-label={copy('更多操作', 'More actions')}>
-                          {copy('更多', 'More')}
-                        </Button>
-                      </MenuTrigger>
-                      <MenuPopover>
-                        <MenuList>
-                          {USE_SUPPLY_MOCK ? (
-                            <MenuItem icon={<Gauge />} onSelect={() => onTest(provider)}>
-                              {copy('测试', 'Test')}
-                            </MenuItem>
-                          ) : null}
-                          {USE_SUPPLY_MOCK && canManage ? (
-                            <MenuItem icon={<CopyPlus />} onSelect={() => onDuplicate(provider)}>
-                              {copy('复制', 'Duplicate')}
-                            </MenuItem>
-                          ) : null}
-                          <MenuItem icon={<History />} onSelect={() => onLedger(provider)}>
-                            {copy('流水', 'Ledger')}
+                  <Button
+                    variant="link"
+                    size="small"
+                    className="h-auto px-0 hover:no-underline hover:opacity-80"
+                    disabled={!canManage}
+                    onClick={() => onCredit(provider)}>
+                    {copy('充值', 'Top up')}
+                  </Button>
+                  <Button
+                    variant="link"
+                    size="small"
+                    className="h-auto px-0 hover:no-underline hover:opacity-80"
+                    disabled={!canManage}
+                    onClick={() => onCatalog(provider)}>
+                    {copy('导入模型', 'Import models')}
+                  </Button>
+                  <Menu>
+                    <MenuTrigger asChild>
+                      <Button
+                        variant="link"
+                        size="small"
+                        className="h-auto px-0 hover:no-underline hover:opacity-80"
+                        aria-label={copy('更多操作', 'More actions')}>
+                        {copy('更多', 'More')}
+                      </Button>
+                    </MenuTrigger>
+                    <MenuPopover>
+                      <MenuList>
+                        {USE_SUPPLY_MOCK ? (
+                          <MenuItem icon={<Gauge />} onSelect={() => onTest(provider)}>
+                            {copy('测试', 'Test')}
                           </MenuItem>
-                          <MenuItem
-                            icon={<Trash2 />}
-                            disabled={!canManage}
-                            onSelect={() => onDelete(provider)}>
-                            {copy('删除', 'Delete')}
+                        ) : null}
+                        {USE_SUPPLY_MOCK && canManage ? (
+                          <MenuItem icon={<CopyPlus />} onSelect={() => onDuplicate(provider)}>
+                            {copy('复制', 'Duplicate')}
                           </MenuItem>
-                        </MenuList>
-                      </MenuPopover>
-                    </Menu>
-                  </div>
-                </TableCell>
-              </TableRow>
+                        ) : null}
+                        <MenuItem icon={<History />} onSelect={() => onLedger(provider)}>
+                          {copy('流水', 'Ledger')}
+                        </MenuItem>
+                        <MenuItem
+                          icon={<Trash2 />}
+                          disabled={!canManage}
+                          onSelect={() => onDelete(provider)}>
+                          {copy('删除', 'Delete')}
+                        </MenuItem>
+                      </MenuList>
+                    </MenuPopover>
+                  </Menu>
+                </div>
+              </>
             )
-          })
-        )}
-      </TableBody>
-    </Table>
+          }
+        }
+      ]}
+    />
   )
 }
 
@@ -4215,285 +4329,309 @@ function ModelsTable({
   const filteredProvider = filteredProviderId
     ? providers.find(provider => provider.id === filteredProviderId)
     : undefined
+  type ModelTableRow = { key: string; kind: 'model' | 'offers'; model: Model }
+  const tableRows: ModelTableRow[] = models.flatMap(model => [
+    { key: model.id, kind: 'model' as const, model },
+    ...(expanded.has(model.id)
+      ? [{ key: `${model.id}-offers`, kind: 'offers' as const, model }]
+      : [])
+  ])
   return (
-    <Table className="table-fixed">
-      <TableHeader>
-        <TableRow>
-          <TableHeaderCell className="w-[30%]">{copy('模型', 'Model')}</TableHeaderCell>
-          <TableHeaderCell className="w-[26%]">
-            {copy('调用价格（$/M）', 'Calling price ($/M)')}
-            <Text size={100} className="text-ui-muted-foreground" block>
-              {copy('对内统一结算价', 'Internal settlement rate')}
+    <TDesignTable<ModelTableRow>
+      rowKey="key"
+      tableLayout="fixed"
+      data={loading ? [] : tableRows}
+      rowClassName={({ row }) =>
+        row.kind === 'offers'
+          ? 'bg-ui-muted'
+          : `${highlighted.has(row.model.id) ? 'bg-ui-primary/10 ' : ''}${row.model.offers.some(offer => offer.enabled) ? '' : 'opacity-60 '}cursor-pointer`
+      }
+      onRowClick={({ row }) => {
+        if (row.kind === 'model') onToggleExpand(row.model.id)
+      }}
+      rowspanAndColspan={tableRows.some(row => row.kind === 'offers') ? ({ row, colIndex }) =>
+        row.kind === 'offers' && colIndex === 0 ? { colspan: 5 } : {} : undefined}
+      empty={
+        loading ? (
+          <Text>{copy('正在加载…', 'Loading…')}</Text>
+        ) : searching ? (
+          <Text>{copy('没有匹配的模型。', 'No models match the search.')}</Text>
+        ) : providers.length === 0 ? (
+          <>
+            <Text>
+              {copy(
+                '还没有供应商。先创建一个供应商，再导入它的模型。',
+                'No providers yet. Create a provider first, then import its models.'
+              )}
             </Text>
-          </TableHeaderCell>
-          <TableHeaderCell className="w-[14%]">{copy('模态', 'Modalities')}</TableHeaderCell>
-          <TableHeaderCell className="w-[10%]">{copy('供货数', 'Supply')}</TableHeaderCell>
-          <TableHeaderCell className="w-[20%]">{copy('操作', 'Actions')}</TableHeaderCell>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {loading ? (
-          <EmptyRow columns={5}>
-            <Text>{copy('正在加载…', 'Loading…')}</Text>
-          </EmptyRow>
-        ) : models.length === 0 ? (
-          <EmptyRow columns={5}>
-            {searching ? (
-              <Text>{copy('没有匹配的模型。', 'No models match the search.')}</Text>
-            ) : providers.length === 0 ? (
-              <>
-                <Text>
-                  {copy(
-                    '还没有供应商。先创建一个供应商，再导入它的模型。',
-                    'No providers yet. Create a provider first, then import its models.'
-                  )}
-                </Text>
-                {canManage ? (
-                  <Button appearance="primary" size="small" icon={<Plus />} onClick={onCreateProvider}>
-                    {copy('创建供应商', 'Create provider')}
-                  </Button>
-                ) : null}
-              </>
-            ) : (
-              <>
-                <Text>
-                  {filteredProvider
-                    ? copy(
-                        `「${filteredProvider.name}」还没有模型报价。导入它的模型目录即可上架。`,
-                        `"${filteredProvider.name}" has no offers yet. Import its catalog to go live.`
-                      )
-                    : copy(
-                        '还没有模型报价。从某个供应商导入模型目录即可上架。',
-                        'No supply models yet. Import a provider catalog to go live.'
-                      )}
-                </Text>
-                {canManage ? (
-                  <Button appearance="primary" size="small" icon={<Download />} onClick={onImport}>
-                    {copy('导入模型', 'Import models')}
-                  </Button>
-                ) : null}
-              </>
-            )}
-          </EmptyRow>
+            {canManage ? (
+              <Button appearance="primary" size="small" icon={<Plus />} onClick={onCreateProvider}>
+                {copy('创建供应商', 'Create provider')}
+              </Button>
+            ) : null}
+          </>
         ) : (
-          models.map(model => {
-            const supplyCount = model.offers.filter(offer => offer.enabled).length
-            const isOpen = expanded.has(model.id)
-            const dimmed = supplyCount === 0
-            return [
-              <TableRow
-                key={model.id}
-                className={
-                  (highlighted.has(model.id) ? 'bg-ui-primary/10 ' : '') +
-                  (dimmed ? 'opacity-60 ' : '') +
-                  'cursor-pointer'
-                }
-                onClick={() => onToggleExpand(model.id)}>
-                <TableCell>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      appearance="subtle"
-                      size="small"
-                      className="h-6 w-6 px-0"
-                      aria-label={isOpen ? copy('收起', 'Collapse') : copy('展开', 'Expand')}
-                      icon={isOpen ? <ChevronDown /> : <ChevronRight />}
-                      onClick={event => {
-                        event.stopPropagation()
-                        onToggleExpand(model.id)
-                      }}
-                    />
-                    <div>
-                      <Text weight="semibold" block>
-                        {model.display_name}
-                      </Text>
-                      <Text size={200} className="font-mono text-ui-muted-foreground">
-                        {model.slug}
-                      </Text>
-                    </div>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <Text size={200} className="font-mono whitespace-nowrap">
-                    {copy('输入', 'in')} ${formatPrice(model.employee_input_price)} /{' '}
-                    {copy('输出', 'out')} ${formatPrice(model.employee_output_price)} /{' '}
-                    {copy('缓存', 'cache')} ${formatPrice(model.employee_cached_input_price)}
-                  </Text>
-                </TableCell>
-                <TableCell>
-                  <div className="flex flex-wrap gap-1">
-                    {normalizeModalities(model.modalities).map(modality => (
-                      <Badge key={modality} appearance="outline" color="informative" size="small">
-                        {copy(...MODALITY_LABEL[modality])}
-                      </Badge>
-                    ))}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  {supplyCount > 0 ? (
-                    <Badge appearance="tint" color="informative">
-                      {copy(`${supplyCount} 家供货`, `${supplyCount} suppliers`)}
-                    </Badge>
-                  ) : (
-                    <Badge appearance="tint" color="subtle">
-                      {copy('无供货', 'No supply')}
-                    </Badge>
+          <>
+            <Text>
+              {filteredProvider
+                ? copy(
+                    `「${filteredProvider.name}」还没有模型报价。导入它的模型目录即可上架。`,
+                    `"${filteredProvider.name}" has no offers yet. Import its catalog to go live.`
+                  )
+                : copy(
+                    '还没有模型报价。从某个供应商导入模型目录即可上架。',
+                    'No supply models yet. Import a provider catalog to go live.'
                   )}
-                </TableCell>
-                <TableCell>
-                  <div className="flex gap-3">
-                    <Button
-                      variant="link"
-                      size="small"
-                      className="h-auto px-0 hover:no-underline hover:opacity-80"
-                      disabled={!canManage}
-                      onClick={event => {
-                        event.stopPropagation()
-                        onEditModel(model)
-                      }}>
-                      {copy('编辑', 'Edit')}
-                    </Button>
-                    <Button
-                      variant="link"
-                      size="small"
-                      className="h-auto px-0 hover:no-underline hover:opacity-80"
-                      aria-label={copy('删除模型', 'Delete model')}
-                      disabled={!canManage}
-                      onClick={event => {
-                        event.stopPropagation()
-                        onDeleteModel(model)
-                      }}>
-                      {copy('删除', 'Delete')}
-                    </Button>
+            </Text>
+            {canManage ? (
+              <Button appearance="primary" size="small" icon={<Download />} onClick={onImport}>
+                {copy('导入模型', 'Import models')}
+              </Button>
+            ) : null}
+          </>
+        )
+      }
+      columns={[
+        {
+          colKey: 'model',
+          width: '30%',
+          title: copy('模型', 'Model'),
+          cell: ({ row }) => {
+            const model = row.model
+            if (row.kind === 'offers')
+              return (
+                <div className="flex flex-col gap-1 px-2 py-1">
+                  <div className="grid grid-cols-[11fr_14fr_22fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 px-1 py-1 text-xs text-ui-muted-foreground">
+                    <span>{copy('供应商', 'Provider')}</span>
+                    <span>{copy('上游模型名', 'Upstream model')}</span>
+                    <span>{copy('协议', 'Protocols')}</span>
+                    <span>
+                      {copy('采购价 入/出/缓存（$/M）', 'Procurement in/out/cache ($/M)')}
+                    </span>
+                    <span>{copy('窗口 入/出', 'Window in/out')}</span>
+                    <span>{copy('权重', 'Weight')}</span>
+                    <span>{copy('状态', 'Status')}</span>
+                    <span>{copy('操作', 'Actions')}</span>
                   </div>
-                </TableCell>
-              </TableRow>,
-              isOpen ? (
-                <TableRow key={`${model.id}-offers`} appearance="none" className="bg-ui-muted hover:bg-ui-muted">
-                  <TableCell colSpan={5}>
-                    <div className="flex flex-col gap-1 px-2 py-1">
-                      <div className="grid grid-cols-[11fr_14fr_22fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 px-1 py-1 text-xs text-ui-muted-foreground">
-                        <span>{copy('供应商', 'Provider')}</span>
-                        <span>{copy('上游模型名', 'Upstream model')}</span>
-                        <span>{copy('协议', 'Protocols')}</span>
-                        <span>{copy('采购价 入/出/缓存（$/M）', 'Procurement in/out/cache ($/M)')}</span>
-                        <span>{copy('窗口 入/出', 'Window in/out')}</span>
-                        <span>{copy('权重', 'Weight')}</span>
-                        <span>{copy('状态', 'Status')}</span>
-                        <span>{copy('操作', 'Actions')}</span>
-                      </div>
-                      {model.offers.length === 0 ? (
-                        <Text size={200} className="px-1 py-1 text-ui-muted-foreground">
-                          {copy('暂无报价。', 'No offers yet.')}
+                  {model.offers.length === 0 ? (
+                    <Text size={200} className="px-1 py-1 text-ui-muted-foreground">
+                      {copy('暂无报价。', 'No offers yet.')}
+                    </Text>
+                  ) : (
+                    model.offers.map(offer => (
+                      <div
+                        key={offer.id}
+                        className={`grid grid-cols-[11fr_14fr_22fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 border-t border-ui-border/60 px-1 py-1.5 text-left hover:bg-ui-muted/60${offer.enabled ? '' : ' opacity-60'}`}>
+                        <Text size={200} className="min-w-0 truncate">
+                          {offer.provider_name}
                         </Text>
-                      ) : (
-                        model.offers.map(offer => (
-                          <div
-                            key={offer.id}
-                            className={`grid grid-cols-[11fr_14fr_22fr_19fr_8fr_6fr_6fr_14fr] items-center gap-3 border-t border-ui-border/60 px-1 py-1.5 text-left hover:bg-ui-muted/60${offer.enabled ? '' : ' opacity-60'}`}>
-                            <Text size={200} className="min-w-0 truncate">
-                              {offer.provider_name}
-                            </Text>
-                            <Text size={200} className="min-w-0 truncate font-mono">
-                              {offer.upstream_model}
-                            </Text>
-                            <div className="flex min-w-0 flex-wrap gap-1">
-                              {offer.protocols.map(protocol => (
-                                <Badge
-                                  key={protocol}
-                                  appearance="outline"
-                                  color="informative"
-                                  size="small">
-                                  {PROTOCOL_SHORT_LABEL[protocol] ?? protocol}
-                                </Badge>
-                              ))}
-                            </div>
-                            <Text size={200} className="min-w-0 truncate font-mono">
-                              ${formatPrice(offer.input_price)} / ${formatPrice(offer.output_price)}{' '}
-                              / ${formatPrice(offer.cached_input_price)}
-                            </Text>
-                            <Text size={200} className="min-w-0 font-mono whitespace-nowrap">
-                              {formatTokenLimit(offer.max_input_tokens)}/
-                              {formatTokenLimit(offer.max_output_tokens)}
-                            </Text>
-                            <div className="min-w-0">
-                              <WeightEditor
-                                key={`${offer.id}:${offer.weight}`}
-                                value={offer.weight}
-                                share={offerWeightShare(offer, model.offers, enabledProviderIds)}
-                                disabled={!canManage}
-                                copy={copy}
-                                onSave={weight => onSaveWeight(model.id, offer, weight)}
-                              />
-                            </div>
-                            <div className="min-w-0">
-                              <Switch
-                                checked={offer.enabled}
-                                disabled={!canManage}
-                                aria-label={copy('启用报价', 'Enable offer')}
-                                onChange={(_, data) =>
-                                  void onToggleOffer(model.id, offer, data.checked)
-                                }
-                              />
-                            </div>
-                            <div className="flex min-w-0 items-center gap-3 whitespace-nowrap">
-                              <Button
-                                variant="link"
-                                size="small"
-                                className="h-auto px-0 hover:no-underline hover:opacity-80"
-                                disabled={!canManage}
-                                onClick={() => onEditOffer(offer)}>
-                                {copy('编辑', 'Edit')}
-                              </Button>
-                              <Button
-                                variant="link"
-                                size="small"
-                                className="h-auto px-0 hover:no-underline hover:opacity-80"
-                                aria-label={copy('删除报价', 'Delete offer')}
-                                disabled={!canManage}
-                                onClick={() => onDeleteOffer(model, offer)}>
-                                {copy('删除', 'Delete')}
-                              </Button>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                      <div className="px-1 pt-1">
-                        {!canManage || enabledProviders.length === 0 ? (
-                          <Tooltip
-                            content={copy(
-                              '先创建并启用一个供应商。',
-                              'Create and enable a provider first.'
-                            )}>
-                            <span>
-                              <Button
-                                appearance="secondary"
-                                size="small"
-                                icon={<Plus />}
-                                disabled
-                                onClick={() => onAddOffer(model)}>
-                                {copy('添加供应商报价', 'Add provider offer')}
-                              </Button>
-                            </span>
-                          </Tooltip>
-                        ) : (
+                        <Text size={200} className="min-w-0 truncate font-mono">
+                          {offer.upstream_model}
+                        </Text>
+                        <div className="flex min-w-0 flex-wrap gap-1">
+                          {offer.protocols.map(protocol => (
+                            <Badge
+                              key={protocol}
+                              appearance="outline"
+                              color="informative"
+                              size="small">
+                              {PROTOCOL_SHORT_LABEL[protocol] ?? protocol}
+                            </Badge>
+                          ))}
+                        </div>
+                        <Text size={200} className="min-w-0 truncate font-mono">
+                          ${formatPrice(offer.input_price)} / ${formatPrice(offer.output_price)} / $
+                          {formatPrice(offer.cached_input_price)}
+                          {offer.cache_write_price != null ? ` / ${copy('30m 写入', '30m write')} $${offer.cache_write_price}` : ''}
+                          {offer.cache_write_pricing_contract === 'flat_total_v1' ? ` / ${copy('文本写入', 'text write')} ${offer.cache_write_flat_price == null ? copy('未配置', 'unset') : `$${offer.cache_write_flat_price}`}` : ''}
+                        </Text>
+                        <Text size={200} className="min-w-0 font-mono whitespace-nowrap">
+                          {formatTokenLimit(offer.max_input_tokens)}/
+                          {formatTokenLimit(offer.max_output_tokens)}
+                          {offer.max_billable_input_tokens != null ? ` / ${copy('计费', 'billable')} ${offer.max_billable_input_tokens}` : ''}
+                        </Text>
+                        <div className="min-w-0">
+                          <WeightEditor
+                            key={`${offer.id}:${offer.weight}`}
+                            value={offer.weight}
+                            share={offerWeightShare(offer, model.offers, enabledProviderIds)}
+                            disabled={!canManage}
+                            copy={copy}
+                            onSave={weight => onSaveWeight(model.id, offer, weight)}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <Switch
+                            checked={offer.enabled}
+                            disabled={!canManage}
+                            aria-label={copy('启用报价', 'Enable offer')}
+                            onChange={(_, data) =>
+                              void onToggleOffer(model.id, offer, data.checked)
+                            }
+                          />
+                        </div>
+                        <div className="flex min-w-0 items-center gap-3 whitespace-nowrap">
+                          <Button
+                            variant="link"
+                            size="small"
+                            className="h-auto px-0 hover:no-underline hover:opacity-80"
+                            disabled={!canManage}
+                            onClick={() => onEditOffer(offer)}>
+                            {copy('编辑', 'Edit')}
+                          </Button>
+                          <Button
+                            variant="link"
+                            size="small"
+                            className="h-auto px-0 hover:no-underline hover:opacity-80"
+                            aria-label={copy('删除报价', 'Delete offer')}
+                            disabled={!canManage}
+                            onClick={() => onDeleteOffer(model, offer)}>
+                            {copy('删除', 'Delete')}
+                          </Button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                  <div className="px-1 pt-1">
+                    {!canManage || enabledProviders.length === 0 ? (
+                      <Tooltip
+                        content={copy(
+                          '先创建并启用一个供应商。',
+                          'Create and enable a provider first.'
+                        )}>
+                        <span>
                           <Button
                             appearance="secondary"
                             size="small"
                             icon={<Plus />}
+                            disabled
                             onClick={() => onAddOffer(model)}>
                             {copy('添加供应商报价', 'Add provider offer')}
                           </Button>
-                        )}
-                      </div>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ) : null
-            ]
-          })
-        )}
-      </TableBody>
-    </Table>
+                        </span>
+                      </Tooltip>
+                    ) : (
+                      <Button
+                        appearance="secondary"
+                        size="small"
+                        icon={<Plus />}
+                        onClick={() => onAddOffer(model)}>
+                        {copy('添加供应商报价', 'Add provider offer')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )
+            const isOpen = expanded.has(model.id)
+            return (
+              <div className="flex items-center gap-2">
+                <Button
+                  appearance="subtle"
+                  size="small"
+                  className="h-6 w-6 px-0"
+                  aria-label={isOpen ? copy('收起', 'Collapse') : copy('展开', 'Expand')}
+                  icon={isOpen ? <ChevronDown /> : <ChevronRight />}
+                  onClick={event => {
+                    event.stopPropagation()
+                    onToggleExpand(model.id)
+                  }}
+                />
+                <div>
+                  <Text weight="semibold" block>
+                    {model.display_name}
+                  </Text>
+                  <Text size={200} className="font-mono text-ui-muted-foreground">
+                    {model.slug}
+                  </Text>
+                </div>
+              </div>
+            )
+          }
+        },
+        {
+          colKey: 'price',
+          width: '26%',
+          title: (
+            <>
+              {copy('调用价格（$/M）', 'Calling price ($/M)')}
+              <Text size={100} className="text-ui-muted-foreground" block>
+                {copy('对内统一结算价', 'Internal settlement rate')}
+              </Text>
+            </>
+          ),
+          cell: ({ row }) => (
+            <Text size={200} className="font-mono whitespace-nowrap">
+              {copy('输入', 'in')} ${formatPrice(row.model.employee_input_price)} /{' '}
+              {copy('输出', 'out')} ${formatPrice(row.model.employee_output_price)} /{' '}
+              {copy('缓存', 'cache')} ${formatPrice(row.model.employee_cached_input_price)}
+              {row.model.employee_cache_write_price != null ? ` / ${copy('30m 写入', '30m write')} $${row.model.employee_cache_write_price}` : ''}
+              {row.model.employee_cache_write_flat_price != null ? ` / ${copy('文本写入', 'text write')} $${row.model.employee_cache_write_flat_price}` : ''}
+            </Text>
+          )
+        },
+        {
+          colKey: 'modalities',
+          width: '14%',
+          title: copy('模态', 'Modalities'),
+          cell: ({ row }) => (
+            <div className="flex flex-wrap gap-1">
+              {normalizeModalities(row.model.modalities).map(modality => (
+                <Badge key={modality} appearance="outline" color="informative" size="small">
+                  {copy(...MODALITY_LABEL[modality])}
+                </Badge>
+              ))}
+            </div>
+          )
+        },
+        {
+          colKey: 'supply',
+          width: '10%',
+          title: copy('供货数', 'Supply'),
+          cell: ({ row }) => {
+            const count = row.model.offers.filter(offer => offer.enabled).length
+            return (
+              <Badge appearance="tint" color={count > 0 ? 'informative' : 'subtle'}>
+                {count > 0
+                  ? copy(`${count} 家供货`, `${count} suppliers`)
+                  : copy('无供货', 'No supply')}
+              </Badge>
+            )
+          }
+        },
+        {
+          colKey: 'actions',
+          width: '20%',
+          title: copy('操作', 'Actions'),
+          cell: ({ row }) => (
+            <div className="flex gap-3">
+              <Button
+                variant="link"
+                size="small"
+                className="h-auto px-0 hover:no-underline hover:opacity-80"
+                disabled={!canManage}
+                onClick={event => {
+                  event.stopPropagation()
+                  onEditModel(row.model)
+                }}>
+                {copy('编辑', 'Edit')}
+              </Button>
+              <Button
+                variant="link"
+                size="small"
+                className="h-auto px-0 hover:no-underline hover:opacity-80"
+                aria-label={copy('删除模型', 'Delete model')}
+                disabled={!canManage}
+                onClick={event => {
+                  event.stopPropagation()
+                  onDeleteModel(row.model)
+                }}>
+                {copy('删除', 'Delete')}
+              </Button>
+            </div>
+          )
+        }
+      ]}
+    />
   )
 }
 
@@ -4565,60 +4703,65 @@ function LedgerDrawer({
       </DrawerHeader>
       <DrawerBody>
         {error ? <ErrorDialog error={error} onClose={() => setError(null)} /> : null}
-        <Table className="table-fixed">
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell className="w-[24%]">{copy('时间', 'Time')}</TableHeaderCell>
-              <TableHeaderCell className="w-[16%]">{copy('类型', 'Type')}</TableHeaderCell>
-              <TableHeaderCell className="w-[20%]">{copy('金额', 'Amount')}</TableHeaderCell>
-              <TableHeaderCell className="w-[20%]">
-                {copy('结算实际费', 'Settled cost')}
-              </TableHeaderCell>
-              <TableHeaderCell className="w-[20%]">
-                {copy('结算后余额', 'Balance after')}
-              </TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {loading ? (
-              <EmptyRow columns={5}>
-                <Text>{copy('正在加载…', 'Loading…')}</Text>
-              </EmptyRow>
-            ) : visible.length === 0 ? (
-              <EmptyRow columns={5}>
-                <Text>{copy('暂无余额流水。', 'No balance entries.')}</Text>
-              </EmptyRow>
-            ) : (
-              visible.map(entry => (
-                <TableRow key={entry.id}>
-                  <TableCell className="whitespace-nowrap">
-                    {new Date(entry.created_at).toLocaleString()}
-                  </TableCell>
-                  <TableCell>
-                    <LedgerKindBadge kind={entry.kind} copy={copy} />
-                  </TableCell>
-                  <TableCell>
-                    {/* Settle rows move no balance themselves; show the actual
-                        settled cost as the delta so reconciliation reads right. */}
-                    <LedgerAmount
-                      amount={
-                        entry.kind === 'settle' && entry.settled_cost
-                          ? `-${entry.settled_cost}`
-                          : entry.amount
-                      }
-                    />
-                  </TableCell>
-                  <TableCell className="font-mono">
-                    {entry.settled_cost ? formatPrice(entry.settled_cost) : '—'}
-                  </TableCell>
-                  <TableCell className="font-mono">
-                    {formatPrice(entry.balance_after)}
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
+        <TDesignTable<LedgerEntry>
+          rowKey="id"
+          tableLayout="fixed"
+          data={loading ? [] : visible}
+          empty={
+            <Text>
+              {loading
+                ? copy('正在加载…', 'Loading…')
+                : copy('暂无余额流水。', 'No balance entries.')}
+            </Text>
+          }
+          columns={[
+            {
+              colKey: 'created_at',
+              width: '24%',
+              title: copy('时间', 'Time'),
+              cell: ({ row }) => (
+                <span className="whitespace-nowrap">
+                  {new Date(row.created_at).toLocaleString()}
+                </span>
+              )
+            },
+            {
+              colKey: 'kind',
+              width: '16%',
+              title: copy('类型', 'Type'),
+              cell: ({ row }) => <LedgerKindBadge kind={row.kind} copy={copy} />
+            },
+            // Settle entries show the settled cost as the balance delta.
+            {
+              colKey: 'amount',
+              width: '20%',
+              title: copy('金额', 'Amount'),
+              cell: ({ row }) => (
+                <LedgerAmount
+                  amount={
+                    row.kind === 'settle' && row.settled_cost ? `-${row.settled_cost}` : row.amount
+                  }
+                />
+              )
+            },
+            {
+              colKey: 'settled_cost',
+              width: '20%',
+              title: copy('结算实际费', 'Settled cost'),
+              cell: ({ row }) => (
+                <span className="font-mono">
+                  {row.settled_cost ? formatPrice(row.settled_cost) : '—'}
+                </span>
+              )
+            },
+            {
+              colKey: 'balance_after',
+              width: '20%',
+              title: copy('结算后余额', 'Balance after'),
+              cell: ({ row }) => <span className="font-mono">{formatPrice(row.balance_after)}</span>
+            }
+          ]}
+        />
         {entries.length > limit ? (
           <div className="flex justify-center py-3">
             <Button appearance="secondary" size="small" onClick={() => setLimit(limit + LEDGER_PAGE_SIZE)}>
@@ -4752,108 +4895,27 @@ function ProviderTestDrawer({
         ) : null}
       </DrawerHeader>
       <DrawerBody>
-        <Table className="table-fixed">
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell className="w-[26%]">{copy('模型展示名', 'Model display name')}</TableHeaderCell>
-              <TableHeaderCell className="w-[30%]">{copy('上游模型名', 'Upstream model')}</TableHeaderCell>
-              <TableHeaderCell className="w-[26%]">{copy('状态', 'Status')}</TableHeaderCell>
-              <TableHeaderCell className="w-[18%]">{copy('操作', 'Actions')}</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.length === 0 ? (
-              <EmptyRow columns={4}>
-                <Text>
-                  {copy(
-                    '该供应商还没有任何报价，先导入模型。',
-                    'This provider has no offers yet; import models first.'
-                  )}
-                </Text>
-              </EmptyRow>
-            ) : (
-              rows.map(({ model, offer }) => {
-                const state = states[offer.id]
-                const failed = state?.status === 'fail'
-                const expanded = expandedErrors.has(offer.id)
-                return (
-                  <TableRow key={offer.id}>
-                    <TableCell>
-                      <Text weight="semibold">{model.slug}</Text>
-                    </TableCell>
-                    <TableCell className="font-mono">{offer.upstream_model}</TableCell>
-                    <TableCell>
-                      {state?.status === 'testing' ? (
-                        <span className="flex items-center gap-2">
-                          <Spinner size="tiny" />
-                          <Text size={200}>{copy('测试中…', 'Testing…')}</Text>
-                        </span>
-                      ) : state?.status === 'ok' ? (
-                        <Badge color="success" appearance="tint">
-                          {copy(`成功 · ${state.latency_ms} ms`, `OK · ${state.latency_ms} ms`)}
-                        </Badge>
-                      ) : failed ? (
-                        <div className="flex flex-col items-start gap-1">
-                          <Badge color="danger" appearance="tint">
-                            {errorLabel(state.error)}
-                          </Badge>
-                          {expanded && state.error_detail ? (
-                            <Text size={200} className="whitespace-pre-wrap text-ui-muted-foreground">
-                              {state.error_detail}
-                            </Text>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <Text size={200} className="text-ui-muted-foreground">
-                          {copy('未测试', 'Not tested')}
-                        </Text>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-3 whitespace-nowrap">
-                        <Button
-                          variant="link"
-                          size="small"
-                          className="h-auto px-0 hover:no-underline hover:opacity-80"
-                          disabled={running || state?.status === 'testing'}
-                          onClick={() => void runOne(offer)}>
-                          {copy('测试', 'Test')}
-                        </Button>
-                        {failed ? (
-                          <>
-                            {state.error_detail ? (
-                              <Button
-                                variant="link"
-                                size="small"
-                                className="h-auto px-0 hover:no-underline hover:opacity-80"
-                                onClick={() =>
-                                  setExpandedErrors(current => {
-                                    const next = new Set(current)
-                                    if (next.has(offer.id)) next.delete(offer.id)
-                                    else next.add(offer.id)
-                                    return next
-                                  })
-                                }>
-                                {expanded ? copy('收起', 'Collapse') : copy('详情', 'Details')}
-                              </Button>
-                            ) : null}
-                            <Button
-                              variant="link"
-                              size="small"
-                              className="h-auto px-0 hover:no-underline hover:opacity-80"
-                              onClick={() => onRemoveOffer(model, offer)}>
-                              {copy('移除该报价', 'Remove offer')}
-                            </Button>
-                          </>
-                        ) : null}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )
-              })
-            )}
-          </TableBody>
-        </Table>
+        <TDesignTable<(typeof rows)[number] & { rowKey: string }>
+          rowKey="rowKey"
+          tableLayout="fixed"
+          data={rows.map(row => ({ ...row, rowKey: row.offer.id }))}
+          empty={<Text>{copy('该供应商还没有任何报价，先导入模型。', 'This provider has no offers yet; import models first.')}</Text>}
+          columns={[
+            { colKey: 'model', width: '26%', title: copy('模型展示名', 'Model display name'), cell: ({ row }) => <Text weight="semibold">{row.model.slug}</Text> },
+            { colKey: 'upstream', width: '30%', title: copy('上游模型名', 'Upstream model'), cell: ({ row }) => <span className="font-mono">{row.offer.upstream_model}</span> },
+            { colKey: 'status', width: '26%', title: copy('状态', 'Status'), cell: ({ row }) => {
+              const state = states[row.offer.id]
+              return state?.status === 'testing' ? <span className="flex items-center gap-2"><Spinner size="tiny" /><Text size={200}>{copy('测试中…', 'Testing…')}</Text></span> : state?.status === 'ok' ? <Badge color="success" appearance="tint">{copy(`成功 · ${state.latency_ms} ms`, `OK · ${state.latency_ms} ms`)}</Badge> : state?.status === 'fail' ? <div className="flex flex-col items-start gap-1"><Badge color="danger" appearance="tint">{errorLabel(state.error)}</Badge>{expandedErrors.has(row.offer.id) && state.error_detail ? <Text size={200} className="whitespace-pre-wrap text-ui-muted-foreground">{state.error_detail}</Text> : null}</div> : <Text size={200} className="text-ui-muted-foreground">{copy('未测试', 'Not tested')}</Text>
+            } },
+            { colKey: 'actions', width: '18%', title: copy('操作', 'Actions'), cell: ({ row }) => {
+              const { model, offer } = row
+              const state = states[offer.id]
+              const failed = state?.status === 'fail'
+              const expanded = expandedErrors.has(offer.id)
+              return <div className="flex items-center gap-3 whitespace-nowrap"><Button variant="link" size="small" className="h-auto px-0 hover:no-underline hover:opacity-80" disabled={running || state?.status === 'testing'} onClick={() => void runOne(offer)}>{copy('测试', 'Test')}</Button>{failed && state.error_detail ? <Button variant="link" size="small" className="h-auto px-0 hover:no-underline hover:opacity-80" onClick={() => setExpandedErrors(current => { const next = new Set(current); if (next.has(offer.id)) next.delete(offer.id); else next.add(offer.id); return next })}>{expanded ? copy('收起', 'Collapse') : copy('详情', 'Details')}</Button> : null}{failed ? <Button variant="link" size="small" className="h-auto px-0 hover:no-underline hover:opacity-80" onClick={() => onRemoveOffer(model, offer)}>{copy('移除该报价', 'Remove offer')}</Button> : null}</div>
+            } }
+          ]}
+        />
       </DrawerBody>
       <DrawerFooter>
         <Button
@@ -4885,56 +4947,20 @@ function LedgerTable({
   emptyLabel?: string
 }) {
   return (
-    <Table className="table-fixed">
-      <TableHeader>
-        <TableRow>
-          <TableHeaderCell className="w-[20%]">{copy('时间', 'Time')}</TableHeaderCell>
-          <TableHeaderCell className="w-[22%]">{copy('供应商', 'Provider')}</TableHeaderCell>
-          <TableHeaderCell className="w-[14%]">{copy('类型', 'Type')}</TableHeaderCell>
-          <TableHeaderCell className="w-[16%]">{copy('变动', 'Delta')}</TableHeaderCell>
-          <TableHeaderCell className="w-[14%]">{copy('结算实际费', 'Settled cost')}</TableHeaderCell>
-          <TableHeaderCell className="w-[14%]">{copy('余额', 'Balance')}</TableHeaderCell>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {loading ? (
-          <EmptyRow columns={6}>
-            <Text>{copy('正在加载…', 'Loading…')}</Text>
-          </EmptyRow>
-        ) : entries.length === 0 ? (
-          <EmptyRow columns={6}>
-            <Text>{emptyLabel ?? copy('暂无余额流水。', 'No balance entries.')}</Text>
-          </EmptyRow>
-        ) : (
-          entries.map(entry => (
-            <TableRow key={`${entry.provider_id}:${entry.id}`}>
-              <TableCell className="whitespace-nowrap">
-                {new Date(entry.created_at).toLocaleString()}
-              </TableCell>
-              <TableCell>{providers.get(entry.provider_id)?.name ?? entry.provider_id}</TableCell>
-              <TableCell>
-                <LedgerKindBadge kind={entry.kind} copy={copy} />
-              </TableCell>
-              <TableCell>
-                <LedgerAmount
-                  amount={
-                    entry.kind === 'settle' && entry.settled_cost
-                      ? `-${entry.settled_cost}`
-                      : entry.amount
-                  }
-                />
-              </TableCell>
-              <TableCell className="font-mono">
-                {entry.settled_cost ? formatPrice(entry.settled_cost) : '—'}
-              </TableCell>
-              <TableCell className="font-mono">
-                {formatPrice(entry.balance_after)}
-              </TableCell>
-            </TableRow>
-          ))
-        )}
-      </TableBody>
-    </Table>
+    <TDesignTable<LedgerEntry & { rowKey: string }>
+      rowKey="rowKey"
+      tableLayout="fixed"
+      data={loading ? [] : entries.map(entry => ({ ...entry, rowKey: `${entry.provider_id}:${entry.id}` }))}
+      empty={<Text>{loading ? copy('正在加载…', 'Loading…') : (emptyLabel ?? copy('暂无余额流水。', 'No balance entries.'))}</Text>}
+      columns={[
+        { colKey: 'created_at', width: '20%', title: copy('时间', 'Time'), cell: ({ row }) => <span className="whitespace-nowrap">{new Date(row.created_at).toLocaleString()}</span> },
+        { colKey: 'provider_id', width: '22%', title: copy('供应商', 'Provider'), cell: ({ row }) => providers.get(row.provider_id)?.name ?? row.provider_id },
+        { colKey: 'kind', width: '14%', title: copy('类型', 'Type'), cell: ({ row }) => <LedgerKindBadge kind={row.kind} copy={copy} /> },
+        { colKey: 'amount', width: '16%', title: copy('变动', 'Delta'), cell: ({ row }) => <LedgerAmount amount={row.kind === 'settle' && row.settled_cost ? `-${row.settled_cost}` : row.amount} /> },
+        { colKey: 'settled_cost', width: '14%', title: copy('结算实际费', 'Settled cost'), cell: ({ row }) => <span className="font-mono">{row.settled_cost ? formatPrice(row.settled_cost) : '—'}</span> },
+        { colKey: 'balance_after', width: '14%', title: copy('余额', 'Balance'), cell: ({ row }) => <span className="font-mono">{formatPrice(row.balance_after)}</span> }
+      ]}
+    />
   )
 }
 
@@ -4978,7 +5004,23 @@ function modelOptionLabel(model: { slug: string; display_name: string }): string
     : `${model.slug} · ${model.display_name}`
 }
 
-function catalogDraftValid(draft: CatalogDraft | undefined): boolean {
+function catalogDraftValid(draft: CatalogDraft | undefined, logicalModels: Model[]): boolean {
+  if (!draft) return false
+  const decision = draft.protocols.some(protocol => protocol === 'openai_decisions' || protocol === 'typesafe_systemone')
+  const model = logicalModels.find(item => item.id === draft.model_id)
+  if (decision) {
+    if (!Number.isSafeInteger(draft.max_billable_input_tokens) || (draft.max_billable_input_tokens ?? 0) <= 0 || !/^0+(\.0+)?$/.test(draft.output_price || '0')) return false
+    if (draft.model_id.startsWith('new:')) { if (!draft.modalities.includes('text')) return false }
+    else if (!model || !/^0+(\.0+)?$/.test(model.employee_output_price)) return false
+    if (draft.protocols.includes('openai_decisions') && (draft.cache_write_price == null || !isNonNegativeDecimal(draft.cache_write_price) || (!draft.model_id.startsWith('new:') && model?.employee_cache_write_price == null))) return false
+  }
+  if (draft.cache_write_price != null && !isNonNegativeDecimal(draft.cache_write_price)) return false
+  if (draft.cache_write_flat_price != null && !isNonNegativeDecimal(draft.cache_write_flat_price)) return false
+  if (draft.cache_write_pricing_contract && draft.cache_write_pricing_contract !== 'flat_total_v1') return false
+  if (draft.cache_write_pricing_contract === 'flat_total_v1') {
+    const retail = draft.model_id.startsWith('new:') ? draft.employee_cache_write_flat_price : model?.employee_cache_write_flat_price
+    if (!draft.protocols.includes('openai_chat_completions') || draft.cache_write_flat_price == null || retail == null || !isNonNegativeDecimal(retail)) return false
+  }
   // Empty price fields are allowed here: the catalog sometimes omits prices
   // (e.g. embedding models), and import falls back to 0 for blanks.
   return Boolean(
@@ -5147,7 +5189,7 @@ function CatalogImportWizard({
     .filter(model => !boundUpstream.has(model.id))
     .map(model => model.id)
   const selectedModels = catalog.filter(model => selected.has(model.id))
-  const invalidCount = selectedModels.filter(model => !catalogDraftValid(drafts[model.id])).length
+  const invalidCount = selectedModels.filter(model => !catalogDraftValid(drafts[model.id], logicalModels)).length
 
   const update = <K extends keyof CatalogDraft>(id: string, key: K, value: CatalogDraft[K]) =>
     setDrafts(previous => ({ ...previous, [id]: { ...previous[id], [key]: value } }))
@@ -5179,24 +5221,18 @@ function CatalogImportWizard({
         // Catalog rows auto-bind: same-slug models reuse the existing logical
         // model, everything else creates one at import with upstream defaults.
         let modelId = draft.model_id ?? ''
-        if (modelId.startsWith('new:')) {
-          // The "new logical model" binding creates the model first so the
-          // flow works identically against the real API and the mock.
-          const created = await supply.workspaceSupplyUpsertModel({
-            slug: modelId.slice(4),
-            display_name: model.name || model.id,
-            employee_input_price: draft.input_price || '0',
-            employee_output_price: draft.output_price || '0',
-            employee_cached_input_price: draft.cached_input_price || '0',
-            modalities: draft.modalities
-          })
-          modelId = created.id
-        }
+        const decision = draft.protocols.some(protocol => protocol === 'openai_decisions' || protocol === 'typesafe_systemone')
         // Blank prices stay allowed in the wizard; the import payload floors
         // them to zero so offers are created instead of rejected. Modalities
         // belong to the logical model and are not part of the offer payload.
         items.push({
-          model_id: modelId,
+          ...(modelId.startsWith('new:') ? {
+            model_slug:modelId.slice(4), model_display_name:model.name || model.id, model_modalities:draft.modalities,
+            employee_input_price:draft.input_price || '0', employee_output_price:draft.output_price || '0',
+            employee_cached_input_price:draft.cached_input_price || '0',
+            employee_cache_write_price: decision ? draft.cache_write_price ?? null : null,
+            employee_cache_write_flat_price: draft.employee_cache_write_flat_price ?? null
+          } : {model_id:modelId}),
           upstream_model: draft.upstream_model,
           // Explicit (possibly narrowed) protocol selection; the backend
           // re-derives the provider set and intersects it with this list.
@@ -5204,6 +5240,10 @@ function CatalogImportWizard({
           input_price: draft.input_price || '0',
           output_price: draft.output_price || '0',
           cached_input_price: draft.cached_input_price || '0',
+          ...(draft.cache_write_price !== undefined ? {cache_write_price:draft.cache_write_price} : {}),
+          ...(draft.cache_write_flat_price !== undefined ? {cache_write_flat_price:draft.cache_write_flat_price} : {}),
+          ...(draft.cache_write_pricing_contract !== undefined ? {cache_write_pricing_contract:draft.cache_write_pricing_contract} : {}),
+          ...(draft.max_billable_input_tokens !== undefined ? {max_billable_input_tokens:draft.max_billable_input_tokens} : {}),
           max_input_tokens: draft.max_input_tokens,
           max_output_tokens: draft.max_output_tokens,
           weight: draft.weight,
@@ -5328,81 +5368,30 @@ function CatalogImportWizard({
                   label={copy('全选可见可导入项', 'Select all visible importable')}
                 />
               </div>
-              <Table className="table-fixed">
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell className="w-[6%]" />
-                    <TableHeaderCell className="w-[40%]">{copy('上游模型名', 'Upstream model')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[22%]">{copy('建议价 入/出（$/M）', 'Suggested in/out ($/M)')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[16%]">{copy('上下文窗口', 'Context window')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[16%]">{copy('状态', 'Status')}</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {sortedCatalog.map(model => {
-                    const bound = boundUpstream.has(model.id)
-                    // Catalog models without declared protocols stay importable:
-                    // their drafts carry the default protocol fallback.
-                    const importable = !bound
-                    return (
-                      <TableRow key={model.id} className={importable ? '' : 'opacity-50'}>
-                        <TableCell>
-                          <Checkbox
-                            disabled={!importable}
-                            checked={selected.has(model.id)}
-                            aria-label={model.id}
-                            onCheckedChange={checked =>
-                              setSelected(previous => {
-                                const next = new Set(previous)
-                                if (checked === true) next.add(model.id)
-                                else next.delete(model.id)
-                                return next
-                              })
-                            }
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <Text className="font-mono" weight="semibold" size={200}>
-                            {model.id}
-                          </Text>
-                          <Text size={200} block className="text-ui-muted-foreground">
-                            {model.name}
-                          </Text>
-                        </TableCell>
-                        <TableCell className="font-mono">
-                          {model.input_price || model.output_price
-                            ? `$${formatPrice(model.input_price ?? '0')} / $${formatPrice(model.output_price ?? '0')}`
-                            : '—'}
-                        </TableCell>
-                        <TableCell className="font-mono">
-                          {model.context_window ? model.context_window.toLocaleString() : '—'}
-                        </TableCell>
-                        <TableCell>
-                          {bound ? (
-                            <Badge appearance="tint" color="subtle">
-                              {copy('已绑定过', 'Already bound')}
-                            </Badge>
-                          ) : model.protocols.length === 0 ? (
-                            <Tooltip
-                              content={copy(
-                                '上游未声明协议能力，导入时协议将按供应商已配置的 Base URL 自动派生，价格未提供则按 0 创建，可稍后在模型管理中修改。',
-                                'The upstream declares no protocols; on import the offer protocols derive from the provider\'s configured Base URLs, with prices defaulting to 0 when omitted — editable later in model management.'
-                              )}>
-                              <Badge appearance="tint" color="informative">
-                                {copy('自动派生协议', 'Auto-derived protocols')}
-                              </Badge>
-                            </Tooltip>
-                          ) : (
-                            <Badge appearance="tint" color="informative">
-                              {copy('可导入', 'Importable')}
-                            </Badge>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
+              <TDesignTable<realSupply.ProviderCatalogModel>
+                rowKey="id"
+                tableLayout="fixed"
+                data={sortedCatalog}
+                rowClassName={({ row }) => boundUpstream.has(row.id) ? 'opacity-50' : ''}
+                columns={[
+                  { colKey: 'selection', width: '6%', title: '', cell: ({ row }) => (
+                    <Checkbox disabled={boundUpstream.has(row.id)} checked={selected.has(row.id)} aria-label={row.id}
+                      onCheckedChange={checked => setSelected(previous => {
+                        const next = new Set(previous)
+                        if (checked === true) next.add(row.id)
+                        else next.delete(row.id)
+                        return next
+                      })} />
+                  ) },
+                  { colKey: 'id', width: '40%', title: copy('上游模型名', 'Upstream model'), cell: ({ row }) => <><Text className="font-mono" weight="semibold" size={200}>{row.id}</Text><Text size={200} block className="text-ui-muted-foreground">{row.name}</Text></> },
+                  { colKey: 'price', width: '22%', title: copy('建议价 入/出（$/M）', 'Suggested in/out ($/M)'), cell: ({ row }) => <span className="font-mono">{row.input_price || row.output_price ? `$${formatPrice(row.input_price ?? '0')} / $${formatPrice(row.output_price ?? '0')}` : '—'}</span> },
+                  { colKey: 'context_window', width: '16%', title: copy('上下文窗口', 'Context window'), cell: ({ row }) => <span className="font-mono">{row.context_window ? row.context_window.toLocaleString() : '—'}</span> },
+                  { colKey: 'status', width: '16%', title: copy('状态', 'Status'), cell: ({ row }) => boundUpstream.has(row.id) ? <Badge appearance="tint" color="subtle">{copy('已绑定过', 'Already bound')}</Badge> : row.protocols.length === 0 ? <Tooltip content={copy(
+                    '上游未声明协议能力，导入时协议将按供应商已配置的 Base URL 自动派生，价格未提供则按 0 创建，可稍后在模型管理中修改。',
+                    "The upstream declares no protocols; on import the offer protocols derive from the provider's configured Base URLs, with prices defaulting to 0 when omitted — editable later in model management."
+                  )}><Badge appearance="tint" color="informative">{copy('自动派生协议', 'Auto-derived protocols')}</Badge></Tooltip> : <Badge appearance="tint" color="informative">{copy('可导入', 'Importable')}</Badge> }
+                ]}
+              />
                 </>
               )}
             </div>
@@ -5432,15 +5421,15 @@ function CatalogImportWizard({
               {invalidCount > 0 ? (
                 <Text size={200} className="text-ui-destructive" role="alert">
                   {copy(
-                    `${invalidCount} 行校验未通过：价格需非负，tokens 需为正整数。`,
-                    `${invalidCount} rows invalid: prices must be non-negative and tokens positive integers.`
+                    `${invalidCount} 行校验未通过：请检查价格、tokens、决策协议要求及统一单价的采购和零售缓存写价（0 有效，留空不可用）。`,
+                    `${invalidCount} rows invalid: check prices, tokens, decision requirements, and both flat cache-write prices (0 is valid, blank is not).`
                   )}
                 </Text>
               ) : null}
             </div>
             {selectedModels.map(model => {
               const draft = drafts[model.id]
-              const valid = catalogDraftValid(draft)
+              const valid = catalogDraftValid(draft, logicalModels)
               // Per-field markers so the operator sees exactly what to fix.
               const priceInvalid = (value: string | undefined) =>
                 value === undefined || (value !== '' && !isNonNegativeDecimal(value))
@@ -5455,16 +5444,15 @@ function CatalogImportWizard({
                 : (logicalModels.find(item => item.id === draft?.model_id)?.slug ?? draft?.model_id)
               // Same derivation as the manual offer form: the provider's base
               // URLs define the available set, the model name may narrow it.
-              const availableProtocols = provider
-                ? derivedOfferProtocols(providerBaseURLs(provider), model.id)
-                : []
+              const inheritedProtocols = provider ? derivedOfferProtocols(providerBaseURLs(provider), model.id) : []
+              const availableProtocols = provider && providerBaseURLs(provider).openai ? [...inheritedProtocols, 'openai_decisions'] : inheritedProtocols
               const selectedProtocols = (draft?.protocols ?? []).filter(protocol =>
                 availableProtocols.includes(protocol)
               )
               // An empty selection falls back to "serve all available" so a
               // stale draft can never silently drop every protocol.
               const effectiveProtocols =
-                selectedProtocols.length > 0 ? selectedProtocols : availableProtocols
+                selectedProtocols.length > 0 ? selectedProtocols : inheritedProtocols
               const toggleProtocol = (protocol: string) => {
                 const next = effectiveProtocols.includes(protocol)
                   ? effectiveProtocols.filter(item => item !== protocol)
@@ -5517,6 +5505,11 @@ function CatalogImportWizard({
                         onChange={(_, data) => update(model.id, 'cached_input_price', data.value)}
                       />
                     </Field>
+                    <Field className="sm:col-span-3" label={copy('文本缓存写入计价', 'Text cache-write pricing')} hint={copy('启用表示管理员保证所有写入不区分 TTL 使用同一单价；仅 OpenAI Chat Completions 上游支持。', 'Enabling confirms all cache writes use one price regardless of TTL; only OpenAI Chat Completions upstream is supported.')}><Checkbox checked={draft?.cache_write_pricing_contract === 'flat_total_v1'} label={copy('启用统一单价', 'Enable flat pricing')} onChange={(_,data)=>update(model.id,'cache_write_pricing_contract',data.checked === true ? 'flat_total_v1' : '')} /></Field>
+                    <Field label={copy('文本缓存写入采购价 USD/M', 'Text cache-write purchase price USD/M')} hint={copy('留空未配置，0 免费。', 'Blank is unset; 0 is free.')}><Input inputMode="decimal" value={draft?.cache_write_flat_price ?? ''} onChange={(_,data)=>update(model.id,'cache_write_flat_price',data.value === '' ? null : data.value)} /></Field>
+                    {draft?.model_id.startsWith('new:') ? <Field label={copy('文本缓存写入零售价 USD/M', 'Text cache-write retail price USD/M')} hint={copy('留空未配置，0 免费。', 'Blank is unset; 0 is free.')}><Input inputMode="decimal" value={draft.employee_cache_write_flat_price ?? ''} onChange={(_,data)=>update(model.id,'employee_cache_write_flat_price',data.value === '' ? null : data.value)} /></Field> : null}
+                    <Field label={copy('30 分钟缓存写入采购价 USD/M', '30-minute cache-write purchase price USD/M')} hint={copy('留空未设置，0 免费；新建模型零售价初始相同。', 'Blank means unset, 0 means free; new models start at the same retail price.')}><Input inputMode="decimal" value={draft?.cache_write_price ?? ''} onChange={(_,data)=>update(model.id,'cache_write_price',data.value === '' ? null : data.value)} /></Field>
+                    <Field label={copy('最大计费输入 tokens', 'Max billable input tokens')} hint={copy('决策协议必填。', 'Required for decision protocols.')}><Input type="number" min="1" value={draft?.max_billable_input_tokens == null ? '' : String(draft.max_billable_input_tokens)} onChange={(_,data)=>update(model.id,'max_billable_input_tokens',data.value === '' ? null : Number(data.value))} /></Field>
                     <Field
                       label={copy('上下文窗口（最大输入 tokens）', 'Context window (max input tokens)')}
                       required
@@ -5580,19 +5573,13 @@ function CatalogImportWizard({
                         {availableProtocols.map(protocol => {
                           const checked = effectiveProtocols.includes(protocol)
                           return (
-                            <label key={protocol} className="flex items-center gap-2 text-sm">
-                              <input
-                                type="checkbox"
-                                className="h-4 w-4"
-                                checked={checked}
-                                // Keep at least one shape selected: an empty
-                                // list would mean "serve all" again and
-                                // surprise the operator.
-                                disabled={checked && effectiveProtocols.length === 1}
-                                onChange={() => toggleProtocol(protocol)}
-                              />
-                              <span>{ENDPOINT_SHAPE_NAME[protocol]?.zh ?? protocol}</span>
-                            </label>
+                            <Checkbox
+                              key={protocol}
+                              checked={checked}
+                              disabled={checked && effectiveProtocols.length === 1}
+                              label={ENDPOINT_SHAPE_NAME[protocol] ? copy(ENDPOINT_SHAPE_NAME[protocol].zh, ENDPOINT_SHAPE_NAME[protocol].en) : protocol}
+                              onChange={() => toggleProtocol(protocol)}
+                            />
                           )
                         })}
                       </div>
@@ -5696,15 +5683,15 @@ function OfferForm({
   // The provider's configured base URLs define which endpoint shapes this
   // offer can serve; the model name may narrow it further (embeddings).
   const offerProvider = providers.find(provider => provider.id === draft.provider_id)
-  const availableProtocols = offerProvider
-    ? derivedOfferProtocols(providerBaseURLs(offerProvider), draft.upstream_model)
-    : []
+  const inheritedProtocols = offerProvider ? derivedOfferProtocols(providerBaseURLs(offerProvider), draft.upstream_model) : []
+  const availableProtocols = offerProvider && providerBaseURLs(offerProvider).openai
+    ? [...inheritedProtocols, 'openai_decisions'] : inheritedProtocols
   // An empty draft list means "auto": the backend stores every available
   // protocol. Once the operator touches a checkbox the list becomes explicit.
   const selectedProtocols =
     draft.protocols && draft.protocols.length > 0
       ? draft.protocols.filter(protocol => availableProtocols.includes(protocol))
-      : availableProtocols
+      : inheritedProtocols
   const toggleProtocol = (protocol: string) => {
     const next = selectedProtocols.includes(protocol)
       ? selectedProtocols.filter(item => item !== protocol)
@@ -5793,18 +5780,13 @@ function OfferForm({
               {availableProtocols.map(protocol => {
                 const checked = selectedProtocols.includes(protocol)
                 return (
-                  <label key={protocol} className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4"
-                      checked={checked}
-                      // Keep at least one shape selected: an empty explicit
-                      // list would mean "auto" again and surprise the operator.
-                      disabled={checked && selectedProtocols.length === 1}
-                      onChange={() => toggleProtocol(protocol)}
-                    />
-                    <span>{ENDPOINT_SHAPE_NAME[protocol]?.zh ?? protocol}</span>
-                  </label>
+                  <Checkbox
+                    key={protocol}
+                    checked={checked}
+                    disabled={checked && selectedProtocols.length === 1}
+                    label={ENDPOINT_SHAPE_NAME[protocol] ? copy(ENDPOINT_SHAPE_NAME[protocol].zh, ENDPOINT_SHAPE_NAME[protocol].en) : protocol}
+                    onChange={() => toggleProtocol(protocol)}
+                  />
                 )
               })}
             </div>
@@ -5842,6 +5824,18 @@ function OfferForm({
             onChange={(_, data) => update('cached_input_price', data.value)}
           />
         </Field>
+        <Field className="sm:col-span-2" label={copy('文本缓存写入计价', 'Text cache-write pricing')} hint={copy('启用表示管理员保证该报价的所有缓存写入不区分 TTL 使用同一单价；仅 OpenAI Chat Completions 上游支持。', 'Enabling confirms that all cache writes on this offer use the same price regardless of TTL; only OpenAI Chat Completions upstream is supported.')}>
+          <Checkbox checked={draft.cache_write_pricing_contract === 'flat_total_v1'} disabled={Boolean(draft.id && draft.provider_id !== PENDING_PROVIDER_ID && draft.cache_write_pricing_contract === undefined)} label={copy('启用统一单价', 'Enable flat pricing')} onChange={(_,data)=>update('cache_write_pricing_contract', data.checked === true ? 'flat_total_v1' : '')} />
+        </Field>
+        <Field label={copy('文本缓存写入采购价 USD/M', 'Text cache-write purchase price USD/M')} hint={copy('留空未配置，0 免费。', 'Blank is unset; 0 is free.')}><Input inputMode="decimal" value={draft.cache_write_flat_price ?? ''} disabled={Boolean(draft.id && draft.provider_id !== PENDING_PROVIDER_ID && draft.cache_write_flat_price === undefined)} onChange={(_,data)=>update('cache_write_flat_price', data.value === '' ? null : data.value)} /></Field>
+        {creatingModel || (draft.provider_id === PENDING_PROVIDER_ID && draft.model_id.startsWith('new:')) ? <Field label={copy('文本缓存写入零售价 USD/M', 'Text cache-write retail price USD/M')} hint={copy('留空未配置，0 免费。', 'Blank is unset; 0 is free.')}><Input inputMode="decimal" value={draft.new_employee_cache_write_flat_price ?? ''} onChange={(_,data)=>update('new_employee_cache_write_flat_price', data.value === '' ? null : data.value)} /></Field> : null}
+        <Field label={copy('30 分钟缓存写入采购价 (USD/M)', '30-minute cache-write purchase price (USD/M)')} hint={draft.provider_id === PENDING_PROVIDER_ID && draft.model_id.startsWith('new:') ? copy('留空表示未设置，0 表示免费；新模型导入时零售价初始等于采购价。', 'Blank means unset; 0 means free. A newly imported model starts with the same retail price.') : copy('留空表示未设置，0 表示免费。', 'Blank means unset; 0 means free.')} >
+          <Input inputMode="decimal" value={draft.cache_write_price ?? ''} onChange={(_, data) => update('cache_write_price', data.value === '' ? null : data.value)} />
+        </Field>
+        <Field label={copy('最大计费输入 tokens', 'Max billable input tokens')} hint={copy('决策协议必填；留空表示未设置。', 'Required for decision protocols; blank means unset.')}>
+          <Input type="number" min="1" value={draft.max_billable_input_tokens == null ? '' : String(draft.max_billable_input_tokens)} onChange={(_, data) => update('max_billable_input_tokens', data.value === '' ? null : Number(data.value))} />
+        </Field>
+        {creatingModel ? <Field label={copy('30 分钟缓存写入零售价 (USD/M)', '30-minute cache-write retail price (USD/M)')} hint={copy('留空表示未设置，0 表示免费。', 'Blank means unset; 0 means free.')}><Input inputMode="decimal" value={draft.new_employee_cache_write_price ?? ''} onChange={(_,data)=>update('new_employee_cache_write_price', data.value === '' ? null : data.value)} /></Field> : null}
         <Field label={copy('权重', 'Weight')} required>
           <Input
             type="number"

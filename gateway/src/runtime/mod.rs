@@ -109,6 +109,8 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         reporter.clone(),
         GatewayEngineConfig {
             stream_idle_timeout: config.stream_idle_timeout,
+            text_stream_conversion_enabled: config.text_stream_conversion_enabled,
+            decision_routing_enabled: config.decision_routing_enabled,
             trusted_xff_hops: config.trusted_xff_hops as usize,
             platform_callback_token: Arc::from(config.platform_gateway_token.clone()),
             web_search: Some(web_search),

@@ -136,6 +136,15 @@ impl fmt::Debug for ApiKeySnapshot {
     }
 }
 
+/// The original reserve contract and its first supplier-resolved output ceiling.
+/// These facts belong to one inference and are absent from cached wire snapshots.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SupplyRequestBudget {
+    pub input_bound: i64,
+    pub requested_max_output_tokens: Option<i64>,
+    pub resolved_max_output_tokens: i64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ApiKeyConfig {
     pub status: ApiKeyStatus,
@@ -152,6 +161,9 @@ pub(crate) struct ApiKeyConfig {
     pub supply_offer_id: String,
     pub supply_attempt: u32,
     pub supply_affinity_version: i64,
+    /// Request-local reservation bounds, never populated from the identity wire.
+    /// Retries preserve these even after provider output limits rewrite the body.
+    pub supply_request_budget: Option<SupplyRequestBudget>,
     pub upstream_base_url: String,
     pub upstream_api_key: ProviderCredential,
     pub authorized_models: Vec<String>,
@@ -458,6 +470,7 @@ impl TryFrom<ApiKeyConfigWire> for ApiKeyConfig {
             supply_offer_id: String::new(),
             supply_attempt: 0,
             supply_affinity_version: 0,
+            supply_request_budget: None,
             upstream_base_url,
             upstream_api_key: ProviderCredential(Zeroizing::new(upstream_api_key)),
             authorized_models: normalize_models(wire.authorized_models),

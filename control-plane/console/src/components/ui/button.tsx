@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { Slot } from '@radix-ui/react-slot'
+import { Button as TDesignButton } from 'tdesign-react'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from './utils'
 
@@ -106,7 +107,7 @@ export const Button = React.forwardRef<
   },
   ref
 ) {
-  const Comp: React.ElementType = asChild ? Slot : (as ?? 'button')
+  const Comp: React.ElementType = asChild ? Slot : TDesignButton
   const iconOnly = !children
   const resolvedVariant = variant ?? (appearance ? appearanceVariants[appearance] : 'default')
   const resolvedSize = resolveButtonSize(size, iconOnly)
@@ -119,6 +120,12 @@ export const Button = React.forwardRef<
       'data-variant': resolvedVariant,
       'data-size': resolvedSize,
       type: as === 'a' ? undefined : type,
+      ...(!asChild && {
+        tag: as ?? 'button',
+        theme: resolvedVariant === 'destructive' ? 'danger' : resolvedVariant === 'default' ? 'primary' : 'default',
+        variant: resolvedVariant === 'outline' ? 'outline' : resolvedVariant === 'ghost' || resolvedVariant === 'link' ? 'text' : 'base',
+        size: resolvedSize === 'lg' || resolvedSize === 'icon-lg' ? 'large' : resolvedSize === 'sm' || resolvedSize === 'xs' || resolvedSize === 'icon-sm' || resolvedSize === 'icon-xs' ? 'small' : 'medium'
+      }),
       className: cn(
         buttonVariants({ variant: resolvedVariant, size: resolvedSize }),
         icon && buttonIconPadding(resolvedSize, Boolean(children)),

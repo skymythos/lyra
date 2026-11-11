@@ -43,6 +43,7 @@ pub(super) const DELIVERY_INTERRUPTED: &str = "interrupted";
 pub(super) const DELIVERY_UNKNOWN: &str = "unknown";
 const RESOURCE_RESPONSE_IDLE_TIMEOUT_FALLBACK: Duration = Duration::from_secs(10 * 60);
 const MAX_HELD_STREAM_TAIL_BYTES: usize = 4 << 20;
+const CONVERTED_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
 pub(super) struct RequestStarted {
@@ -235,6 +236,7 @@ pub(super) struct Finalizer {
     snapshot: ApiKeySnapshot,
     metadata: RequestMetadata,
     path: String,
+    usage_path: String,
     model: String,
     requested_model: String,
     stream: bool,
@@ -250,6 +252,7 @@ pub(super) struct Finalizer {
     pub(super) quota_detail: Option<QuotaDetail>,
     prior_usage: Map<String, Value>,
     tool_facts: Option<ToolFacts>,
+    reconcile_usage: bool,
 }
 
 impl Finalizer {
@@ -272,6 +275,7 @@ impl Finalizer {
         Self {
             snapshot,
             metadata,
+            usage_path: path.clone(),
             path,
             model,
             requested_model,
@@ -288,6 +292,7 @@ impl Finalizer {
             quota_detail: None,
             prior_usage: Map::new(),
             tool_facts: None,
+            reconcile_usage: true,
         }
     }
 
@@ -296,8 +301,20 @@ impl Finalizer {
         self
     }
 
+    /// Client request metrics keep the entry path. Token observations use the
+    /// upstream dialect because their usage object is never translated.
+    pub(super) fn with_usage_path(mut self, path: &str) -> Self {
+        self.usage_path = path.to_owned();
+        self
+    }
+
     pub(super) fn with_tool_facts(mut self, tool_facts: Option<ToolFacts>) -> Self {
         self.tool_facts = tool_facts;
+        self
+    }
+
+    pub(super) fn without_usage_reconciliation(mut self) -> Self {
+        self.reconcile_usage = false;
         self
     }
 
@@ -317,7 +334,7 @@ impl Finalizer {
             && result.usage.is_empty();
         if cache_hit || failed_without_usage {
             self.quota.rollback(&self.permit);
-        } else if result.usage.is_empty() {
+        } else if result.usage.is_empty() || !self.reconcile_usage {
             self.quota.commit(&self.permit);
         } else {
             self.quota
@@ -350,17 +367,33 @@ impl Finalizer {
                 &self.snapshot.config.routing_policy_id,
             );
         }
+        let entry_protocol = request_protocol(&self.path);
+        let upstream_protocol = request_protocol(&self.usage_path);
+        let execution_mode = if !self.snapshot.config.supply_enabled {
+            "direct"
+        } else if entry_protocol == upstream_protocol {
+            "native"
+        } else {
+            "converted"
+        };
+        self.observability.metrics.observe_terminal_delivery(
+            entry_protocol,
+            upstream_protocol,
+            execution_mode,
+            delivery_status,
+        );
         tracing::info!(
             target: "gateway.delivery",
             request_id = %self.metadata.request_id,
-            supply_provider_id = %self.snapshot.config.supply_provider_id,
-            supply_offer_id = %self.snapshot.config.supply_offer_id,
-            upstream_model = %self.snapshot.config.supply_upstream_model,
-            logical_model = %self.model,
+            entry_protocol,
+            upstream_protocol,
+            execution_mode,
             outcome = metric_outcome,
-            "upstream usage observed; awaiting Platform acknowledgement"
+            delivery_status,
+            status_code = self.status.as_u16(),
+            "upstream delivery reached terminal state; awaiting Platform acknowledgement"
         );
-        if !result.usage.is_empty() || outcome == "success" {
+        if self.reconcile_usage && (!result.usage.is_empty() || outcome == "success") {
             let _ = self
                 .observability
                 .token_metrics
@@ -369,7 +402,7 @@ impl Finalizer {
                     apikey_id: self.snapshot.config.api_key_id.clone(),
                     model_id: self.model.clone(),
                     provider_id: self.snapshot.config.supply_provider_id.clone(),
-                    protocol: protocol_for_path(&self.path),
+                    protocol: protocol_for_path(&self.usage_path),
                     raw_usage: Vec::new(),
                     native_usage: Some(result.usage.clone()),
                 });
@@ -461,7 +494,10 @@ fn build_route_trace(
     requested_model: &str,
     final_model: &str,
 ) -> Option<RouteTrace> {
-    if config.routing_policy_id.is_empty() {
+    if config.routing_policy_id.is_empty()
+        || requested_model.trim().is_empty()
+        || final_model.trim().is_empty()
+    {
         return None;
     }
     let fallback_mode = config
@@ -531,6 +567,9 @@ pub(super) fn actual_tokens(family: Family, usage: &Map<String, Value>) -> i64 {
         Family::Gemini => {
             first_i64(usage, &["promptTokenCount", "prompt_token_count"])
                 + first_i64(usage, &["candidatesTokenCount", "candidates_token_count"])
+        }
+        Family::TypeSafe => {
+            first_i64(usage, &["input_tokens"]).saturating_add(first_i64(usage, &["output_tokens"]))
         }
         Family::Unknown => 0,
     }
@@ -1120,6 +1159,411 @@ where
             );
             drain.finished = true;
             drop(drain);
+        }
+    }
+}
+
+/// Pull-based conversion preserves downstream backpressure. The final converted
+/// bytes remain private until the native stream and Platform acknowledgement finish.
+pub(super) struct ConvertedStreamBody<B>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    inner: Option<Pin<Box<B>>>,
+    adapter: super::protocol_adapter::StreamAdapter,
+    finalizer: Option<Finalizer>,
+    result: ParseResult,
+    first_chunk: Option<Instant>,
+    idle: Pin<Box<Sleep>>,
+    idle_timeout: Duration,
+    deadline: Option<Pin<Box<Sleep>>>,
+    completion: Option<BoxFuture<'static, Result<(), crate::runtime::usage_reporter::UploadError>>>,
+    held: Option<Bytes>,
+    error: Option<BoxError>,
+    terminal: bool,
+    cancelled: bool,
+    finished: bool,
+    drain: Option<DrainController>,
+    _activity: Option<ActivityGuard>,
+}
+
+impl<B> ConvertedStreamBody<B>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    pub(super) fn new(
+        inner: B,
+        adapter: super::protocol_adapter::StreamAdapter,
+        finalizer: Finalizer,
+        timeout: Duration,
+    ) -> Self {
+        let drain = finalizer.observability.drain.clone();
+        let activity = drain.as_ref().map(DrainController::track_stream);
+        let family = detect_family(&finalizer.usage_path);
+        let timeout = if timeout.is_zero() {
+            RESOURCE_RESPONSE_IDLE_TIMEOUT_FALLBACK
+        } else {
+            timeout
+        };
+        Self {
+            inner: Some(Box::pin(inner)),
+            adapter,
+            finalizer: Some(finalizer),
+            result: ParseResult {
+                family,
+                ..ParseResult::default()
+            },
+            first_chunk: None,
+            idle: Box::pin(sleep(timeout)),
+            idle_timeout: timeout,
+            deadline: None,
+            completion: None,
+            held: None,
+            error: None,
+            terminal: false,
+            cancelled: false,
+            finished: false,
+            drain,
+            _activity: activity,
+        }
+    }
+
+    fn fail(&mut self, error: BoxError, usage: Option<Map<String, Value>>, raw: Option<Value>) {
+        let mut facts = vec![std::mem::take(&mut self.result.usage)];
+        if let Some(usage) = usage {
+            facts.push(usage);
+        }
+        if let Some(Value::Object(raw)) = raw {
+            facts.push(raw);
+        }
+        self.result.usage = bounded_usage_facts(&facts);
+        let model = self.adapter.response_model();
+        if !model.is_empty() {
+            self.result.response_model = model.to_owned();
+        }
+        self.error = Some(error);
+        self.begin_finalize(false);
+    }
+
+    fn begin_finalize(&mut self, valid: bool) {
+        let Some(mut finalizer) = self.finalizer.take() else {
+            return;
+        };
+        let valid = valid && !finalizer.upstream_request_id.is_empty();
+        if !valid {
+            finalizer = finalizer.without_usage_reconciliation();
+            self.held = None;
+        }
+        let first_token = self.first_chunk.map(|instant| {
+            i64::try_from(
+                instant
+                    .duration_since(finalizer.started.monotonic)
+                    .as_millis(),
+            )
+            .unwrap_or(i64::MAX)
+        });
+        let result = std::mem::take(&mut self.result);
+        let delivery = if !valid {
+            DELIVERY_UNKNOWN
+        } else if self.cancelled {
+            DELIVERY_CANCELLED_BY_CLIENT
+        } else {
+            DELIVERY_COMPLETED
+        };
+        self.inner = None;
+        self.completion = Some(Box::pin(async move {
+            finalizer
+                .finish(
+                    if valid {
+                        "success"
+                    } else {
+                        "stream_interrupted"
+                    },
+                    result,
+                    first_token,
+                    delivery,
+                )
+                .await
+        }));
+    }
+}
+
+// Only known numeric provider counters can cross the unknown-outcome boundary.
+// Conflicting observations are omitted; they must not become settlement facts.
+pub(super) fn bounded_usage_facts(observations: &[Map<String, Value>]) -> Map<String, Value> {
+    fn merge(observations: &[&Map<String, Value>], allowed: &[&str]) -> Map<String, Value> {
+        let mut result = Map::new();
+        for &name in allowed {
+            let mut seen: Option<i64> = None;
+            let mut conflict = false;
+            for fields in observations {
+                if let Some(count) = fields.get(name).and_then(Value::as_i64).filter(|v| *v >= 0) {
+                    if seen.is_some_and(|previous| previous != count) {
+                        conflict = true;
+                    }
+                    seen = Some(count);
+                }
+            }
+            if !conflict && let Some(count) = seen {
+                result.insert(name.to_owned(), Value::from(count));
+            }
+        }
+        result
+    }
+    let maps: Vec<_> = observations.iter().collect();
+    let mut result = merge(
+        &maps,
+        &[
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+        ],
+    );
+    for (name, allowed) in [
+        (
+            "prompt_tokens_details",
+            &["cached_tokens", "cache_write_tokens"][..],
+        ),
+        ("completion_tokens_details", &["reasoning_tokens"][..]),
+    ] {
+        let nested: Vec<_> = observations
+            .iter()
+            .filter_map(|fields| fields.get(name).and_then(Value::as_object))
+            .collect();
+        let fields = merge(&nested, allowed);
+        if !fields.is_empty() {
+            result.insert(name.to_owned(), Value::Object(fields));
+        }
+    }
+    result
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("converted stream failed: {0}")]
+struct ConvertedStreamError(String);
+
+impl<B> Body for ConvertedStreamBody<B>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = self.as_mut().get_mut();
+        if this.finished {
+            return Poll::Ready(None);
+        }
+        let mut frames_polled = 0usize;
+        loop {
+            if let Some(completion) = &mut this.completion {
+                return match completion.as_mut().poll(cx) {
+                    Poll::Pending => Poll::Pending,
+                    Poll::Ready(result) => {
+                        this.finished = true;
+                        if let Err(error) = result {
+                            Poll::Ready(Some(Err(Box::new(UsageReportFailed(error)))))
+                        } else if let Some(error) = this.error.take() {
+                            Poll::Ready(Some(Err(error)))
+                        } else if let Some(bytes) = this.held.take() {
+                            Poll::Ready(Some(Ok(Frame::data(bytes))))
+                        } else {
+                            Poll::Ready(None)
+                        }
+                    }
+                };
+            }
+            if this
+                .deadline
+                .as_mut()
+                .is_some_and(|deadline| deadline.as_mut().poll(cx).is_ready())
+            {
+                this.fail(
+                    Box::new(ConvertedStreamError("drain deadline exceeded".into())),
+                    None,
+                    None,
+                );
+                continue;
+            }
+            let Some(inner) = &mut this.inner else {
+                return Poll::Ready(None);
+            };
+            if frames_polled == 64 {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            match inner.as_mut().poll_frame(cx) {
+                Poll::Ready(Some(Ok(frame))) => {
+                    frames_polled += 1;
+                    let Some(data) = frame.data_ref() else {
+                        continue;
+                    };
+                    if !data.is_empty() {
+                        this.first_chunk.get_or_insert_with(Instant::now);
+                        this.idle
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + this.idle_timeout);
+                    }
+                    match this.adapter.push(data) {
+                        Ok(chunk) => {
+                            this.result.usage = chunk.native_usage;
+                            if let Some(model) = chunk.response_model {
+                                this.result.response_model = model;
+                            }
+                            if chunk.terminal {
+                                this.terminal = chunk.usage_verified;
+                                if !chunk.events.is_empty() {
+                                    if this.held.is_some() {
+                                        this.fail(
+                                            Box::new(ConvertedStreamError(
+                                                "multiple terminal outputs".into(),
+                                            )),
+                                            None,
+                                            None,
+                                        );
+                                        continue;
+                                    }
+                                    this.held = Some(chunk.events);
+                                }
+                            } else if !chunk.events.is_empty() && !this.cancelled {
+                                return Poll::Ready(Some(Ok(Frame::data(chunk.events))));
+                            }
+                        }
+                        Err(error) => {
+                            let usage = error.native_usage.clone();
+                            let raw = error.observed_usage_raw.clone();
+                            this.fail(Box::new(error), usage, raw);
+                        }
+                    }
+                }
+                Poll::Ready(Some(Err(error))) => this.fail(Box::new(error), None, None),
+                Poll::Ready(None) => match this.adapter.finish() {
+                    Ok(()) if this.terminal => {
+                        if this
+                            .finalizer
+                            .as_ref()
+                            .is_some_and(|f| f.upstream_request_id.is_empty())
+                        {
+                            this.error = Some(Box::new(ConvertedStreamError(
+                                "upstream request identity unavailable".into(),
+                            )));
+                        }
+                        this.begin_finalize(true);
+                    }
+                    Ok(()) => this.fail(
+                        Box::new(ConvertedStreamError("unverified usage".into())),
+                        None,
+                        None,
+                    ),
+                    Err(error) => {
+                        let usage = error.native_usage.clone();
+                        let raw = error.observed_usage_raw.clone();
+                        this.fail(Box::new(error), usage, raw);
+                    }
+                },
+                Poll::Pending => {
+                    if this.idle.as_mut().poll(cx).is_ready() {
+                        this.fail(Box::new(StreamIdleTimedOut), None, None);
+                        continue;
+                    }
+                    return Poll::Pending;
+                }
+            }
+        }
+    }
+}
+
+impl<B> Drop for ConvertedStreamBody<B>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        // The owner is moved into a detached task by a wrapper below; this
+        // fallback handles cancellation after finalization began.
+        if let Some(completion) = self.completion.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let guard = self
+                .drain
+                .as_ref()
+                .map(DrainController::track_upstream_body_drain);
+            runtime.spawn(async move {
+                let _guard = guard;
+                let _ = completion.await;
+            });
+        }
+    }
+}
+
+pub(super) struct ConvertedStreamOwner<B>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    inner: Option<ConvertedStreamBody<B>>,
+}
+impl<B> ConvertedStreamOwner<B>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    pub(super) fn new(inner: ConvertedStreamBody<B>) -> Self {
+        Self { inner: Some(inner) }
+    }
+}
+impl<B> Body for ConvertedStreamOwner<B>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        Pin::new(self.inner.as_mut().expect("body owner retains inner")).poll_frame(cx)
+    }
+}
+impl<B> Drop for ConvertedStreamOwner<B>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    fn drop(&mut self) {
+        let Some(mut inner) = self.inner.take() else {
+            return;
+        };
+        if inner.finished {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            inner.cancelled = true;
+            inner.deadline = Some(Box::pin(sleep(CONVERTED_DRAIN_TIMEOUT)));
+            let guard = inner
+                .drain
+                .as_ref()
+                .map(DrainController::track_upstream_body_drain);
+            runtime.spawn(async move {
+                let _guard = guard;
+                while let Some(Ok(_)) =
+                    std::future::poll_fn(|cx| Pin::new(&mut inner).poll_frame(cx)).await
+                {
+                }
+            });
         }
     }
 }

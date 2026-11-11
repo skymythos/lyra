@@ -1,5 +1,6 @@
 import * as React from 'react'
 import * as TabsPrimitive from '@radix-ui/react-tabs'
+import { Tabs as TDesignTabs } from 'tdesign-react/cjs/tabs/index.js'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from './utils'
 
@@ -95,6 +96,32 @@ export function TabList({
   size?: 'small' | 'medium' | 'large'
   vertical?: boolean
 }) {
+  const elements = React.Children.toArray(children)
+  if (
+    elements.length &&
+    elements.every(
+      element =>
+        React.isValidElement(element) &&
+        element.type === Tab &&
+        Object.keys(element.props as object).every(key =>
+          ['value', 'icon', 'children', 'className', 'disabled'].includes(key)
+        )
+    )
+  ) {
+    return (
+      <SimpleTabList
+        elements={elements as React.ReactElement<React.ComponentProps<typeof Tab>>[]}
+        selectedValue={selectedValue}
+        defaultSelectedValue={defaultSelectedValue}
+        onTabSelect={onTabSelect}
+        className={className}
+        appearance={appearance}
+        size={size}
+        vertical={vertical}
+        {...props}
+      />
+    )
+  }
   const orientation = vertical ? 'vertical' : 'horizontal'
   const variant = appearance === 'transparent' ? 'line' : 'default'
 
@@ -121,6 +148,103 @@ export function TabList({
         {children}
       </TabsPrimitive.List>
     </TabsPrimitive.Root>
+  )
+}
+
+function SimpleTabList({
+  elements,
+  selectedValue,
+  defaultSelectedValue,
+  onTabSelect,
+  className,
+  appearance,
+  size,
+  vertical,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & {
+  elements: React.ReactElement<React.ComponentProps<typeof Tab>>[]
+  selectedValue?: string | number
+  defaultSelectedValue?: string | number
+  onTabSelect?: (event: SelectTabEvent, data: SelectTabData) => void
+  appearance?: 'transparent' | 'subtle'
+  size?: 'small' | 'medium' | 'large'
+  vertical?: boolean
+}) {
+  const [internal, setInternal] = React.useState(
+    defaultSelectedValue === undefined ? undefined : String(defaultSelectedValue)
+  )
+  const selected = selectedValue === undefined ? internal : String(selectedValue)
+  const ref = React.useRef<HTMLDivElement>(null)
+  const select = (value: string) => {
+    if (value === selected) return
+    if (selectedValue === undefined) setInternal(value)
+    onTabSelect?.(new Event('change'), { value })
+  }
+  const tabs = elements.map(element => {
+    const { value, icon, children, className: tabClassName, disabled } = element.props
+    const tabValue = String(value)
+    return {
+      value: tabValue,
+      disabled,
+      label: (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={selected === tabValue}
+          data-state={selected === tabValue ? 'active' : 'inactive'}
+          disabled={disabled}
+          tabIndex={
+            selected === tabValue ||
+            (selected === undefined && element === elements.find(item => !item.props.disabled))
+              ? 0
+              : -1
+          }
+          className={cn(tabsTriggerClassName, tabClassName)}
+          onClick={event => {
+            event.stopPropagation()
+            select(tabValue)
+          }}
+          onKeyDown={event => {
+            const previous = vertical ? 'ArrowUp' : 'ArrowLeft'
+            const next = vertical ? 'ArrowDown' : 'ArrowRight'
+            if (![previous, next, 'Home', 'End'].includes(event.key)) return
+            event.preventDefault()
+            const enabled = elements.filter(item => !item.props.disabled)
+            const current = enabled.findIndex(item => String(item.props.value) === tabValue)
+            const index =
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? enabled.length - 1
+                  : (current + (event.key === next ? 1 : -1) + enabled.length) % enabled.length
+            const nextValue = String(enabled[index].props.value)
+            select(nextValue)
+            ref.current
+              ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+              [elements.indexOf(enabled[index])]?.focus()
+          }}>
+          {icon}
+          {children}
+        </button>
+      )
+    }
+  })
+  return (
+    <div
+      {...props}
+      ref={ref}
+      role="tablist"
+      aria-orientation={vertical ? 'vertical' : 'horizontal'}
+      className={className}>
+      <TDesignTabs
+        value={selected}
+        list={tabs}
+        placement={vertical ? 'left' : 'top'}
+        size={size === 'large' ? 'large' : 'medium'}
+        theme={appearance === 'subtle' ? 'card' : 'normal'}
+        onChange={value => select(String(value))}
+      />
+    </div>
   )
 }
 

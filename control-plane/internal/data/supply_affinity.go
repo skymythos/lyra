@@ -2,8 +2,12 @@ package data
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"time"
 
@@ -24,7 +28,77 @@ type supplyCandidate struct {
 	AvailableBalance                           money.Decimal
 }
 
+type supplyV2Contract struct {
+	Candidates      []string `json:"candidate_protocols"`
+	BudgetMode      string   `json:"budget_mode,omitempty"`
+	Stream          bool     `json:"stream"`
+	Conversion      string   `json:"conversion_contract"`
+	CacheWriteTTL   string   `json:"cache_write_ttl,omitempty"`
+	InputBound      *int64   `json:"input_bound"`
+	MaxOutputTokens *int64   `json:"max_output_tokens"`
+	RequireAffinity bool     `json:"require_affinity"`
+	PreviousStatus  uint16   `json:"previous_status"`
+}
+
+func reserveContract(in biz.SupplyReserveInput) supplyV2Contract {
+	return supplyV2Contract{
+		Candidates: in.CandidateProtocols, BudgetMode: in.BudgetMode, Stream: in.Stream, Conversion: in.ConversionContract, CacheWriteTTL: in.CacheWriteTTL,
+		InputBound: in.InputBound, MaxOutputTokens: in.MaxOutputTokens,
+		RequireAffinity: in.RequireAffinity, PreviousStatus: in.PreviousStatus,
+	}
+}
+
+func supplyDecisionEntryAllowed(exposed []string, in biz.SupplyReserveInput) bool {
+	if in.ContractVersion != 2 || in.BudgetMode != biz.SupplyBudgetDecisionInput || exposed == nil {
+		return false
+	}
+	for _, protocol := range exposed {
+		if protocol == in.Protocol {
+			return true
+		}
+	}
+	return false
+}
+
+func decisionBudgetMode(raw []byte) string {
+	var contract supplyV2Contract
+	if json.Unmarshal(raw, &contract) != nil {
+		return ""
+	}
+	return contract.BudgetMode
+}
+func reservationMatches(row *SupplyReservation, in biz.SupplyReserveInput, parent bool) bool {
+	if in.ContractVersion != 2 {
+		return (row.ContractVersion == 1 || row.ContractVersion == 0) && protocolCompatible(row.Protocol, in.Protocol)
+	}
+	if row.ContractVersion != 2 || row.EntryProtocol == nil || *row.EntryProtocol != in.Protocol || row.ModelSlug != in.Model {
+		return false
+	}
+	var stored supplyV2Contract
+	if json.Unmarshal(row.RequestContract, &stored) != nil {
+		return false
+	}
+	want := reserveContract(in)
+	if parent {
+		stored.PreviousStatus = 0
+		want.PreviousStatus = 0
+	}
+	return reflect.DeepEqual(stored, want)
+}
+func credentialDigest(ciphertext string) string {
+	sum := sha256.Sum256([]byte(ciphertext))
+	return hex.EncodeToString(sum[:])
+}
+
 func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*biz.SupplyReservation, error) {
+	if in.ContractVersion != 2 && (in.Protocol == "openai_decisions" || in.Protocol == "typesafe_systemone" || in.BudgetMode != "") {
+		return nil, apierr.New(apierr.ValidationFailed, "decision protocols require the v2 decision_input contract")
+	}
+	if in.ContractVersion == 2 {
+		if err := biz.ValidateSupplyReserveV2(in); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := r.ReapPrepared(ctx, time.Now().UTC(), 100); err != nil {
 		return nil, fmt.Errorf("release expired prepared reservations: %w", err)
 	}
@@ -43,8 +117,18 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 			return apierr.New(apierr.PermissionDenied, "model is not allowed for api key")
 		}
 		var model SupplyModel
-		if err := tx.Where("slug=?", in.Model).Take(&model).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("slug=?", in.Model).Take(&model).Error; err != nil {
 			return err
+		}
+		if in.BudgetMode == biz.SupplyBudgetDecisionInput && !supplyModelSupportsText(model.Modalities) {
+			return apierr.New(apierr.ModelProtocolUnsupported, "decision model requires text modality")
+		}
+		exposed, err := decodeExposedProtocols(model.ExposedProtocols)
+		if err != nil {
+			return err
+		}
+		if !supplyPublicProtocolAllowed(exposed, in.Protocol) && !supplyDecisionEntryAllowed(exposed, in) {
+			return apierr.New(apierr.ModelProtocolUnsupported, "model protocol is not exposed")
 		}
 		lockKey := fmt.Sprintf("%d:%d", in.APIKeyID, model.ID)
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", lockKey).Error; err != nil {
@@ -54,7 +138,7 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 		if in.PreviousReservationID == "" {
 			var existing SupplyReservation
 			if err := tx.Where("api_key_id=? AND request_id=?", in.APIKeyID, in.RequestID).Order("attempt DESC").Take(&existing).Error; err == nil {
-				if existing.APIKeyID != in.APIKeyID || existing.ModelSlug != in.Model || !protocolCompatible(existing.Protocol, in.Protocol) {
+				if existing.APIKeyID != in.APIKeyID || existing.ModelSlug != in.Model || !reservationMatches(&existing, in, false) {
 					return apierr.New(apierr.Conflict, "request_id belongs to a different reservation")
 				}
 				return r.supplyReservationView(tx, &existing, true, &out)
@@ -67,6 +151,7 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 		affinityFound := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("api_key_id=? AND model_id=?", in.APIKeyID, model.ID).Take(&affinity).Error == nil
 		attempt, affinityVersion := 1, int64(1)
 		var previous *SupplyReservation
+		var rootDecisionInputBound int64
 		staleRetry := false
 		failedProviders := []int64{}
 		if in.PreviousReservationID != "" {
@@ -74,11 +159,14 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND api_key_id=? AND request_id=?", in.PreviousReservationID, in.APIKeyID, in.RequestID).Take(&p).Error; err != nil {
 				return apierr.New(apierr.Conflict, "previous reservation does not belong to request")
 			}
-			if p.APIKeyID != in.APIKeyID || p.ModelSlug != in.Model || !protocolCompatible(p.Protocol, in.Protocol) {
+			if p.APIKeyID != in.APIKeyID || p.ModelSlug != in.Model || !reservationMatches(&p, in, true) {
 				return apierr.New(apierr.Conflict, "previous reservation does not match retry")
 			}
 			var child SupplyReservation
 			if err := tx.Where("previous_reservation_id=?", p.ID).Take(&child).Error; err == nil {
+				if !reservationMatches(&child, in, false) {
+					return apierr.New(apierr.Conflict, "retry request differs from reservation")
+				}
 				return r.supplyReservationView(tx, &child, true, &out)
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
@@ -87,6 +175,20 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 				return apierr.New(apierr.Conflict, "previous reservation is already finalized")
 			}
 			previous = &p
+			if in.BudgetMode == biz.SupplyBudgetDecisionInput {
+				rootID := p.ID
+				if p.RootReservationID != nil {
+					rootID = *p.RootReservationID
+				}
+				var root SupplyReservation
+				if err := tx.Select("max_input_tokens").Where("id=?", rootID).Take(&root).Error; err != nil {
+					return err
+				}
+				if root.MaxInputTokens <= 0 {
+					return apierr.New(apierr.Conflict, "root decision budget is invalid")
+				}
+				rootDecisionInputBound = root.MaxInputTokens
+			}
 			staleRetry = !affinityFound || affinity.OfferID == nil || affinity.Version != p.AffinityVersion || *affinity.OfferID != p.OfferID
 			attempt = p.Attempt + 1
 			var chain []SupplyReservation
@@ -112,6 +214,26 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 		if err := lockSupplyProvidersTx(tx, providerIDs); err != nil {
 			return err
 		}
+		if in.ContractVersion == 2 {
+			offerIDs := make([]int64, 0, len(candidates))
+			for _, candidate := range candidates {
+				offerIDs = append(offerIDs, candidate.ID)
+			}
+			sort.Slice(offerIDs, func(i, j int) bool { return offerIDs[i] < offerIDs[j] })
+			versions := make(map[int64]int64, len(candidates))
+			for _, candidate := range candidates {
+				versions[candidate.ID] = candidate.Version
+			}
+			for _, id := range offerIDs {
+				var offer SupplyModelOffer
+				if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id=?", id).Take(&offer).Error; err != nil {
+					return err
+				}
+				if offer.Version != versions[id] {
+					return apierr.New(apierr.Conflict, "offer changed during reservation")
+				}
+			}
+		}
 		if previous != nil {
 			if err := releaseSupplyAttemptTx(tx, previous, biz.SupplyOutcomeFailed); err != nil {
 				return err
@@ -128,39 +250,91 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 		if in.RequireAffinity {
 			candidates = candidates[:1]
 		}
+		outputBound := in.MaxOutputTokens
+		// An omitted v2 limit is resolved by the first offer. Failover retains that
+		// ceiling without changing the original request contract or root spend hold.
+		if in.ContractVersion == 2 && outputBound == nil && previous != nil {
+			outputBound = &previous.MaxOutputTokens
+		}
+		routeFound := false
 		for i := range candidates {
 			c := &candidates[i]
 			if staleRetry && (affinity.OfferID == nil || c.ID != *affinity.OfferID) {
 				return apierr.New(apierr.Conflict, "affinity changed before retry")
 			}
-			selectedURL := supplyBaseURLForProtocol(SupplyProvider{Protocol: c.ProviderProtocol, BaseURL: c.BaseURL, BaseURLs: c.BaseURLs}, in.Protocol)
-			if selectedURL == "" || !supplyOfferProtocol(c.Protocols, c.ProviderProtocol, in.Protocol) {
+			if in.ContractVersion == 2 {
+				var lockedOffer SupplyModelOffer
+				if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id=?", c.ID).Take(&lockedOffer).Error; err != nil {
+					return err
+				}
+				if lockedOffer.Version != c.Version {
+					return apierr.New(apierr.Conflict, "offer changed during reservation")
+				}
+				var lockedProvider SupplyProvider
+				if err := tx.Where("id=?", c.ProviderID).Take(&lockedProvider).Error; err != nil {
+					return err
+				}
+				if !lockedProvider.Enabled || lockedProvider.APIKeyEncrypted == "" {
+					continue
+				}
+				c.ProviderProtocol, c.BaseURL, c.BaseURLs, c.APIKeyEncrypted = lockedProvider.Protocol, lockedProvider.BaseURL, lockedProvider.BaseURLs, lockedProvider.APIKeyEncrypted
+			}
+			upstreamProtocol, selectedURL := supplyCandidateRoute(c, in)
+			if selectedURL == "" {
+				continue
+			}
+			flatContract := ""
+			if in.ContractVersion == 2 && upstreamProtocol == "openai_chat_completions" && c.CacheWritePricingContract == "flat_total_v1" {
+				flatContract = "flat_total_v1"
+				// Older or externally written incomplete quotes must not reserve
+				// against ordinary input prices when flat writes may arrive.
+				if c.CacheWriteFlatPrice == nil || (previous == nil && model.EmployeeCacheWriteFlatPrice == nil) {
+					continue
+				}
+			}
+			// Decisions currently supports only 30m cache writes. A missing
+			// purchase or retail rate cannot be treated as the ordinary input rate.
+			if upstreamProtocol == "openai_decisions" && (in.BudgetMode != biz.SupplyBudgetDecisionInput || in.CacheWriteTTL != "30m" || c.CacheWritePrice == nil || model.EmployeeCacheWritePrice == nil) {
+				continue
+			}
+			if in.BudgetMode == biz.SupplyBudgetDecisionInput &&
+				(c.MaxBillableInputTokens == nil || *c.MaxBillableInputTokens <= 0 || c.OutputPrice.Sign() != 0 || model.EmployeeOutputPrice.Sign() != 0 ||
+					(upstreamProtocol != in.Protocol && (in.ConversionContract != biz.SupplyConversionDecisionTextV1 || !biz.SupplyDecisionConversionAllowed(in.Protocol, upstreamProtocol)))) {
 				continue
 			}
 			maxInput, maxOutput := c.MaxInputTokens, c.MaxOutputTokens
+			if in.BudgetMode == biz.SupplyBudgetDecisionInput {
+				maxInput, maxOutput = *c.MaxBillableInputTokens, 0
+				if previous != nil && maxInput > rootDecisionInputBound {
+					continue
+				}
+			}
 			if in.InputBound != nil {
 				if *in.InputBound > maxInput {
 					continue
 				}
 				maxInput = *in.InputBound
 			}
-			if in.MaxOutputTokens != nil && *in.MaxOutputTokens > 0 {
-				if *in.MaxOutputTokens > maxOutput {
+			if outputBound != nil && *outputBound > 0 {
+				if *outputBound > maxOutput {
 					continue
 				}
-				maxOutput = *in.MaxOutputTokens
+				maxOutput = *outputBound
 			}
+			routeFound = true
 			purchaseHold := supplyPriceHold(c.InputPrice, c.OutputPrice, c.CachedInputPrice, maxInput, maxOutput)
+			if upstreamProtocol == "openai_decisions" {
+				purchaseHold = supplyDecisionsPriceHold(c.InputPrice, c.OutputPrice, c.CachedInputPrice, c.CacheWritePrice, maxInput, maxOutput)
+			}
 			var provider SupplyProvider
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", c.ProviderID).Take(&provider).Error; err != nil {
 				return err
 			}
 			balance := decimal.RequireFromString(provider.AvailableBalance.String())
-			if balance.LessThan(purchaseHold) {
-				continue
-			}
-			employeeInput, employeeOutput, employeeCached := model.EmployeeInputPrice, model.EmployeeOutputPrice, model.EmployeeCachedInputPrice
+			employeeInput, employeeOutput, employeeCached, employeeWrite := model.EmployeeInputPrice, model.EmployeeOutputPrice, model.EmployeeCachedInputPrice, model.EmployeeCacheWritePrice
+			employeeFlat := model.EmployeeCacheWriteFlatPrice
 			rootID, previousID := (*string)(nil), (*string)(nil)
+			var root SupplyReservation
 			if previous != nil {
 				previousID = &previous.ID
 				rootID = previous.RootReservationID
@@ -168,13 +342,37 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 					v := previous.ID
 					rootID = &v
 				}
-				var root SupplyReservation
 				if err := tx.Where("id=?", *rootID).Take(&root).Error; err != nil {
 					return err
 				}
-				employeeInput, employeeOutput, employeeCached = root.EmployeeInputPrice, root.EmployeeOutputPrice, root.EmployeeCachedInputPrice
+				employeeInput, employeeOutput, employeeCached, employeeWrite = root.EmployeeInputPrice, root.EmployeeOutputPrice, root.EmployeeCachedInputPrice, root.EmployeeCacheWritePrice
+				employeeFlat = root.EmployeeCacheWriteFlatPrice
+				if root.CacheWritePricingContract != flatContract {
+					continue
+				}
+				if flatContract != "" && employeeFlat == nil {
+					continue
+				}
+			}
+			if flatContract != "" && c.CacheWriteFlatPrice != nil && employeeFlat != nil {
+				purchaseHold = supplyFlatPriceHold(c.InputPrice, c.OutputPrice, c.CachedInputPrice, *c.CacheWriteFlatPrice, maxInput, maxOutput)
 			}
 			employeeHold := supplyPriceHold(employeeInput, employeeOutput, employeeCached, maxInput, maxOutput)
+			if upstreamProtocol == "openai_decisions" {
+				if employeeWrite == nil {
+					continue
+				}
+				employeeHold = supplyDecisionsPriceHold(employeeInput, employeeOutput, employeeCached, employeeWrite, maxInput, maxOutput)
+			}
+			if flatContract != "" && c.CacheWriteFlatPrice != nil && employeeFlat != nil {
+				employeeHold = supplyFlatPriceHold(employeeInput, employeeOutput, employeeCached, *employeeFlat, maxInput, maxOutput)
+			}
+			if previous != nil && employeeHold.GreaterThan(decimal.RequireFromString(root.EmployeeReservedAmount.String())) {
+				continue
+			}
+			if balance.LessThan(purchaseHold) {
+				continue
+			}
 			purchaseValue, _ := supplyDecimal(purchaseHold)
 			employeeValue, _ := supplyDecimal(employeeHold)
 			afterValue, _ := supplyDecimal(balance.Sub(purchaseHold))
@@ -196,7 +394,20 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 			}
 			rid := uuid.NewString()
 			now := time.Now().UTC()
-			reservation := SupplyReservation{ID: rid, APIKeyID: in.APIKeyID, RequestID: in.RequestID, RootReservationID: rootID, PreviousReservationID: previousID, Attempt: attempt, AffinityVersion: affinityVersion, ModelSlug: in.Model, ProviderID: c.ProviderID, OfferID: c.ID, OfferVersion: c.Version, Protocol: supplyProtocolFamily(in.Protocol), UpstreamModel: c.UpstreamModel, InputPrice: c.InputPrice, OutputPrice: c.OutputPrice, CachedInputPrice: c.CachedInputPrice, MaxInputTokens: maxInput, MaxOutputTokens: maxOutput, EmployeeInputPrice: employeeInput, EmployeeOutputPrice: employeeOutput, EmployeeCachedInputPrice: employeeCached, EmployeeReservedAmount: employeeValue, ReservedAmount: purchaseValue, Status: "reserved", DispatchStatus: "prepared", CreatedAt: now, PreparedExpiresAt: now.Add(30 * time.Second)}
+			reservation := SupplyReservation{ContractVersion: 1, ID: rid, APIKeyID: in.APIKeyID, RequestID: in.RequestID, RootReservationID: rootID, PreviousReservationID: previousID, Attempt: attempt, AffinityVersion: affinityVersion, ModelSlug: in.Model, ProviderID: c.ProviderID, OfferID: c.ID, OfferVersion: c.Version, Protocol: supplyProtocolFamily(upstreamProtocol), EntryProtocol: &in.Protocol, UpstreamModel: c.UpstreamModel, InputPrice: c.InputPrice, OutputPrice: c.OutputPrice, CachedInputPrice: c.CachedInputPrice, CacheWritePrice: c.CacheWritePrice, CacheWriteFlatPrice: c.CacheWriteFlatPrice, CacheWritePricingContract: flatContract, MaxInputTokens: maxInput, MaxOutputTokens: maxOutput, EmployeeInputPrice: employeeInput, EmployeeOutputPrice: employeeOutput, EmployeeCachedInputPrice: employeeCached, EmployeeCacheWritePrice: employeeWrite, EmployeeCacheWriteFlatPrice: employeeFlat, EmployeeReservedAmount: employeeValue, ReservedAmount: purchaseValue, Status: "reserved", DispatchStatus: "prepared", CreatedAt: now, PreparedExpiresAt: now.Add(30 * time.Second)}
+			if in.ContractVersion == 2 {
+				contract, err := json.Marshal(reserveContract(in))
+				if err != nil {
+					return err
+				}
+				candidateJSON, err := json.Marshal(in.CandidateProtocols)
+				if err != nil {
+					return err
+				}
+				upstream, target, digest := upstreamProtocol, selectedURL, credentialDigest(c.APIKeyEncrypted)
+				reservation.ContractVersion, reservation.CandidateProtocols, reservation.RequestContract = 2, candidateJSON, contract
+				reservation.UpstreamProtocol, reservation.TargetBaseURL, reservation.TargetCredentialDigest = &upstream, &target, &digest
+			}
 			if err := tx.Model(&provider).Updates(map[string]any{"available_balance": afterValue, "updated_at": now}).Error; err != nil {
 				return err
 			}
@@ -216,7 +427,7 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 			if err != nil {
 				return err
 			}
-			out = biz.SupplyReservation{ReservationID: rid, ProviderID: c.ProviderID, OfferID: c.ID, Protocol: reservation.Protocol, BaseURL: selectedURL, APIKey: plain, UpstreamModel: c.UpstreamModel, MaxInputTokens: maxInput, MaxOutputTokens: maxOutput, Attempt: attempt, AffinityVersion: affinityVersion}
+			out = biz.SupplyReservation{ContractVersion: reservation.ContractVersion, EntryProtocol: in.Protocol, UpstreamProtocol: upstreamProtocol, Stream: in.Stream, ConversionContract: in.ConversionContract, BudgetMode: in.BudgetMode, ReservationID: rid, ProviderID: c.ProviderID, OfferID: c.ID, Protocol: reservation.Protocol, BaseURL: selectedURL, APIKey: plain, UpstreamModel: c.UpstreamModel, MaxInputTokens: maxInput, MaxOutputTokens: maxOutput, Attempt: attempt, AffinityVersion: affinityVersion}
 			return nil
 		}
 		if previous != nil {
@@ -229,6 +440,9 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 			}
 			committedErr = apierr.New(apierr.ModelNotAvailable, "no failover provider is available")
 			return nil
+		}
+		if in.ContractVersion == 2 && !routeFound {
+			return apierr.New(apierr.ModelNotAvailable, "no compatible protocol route is available")
 		}
 		return apierr.New(apierr.InsufficientBalance, "no compatible provider has sufficient balance")
 	})
@@ -283,14 +497,30 @@ func selectSupplyCandidates(tx *gorm.DB, in biz.SupplyReserveInput, modelID int6
 
 func (r *supplyRepo) supplyReservationView(tx *gorm.DB, row *SupplyReservation, replayed bool, out *biz.SupplyReservation) error {
 	var p SupplyProvider
-	if err := tx.Where("id=?", row.ProviderID).Take(&p).Error; err != nil {
+	providerQuery := tx
+	if row.ContractVersion == 2 {
+		providerQuery = providerQuery.Clauses(clause.Locking{Strength: "SHARE"})
+	}
+	if err := providerQuery.Where("id=?", row.ProviderID).Take(&p).Error; err != nil {
 		return err
+	}
+	var contract supplyV2Contract
+	if row.ContractVersion == 2 {
+		var err error
+		contract, err = validateSupplyV2Target(tx, row, &p)
+		if err != nil {
+			return err
+		}
 	}
 	plain, err := r.crypt.Decrypt(p.APIKeyEncrypted)
 	if err != nil {
 		return err
 	}
-	*out = biz.SupplyReservation{ReservationID: row.ID, ProviderID: row.ProviderID, OfferID: row.OfferID, Protocol: row.Protocol, BaseURL: supplyBaseURLForProtocol(p, row.Protocol), APIKey: plain, UpstreamModel: row.UpstreamModel, MaxInputTokens: row.MaxInputTokens, MaxOutputTokens: row.MaxOutputTokens, Attempt: row.Attempt, AffinityVersion: row.AffinityVersion, Replayed: replayed}
+	*out = biz.SupplyReservation{ContractVersion: row.ContractVersion, ReservationID: row.ID, ProviderID: row.ProviderID, OfferID: row.OfferID, Protocol: row.Protocol, BaseURL: supplyBaseURLForProtocol(p, row.Protocol), APIKey: plain, UpstreamModel: row.UpstreamModel, MaxInputTokens: row.MaxInputTokens, MaxOutputTokens: row.MaxOutputTokens, Attempt: row.Attempt, AffinityVersion: row.AffinityVersion, Replayed: replayed}
+	if row.ContractVersion == 2 {
+		out.EntryProtocol, out.UpstreamProtocol, out.BaseURL = *row.EntryProtocol, *row.UpstreamProtocol, *row.TargetBaseURL
+		out.Stream, out.ConversionContract, out.BudgetMode = contract.Stream, contract.Conversion, contract.BudgetMode
+	}
 	return nil
 }
 
@@ -321,8 +551,22 @@ func (r *supplyRepo) Claim(ctx context.Context, in biz.SupplyClaimInput) error {
 			return apierr.New(apierr.Conflict, "reservation cannot be claimed")
 		}
 		var model SupplyModel
-		if err := tx.Where("slug=?", row.ModelSlug).Take(&model).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("slug=?", row.ModelSlug).Take(&model).Error; err != nil {
 			return err
+		}
+		if decisionBudgetMode(row.RequestContract) == biz.SupplyBudgetDecisionInput && !supplyModelSupportsText(model.Modalities) {
+			return apierr.New(apierr.ModelProtocolUnsupported, "decision model requires text modality")
+		}
+		exposed, err := decodeExposedProtocols(model.ExposedProtocols)
+		if err != nil {
+			return err
+		}
+		if row.EntryProtocol == nil {
+			if exposed != nil {
+				return apierr.New(apierr.ModelProtocolUnsupported, "legacy reservation protocol cannot be verified")
+			}
+		} else if !supplyPublicProtocolAllowed(exposed, *row.EntryProtocol) && !supplyDecisionEntryAllowed(exposed, biz.SupplyReserveInput{ContractVersion: row.ContractVersion, Protocol: *row.EntryProtocol, BudgetMode: decisionBudgetMode(row.RequestContract)}) {
+			return apierr.New(apierr.ModelProtocolUnsupported, "model protocol is not exposed")
 		}
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", fmt.Sprintf("%d:%d", in.APIKeyID, model.ID)).Error; err != nil {
 			return err
@@ -339,6 +583,15 @@ func (r *supplyRepo) Claim(ctx context.Context, in biz.SupplyClaimInput) error {
 		}
 		if row.Status != "reserved" || row.DispatchStatus != "prepared" || row.AffinityVersion != in.AffinityVersion || !time.Now().UTC().Before(row.PreparedExpiresAt) || affinity.OfferID == nil || *affinity.OfferID != row.OfferID || affinity.Version != row.AffinityVersion {
 			return apierr.New(apierr.Conflict, "reservation cannot be claimed")
+		}
+		if row.ContractVersion == 2 {
+			var provider SupplyProvider
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id=?", row.ProviderID).Take(&provider).Error; err != nil {
+				return err
+			}
+			if _, err := validateSupplyV2Target(tx, &row, &provider); err != nil {
+				return err
+			}
 		}
 		res := tx.Model(&row).Where("dispatch_status='prepared'").Update("dispatch_status", "dispatched")
 		if res.Error != nil {

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 
 import { usageTrend } from '@/api/endpoints/console'
-import { Button } from '@/components/ui/button'
+import { Button } from 'tdesign-react'
 import { Text } from '@/components/ui/display'
 import { tokens } from '@/components/ui/tokens'
 import { DataFreshnessInfo } from '@/components/common/DataFreshnessInfo'
@@ -269,7 +269,7 @@ export default function OverviewView() {
                   <DataFreshnessInfo kind="usageSnapshot" />
                 </div>
                 <Button
-                  appearance="transparent"
+                  theme="default" variant="text"
                   size="small"
                   onClick={() =>
                     navigate(memberSpend ? '/workspace/company' : '/workspace/api-keys')
@@ -352,7 +352,7 @@ export default function OverviewView() {
             <nav className="overview-quick-links" aria-label={copy('快捷操作', 'Quick actions')}>
               {quickLinks.map(item => (
                 <Button
-                  appearance="transparent"
+                  theme="default" variant="text"
                   className="overview-quick-link"
                   key={item.to}
                   onClick={() => navigate(item.to)}>

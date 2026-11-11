@@ -57,6 +57,7 @@ type logRow struct {
 	ReasoningTokens      int
 	CacheWrite5mTokens   int `gorm:"column:cache_write_5m_tokens"`
 	CacheWrite1hTokens   int `gorm:"column:cache_write_1h_tokens"`
+	CacheWriteTokens     int `gorm:"column:cache_write_tokens"`
 	BillingBreakdown     []byte
 	UpstreamRequestID    *string
 	Family               string
@@ -110,6 +111,7 @@ const logProjection = `
 	ur.reasoning_tokens,
 	ur.cache_write_5m_tokens,
 	ur.cache_write_1h_tokens,
+	ur.cache_write_tokens,
 	ur.billing_breakdown,
 	ur.upstream_request_id`
 
@@ -176,6 +178,7 @@ func toLogItem(m *logRow) (*biz.LogItem, error) {
 		ReasoningTokens:      m.ReasoningTokens,
 		CacheWrite5mTokens:   m.CacheWrite5mTokens,
 		CacheWrite1hTokens:   m.CacheWrite1hTokens,
+		CacheWriteTokens:     m.CacheWriteTokens,
 	}
 	if len(m.RouteTrace) > 0 {
 		var trace biz.RoutingTrace

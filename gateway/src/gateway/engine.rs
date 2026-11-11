@@ -50,6 +50,8 @@ use delivery::{
 
 pub(crate) struct GatewayEngineConfig {
     pub(crate) stream_idle_timeout: Duration,
+    pub(crate) text_stream_conversion_enabled: bool,
+    pub(crate) decision_routing_enabled: bool,
     pub(crate) trusted_xff_hops: usize,
     pub(crate) platform_callback_token: Arc<str>,
     pub(crate) web_search: Option<Arc<dyn SearchBackend>>,
@@ -62,12 +64,14 @@ pub(crate) struct GatewayEngine<S> {
     provider: SharedTransport,
     reporter: UsageReporter,
     stream_idle_timeout: Duration,
+    text_stream_conversion_enabled: bool,
     trusted_xff_hops: usize,
     platform_callback_token: Arc<str>,
     web_search: Option<Arc<dyn SearchBackend>>,
     pub(crate) lyra: Option<Arc<crate::lyra::LyraProxy>>,
     supply: Option<super::supply::SupplyClient>,
     observability: Observability,
+    decision_routing_enabled: bool,
 }
 
 impl<S> GatewayEngine<S>
@@ -91,6 +95,7 @@ where
             provider,
             reporter,
             stream_idle_timeout: config.stream_idle_timeout,
+            text_stream_conversion_enabled: config.text_stream_conversion_enabled,
             trusted_xff_hops: config.trusted_xff_hops,
             platform_callback_token: config.platform_callback_token,
             web_search: config.web_search,
@@ -99,6 +104,7 @@ where
                 token_metrics,
                 drain: None,
             },
+            decision_routing_enabled: config.decision_routing_enabled,
         }
     }
 
@@ -242,6 +248,23 @@ where
                 &metadata.request_id,
             );
         }
+        let is_decision = matches!(
+            request_protocol(&path),
+            "openai_decisions" | "typesafe_systemone"
+        );
+        // Process opt-in gates decision routing before authentication or dispatch.
+        if is_decision && !self.decision_routing_enabled {
+            return with_request_id(
+                protocol_error(
+                    &path,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "decision protocol is not available",
+                    "decision_protocol_unavailable",
+                    &metadata.request_id,
+                ),
+                &metadata.request_id,
+            );
+        }
         let managed_retry =
             trusted_managed_retry(request.headers(), self.platform_callback_token.as_ref());
         let mut snapshot = if let Some((_, call)) = &internal {
@@ -322,7 +345,24 @@ where
             }
         };
         if path == "/v1/models" {
-            return models_response(request.method(), &snapshot, &metadata.request_id);
+            return models_response(
+                request.method(),
+                &snapshot,
+                &metadata.request_id,
+                self.decision_routing_enabled,
+            );
+        }
+        if is_decision && !snapshot.config.supply_enabled {
+            return with_request_id(
+                protocol_error(
+                    &path,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "decision protocol requires platform supply",
+                    "decision_protocol_unavailable",
+                    &metadata.request_id,
+                ),
+                &metadata.request_id,
+            );
         }
 
         let mut replayable = match ReplayableRequest::capture(request).await {
@@ -344,6 +384,23 @@ where
         let family = detect_family(&path);
         let stream = is_stream_request(family, &path, replayable.body());
         let requested_model = extract_model(family, &path, replayable.body());
+        if is_decision
+            && !snapshot
+                .config
+                .supports_protocol(&requested_model, request_protocol(&path))
+        {
+            return self
+                .reported_error(
+                    &snapshot,
+                    &metadata,
+                    &path,
+                    started,
+                    StatusCode::FORBIDDEN,
+                    "model protocol is not available",
+                    "model_protocol_unsupported",
+                )
+                .await;
+        }
         let mut estimated_input = estimate_input_tokens(replayable.body());
         let output_budget = estimate_output_budget(replayable.body());
 
@@ -528,6 +585,7 @@ where
                 )
                 .await;
         }
+        let mut supply_dispatch = None;
         if snapshot.config.supply_enabled {
             let error = if managed_search {
                 Some(super::supply::SupplyError(
@@ -535,16 +593,55 @@ where
                     "supply_managed_search_not_supported",
                 ))
             } else if let Some(supply) = &self.supply {
-                supply
-                    .reserve(
-                        &mut snapshot,
-                        &metadata.request_id,
-                        &requested_model,
-                        &path,
-                        &mut replayable,
-                    )
-                    .await
-                    .err()
+                let reserved = if is_decision {
+                    supply
+                        .reserve_decision(
+                            &mut snapshot,
+                            &metadata.request_id,
+                            &requested_model,
+                            &path,
+                            &replayable,
+                        )
+                        .await
+                } else {
+                    supply
+                        .reserve(
+                            &mut snapshot,
+                            &metadata.request_id,
+                            &requested_model,
+                            &path,
+                            &replayable,
+                            self.text_stream_conversion_enabled,
+                        )
+                        .await
+                };
+                match reserved {
+                    Ok(dispatch) => {
+                        let entry_protocol = request_protocol(&path);
+                        let upstream_protocol = dispatch
+                            .decision
+                            .as_ref()
+                            .map(|decision| decision.upstream_protocol.as_str())
+                            .or_else(|| {
+                                dispatch
+                                    .conversion
+                                    .as_ref()
+                                    .map(|conversion| conversion.kind.upstream_protocol())
+                            })
+                            .unwrap_or(entry_protocol);
+                        self.observability.metrics.observe_initial_supply_route(
+                            entry_protocol,
+                            upstream_protocol,
+                            dispatch.conversion.is_some()
+                                || dispatch.decision.as_ref().is_some_and(|decision| {
+                                    decision.upstream_protocol != entry_protocol
+                                }),
+                        );
+                        supply_dispatch = Some(dispatch);
+                        None
+                    }
+                    Err(error) => Some(error),
+                }
             } else {
                 Some(super::supply::SupplyError(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -628,6 +725,7 @@ where
                 requested_model,
                 stream,
                 replayable,
+                supply_dispatch,
                 protocol,
                 fallbacks,
                 managed_search,

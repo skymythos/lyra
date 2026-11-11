@@ -48,7 +48,7 @@ func (r *PrometheusLLMHealthMetrics) queryTokenTrend(
 	selector := tokenTrendSelector(window)
 	windowText := promDuration(window.To.Sub(window.From))
 	bucketText := promDuration(window.Bucket)
-	tokenSelector := selector + `,token_type=~"input|cached_input|cache_write_5m|cache_write_1h|output|reasoning"`
+	tokenSelector := selector + `,token_type=~"input|cached_input|cache_write_5m|cache_write_1h|cache_write|output|reasoning"`
 	queries := []struct {
 		text    string
 		isRange bool
@@ -198,6 +198,8 @@ func addTokenTrendBucket(tokens *biz.TokenTrendRawTokens, tokenType string, valu
 		tokens.CacheWrite5mTokens += value
 	case "cache_write_1h":
 		tokens.CacheWrite1hTokens += value
+	case "cache_write":
+		tokens.CacheWriteTokens += value
 	case "output":
 		tokens.OutputTokens += value
 	case "reasoning":
@@ -207,6 +209,6 @@ func addTokenTrendBucket(tokens *biz.TokenTrendRawTokens, tokenType string, valu
 
 func hasTokenTrendValue(tokens biz.TokenTrendRawTokens) bool {
 	return tokens.InputTokens > 0 || tokens.CachedInputTokens > 0 ||
-		tokens.CacheWrite5mTokens > 0 || tokens.CacheWrite1hTokens > 0 ||
+		tokens.CacheWrite5mTokens > 0 || tokens.CacheWrite1hTokens > 0 || tokens.CacheWriteTokens > 0 ||
 		tokens.OutputTokens > 0 || tokens.ReasoningTokens > 0
 }

@@ -48,7 +48,7 @@ func TestSupplyPostgresTransactions(t *testing.T) {
 	}
 	seed := []string{
 		`INSERT INTO users(id,email,email_normalized,password_hash,name,status,role,day_limit_usd_cents,d7_limit_usd_cents,d30_limit_usd_cents) VALUES (1,'a@example.com','a@example.com','x','A','active','member',NULL,NULL,NULL)`,
-		`INSERT INTO api_keys(id,user_id,name,secret_hash,secret_prefix,status,day_limit_usd_cents,d7_limit_usd_cents,d30_limit_usd_cents,limits_anchor) VALUES (12,1,'k','h','sk','active',NULL,NULL,NULL,now())`,
+		`INSERT INTO api_keys(id,scope_type,scope_id,name,secret_hash,secret_prefix,status,day_limit_usd_cents,d7_limit_usd_cents,d30_limit_usd_cents,limits_anchor) VALUES (12,'user',1,'k','h','sk','active',NULL,NULL,NULL,now())`,
 	}
 	for _, q := range seed {
 		if err := db.Exec(q).Error; err != nil {
@@ -116,7 +116,7 @@ func TestSupplyPostgresTransactions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := repo.Reserve(ctx, biz.SupplyReserveInput{APIKeyID: 12, RequestID: uuid.NewString(), Model: "local-model", Protocol: "openai_responses"}); err == nil {
-		t.Fatal("cross-workspace reserve succeeded")
+		t.Fatal("reserve succeeded after the provider balance was exhausted")
 	}
 	ten, _ := money.ParseDecimal("10")
 	offer.InputPrice = ten

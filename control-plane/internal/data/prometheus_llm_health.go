@@ -344,12 +344,12 @@ func (r *PrometheusLLMHealthMetrics) queryModelTokenMetrics(
 	if summaryTokenSelector != "" {
 		summaryTokenSelector += ","
 	}
-	summaryTokenSelector += `token_type=~"input|cached_input|cache_write_5m|cache_write_1h|output|reasoning"`
+	summaryTokenSelector += `token_type=~"input|cached_input|cache_write_5m|cache_write_1h|cache_write|output|reasoning"`
 	trendTokenSelector := selector
 	if trendTokenSelector != "" {
 		trendTokenSelector += ","
 	}
-	trendTokenSelector += `token_type=~"input|cached_input|cache_write_5m|cache_write_1h|output|reasoning"`
+	trendTokenSelector += `token_type=~"input|cached_input|cache_write_5m|cache_write_1h|cache_write|output|reasoning"`
 	summaryQuery := fmt.Sprintf(
 		`sum by (token_type) (increase(%s{%s}[%s]))`,
 		tokenMetric,
@@ -625,7 +625,7 @@ func addModelTokenBucket(cachedInput, prompt, output *float64, tokenType string,
 	case "cached_input":
 		*cachedInput += value
 		*prompt += value
-	case "input", "cache_write_5m", "cache_write_1h":
+	case "input", "cache_write_5m", "cache_write_1h", "cache_write":
 		*prompt += value
 	case "output", "reasoning":
 		if output != nil {

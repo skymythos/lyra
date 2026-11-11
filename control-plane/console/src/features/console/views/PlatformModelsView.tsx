@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Table } from 'tdesign-react'
 import {
   ArrowDown,
   ArrowUp,
@@ -273,191 +274,238 @@ export default function PlatformModelsView() {
                 />
               ) : null}
               <div className="relative overflow-x-auto" aria-label={copy('模型价格表', 'Model price table')}>
-                <table className="w-full min-w-[760px] table-fixed border-collapse text-sm">
-                  <thead className="border-y border-ui-border text-[11px] font-semibold uppercase tracking-[0.14em] text-ui-muted-foreground">
-                    <tr>
-                      <th
-                        className="w-[21%] px-4 py-4 text-left font-semibold"
-                        aria-sort={
-                          sort === 'id' ? (descending ? 'descending' : 'ascending') : 'none'
-                        }>
+                <Table<CatalogRow & { tableKey: string }>
+                  rowKey="tableKey"
+                  tableLayout="fixed"
+                  style={{ minWidth: 760 }}
+                  rowClassName={({ row }) => row.kind === 'manufacturer' ? 'bg-ui-muted' : ''}
+                  data={
+                    query.isLoading
+                      ? []
+                      : rows.map(row => ({
+                          ...row,
+                          tableKey:
+                            row.kind === 'manufacturer'
+                              ? `manufacturer-${row.manufacturer}`
+                              : `model-${row.model.id}`
+                        }))
+                  }
+                  rowspanAndColspan={rows.some(row => row.kind === 'manufacturer') ? ({ row, colIndex }) =>
+                    row.kind === 'manufacturer' && colIndex === 0
+                      ? { colspan: isAdmin ? 8 : 7 }
+                      : {}
+                  : undefined}
+                  empty={
+                    query.isLoading ? (
+                      <div className="p-4">
+                        <div className="h-9 animate-pulse rounded bg-ui-muted" />
+                        <span className="sr-only">{copy('正在加载…', 'Loading…')}</span>
+                      </div>
+                    ) : query.isError ? null : (
+                      <div className="px-4 py-14 text-center text-ui-muted-foreground">
+                        <p>
+                          {models.length
+                            ? copy('没有符合筛选条件的模型。', 'No models match these filters.')
+                            : copy(
+                                '尚未添加模型展示名。',
+                                'No model display names have been added.'
+                              )}
+                        </p>
+                        {models.length ? (
+                          <Button appearance="subtle" size="small" className="mt-3" onClick={reset}>
+                            {copy('清除筛选', 'Clear filters')}
+                          </Button>
+                        ) : null}
+                      </div>
+                    )
+                  }
+                  columns={[
+                    {
+                      colKey: 'id',
+                      width: '21%',
+                      attrs: ({ type }) =>
+                        type === 'th'
+                          ? {
+                              'aria-sort':
+                                sort === 'id' ? (descending ? 'descending' : 'ascending') : 'none'
+                            }
+                          : {},
+                      title: (
                         <button
                           className="inline-flex items-center gap-2 whitespace-nowrap uppercase tracking-[0.14em]"
                           onClick={() => changeSort('id')}>
                           {copy('模型 ID', 'Model ID')}
                           {sortIcon('id')}
                         </button>
-                      </th>
-                      <th className="w-[14%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('特性', 'Features')}</th>
-                      <th className="w-[9%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('输入容量', 'Input capacity')}</th>
-                      <th className="w-[18%] whitespace-nowrap px-4 py-4 text-left font-semibold">{copy('供应商绑定', 'Provider bindings')}</th>
-                      {prices.map(price => (
-                        <th
-                          key={price.key}
-                          className="w-[10%] px-4 py-4 text-left font-semibold"
-                          aria-sort={
-                            sort === price.key ? (descending ? 'descending' : 'ascending') : 'none'
-                          }>
+                      ),
+                      cell: ({ row }) =>
+                        row.kind === 'manufacturer' ? (
                           <button
-                            className="inline-flex items-center gap-1.5 whitespace-nowrap uppercase tracking-[0.14em]"
-                            onClick={() => changeSort(price.key)}>
-                            {price.label}
-                            {sortIcon(price.key)}
-                          </button>
-                        </th>
-                      ))}
-                      {isAdmin ? (
-                        <th className="w-[8%] px-4 py-4 text-left font-semibold">{copy('操作', 'Actions')}</th>
-                      ) : null}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {query.isLoading
-                      ? Array.from({ length: 4 }, (_, index) => (
-                          <tr key={index}>
-                            <td colSpan={isAdmin ? 8 : 7} className="p-4">
-                              <div className="h-9 animate-pulse rounded bg-ui-muted" />
-                              <span className="sr-only">{copy('正在加载…', 'Loading…')}</span>
-                            </td>
-                          </tr>
-                        ))
-                      : rows.map(row =>
-                          row.kind === 'manufacturer' ? (
-                            <tr key={`manufacturer-${row.manufacturer}`} className="border-b border-ui-border">
-                              <td colSpan={isAdmin ? 8 : 7} className="bg-ui-muted px-4 py-3">
-                                <button
-                                  type="button"
-                                  className="flex w-full items-center gap-2.5 text-left"
-                                  aria-expanded={!collapsedManufacturers.includes(row.manufacturer)}
-                                  onClick={() =>
-                                    setCollapsedManufacturers(current =>
-                                      toggle(current, row.manufacturer)
-                                    )
-                                  }>
-                                  <ChevronDown
-                                    aria-hidden
-                                    className={`h-3.5 w-3.5 shrink-0 text-ui-muted-foreground transition-transform ${
-                                      collapsedManufacturers.includes(row.manufacturer)
-                                        ? '-rotate-90'
-                                        : ''
-                                    }`}
-                                  />
-                                  {row.manufacturer ? (
-                                    <ModelFamilyLogo
-                                      family={row.manufacturer}
-                                      className="h-5 w-5"
-                                      alt={row.manufacturer}
-                                      src={logoByManufacturer.get(row.manufacturer) ?? undefined}
-                                    />
-                                  ) : null}
-                                  <span className="text-[13px] font-semibold text-ui-foreground">
-                                    {row.manufacturer || copy('未识别厂商', 'Unidentified manufacturer')}
-                                  </span>
-                                  <span className="text-xs text-ui-muted-foreground">{row.count}</span>
-                                </button>
-                              </td>
-                            </tr>
-                          ) : (
-                          <tr
-                            key={row.model.id}
-                            className="border-b border-ui-border/70 transition-colors hover:bg-ui-muted/25">
-                            <td className="px-4 py-5 align-middle">
-                              <div className="flex items-center gap-2">
-                                {row.model.manufacturer ? (
-                                  <Tooltip content={row.model.manufacturer}>
-                                    <span className="inline-flex shrink-0">
-                                      <ModelFamilyLogo
-                                        family={row.model.manufacturer}
-                                        className="h-4 w-4"
-                                        alt={row.model.manufacturer}
-                                        src={logoByManufacturer.get(row.model.manufacturer) ?? undefined}
-                                      />
-                                    </span>
-                                  </Tooltip>
-                                ) : null}
-                                <span className="whitespace-nowrap font-mono text-sm font-semibold">
-                                  {row.model.id}
-                                </span>
-                                <button
-                                  className="inline-flex size-6 shrink-0 items-center justify-center rounded text-ui-muted-foreground hover:bg-ui-muted hover:text-ui-foreground focus-visible:ring-2"
-                                  aria-label={copy(`复制 ${row.model.id}`, `Copy ${row.model.id}`)}
-                                  onClick={async () => {
-                                    try {
-                                      await navigator.clipboard.writeText(row.model.id)
-                                      setCopied(row.model.id)
-                                      setCopyError(false)
-                                    } catch {
-                                      setCopyError(true)
-                                    }
-                                  }}>
-                                  {copied === row.model.id ? <Check size={13} /> : <Copy size={13} />}
-                                </button>
-                              </div>
-                              <div className="mt-1 text-xs text-ui-muted-foreground">{row.model.display_name}</div>
-                            </td>
-                            <td className="whitespace-nowrap px-4 py-5 align-middle">
-                              <div className="flex items-center gap-2 text-ui-muted-foreground">
-                                {normalizeModalities(row.model.modalities).map(modality => (
-                                  <Tooltip
-                                    key={modality}
-                                    content={copy(...MODALITY_LABEL[modality])}>
-                                    <span className="inline-flex">
-                                      <ModalityIcon modality={modality} />
-                                    </span>
-                                  </Tooltip>
-                                ))}
-                              </div>
-                            </td>
-                            <td className="whitespace-nowrap px-4 py-5 text-left align-middle font-mono text-xs text-ui-muted-foreground">{(row.model.context_window || row.model.max_input_tokens) ? formatTokenCapacity((row.model.context_window || row.model.max_input_tokens)!) : '—'}</td>
-                            <td className="px-4 py-5 align-middle text-xs text-ui-muted-foreground">{row.model.providers.length ? row.model.providers.map(provider => <div key={provider.id} className="mb-1 last:mb-0"><span className="font-medium text-ui-foreground">{provider.name}</span>{!provider.enabled ? <span className="ml-2 text-ui-destructive">{copy('停用', 'Disabled')}</span> : null}</div>) : copy('尚未绑定供应商', 'No provider binding')}</td>
-                            {prices.map(price => (
-                              <td
-                                key={price.key}
-                                className="whitespace-nowrap px-4 py-5 text-left align-middle font-mono text-sm font-medium tabular-nums">
-                                {priceLabel(row.model[price.key])}
-                              </td>
-                            ))}
-                            {isAdmin ? (
-                              <td className="px-4 py-5 align-middle">
-                                <div className="flex items-center">
-                                  <Button
-                                    variant="link"
-                                    size="small"
-                                    className="h-auto px-0 hover:no-underline hover:opacity-80"
-                                    aria-label={copy(`编辑 ${row.model.id}`, `Edit ${row.model.id}`)}
-                                    onClick={() => setEditing(row.model)}>
-                                    {copy('编辑', 'Edit')}
-                                  </Button>
-                                </div>
-                              </td>
+                            type="button"
+                            className="flex w-full items-center gap-2.5 text-left"
+                            aria-expanded={!collapsedManufacturers.includes(row.manufacturer)}
+                            onClick={() =>
+                              setCollapsedManufacturers(current =>
+                                toggle(current, row.manufacturer)
+                              )
+                            }>
+                            <ChevronDown
+                              aria-hidden
+                              className={`h-3.5 w-3.5 shrink-0 text-ui-muted-foreground transition-transform ${collapsedManufacturers.includes(row.manufacturer) ? '-rotate-90' : ''}`}
+                            />
+                            {row.manufacturer ? (
+                              <ModelFamilyLogo
+                                family={row.manufacturer}
+                                className="h-5 w-5"
+                                alt={row.manufacturer}
+                                src={logoByManufacturer.get(row.manufacturer) ?? undefined}
+                              />
                             ) : null}
-                          </tr>
-                          )
-                        )}
-                    {!query.isLoading && !query.isError && !visible.length ? (
-                      <tr>
-                        <td
-                          colSpan={isAdmin ? 8 : 7}
-                          className="px-4 py-14 text-center text-ui-muted-foreground">
-                          <p>
-                            {models.length
-                              ? copy('没有符合筛选条件的模型。', 'No models match these filters.')
-                              : copy('尚未添加模型展示名。', 'No model display names have been added.')}
-                          </p>
-                          {models.length ? (
-                            <Button
-                              appearance="subtle"
-                              size="small"
-                              className="mt-3"
-                              onClick={reset}>
-                              {copy('清除筛选', 'Clear filters')}
-                            </Button>
-                          ) : null}
-                        </td>
-                      </tr>
-                    ) : null}
-                  </tbody>
-                </table>
+                            <span className="text-[13px] font-semibold text-ui-foreground">
+                              {row.manufacturer || copy('未识别厂商', 'Unidentified manufacturer')}
+                            </span>
+                            <span className="text-xs text-ui-muted-foreground">{row.count}</span>
+                          </button>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-2">
+                              {row.model.manufacturer ? (
+                                <Tooltip content={row.model.manufacturer}>
+                                  <span className="inline-flex shrink-0">
+                                    <ModelFamilyLogo
+                                      family={row.model.manufacturer}
+                                      className="h-4 w-4"
+                                      alt={row.model.manufacturer}
+                                      src={
+                                        logoByManufacturer.get(row.model.manufacturer) ?? undefined
+                                      }
+                                    />
+                                  </span>
+                                </Tooltip>
+                              ) : null}
+                              <span className="whitespace-nowrap font-mono text-sm font-semibold">
+                                {row.model.id}
+                              </span>
+                              <button
+                                className="inline-flex size-6 shrink-0 items-center justify-center rounded text-ui-muted-foreground hover:bg-ui-muted hover:text-ui-foreground focus-visible:ring-2"
+                                aria-label={copy(`复制 ${row.model.id}`, `Copy ${row.model.id}`)}
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(row.model.id)
+                                    setCopied(row.model.id)
+                                    setCopyError(false)
+                                  } catch {
+                                    setCopyError(true)
+                                  }
+                                }}>
+                                {copied === row.model.id ? <Check size={13} /> : <Copy size={13} />}
+                              </button>
+                            </div>
+                            <div className="mt-1 text-xs text-ui-muted-foreground">
+                              {row.model.display_name}
+                            </div>
+                          </>
+                        )
+                    },
+                    {
+                      colKey: 'features',
+                      width: '14%',
+                      title: copy('特性', 'Features'),
+                      cell: ({ row }) =>
+                        row.kind === 'model' ? (
+                          <div className="flex items-center gap-2 text-ui-muted-foreground">
+                            {normalizeModalities(row.model.modalities).map(modality => (
+                              <Tooltip key={modality} content={copy(...MODALITY_LABEL[modality])}>
+                                <span className="inline-flex">
+                                  <ModalityIcon modality={modality} />
+                                </span>
+                              </Tooltip>
+                            ))}
+                          </div>
+                        ) : null
+                    },
+                    {
+                      colKey: 'capacity',
+                      width: '9%',
+                      title: copy('输入容量', 'Input capacity'),
+                      cell: ({ row }) =>
+                        row.kind === 'model'
+                          ? row.model.context_window || row.model.max_input_tokens
+                            ? formatTokenCapacity(
+                                (row.model.context_window || row.model.max_input_tokens)!
+                              )
+                            : '—'
+                          : null
+                    },
+                    {
+                      colKey: 'providers',
+                      width: '18%',
+                      title: copy('供应商绑定', 'Provider bindings'),
+                      cell: ({ row }) =>
+                        row.kind === 'model'
+                          ? row.model.providers.length
+                            ? row.model.providers.map(provider => (
+                                <div key={provider.id} className="mb-1 last:mb-0">
+                                  <span className="font-medium text-ui-foreground">
+                                    {provider.name}
+                                  </span>
+                                  {!provider.enabled ? (
+                                    <span className="ml-2 text-ui-destructive">
+                                      {copy('停用', 'Disabled')}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ))
+                            : copy('尚未绑定供应商', 'No provider binding')
+                          : null
+                    },
+                    ...prices.map(price => ({
+                      colKey: price.key,
+                      width: '10%',
+                      attrs: ({ type }: { type: string }) =>
+                        type === 'th'
+                          ? {
+                              'aria-sort':
+                                sort === price.key
+                                  ? descending
+                                    ? 'descending'
+                                    : 'ascending'
+                                  : 'none'
+                            }
+                          : {},
+                      title: (
+                        <button
+                          className="inline-flex items-center gap-1.5 whitespace-nowrap uppercase tracking-[0.14em]"
+                          onClick={() => changeSort(price.key)}>
+                          {price.label}
+                          {sortIcon(price.key)}
+                        </button>
+                      ),
+                      cell: ({ row }: { row: CatalogRow }) =>
+                        row.kind === 'model' ? priceLabel(row.model[price.key]) : null
+                    })),
+                    ...(isAdmin
+                      ? [
+                          {
+                            colKey: 'actions',
+                            width: '8%',
+                            title: copy('操作', 'Actions'),
+                            cell: ({ row }: { row: CatalogRow }) =>
+                              row.kind === 'model' ? (
+                                <Button
+                                  variant="link"
+                                  size="small"
+                                  className="h-auto px-0 hover:no-underline hover:opacity-80"
+                                  aria-label={copy(`编辑 ${row.model.id}`, `Edit ${row.model.id}`)}
+                                  onClick={() => row.kind === 'model' && setEditing(row.model)}>
+                                  {copy('编辑', 'Edit')}
+                                </Button>
+                              ) : null
+                          }
+                        ]
+                      : [])
+                  ]}
+                />
               </div>
               <TablePager
                 page={activePage}

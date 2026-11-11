@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, Plus } from 'lucide-react'
+import { Table } from 'tdesign-react'
 
 import { apikeyReveal } from '@/api/endpoints/apikey'
 import { projectList, projectSetStatus } from '@/api/endpoints/project'
@@ -13,12 +14,6 @@ import {
   Badge,
   MessageBar,
   MessageBarBody,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import { Field, Input } from '@/components/ui/forms'
@@ -383,97 +378,102 @@ export default function ProjectsView() {
             />
           <ConsolePanel style={{ minHeight: 0, overflow: 'hidden', padding: 0 }}>
             <DataTableViewport aria-label={copy('项目列表', 'Project list')}>
-              <Table className="table-fixed" style={{ minWidth: 920 }}>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell className="w-[22%]">{copy('项目', 'Project')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[16%]">{copy('成员', 'Members')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[26%]">{copy('API Key', 'API Key')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[12%]">{copy('创建时间', 'Created')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[10%]">{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[14%]">{copy('操作', 'Actions')}</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {query.isLoading ? (
-                    <TableRow>
-                      <TableCell colSpan={6}>
-                        <Text>{copy('正在加载…', 'Loading…')}</Text>
-                      </TableCell>
-                    </TableRow>
-                  ) : projects.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6}>
-                        <Text>
-                          {hasFilters
-                            ? copy('没有符合筛选条件的项目。', 'No projects match these filters.')
-                            : copy('还没有项目。', 'No projects yet.')}
-                        </Text>
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    projects.map(project => (
-                      <TableRow key={project.id}>
-                        <TableCell>
-                          <Text weight="semibold">{project.name}</Text>
-                        </TableCell>
-                        <TableCell>
-                          <ProjectMembersCell project={project} copy={copy} />
-                        </TableCell>
-                        <TableCell>
-                          <ProjectKeyCell
-                            project={project}
-                            copiedKeyID={copiedKeyID}
-                            onCopy={projectToCopy => void copyProjectKey(projectToCopy)}
-                            copy={copy}
-                          />
-                        </TableCell>
-                        <TableCell className="font-mono">
-                          {formatBrowserDate(project.created_at)}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            appearance="tint"
-                            color={project.status === 'active' ? 'success' : 'danger'}>
-                            {project.status === 'active'
-                              ? copy('启用', 'Active')
-                              : copy('停用', 'Disabled')}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-3">
-                            <Button
-                              variant="link"
-                              size="small"
-                              className="h-auto px-0 hover:no-underline hover:opacity-80"
-                              onClick={() => setManaging(project)}>
-                              {copy('编辑', 'Edit')}
-                            </Button>
-                            <Button
-                              variant="link"
-                              size="small"
-                              className="h-auto px-0 hover:no-underline hover:opacity-80"
-                              disabled={
-                                statusToggle.isPending &&
-                                statusToggle.variables?.project_id === project.id
-                              }
-                              onClick={() =>
-                                statusToggle.mutate({
-                                  project_id: project.id,
-                                  status: project.status === 'active' ? 'disabled' : 'active'
-                                })
-                              }>
-                              {project.status === 'active'
-                                ? copy('停用', 'Disable')
-                                : copy('启用', 'Enable')}
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
+              <Table<Project>
+                rowKey="id"
+                tableLayout="fixed"
+                style={{ minWidth: 920 }}
+                data={query.isLoading ? [] : projects}
+                empty={
+                  query.isLoading
+                    ? copy('正在加载…', 'Loading…')
+                    : hasFilters
+                      ? copy('没有符合筛选条件的项目。', 'No projects match these filters.')
+                      : copy('还没有项目。', 'No projects yet.')
+                }
+                columns={[
+                  {
+                    colKey: 'name',
+                    width: '22%',
+                    title: copy('项目', 'Project'),
+                    cell: ({ row: project }) => <Text weight="semibold">{project.name}</Text>
+                  },
+                  {
+                    colKey: 'members',
+                    width: '16%',
+                    title: copy('成员', 'Members'),
+                    cell: ({ row: project }) => <ProjectMembersCell project={project} copy={copy} />
+                  },
+                  {
+                    colKey: 'api_key',
+                    width: '26%',
+                    title: 'API Key',
+                    cell: ({ row: project }) => (
+                      <ProjectKeyCell
+                        project={project}
+                        copiedKeyID={copiedKeyID}
+                        onCopy={projectToCopy => void copyProjectKey(projectToCopy)}
+                        copy={copy}
+                      />
+                    )
+                  },
+                  {
+                    colKey: 'created_at',
+                    width: '12%',
+                    title: copy('创建时间', 'Created'),
+                    cell: ({ row: project }) => (
+                      <span className="font-mono">{formatBrowserDate(project.created_at)}</span>
+                    )
+                  },
+                  {
+                    colKey: 'status',
+                    width: '10%',
+                    title: copy('状态', 'Status'),
+                    cell: ({ row: project }) => (
+                      <Badge
+                        appearance="tint"
+                        color={project.status === 'active' ? 'success' : 'danger'}>
+                        {project.status === 'active'
+                          ? copy('启用', 'Active')
+                          : copy('停用', 'Disabled')}
+                      </Badge>
+                    )
+                  },
+                  {
+                    colKey: 'actions',
+                    width: '14%',
+                    title: copy('操作', 'Actions'),
+                    cell: ({ row: project }) => (
+                      <div className="flex items-center gap-3">
+                        <Button
+                          variant="link"
+                          size="small"
+                          className="h-auto px-0 hover:no-underline hover:opacity-80"
+                          onClick={() => setManaging(project)}>
+                          {copy('编辑', 'Edit')}
+                        </Button>
+                        <Button
+                          variant="link"
+                          size="small"
+                          className="h-auto px-0 hover:no-underline hover:opacity-80"
+                          disabled={
+                            statusToggle.isPending &&
+                            statusToggle.variables?.project_id === project.id
+                          }
+                          onClick={() =>
+                            statusToggle.mutate({
+                              project_id: project.id,
+                              status: project.status === 'active' ? 'disabled' : 'active'
+                            })
+                          }>
+                          {project.status === 'active'
+                            ? copy('停用', 'Disable')
+                            : copy('启用', 'Enable')}
+                        </Button>
+                      </div>
+                    )
+                  }
+                ]}
+              />
             </DataTableViewport>
           </ConsolePanel>
           {creating ? (

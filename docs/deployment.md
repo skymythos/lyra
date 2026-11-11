@@ -101,6 +101,16 @@ does not roll back database schema. Use the same Compose file set when stopping
 or upgrading the TLS deployment.
 [Single-server Compose deployments](https://docs.docker.com/compose/how-tos/production/)
 
+For Compose, after backing up PostgreSQL and starting the existing database, run
+`make migrate-upgrade` from the repository root to apply migrations 004–011 in
+order. Each migration runs in its own transaction and execution stops on error.
+For other deployments, apply the same SQL files in order.
+
+For the supply reservation v2 contract, apply migrations 004–011 and upgrade
+the control plane before upgrading Gateway. The new Gateway requires the v2
+reservation endpoint and does not fall back to the legacy endpoint. An old
+Gateway can continue using the v1 endpoint on the upgraded control plane.
+
 ## Legacy Gateway outbox maintenance
 
 The current Gateway does not use or read an outbox. The standalone converter

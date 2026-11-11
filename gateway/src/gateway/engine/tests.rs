@@ -161,6 +161,7 @@ struct ScriptedProvider {
 
 struct ManagedSearchHarness {
     engine: GatewayEngine<FixedIdentityStore>,
+    registry: Registry,
     reporter: UsageReporter,
     uploader: CaptureUploader,
     provider: ScriptedProvider,
@@ -325,6 +326,8 @@ async fn managed_search_harness(
         reporter.clone(),
         GatewayEngineConfig {
             stream_idle_timeout: Duration::from_secs(1),
+            text_stream_conversion_enabled: false,
+            decision_routing_enabled: false,
             trusted_xff_hops: 0,
             platform_callback_token: Arc::from(""),
             web_search: Some(search),
@@ -334,11 +337,20 @@ async fn managed_search_harness(
     );
     ManagedSearchHarness {
         engine,
+        registry,
         reporter,
         uploader,
         provider,
         queries,
     }
+}
+
+fn metrics_text(harness: &ManagedSearchHarness) -> String {
+    harness.engine.observability.token_metrics.shutdown();
+    let mut text = String::new();
+    prometheus_client::encoding::text::encode(&mut text, &harness.registry)
+        .expect("encode test metrics");
+    text
 }
 
 fn json_reply(value: Value) -> ScriptedProviderReply {
@@ -1747,6 +1759,8 @@ async fn local_quota_429_report_preserves_parsed_model_and_request_type() {
         reporter.clone(),
         GatewayEngineConfig {
             stream_idle_timeout: Duration::from_secs(1),
+            text_stream_conversion_enabled: false,
+            decision_routing_enabled: false,
             trusted_xff_hops: 0,
             platform_callback_token: Arc::from(""),
             web_search: None,
@@ -1816,7 +1830,7 @@ fn models_response_rejects_inactive_keys() {
     for status in [ApiKeyStatus::Disabled, ApiKeyStatus::Rotating] {
         let mut snapshot = valid_snapshot(1, "user-1", 1, 0);
         snapshot.config.status = status;
-        let response = models_response(&Method::GET, &snapshot, "inactive-model-list");
+        let response = models_response(&Method::GET, &snapshot, "inactive-model-list", false);
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(response.headers()["x-request-id"], "inactive-model-list");
     }
@@ -1837,7 +1851,7 @@ fn models_response_lists_only_authorized_gateway_models() {
         .model_protocols
         .insert("unsupported-model".into(), vec!["unknown_protocol".into()]);
 
-    let response = models_response(&Method::GET, &snapshot, "request-model-list");
+    let response = models_response(&Method::GET, &snapshot, "request-model-list", false);
     assert_eq!(response.status(), StatusCode::OK);
     let body = response
         .into_body()
@@ -1883,6 +1897,8 @@ async fn models_route_returns_projected_metadata_after_authentication_without_pr
         reporter.clone(),
         GatewayEngineConfig {
             stream_idle_timeout: Duration::from_secs(1),
+            text_stream_conversion_enabled: false,
+            decision_routing_enabled: false,
             trusted_xff_hops: 0,
             platform_callback_token: Arc::from(""),
             web_search: None,
@@ -1943,6 +1959,8 @@ async fn removed_private_route_returns_not_found_before_authentication() {
         reporter.clone(),
         GatewayEngineConfig {
             stream_idle_timeout: Duration::from_secs(1),
+            text_stream_conversion_enabled: false,
+            decision_routing_enabled: false,
             trusted_xff_hops: 0,
             platform_callback_token: Arc::from(""),
             web_search: None,
@@ -1964,6 +1982,60 @@ async fn removed_private_route_returns_not_found_before_authentication() {
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     reporter.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn decision_routes_fail_closed_before_supplier_or_provider_dispatch() {
+    let uploader = CaptureUploader::default();
+    let reporter = UsageReporter::new(uploader.clone());
+    let mut registry = Registry::default();
+    let engine = GatewayEngine::new(
+        Arc::new(Resolver::new(
+            Arc::new(UnusedIdentityStore),
+            Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(1)))),
+            Duration::from_secs(1),
+        )),
+        Arc::new(Manager::new(ManagerConfig::new("instance-decision-gate"))),
+        SharedTransport::new().expect("provider transport"),
+        reporter.clone(),
+        GatewayEngineConfig {
+            stream_idle_timeout: Duration::from_secs(1),
+            text_stream_conversion_enabled: false,
+            decision_routing_enabled: false,
+            trusted_xff_hops: 0,
+            platform_callback_token: Arc::from(""),
+            web_search: None,
+        },
+        Arc::new(GatewayMetrics::register(&mut registry)),
+        Arc::new(TokenMetricsPool::register(
+            &mut registry,
+            TokenMetricsConfig::default(),
+        )),
+    );
+    for path in ["/v1/decisions", "/v1/systemone"] {
+        let response = engine
+            .handle(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(path)
+                    .header("x-request-id", "decision-test")
+                    .body(Full::new(Bytes::from_static(br#"{"stream":true}"#)))
+                    .expect("decision request"),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()["x-request-id"], "decision-test");
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let body: Value = serde_json::from_slice(&body).expect("JSON error");
+        assert_eq!(body["error"]["code"], "decision_protocol_unavailable");
+    }
+    reporter.shutdown(Duration::from_secs(1)).await;
+    assert!(uploader.0.lock().expect("usage reports").is_empty());
 }
 
 #[test]
@@ -2148,8 +2220,9 @@ async fn supply_executes_frozen_target_and_durably_reports_reservation() {
                 }
                 assert_eq!(body["model"], "public-model");
                 Ok::<_,Infallible>(Response::new(Full::new(Bytes::from(serde_json::to_vec(&json!({"code":0,"data":{
-                    "reservation_id":"reservation-1", "provider_id":"1", "offer_id":"2", "attempt":1, "affinity_version":1, "protocol":"openai", "base_url":upstream,
-                    "api_key":"fixture-upstream-key", "upstream_model":"upstream-model", "max_input_tokens":128000,"max_output_tokens":4096
+                    "contract_version":2, "entry_protocol":"openai_chat_completions", "upstream_protocol":"openai_chat_completions", "conversion_contract":"", "stream":false, "replayed":false,
+                    "reservation_id":"00000000-0000-4000-8000-000000000001", "provider_id":"1", "offer_id":"2", "attempt":1, "affinity_version":1, "protocol":"openai", "base_url":upstream,
+                    "api_key":"fixture-upstream-key", "upstream_model":"upstream-model", "max_input_tokens":body["input_bound"],"max_output_tokens":4096
                 }})).unwrap()))))
             }
         });
@@ -2181,7 +2254,10 @@ async fn supply_executes_frozen_target_and_durably_reports_reservation() {
     assert_eq!(requests[0].body["max_completion_tokens"], 4096);
     let reports = harness.uploader.0.lock().unwrap();
     assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].supply_reservation_id, "reservation-1");
+    assert_eq!(
+        reports[0].supply_reservation_id,
+        "00000000-0000-4000-8000-000000000001"
+    );
     assert_eq!(reports[0].model, "public-model");
     assert_eq!(reports[0].token_detail.usage["prompt_tokens"], 8);
     assert!(
@@ -2190,4 +2266,204 @@ async fn supply_executes_frozen_target_and_durably_reports_reservation() {
             .contains("fixture-upstream-key")
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn converted_stream_holds_terminal_until_platform_ack() {
+    use crate::gateway::{
+        delivery::{ConvertedStreamBody, ConvertedStreamOwner},
+        protocol_adapter::{AdapterKind, StreamAdapter},
+    };
+    let (release_tx, release_rx) = watch::channel(false);
+    let uploader = GatedUploader {
+        reports: Arc::new(Mutex::new(Vec::new())),
+        started: Arc::new(Notify::new()),
+        release: release_rx,
+        fail: false,
+    };
+    let reporter = UsageReporter::new(uploader.clone());
+    let wire = concat!(
+        "data: {\"id\":\"chat-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chat-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"id\":\"chat-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut finalizer = gated_stream_finalizer(reporter.clone(), "/v1/messages", "converted-gated")
+        .with_usage_path("/v1/chat/completions");
+    finalizer.upstream_request_id = "upstream-1".into();
+    let mut adapter = StreamAdapter::new(AdapterKind::MessagesToChat, None).unwrap();
+    adapter.set_public_model("public-alias");
+    let body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+        QueuedBody(VecDeque::from([
+            Bytes::from_static(wire.as_bytes()),
+            Bytes::from_static(b": trailing heartbeat\n\n"),
+        ])),
+        adapter,
+        finalizer,
+        Duration::from_secs(1),
+    ));
+    let pending = tokio::spawn(async move { body.collect().await });
+    uploader.started.notified().await;
+    assert!(!pending.is_finished());
+    assert_eq!(
+        uploader.reports.lock().unwrap()[0].token_detail.usage["prompt_tokens"],
+        2
+    );
+    assert_eq!(uploader.reports.lock().unwrap()[0].response_model, "m");
+    release_tx.send(true).unwrap();
+    let bytes = pending.await.unwrap().unwrap().to_bytes();
+    assert!(
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("\"model\":\"public-alias\"")
+    );
+    assert!(
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("event: message_stop")
+    );
+
+    let capture = CaptureUploader::default();
+    let reporter = UsageReporter::new(capture.clone());
+    let finalizer = gated_stream_finalizer(reporter, "/v1/messages", "converted-missing-id")
+        .with_usage_path("/v1/chat/completions");
+    let adapter = StreamAdapter::new(AdapterKind::MessagesToChat, None).unwrap();
+    let body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+        Full::new(Bytes::from_static(wire.as_bytes())),
+        adapter,
+        finalizer,
+        Duration::from_secs(1),
+    ));
+    assert!(body.collect().await.is_err());
+    {
+        let reports = capture.0.lock().unwrap();
+        assert_eq!(reports[0].delivery_status, "unknown");
+        assert_eq!(reports[0].token_detail.usage["prompt_tokens"], 2);
+    }
+
+    let (release_tx, release_rx) = watch::channel(false);
+    let uploader = GatedUploader {
+        reports: Arc::new(Mutex::new(Vec::new())),
+        started: Arc::new(Notify::new()),
+        release: release_rx,
+        fail: true,
+    };
+    let reporter = UsageReporter::new(uploader.clone());
+    let mut finalizer = gated_stream_finalizer(reporter, "/v1/messages", "converted-ack-failed")
+        .with_usage_path("/v1/chat/completions");
+    finalizer.upstream_request_id = "upstream-1".into();
+    let adapter = StreamAdapter::new(AdapterKind::MessagesToChat, None).unwrap();
+    let body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+        Full::new(Bytes::from_static(wire.as_bytes())),
+        adapter,
+        finalizer,
+        Duration::from_secs(1),
+    ));
+    let pending = tokio::spawn(async move { body.collect().await });
+    uploader.started.notified().await;
+    release_tx.send(true).unwrap();
+    assert!(pending.await.unwrap().is_err());
+
+    let capture = CaptureUploader::default();
+    let reporter = UsageReporter::new(capture.clone());
+    let mut finalizer = gated_stream_finalizer(reporter, "/v1/messages", "converted-invalid-usage")
+        .with_usage_path("/v1/chat/completions");
+    finalizer.upstream_request_id = "upstream-1".into();
+    let adapter = StreamAdapter::new(AdapterKind::MessagesToChat, None).unwrap();
+    let invalid_wire = wire.replace("\"total_tokens\":3", "\"total_tokens\":99");
+    let body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+        Full::new(Bytes::from(invalid_wire)),
+        adapter,
+        finalizer,
+        Duration::from_secs(1),
+    ));
+    assert!(body.collect().await.is_err());
+    let reports = capture.0.lock().unwrap();
+    assert_eq!(reports[0].delivery_status, "unknown");
+    assert_eq!(reports[0].token_detail.usage["total_tokens"], 99);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_converted_stream_has_absolute_drain_deadline() {
+    use crate::gateway::{
+        delivery::{ConvertedStreamBody, ConvertedStreamOwner},
+        protocol_adapter::{AdapterKind, StreamAdapter},
+    };
+    let (reporter, uploader, drain, mut finalizer) =
+        cancellation_drain_harness("converted-deadline", true);
+    finalizer.upstream_request_id = "upstream-1".into();
+    let (_sender, receiver) = mpsc::unbounded_channel();
+    let adapter = StreamAdapter::new(AdapterKind::MessagesToChat, None).unwrap();
+    let body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+        ChannelBody(receiver),
+        adapter,
+        finalizer,
+        Duration::from_secs(600),
+    ));
+    drop(body);
+    tokio::task::yield_now().await;
+    assert_eq!(drain.status(reporter.pending()).upstream_body_drains, 1);
+    time::advance(Duration::from_secs(31)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(uploader.0.lock().unwrap()[0].delivery_status, "unknown");
+    assert_eq!(drain.status(reporter.pending()).upstream_body_drains, 0);
+}
+
+struct CountedStreamBody {
+    frames: VecDeque<Bytes>,
+    polls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Body for CountedStreamBody {
+    type Data = Bytes;
+    type Error = Infallible;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Poll::Ready(self.frames.pop_front().map(|bytes| Ok(Frame::data(bytes))))
+    }
+}
+
+#[tokio::test]
+async fn converted_stream_reads_only_as_downstream_consumes() {
+    use crate::gateway::{
+        delivery::{ConvertedStreamBody, ConvertedStreamOwner},
+        protocol_adapter::{AdapterKind, StreamAdapter, convert_request},
+    };
+    let capture = CaptureUploader::default();
+    let reporter = UsageReporter::new(capture);
+    let mut finalizer = gated_stream_finalizer(reporter, "/v1/responses", "converted-backpressure")
+        .with_usage_path("/v1/chat/completions");
+    finalizer.upstream_request_id = "upstream-1".into();
+    let context = convert_request(
+        AdapterKind::ResponsesToChat,
+        br#"{"model":"m","input":"hi","max_output_tokens":16}"#,
+    )
+    .unwrap()
+    .response_context;
+    let adapter = StreamAdapter::new(AdapterKind::ResponsesToChat, context).unwrap();
+    let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let source = CountedStreamBody { frames: VecDeque::from([
+        Bytes::from_static(b"data: {\"id\":\"chat-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"one\"},\"finish_reason\":null}]}\n\n"),
+        Bytes::from_static(b"data: {\"id\":\"chat-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"two\"},\"finish_reason\":null}]}\n\n"),
+    ]), polls: polls.clone() };
+    let mut body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+        source,
+        adapter,
+        finalizer,
+        Duration::from_secs(1),
+    ));
+    assert!(
+        std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+            .await
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    tokio::task::yield_now().await;
+    assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

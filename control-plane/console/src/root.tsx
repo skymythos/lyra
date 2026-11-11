@@ -3,6 +3,7 @@ import { Links, Outlet, Scripts, ScrollRestoration, useRouteError } from 'react-
 import '@fontsource-variable/plus-jakarta-sans/index.css'
 import '@fontsource-variable/plus-jakarta-sans/wght-italic.css'
 import '@fontsource-variable/jetbrains-mono/index.css'
+import 'tdesign-react/dist/tdesign.css'
 import './styles/globals.css'
 import { Provider } from './provider'
 export function HydrateFallback() {

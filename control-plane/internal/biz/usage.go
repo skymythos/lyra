@@ -19,6 +19,7 @@ type UsageRange struct {
 type UsageSummary struct {
 	Requests             int64
 	InputTokens          int64
+	CacheWriteTokens     int64
 	OutputTokens         int64
 	CostUsdCents         int64
 	CostUSD              float64
@@ -47,6 +48,7 @@ type SplitRow struct {
 	CachedTokens       int64
 	CacheWrite5mTokens int64
 	CacheWrite1hTokens int64
+	CacheWriteTokens   int64
 	CostUsdCents       int64
 	CostUSD            float64
 	CostUSDExact       string
@@ -67,6 +69,7 @@ type ModelMetric struct {
 	CachedTokens       int64
 	CacheWrite5mTokens int64
 	CacheWrite1hTokens int64
+	CacheWriteTokens   int64
 	CostUsdCents       int64
 	CostUSD            float64
 	CostUSDExact       string

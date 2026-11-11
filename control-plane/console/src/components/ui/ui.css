@@ -68,8 +68,9 @@
     width: 20px;
     height: 20px;
   }
-  .ui-progress[data-state='indeterminate'] .ui-progress-indicator {
-    width: 40%;
+  .ui-progress[data-state='indeterminate'] .ui-progress-indicator,
+  .ui-progress[data-state='indeterminate'] .t-progress__inner {
+    width: 40% !important;
     animation: ui-progress-indeterminate 1.4s ease-in-out infinite;
   }
   /* Search fields render one shared clear button in the input adornment; hide
@@ -167,4 +168,22 @@
       transform: translateX(350%);
     }
   }
+}
+
+.ui-progress[data-shape='square'] .t-progress__bar,
+.ui-progress[data-shape='square'] .t-progress__inner {
+  border-radius: 0 !important;
+}
+
+.ui-checkbox-visual .t-checkbox__former {
+  display: none;
+}
+
+.ui-td-input .t-input__wrap,
+.ui-td-input .t-input {
+  height: 100%;
+}
+
+.ui-td-input .t-input__inner {
+  visibility: hidden;
 }

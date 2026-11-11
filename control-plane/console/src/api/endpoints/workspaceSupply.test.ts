@@ -272,3 +272,147 @@ test('legacy provider URL maps only to its actual family and explicit maps win',
     {}
   )
 })
+
+test('model protocol exposure preserves omitted, null and empty-list requests', async () => {
+  const { workspaceSupplyUpsertModel } = await import('./workspaceSupply')
+  const originalFetch = globalThis.fetch
+  const bodies: Array<Record<string, unknown>> = []
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+    bodies.push(body)
+    return Response.json({ code: 0, data: body })
+  }
+  const base = { id: '1', slug: 'model', display_name: 'Model', employee_input_price: '0', employee_output_price: '0', employee_cached_input_price: '0' }
+  try {
+    await workspaceSupplyUpsertModel(base, false)
+    const inherited = await workspaceSupplyUpsertModel({ ...base, exposed_protocols: null }, false)
+    const disabled = await workspaceSupplyUpsertModel({ ...base, exposed_protocols: [] }, false)
+    const selected = await workspaceSupplyUpsertModel({ ...base, exposed_protocols: ['openai_responses'] }, false)
+    assert.equal('exposed_protocols' in bodies[0], false)
+    assert.equal(inherited.exposed_protocols, null)
+    assert.deepEqual(disabled.exposed_protocols, [])
+    assert.deepEqual(selected.exposed_protocols, ['openai_responses'])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('decision price and token limit retain omitted, null, zero and explicit values on wire', async () => {
+  const { workspaceSupplyUpsertModel, workspaceSupplyUpsertOffer, workspaceSupplyUpsertProvider } = await import('./workspaceSupply')
+  const originalFetch = globalThis.fetch
+  const bodies: Array<Record<string, unknown>> = []
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+    bodies.push(body)
+    return Response.json({ code: 0, data: body })
+  }
+  const model = { id:'1', slug:'m', display_name:'M', employee_input_price:'0', employee_output_price:'0', employee_cached_input_price:'0' }
+  const offer = { id:'2', model_id:'1', provider_id:'3', upstream_model:'m', input_price:'0', output_price:'0', cached_input_price:'0', weight:1, max_input_tokens:100, max_output_tokens:1, enabled:true, protocols:['openai_decisions'] }
+  try {
+    await workspaceSupplyUpsertModel(model, false)
+    await workspaceSupplyUpsertModel({...model, employee_cache_write_price:null, exposed_protocols:['openai_decisions','typesafe_systemone']}, false)
+    await workspaceSupplyUpsertModel({...model, employee_cache_write_price:'0'}, false)
+    await workspaceSupplyUpsertOffer({...offer, cache_write_price:'0', max_billable_input_tokens:123}, false)
+    await workspaceSupplyUpsertOffer({...offer, cache_write_price:null, max_billable_input_tokens:null}, false)
+    await workspaceSupplyUpsertProvider({name:'TypeSafe',slug:'typesafe',base_urls:{typesafe:'https://typesafe.example'},enabled:true}, false)
+    assert.equal('employee_cache_write_price' in bodies[0],false)
+    assert.equal(bodies[1].employee_cache_write_price,null)
+    assert.deepEqual(bodies[1].exposed_protocols,['openai_decisions','typesafe_systemone'])
+    assert.equal(bodies[2].employee_cache_write_price,'0')
+    assert.equal(bodies[3].cache_write_price,'0')
+    assert.equal(bodies[3].max_billable_input_tokens,123)
+    assert.equal(bodies[4].cache_write_price,null)
+    assert.equal(bodies[4].max_billable_input_tokens,null)
+    assert.deepEqual(bodies[5].base_urls,{typesafe:'https://typesafe.example'})
+  } finally { globalThis.fetch = originalFetch }
+})
+
+test('decision bulk import retains explicit protocols, zero write price and ceiling', async () => {
+  const { workspaceSupplyImportProviderCatalog } = await import('./workspaceSupply')
+  const originalFetch = globalThis.fetch
+  let body: Record<string, unknown> = {}
+  globalThis.fetch = async (_input, init) => {
+    body = JSON.parse(String(init?.body)) as Record<string, unknown>
+    return Response.json({code:0,data:{items:[]}})
+  }
+  try {
+    await workspaceSupplyImportProviderCatalog({provider_id:'3',models:[{
+      model_slug:'decision',model_display_name:'Decision',upstream_model:'decision',protocols:['openai_decisions'],
+      input_price:'1',output_price:'0',cached_input_price:'0',cache_write_price:'0',max_billable_input_tokens:200,
+      weight:1,max_input_tokens:1000,max_output_tokens:1,enabled:true
+    }]},false)
+    const model = (body.models as Array<Record<string, unknown>>)[0]
+    assert.deepEqual(model.protocols,['openai_decisions'])
+    assert.equal(model.cache_write_price,'0')
+    assert.equal(model.max_billable_input_tokens,200)
+  } finally { globalThis.fetch = originalFetch }
+})
+
+test('in-memory decision import preserves procurement, ceiling and initial retail price', async () => {
+  const mock = await import('../../features/console/views/supplyMockData')
+  const provider = await mock.workspaceSupplyUpsertProvider({name:'Decision test',slug:'decision-test',base_urls:{openai:'https://example.test/v1'},api_key:'fixture',enabled:true})
+  const result = await mock.workspaceSupplyImportProviderCatalog({provider_id:provider.id,models:[{
+    model_slug:'fixture-decision',model_display_name:'Fixture decision',upstream_model:'fixture-decision',protocols:['openai_decisions'],
+    input_price:'1',output_price:'0',cached_input_price:'0',cache_write_price:'0',max_billable_input_tokens:200,
+    weight:1,max_input_tokens:1000,max_output_tokens:1,enabled:true
+  }]})
+  assert.equal(result.items[0].employee_cache_write_price,'0')
+  assert.equal(result.items[0].offers[0].cache_write_price,'0')
+  assert.equal(result.items[0].offers[0].max_billable_input_tokens,200)
+  assert.deepEqual(result.items[0].offers[0].protocols,['openai_decisions'])
+})
+
+test('atomic decision import sends explicit model modalities and independent retail prices', async () => {
+  const { workspaceSupplyImportProviderCatalog } = await import('./workspaceSupply')
+  const originalFetch = globalThis.fetch
+  let body: Record<string, unknown> = {}
+  globalThis.fetch = async (_input, init) => { body = JSON.parse(String(init?.body)); return Response.json({code:0,data:{items:[]}}) }
+  try {
+    await workspaceSupplyImportProviderCatalog({provider_id:'p',models:[{model_slug:'decision',model_display_name:'Decision',model_modalities:['text','image'],employee_input_price:'0',employee_output_price:'0',employee_cached_input_price:'0',employee_cache_write_price:'0.25',upstream_model:'d',protocols:['openai_decisions'],input_price:'1',output_price:'0',cached_input_price:'0',cache_write_price:'0',max_billable_input_tokens:200,max_input_tokens:1000,max_output_tokens:1,weight:1,enabled:true}]},false)
+    const item = (body.models as Array<Record<string, unknown>>)[0]
+    assert.deepEqual(item.model_modalities,['text','image'])
+    assert.equal(item.employee_cache_write_price,'0.25')
+    assert.equal(item.cache_write_price,'0')
+    assert.equal(item.max_billable_input_tokens,200)
+  } finally { globalThis.fetch=originalFetch }
+})
+
+test('text flat write pricing stays separate from decision prices and preserves zero and null', async () => {
+  const { workspaceSupplyUpsertModel, workspaceSupplyUpsertOffer, workspaceSupplyImportProviderCatalog } = await import('./workspaceSupply')
+  const original = globalThis.fetch
+  const bodies: Array<Record<string, unknown>> = []
+  globalThis.fetch = async (_input,init) => { const body=JSON.parse(String(init?.body)); bodies.push(body); return Response.json({code:0,data:body}) }
+  const model={slug:'text',display_name:'Text',employee_input_price:'1',employee_output_price:'2',employee_cached_input_price:'0'}
+  const offer={model_id:'m',provider_id:'p',upstream_model:'text',input_price:'1',output_price:'2',cached_input_price:'0',weight:1,max_input_tokens:100,max_output_tokens:10,enabled:true,protocols:['openai_chat_completions']}
+  try {
+    await workspaceSupplyUpsertModel(model,false)
+    await workspaceSupplyUpsertModel({...model,employee_cache_write_flat_price:'0',employee_cache_write_price:null},false)
+    await workspaceSupplyUpsertOffer({...offer,cache_write_pricing_contract:'flat_total_v1',cache_write_flat_price:'0',cache_write_price:null},false)
+    await workspaceSupplyImportProviderCatalog({provider_id:'p',models:[{...offer,model_id:'m',employee_cache_write_flat_price:null,cache_write_flat_price:'0.25',cache_write_pricing_contract:'flat_total_v1'}]},false)
+    assert.equal('employee_cache_write_flat_price' in bodies[0],false)
+    assert.equal(bodies[1].employee_cache_write_flat_price,'0')
+    assert.equal(bodies[1].employee_cache_write_price,null)
+    assert.equal(bodies[2].cache_write_flat_price,'0')
+    assert.equal(bodies[2].cache_write_price,null)
+    assert.equal(bodies[2].cache_write_pricing_contract,'flat_total_v1')
+    const imported=(bodies[3].models as Array<Record<string,unknown>>)[0]
+    assert.equal(imported.employee_cache_write_flat_price,null)
+    assert.equal(imported.cache_write_flat_price,'0.25')
+  } finally {globalThis.fetch=original}
+})
+
+test('flat pricing disable and absent legacy fields remain distinct on the wire', async () => {
+  const { workspaceSupplyUpsertOffer } = await import('./workspaceSupply')
+  const original = globalThis.fetch
+  const bodies: Array<Record<string, unknown>> = []
+  globalThis.fetch = async (_input,init) => {const body=JSON.parse(String(init?.body)); bodies.push(body); return Response.json({code:0,data:body})}
+  const base={id:'o',model_id:'m',provider_id:'p',upstream_model:'m',input_price:'1',output_price:'1',cached_input_price:'0',weight:1,max_input_tokens:100,max_output_tokens:10,enabled:true}
+  try {
+    await workspaceSupplyUpsertOffer(base,false)
+    await workspaceSupplyUpsertOffer({...base,cache_write_pricing_contract:'',cache_write_flat_price:null},false)
+    assert.equal('cache_write_pricing_contract' in bodies[0],false)
+    assert.equal('cache_write_flat_price' in bodies[0],false)
+    assert.equal(bodies[1].cache_write_pricing_contract,'')
+    assert.equal(bodies[1].cache_write_flat_price,null)
+  } finally {globalThis.fetch=original}
+})

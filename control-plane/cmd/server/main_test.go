@@ -215,6 +215,20 @@ data:
 	}
 }
 
+func TestDecisionProjectionStartupFlagDefaultsOpen(t *testing.T) {
+	configPath := filepath.Join("..", "..", "configs", "config.yaml")
+	t.Setenv("PLATFORM_SUPPLY_DECISION_PROJECTION_ENABLED", "")
+	open, err := loadBootstrapConfig(configPath)
+	if err != nil || open.Data == nil || !open.Data.SupplyDecisionProjectionEnabled {
+		t.Fatalf("default decision projection is closed: data=%+v err=%v", open.Data, err)
+	}
+	t.Setenv("PLATFORM_SUPPLY_DECISION_PROJECTION_ENABLED", "false")
+	closed, err := loadBootstrapConfig(configPath)
+	if err != nil || closed.Data == nil || closed.Data.SupplyDecisionProjectionEnabled {
+		t.Fatalf("explicit false decision projection flag was ignored: data=%+v err=%v", closed.Data, err)
+	}
+}
+
 func TestNormalizeAllocatesNilSubstructsWithoutSettingValues(t *testing.T) {
 	bc := conf.Bootstrap{}
 	bc.Normalize()

@@ -79,6 +79,29 @@ struct ModeReasonLabels {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
+struct ProtocolRouteLabels {
+    entry_protocol: String,
+    upstream_protocol: String,
+    execution_mode: String,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
+struct ProviderSendLabels {
+    entry_protocol: String,
+    upstream_protocol: String,
+    execution_mode: String,
+    result: String,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
+struct TerminalDeliveryLabels {
+    entry_protocol: String,
+    upstream_protocol: String,
+    execution_mode: String,
+    delivery_status: String,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
 struct OutcomeLabels {
     outcome: String,
 }
@@ -240,6 +263,9 @@ impl Drop for QuotaAdmissionGuard {
 /// normalize caller-controlled values before they reach a metric family.
 #[derive(Clone)]
 pub struct GatewayMetrics {
+    initial_supply_routes: Family<ProtocolRouteLabels, Counter>,
+    provider_send_attempts: Family<ProviderSendLabels, Counter>,
+    terminal_deliveries: Family<TerminalDeliveryLabels, Counter>,
     requests: Family<RequestLabels, Counter>,
     request_duration: RequestHistogram,
     request_rx_bytes: Family<MethodPathLabels, Counter>,
@@ -276,6 +302,24 @@ impl GatewayMetrics {
     /// Registers every baseline Gateway metric in `registry`.
     #[must_use]
     pub fn register(registry: &mut Registry) -> Self {
+        let initial_supply_routes = Family::default();
+        registry.register(
+            "ai_gateway_initial_supply_routes",
+            "Initial supply reservations by entry and upstream protocol and execution mode",
+            initial_supply_routes.clone(),
+        );
+        let provider_send_attempts = Family::default();
+        registry.register(
+            "ai_gateway_provider_send_attempts",
+            "Actual provider sends by closed protocol, execution mode, and send result",
+            provider_send_attempts.clone(),
+        );
+        let terminal_deliveries = Family::default();
+        registry.register(
+            "ai_gateway_terminal_deliveries",
+            "Terminal usage reports by closed protocol, execution mode, and delivery status",
+            terminal_deliveries.clone(),
+        );
         let requests = Family::default();
         registry.register(
             "tclaw_gateway_requests",
@@ -478,6 +522,9 @@ impl GatewayMetrics {
         }
 
         Self {
+            initial_supply_routes,
+            provider_send_attempts,
+            terminal_deliveries,
             requests,
             request_duration,
             request_rx_bytes,
@@ -509,6 +556,84 @@ impl GatewayMetrics {
             recovered_panics,
             background_actor_events,
         }
+    }
+
+    pub(crate) fn observe_initial_supply_route(
+        &self,
+        entry: &str,
+        upstream: &str,
+        converted: bool,
+    ) {
+        let valid = |protocol| {
+            matches!(
+                protocol,
+                "openai_chat_completions"
+                    | "openai_responses"
+                    | "openai_embeddings"
+                    | "anthropic_messages"
+                    | "gemini_generate_content"
+                    | "openai_decisions"
+                    | "typesafe_systemone"
+            )
+        };
+        if !valid(entry) || !valid(upstream) {
+            return;
+        }
+        self.initial_supply_routes
+            .get_or_create(&ProtocolRouteLabels {
+                entry_protocol: entry.to_owned(),
+                upstream_protocol: upstream.to_owned(),
+                execution_mode: if converted { "converted" } else { "native" }.to_owned(),
+            })
+            .inc();
+    }
+
+    pub(crate) fn observe_provider_send_attempt(
+        &self,
+        entry: &str,
+        upstream: &str,
+        execution_mode: &str,
+        status_code: u16,
+        failure: &str,
+    ) {
+        let result = if !failure.is_empty() {
+            closed(failure, &["transport_error", "timeout"])
+        } else {
+            match status_code {
+                200..=299 => "http_2xx".to_owned(),
+                400..=499 => "http_4xx".to_owned(),
+                500..=599 => "http_5xx".to_owned(),
+                _ => "unknown".to_owned(),
+            }
+        };
+        self.provider_send_attempts
+            .get_or_create(&ProviderSendLabels {
+                entry_protocol: bounded_route_protocol(entry),
+                upstream_protocol: bounded_route_protocol(upstream),
+                execution_mode: closed(execution_mode, &["direct", "native", "converted"]),
+                result,
+            })
+            .inc();
+    }
+
+    pub(crate) fn observe_terminal_delivery(
+        &self,
+        entry: &str,
+        upstream: &str,
+        execution_mode: &str,
+        delivery_status: &str,
+    ) {
+        self.terminal_deliveries
+            .get_or_create(&TerminalDeliveryLabels {
+                entry_protocol: bounded_route_protocol(entry),
+                upstream_protocol: bounded_route_protocol(upstream),
+                execution_mode: closed(execution_mode, &["direct", "native", "converted"]),
+                delivery_status: closed(
+                    delivery_status,
+                    &["completed", "cancelled_by_client", "interrupted", "unknown"],
+                ),
+            })
+            .inc();
     }
 
     pub fn observe_request(
@@ -940,6 +1065,8 @@ pub enum ApiProtocol {
     OpenAiEmbeddings,
     AnthropicMessages,
     GeminiGenerateContent,
+    OpenAiDecisions,
+    TypeSafeSystemOne,
 }
 
 impl ApiProtocol {
@@ -951,6 +1078,8 @@ impl ApiProtocol {
             Self::OpenAiEmbeddings => "openai_embeddings",
             Self::AnthropicMessages => "anthropic_messages",
             Self::GeminiGenerateContent => "gemini_generate_content",
+            Self::OpenAiDecisions => "openai_decisions",
+            Self::TypeSafeSystemOne => "typesafe_systemone",
         }
     }
 }
@@ -964,6 +1093,8 @@ pub fn protocol_for_path(path: &str) -> Option<ApiProtocol> {
         "/v1/responses" => Some(ApiProtocol::OpenAiResponses),
         "/v1/embeddings" => Some(ApiProtocol::OpenAiEmbeddings),
         "/v1/messages" => Some(ApiProtocol::AnthropicMessages),
+        "/v1/decisions" => Some(ApiProtocol::OpenAiDecisions),
+        "/v1/systemone" => Some(ApiProtocol::TypeSafeSystemOne),
         _ if (path.starts_with("/v1beta/")
             || path.starts_with("/v1alpha/")
             || path.starts_with("/v1/models/"))
@@ -1423,6 +1554,19 @@ fn process_observation(
             None => return Err((observation, "parse_error")),
         }
     };
+    if let Some(path) = match protocol {
+        ApiProtocol::OpenAiDecisions => Some("/v1/decisions"),
+        ApiProtocol::TypeSafeSystemOne => Some("/v1/systemone"),
+        _ => None,
+    } {
+        let mut body = Map::new();
+        body.insert("usage".to_owned(), Value::Object(usage.clone()));
+        let verified = serde_json::to_vec(&Value::Object(body))
+            .is_ok_and(|bytes| crate::usage::parse_decision_body(path, &bytes).is_some());
+        if !verified {
+            return Err((observation, "unverified"));
+        }
+    }
     let (buckets, complete) = normalize_usage(protocol, &usage);
     let (model_id, api_protocol) = labels_for_observation(&observation);
     let provider_id = bounded_provider_id(&observation.provider_id);
@@ -1473,7 +1617,8 @@ fn process_observation(
             .unwrap_or(0)
             .saturating_add(buckets.get("cached_input").copied().unwrap_or(0))
             .saturating_add(buckets.get("cache_write_5m").copied().unwrap_or(0))
-            .saturating_add(buckets.get("cache_write_1h").copied().unwrap_or(0));
+            .saturating_add(buckets.get("cache_write_1h").copied().unwrap_or(0))
+            .saturating_add(buckets.get("cache_write").copied().unwrap_or(0));
         if prompt > 0 {
             let labels = UserModelLabels {
                 user_id: observation.user_id.clone(),
@@ -1560,6 +1705,30 @@ fn normalize_usage(
                     &["candidatesTokenCount", "candidates_token_count"],
                 ],
             ),
+        ),
+        ApiProtocol::OpenAiDecisions => {
+            let cached = nested_tokens(usage, "input_tokens_details", "cached_tokens");
+            let write = nested_tokens(usage, "input_tokens_details", "cache_write_tokens");
+            let reasoning = nested_tokens(usage, "output_tokens_details", "reasoning_tokens");
+            let input = first_tokens(usage, &["input_tokens"]);
+            let output = first_tokens(usage, &["output_tokens"]);
+            (
+                bucket_map([
+                    ("input", input.saturating_sub(cached).saturating_sub(write)),
+                    ("cached_input", cached),
+                    ("cache_write", write),
+                    ("output", output.saturating_sub(reasoning)),
+                    ("reasoning", reasoning),
+                ]),
+                complete(usage, &[&["input_tokens"], &["output_tokens"]]),
+            )
+        }
+        ApiProtocol::TypeSafeSystemOne => (
+            bucket_map([
+                ("input", first_tokens(usage, &["input_tokens"])),
+                ("output", first_tokens(usage, &["output_tokens"])),
+            ]),
+            complete(usage, &[&["input_tokens"], &["output_tokens"]]),
         ),
     }
 }
@@ -1786,7 +1955,23 @@ fn bounded_protocol(value: &str) -> String {
             "openai_embeddings",
             "anthropic_messages",
             "gemini_generate_content",
+            "openai_decisions",
+            "typesafe_systemone",
             "unknown",
+        ],
+    )
+}
+fn bounded_route_protocol(value: &str) -> String {
+    closed(
+        value,
+        &[
+            "openai_chat_completions",
+            "openai_responses",
+            "openai_embeddings",
+            "anthropic_messages",
+            "gemini_generate_content",
+            "openai_decisions",
+            "typesafe_systemone",
         ],
     )
 }
@@ -1800,9 +1985,12 @@ fn bounded_method(value: &str) -> String {
 }
 fn bounded_path(value: &str) -> String {
     match value.trim() {
-        "/v1/chat/completions" | "/v1/responses" | "/v1/embeddings" | "/v1/messages" => {
-            value.trim().to_owned()
-        }
+        "/v1/chat/completions"
+        | "/v1/responses"
+        | "/v1/embeddings"
+        | "/v1/messages"
+        | "/v1/decisions"
+        | "/v1/systemone" => value.trim().to_owned(),
         path if protocol_for_path(path) == Some(ApiProtocol::GeminiGenerateContent) => {
             "/v1beta/models/:generateContent".to_owned()
         }
@@ -1865,6 +2053,20 @@ mod tests {
         let mut text = String::new();
         encode(&mut text, registry).expect("encode metrics");
         text
+    }
+
+    #[test]
+    fn initial_supply_route_metrics_use_only_known_protocol_labels() {
+        let mut registry = Registry::default();
+        let metrics = GatewayMetrics::register(&mut registry);
+        metrics.observe_initial_supply_route("openai_responses", "anthropic_messages", true);
+        metrics.observe_initial_supply_route("openai_responses", "openai_responses", false);
+        metrics.observe_initial_supply_route("attacker-controlled", "openai_responses", false);
+        let output = exposition(&registry);
+        assert!(output.contains("ai_gateway_initial_supply_routes_total"));
+        assert!(output.contains("execution_mode=\"converted\""));
+        assert!(output.contains("execution_mode=\"native\""));
+        assert!(!output.contains("attacker-controlled"));
     }
 
     #[test]
@@ -2080,6 +2282,14 @@ mod tests {
     #[test]
     fn protocol_mapping_matches_gateway_paths() {
         assert_eq!(
+            protocol_for_path("/v1/decisions"),
+            Some(ApiProtocol::OpenAiDecisions)
+        );
+        assert_eq!(
+            protocol_for_path("/v1/systemone"),
+            Some(ApiProtocol::TypeSafeSystemOne)
+        );
+        assert_eq!(
             protocol_for_path("/v1/messages"),
             Some(ApiProtocol::AnthropicMessages)
         );
@@ -2088,5 +2298,89 @@ mod tests {
             Some(ApiProtocol::GeminiGenerateContent)
         );
         assert_eq!(protocol_for_path("/unknown"), None);
+    }
+
+    #[test]
+    fn decision_route_send_and_terminal_metrics_use_closed_labels() {
+        let mut registry = Registry::default();
+        let metrics = GatewayMetrics::register(&mut registry);
+        metrics.observe_request("POST", "/v1/decisions", 502, Duration::ZERO, 0, 0);
+        metrics.observe_request("POST", "/v1/systemone", 200, Duration::ZERO, 0, 0);
+        metrics.observe_initial_supply_route("openai_decisions", "typesafe_systemone", true);
+        metrics.observe_provider_send_attempt(
+            "openai_decisions",
+            "typesafe_systemone",
+            "converted",
+            0,
+            "timeout",
+        );
+        metrics.observe_terminal_delivery(
+            "openai_decisions",
+            "typesafe_systemone",
+            "converted",
+            "unknown",
+        );
+        metrics.observe_provider_send_attempt("secret", "secret", "secret", 0, "secret");
+        let text = exposition(&registry);
+        assert!(text.contains("path=\"/v1/decisions\""));
+        assert!(text.contains("path=\"/v1/systemone\""));
+        assert!(text.contains("ai_gateway_initial_supply_routes_total{entry_protocol=\"openai_decisions\",upstream_protocol=\"typesafe_systemone\",execution_mode=\"converted\"} 1"));
+        assert!(text.contains("ai_gateway_provider_send_attempts_total{entry_protocol=\"openai_decisions\",upstream_protocol=\"typesafe_systemone\",execution_mode=\"converted\",result=\"timeout\"} 1"));
+        assert!(text.contains("ai_gateway_terminal_deliveries_total{entry_protocol=\"openai_decisions\",upstream_protocol=\"typesafe_systemone\",execution_mode=\"converted\",delivery_status=\"unknown\"} 1"));
+        assert!(!text.contains("secret"));
+    }
+
+    #[test]
+    fn decision_token_metrics_keep_cache_write_disjoint_and_reject_invalid_usage() {
+        let mut registry = Registry::default();
+        let pool = TokenMetricsPool::register(&mut registry, TokenMetricsConfig::default());
+        let openai: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "input_tokens":10,"output_tokens":2,"total_tokens":12,
+            "input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3},
+            "output_tokens_details":{"reasoning_tokens":1}
+        }))
+        .unwrap();
+        assert!(pool.try_submit(TokenObservation {
+            model_id: "decision-model".into(),
+            protocol: Some(ApiProtocol::OpenAiDecisions),
+            native_usage: Some(openai),
+            ..TokenObservation::default()
+        }));
+        let typesafe: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "input_tokens":10,"output_tokens":2
+        }))
+        .unwrap();
+        assert!(pool.try_submit(TokenObservation {
+            model_id: "typesafe-model".into(),
+            protocol: Some(ApiProtocol::TypeSafeSystemOne),
+            native_usage: Some(typesafe),
+            ..TokenObservation::default()
+        }));
+        let invalid: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "input_tokens":i64::MAX,"output_tokens":1,"total_tokens":i64::MAX,
+            "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},
+            "output_tokens_details":{"reasoning_tokens":0}
+        }))
+        .unwrap();
+        assert!(pool.try_submit(TokenObservation {
+            model_id: "invalid-decision".into(),
+            protocol: Some(ApiProtocol::OpenAiDecisions),
+            native_usage: Some(invalid),
+            ..TokenObservation::default()
+        }));
+        pool.shutdown();
+        let text = exposition(&registry);
+        for (token_type, count) in [
+            ("input", 5),
+            ("cached_input", 2),
+            ("cache_write", 3),
+            ("output", 1),
+            ("reasoning", 1),
+        ] {
+            assert!(text.contains(&format!("model_id=\"decision-model\",provider_id=\"unknown\",api_protocol=\"openai_decisions\",token_type=\"{token_type}\"}} {count}")));
+        }
+        assert!(text.contains("model_id=\"typesafe-model\",provider_id=\"unknown\",api_protocol=\"typesafe_systemone\",token_type=\"input\"} 10"));
+        assert!(text.contains("result=\"unverified\""));
+        assert!(!text.contains("tclaw_gateway_llm_tokens_total{model_id=\"invalid-decision\""));
     }
 }

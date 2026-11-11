@@ -35,6 +35,7 @@ type TokenTrendRawTokens struct {
 	CachedInputTokens  float64
 	CacheWrite5mTokens float64
 	CacheWrite1hTokens float64
+	CacheWriteTokens   float64
 	OutputTokens       float64
 	ReasoningTokens    float64
 }
@@ -80,6 +81,7 @@ type TokenTrendTokens struct {
 	CachedInputTokens  int64
 	CacheWrite5mTokens int64
 	CacheWrite1hTokens int64
+	CacheWriteTokens   int64
 	OutputTokens       int64
 	ReasoningTokens    int64
 	TotalTokens        int64
@@ -276,10 +278,11 @@ func tokenTrendTokens(raw TokenTrendRawTokens) TokenTrendTokens {
 	out := TokenTrendTokens{
 		InputTokens: roundedCount(raw.InputTokens), CachedInputTokens: roundedCount(raw.CachedInputTokens),
 		CacheWrite5mTokens: roundedCount(raw.CacheWrite5mTokens), CacheWrite1hTokens: roundedCount(raw.CacheWrite1hTokens),
-		OutputTokens: roundedCount(raw.OutputTokens), ReasoningTokens: roundedCount(raw.ReasoningTokens),
+		CacheWriteTokens: roundedCount(raw.CacheWriteTokens),
+		OutputTokens:     roundedCount(raw.OutputTokens), ReasoningTokens: roundedCount(raw.ReasoningTokens),
 	}
 	out.TotalTokens = out.InputTokens + out.CachedInputTokens + out.CacheWrite5mTokens +
-		out.CacheWrite1hTokens + out.OutputTokens + out.ReasoningTokens
+		out.CacheWrite1hTokens + out.CacheWriteTokens + out.OutputTokens + out.ReasoningTokens
 	return out
 }
 

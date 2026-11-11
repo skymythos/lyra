@@ -3,7 +3,8 @@ import type { ProviderBaseURLs, ProviderProtocolFamily, WorkspaceSupplyProvider 
 export const providerEndpointFields: ReadonlyArray<{ key: ProviderProtocolFamily; label: string }> = [
   { key: 'openai', label: 'OpenAI Base URL' },
   { key: 'anthropic', label: 'Anthropic Base URL' },
-  { key: 'gemini', label: 'Gemini Base URL' }
+  { key: 'gemini', label: 'Gemini Base URL' },
+  { key: 'typesafe', label: 'TypeSafe SystemOne Base URL' }
 ]
 
 export function normalizeProviderBaseURLs(values: ProviderBaseURLs): ProviderBaseURLs {

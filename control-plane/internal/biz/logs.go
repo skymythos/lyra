@@ -42,6 +42,7 @@ type LogItem struct {
 	ReasoningTokens      int
 	CacheWrite5mTokens   int
 	CacheWrite1hTokens   int
+	CacheWriteTokens     int
 }
 
 // LogDetail extends LogItem with request/response snippets (§8.2).

@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { LoaderCircle, X } from 'lucide-react'
+import { X } from 'lucide-react'
+import { Loading } from 'tdesign-react'
 import { cn } from './utils'
 import { Card as ShadcnCard } from './card'
 import { Badge as ShadcnBadge } from './badge'
@@ -172,7 +173,7 @@ export function Spinner({
       className={cn('ui-spinner', className)}
       data-size={size}
       {...props}>
-      <LoaderCircle aria-hidden className="animate-spin" />
+      <Loading aria-hidden inheritColor size={size === 'large' || size === 'extra-large' || size === 'huge' ? 'large' : 'small'} />
       {label ? <span>{label}</span> : <span className="sr-only">Loading</span>}
     </div>
   )

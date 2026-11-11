@@ -90,6 +90,7 @@ type GatewayReportInput struct {
 	LyraExecutionID        string
 	LyraParentRequestID    string
 	SupplyReservationID    string
+	UnpriceableReason      string
 	RetailPriceUnavailable bool
 	ReportSchemaVersion    int
 	ResourceStatus         string
@@ -114,6 +115,7 @@ type GatewayReportInput struct {
 	ReasoningTokens    int
 	CacheWrite5mTokens int
 	CacheWrite1hTokens int
+	CacheWriteTokens   int
 	// ProviderUsage is the immutable semantic JSON snapshot of the provider's
 	// native usage object. Normalized token fields and Billing remain the only
 	// inputs to settlement and historical billing display.
@@ -158,10 +160,22 @@ const (
 	maxToolExecutionResults   = 1000
 )
 
+// SupplyUpstreamRequestIDUntrusted retains a successful reserved execution
+// without treating a missing or malformed provider request ID as billable proof.
+const SupplyUpstreamRequestIDUntrusted = "supply_upstream_request_id_untrusted"
+
 // GatewayRepo persists validated usage reports before acknowledging them.
 type GatewayRepo interface {
 	ReportUsage(context.Context, *GatewayReportInput) error
 	ReportUsageBatch(context.Context, []*GatewayReportInput) []error
+	RecordUnpriceableSupplyUsage(context.Context, *GatewayUnpriceableSupplyUsage) error
+}
+
+// GatewayUnpriceableSupplyUsage carries a bounded native usage fact for a
+// claimed supply reservation whose price cannot be determined safely.
+type GatewayUnpriceableSupplyUsage struct {
+	Report GatewayReportInput
+	Reason string
 }
 
 // OutboxEvent is a row in event_outbox.
@@ -403,15 +417,52 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 	}
 	protocolFamily := strings.TrimSpace(raw.Family)
 	tc := usageparser.Parse(usageparser.Family(strings.ToLower(protocolFamily)), raw.Usage)
+	pricingIssue := tc.PricingIssue != "" && (raw.Status == "success" || len(raw.Usage) > 0 || (strings.EqualFold(protocolFamily, string(usageparser.FamilyTypeSafe)) && raw.SupplyReservationID != ""))
+	pricingReason := tc.PricingIssue
+	if integerIssue := usagePersistedIntegerIssue(tc, raw.LatencyMs, raw.FirstTokenLatencyMs); integerIssue != "" {
+		pricingIssue = true
+		if pricingReason == "" {
+			pricingReason = integerIssue
+		}
+	}
 	attributionFamily := protocolFamily
+	untrustedSupplyID := raw.Status == "success" && raw.SupplyReservationID != "" && !trustedSupplyUpstreamRequestID(raw.UpstreamRequestID)
 	if raw.Status == "success" || (raw.SchemaVersion >= 3 && toolCharge.SuccessfulCalls > 0) {
-		if !opaqueBillingRequestID(raw.UpstreamRequestID) {
+		if !opaqueBillingRequestID(raw.UpstreamRequestID) && !untrustedSupplyID {
 			return GatewayReportResult{}, &GatewayReportError{
 				HTTPStatus: 400,
 				Code:       "invalid_request",
 				Message:    "successful usage report requires a valid upstream_request_id string",
 			}
 		}
+	}
+	if pricingIssue || untrustedSupplyID {
+		if raw.SupplyReservationID == "" {
+			return GatewayReportResult{}, &GatewayReportError{HTTPStatus: 400, Code: "usage_pricing_unsupported", Message: pricingReason}
+		}
+		reviewReason := "usage_pricing_unsupported"
+		if untrustedSupplyID {
+			reviewReason = SupplyUpstreamRequestIDUntrusted
+		}
+		in := GatewayReportInput{
+			RequestID: raw.RequestID, SupplyReservationID: raw.SupplyReservationID, APIKeyID: raw.APIKeyID,
+			UnpriceableReason: reviewReason,
+			LyraExecutionID:   raw.LyraExecutionID, LyraParentRequestID: raw.LyraParentRequestID,
+			UserID: key.UserID, Model: effectiveModel, ResponseModel: raw.ResponseModel, Family: protocolFamily,
+			Vendor: protocolFamily, UpstreamRequestID: raw.UpstreamRequestID, ReportSchemaVersion: raw.SchemaVersion,
+			ResourceStatus: raw.Status, DeliveryStatus: "unknown", ProviderUsage: providerUsage, ToolFacts: toolFacts,
+			ClientIP: clientIP, IsStream: raw.IsStream, RequestPath: requestPath, RouteTrace: routeTrace,
+			IsFallback: routeTrace.usedFallback(), OK: gatewayUsageSucceeded(raw.Status),
+			Ts: raw.Ts, ErrorCode: reviewReason,
+		}
+		in.DurationMs = int(raw.LatencyMs)
+		if raw.FirstTokenLatencyMs != nil {
+			in.FirstTokenMs = int(*raw.FirstTokenLatencyMs)
+		}
+		if err := persist(ctx, &in); err != nil {
+			return GatewayReportResult{}, gatewayUsagePersistenceError(err)
+		}
+		return gatewayReportResultFromInput(&in), nil
 	}
 	retailPriceUnavailable := raw.Status == "success" && raw.SupplyReservationID == ""
 	if raw.Status == "success" && raw.SupplyReservationID == "" {
@@ -442,6 +493,7 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 		DurationMs: int(raw.LatencyMs), InputTokens: tc.InputTokens, OutputTokens: tc.OutputTokens,
 		CachedTokens: tc.CachedTokens, ReasoningTokens: tc.ReasoningTokens,
 		CacheWrite5mTokens: tc.CacheWrite5mTokens, CacheWrite1hTokens: tc.CacheWrite1hTokens,
+		CacheWriteTokens:    tc.CacheWriteTokens,
 		ProviderUsage:       providerUsage,
 		ToolFacts:           toolFacts,
 		ToolSuccessfulCalls: toolCharge.SuccessfulCalls,
@@ -493,6 +545,21 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 		return GatewayReportResult{}, gatewayUsagePersistenceError(err)
 	}
 	return gatewayReportResultFromInput(&in), nil
+}
+
+func usagePersistedIntegerIssue(tc usageparser.TokenCounts, durationMs int64, firstTokenMs *int64) string {
+	const maxPostgresInteger = int64(1<<31 - 1)
+	withinRange := func(value int64) bool { return value >= 0 && value <= maxPostgresInteger }
+	if !withinRange(durationMs) || (firstTokenMs != nil && !withinRange(*firstTokenMs)) {
+		return "usage latency exceeds PostgreSQL integer range"
+	}
+	for _, value := range []int{tc.InputTokens, tc.OutputTokens, tc.CachedTokens, tc.ReasoningTokens,
+		tc.CacheWriteTokens, tc.CacheWrite5mTokens, tc.CacheWrite1hTokens} {
+		if !withinRange(int64(value)) {
+			return "usage tokens exceed PostgreSQL integer range"
+		}
+	}
+	return ""
 }
 
 func gatewayReportResultFromInput(in *GatewayReportInput) GatewayReportResult {
@@ -998,7 +1065,7 @@ func ValidateUsageReport(in *GatewayReportInput) error {
 	if in.Ts.IsZero() {
 		in.Ts = time.Now()
 	}
-	if in.UpstreamRequestID != "" && !opaqueBillingRequestID(in.UpstreamRequestID) {
+	if in.UpstreamRequestID != "" && !opaqueBillingRequestID(in.UpstreamRequestID) && !untrustedSupplyRequestIDReview(in) {
 		return apierr.New(apierr.ValidationFailed, "upstream_request_id must be a valid opaque string of at most 512 characters")
 	}
 	return nil
@@ -1012,6 +1079,9 @@ func validateUsageFact(in *GatewayReportInput) error {
 	}
 	if _, err := uuid.Parse(in.RequestID); err != nil {
 		return fmt.Errorf("request_id must be a UUID")
+	}
+	if in.UnpriceableReason == SupplyUpstreamRequestIDUntrusted && !untrustedSupplyRequestIDReview(in) {
+		return fmt.Errorf("untrusted upstream request ID requires a successful reserved usage review")
 	}
 	if in.LyraExecutionID != "" || in.LyraParentRequestID != "" {
 		if len(in.LyraExecutionID) > 128 || strings.TrimSpace(in.LyraExecutionID) != in.LyraExecutionID || in.LyraExecutionID == "" {
@@ -1040,8 +1110,29 @@ func validateUsageFact(in *GatewayReportInput) error {
 	if err := applyManagedToolBilling(in); err != nil {
 		return err
 	}
-	if in.ReportSchemaVersion >= 3 && (in.OK || in.ToolBillingStatus == "waiting_bill") && !opaqueBillingRequestID(in.UpstreamRequestID) {
+	if in.ReportSchemaVersion >= 3 && (in.OK || in.ToolBillingStatus == "waiting_bill") && !opaqueBillingRequestID(in.UpstreamRequestID) && !untrustedSupplyRequestIDReview(in) {
 		return fmt.Errorf("billable usage requires a valid upstream_request_id")
 	}
 	return nil
+}
+
+func trustedSupplyUpstreamRequestID(value string) bool {
+	if !opaqueBillingRequestID(value) || !utf8.ValidString(value) || strings.TrimSpace(value) != value {
+		return false
+	}
+	for _, character := range value {
+		if unicode.IsControl(character) {
+			return false
+		}
+	}
+	return true
+}
+
+// The exception applies only to a validated review intent. Ordinary successful
+// usage still requires the provider ID, and no synthetic ID is introduced.
+func untrustedSupplyRequestIDReview(in *GatewayReportInput) bool {
+	return in.UnpriceableReason == SupplyUpstreamRequestIDUntrusted &&
+		in.APIKeyID > 0 && uuid.Validate(in.SupplyReservationID) == nil &&
+		in.ResourceStatus == "success" && in.OK && in.DeliveryStatus == "unknown" &&
+		!trustedSupplyUpstreamRequestID(in.UpstreamRequestID)
 }

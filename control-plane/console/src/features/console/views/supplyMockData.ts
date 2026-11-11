@@ -588,7 +588,10 @@ export async function workspaceSupplyProviderTemplates(_signal?: AbortSignal) {
 
 export async function workspaceSupplyModels(_signal?: AbortSignal) {
   await delay()
-  return { items: clone(store.models) }
+  return { items: clone(store.models.map(model => ({...model,
+    employee_cache_write_price: model.employee_cache_write_price ?? null, employee_cache_write_flat_price: model.employee_cache_write_flat_price ?? null,
+    offers: model.offers.map(offer => ({...offer, cache_write_price: offer.cache_write_price ?? null, cache_write_flat_price: offer.cache_write_flat_price ?? null, cache_write_pricing_contract: offer.cache_write_pricing_contract ?? '', max_billable_input_tokens: offer.max_billable_input_tokens ?? null}))
+  }))) }
 }
 
 export async function workspaceSupplyLedger(input: { provider_id: string; signal?: AbortSignal }) {
@@ -604,7 +607,8 @@ export async function workspaceSupplyLedger(input: { provider_id: string; signal
 const PROTOCOL_BY_FAMILY: Record<string, string> = {
   openai: 'openai_chat_completions',
   anthropic: 'anthropic_messages',
-  gemini: 'gemini_generate_content'
+  gemini: 'gemini_generate_content',
+  typesafe: 'typesafe_systemone'
 }
 
 // Mirrors the backend SupplyProtocolsForBaseURLs / DeriveOfferProtocols: an
@@ -613,7 +617,8 @@ const PROTOCOL_BY_FAMILY: Record<string, string> = {
 const PROTOCOLS_BY_FAMILY: Record<string, string[]> = {
   openai: ['openai_chat_completions', 'openai_responses', 'openai_embeddings'],
   anthropic: ['anthropic_messages'],
-  gemini: ['gemini_generate_content']
+  gemini: ['gemini_generate_content'],
+  typesafe: ['typesafe_systemone']
 }
 function deriveMockOfferProtocols(
   provider: WorkspaceSupplyProvider,
@@ -871,7 +876,10 @@ export async function workspaceSupplyUpsertModel(input: {
   employee_input_price: string
   employee_output_price: string
   employee_cached_input_price: string
+  employee_cache_write_price?: string | null
+  employee_cache_write_flat_price?: string | null
   modalities?: string[]
+  exposed_protocols?: string[] | null
 }) {
   await delay(300)
   const existing = input.id ? findModel(input.id) : undefined
@@ -881,7 +889,10 @@ export async function workspaceSupplyUpsertModel(input: {
     existing.employee_input_price = input.employee_input_price
     existing.employee_output_price = input.employee_output_price
     existing.employee_cached_input_price = input.employee_cached_input_price
+    if (input.employee_cache_write_price !== undefined) existing.employee_cache_write_price = input.employee_cache_write_price
+    if (input.employee_cache_write_flat_price !== undefined) existing.employee_cache_write_flat_price = input.employee_cache_write_flat_price
     existing.modalities = input.modalities
+    if (input.exposed_protocols !== undefined) existing.exposed_protocols = input.exposed_protocols
     existing.updated_at = new Date().toISOString()
     return clone(existing)
   }
@@ -893,7 +904,10 @@ export async function workspaceSupplyUpsertModel(input: {
     employee_input_price: input.employee_input_price,
     employee_output_price: input.employee_output_price,
     employee_cached_input_price: input.employee_cached_input_price,
+    employee_cache_write_price: input.employee_cache_write_price ?? null,
+    employee_cache_write_flat_price: input.employee_cache_write_flat_price ?? null,
     modalities: input.modalities,
+    exposed_protocols: input.exposed_protocols ?? null,
     offers: [],
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString()
@@ -910,6 +924,10 @@ export async function workspaceSupplyUpsertOffer(input: {
   input_price: string
   output_price: string
   cached_input_price: string
+  cache_write_price?: string | null
+  cache_write_flat_price?: string | null
+  cache_write_pricing_contract?: string
+  max_billable_input_tokens?: number | null
   weight: number
   max_input_tokens: number
   max_output_tokens: number
@@ -928,6 +946,7 @@ export async function workspaceSupplyUpsertOffer(input: {
   // The full set derives from the provider's configured Base URLs; a
   // non-empty client selection narrows it, mirroring the real usecase.
   const derived = deriveMockOfferProtocols(provider, input.upstream_model)
+  if (provider.base_urls?.openai && input.protocols?.includes('openai_decisions')) derived.push('openai_decisions')
   const protocols =
     input.protocols && input.protocols.length > 0
       ? derived.filter(protocol => input.protocols!.includes(protocol))
@@ -940,6 +959,10 @@ export async function workspaceSupplyUpsertOffer(input: {
       input_price: input.input_price,
       output_price: input.output_price,
       cached_input_price: input.cached_input_price,
+      ...(input.cache_write_price !== undefined ? {cache_write_price:input.cache_write_price} : {}),
+      ...(input.cache_write_flat_price !== undefined ? {cache_write_flat_price:input.cache_write_flat_price} : {}),
+      ...(input.cache_write_pricing_contract !== undefined ? {cache_write_pricing_contract:input.cache_write_pricing_contract} : {}),
+      max_billable_input_tokens: input.max_billable_input_tokens ?? null,
       weight: input.weight,
       max_input_tokens: input.max_input_tokens,
       max_output_tokens: input.max_output_tokens,
@@ -958,6 +981,10 @@ export async function workspaceSupplyUpsertOffer(input: {
     input_price: input.input_price,
     output_price: input.output_price,
     cached_input_price: input.cached_input_price,
+    cache_write_price: input.cache_write_price ?? null,
+    cache_write_flat_price: input.cache_write_flat_price ?? null,
+    cache_write_pricing_contract: input.cache_write_pricing_contract ?? '',
+    max_billable_input_tokens: input.max_billable_input_tokens ?? null,
     weight: input.weight,
     max_input_tokens: input.max_input_tokens,
     max_output_tokens: input.max_output_tokens,
@@ -1089,9 +1116,12 @@ export async function workspaceSupplyImportProviderCatalog(input: {
           id: nextId('mock-m'),
           slug,
           display_name: item.model_display_name || slug,
-          employee_input_price: item.input_price || '0.0000',
-          employee_output_price: item.output_price || '0.0000',
-          employee_cached_input_price: item.cached_input_price || '0.0000',
+          employee_input_price: item.employee_input_price ?? item.input_price ?? '0',
+          employee_output_price: item.employee_output_price ?? item.output_price ?? '0',
+          employee_cached_input_price: item.employee_cached_input_price ?? item.cached_input_price ?? '0',
+          employee_cache_write_price: item.employee_cache_write_price === undefined ? item.cache_write_price ?? null : item.employee_cache_write_price,
+          employee_cache_write_flat_price: item.employee_cache_write_flat_price ?? null,
+          modalities: item.model_modalities ?? ['text'],
           offers: [],
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString()
@@ -1104,6 +1134,7 @@ export async function workspaceSupplyImportProviderCatalog(input: {
     // The full set derives from the provider's configured Base URLs; a
     // non-empty per-entry selection narrows it, mirroring the real usecase.
     const derived = deriveMockOfferProtocols(provider, item.upstream_model)
+    if (provider.base_urls?.openai && item.protocols?.includes('openai_decisions')) derived.push('openai_decisions')
     model.offers.push({
       id: nextId('mock-o'),
       model_id: model.id,
@@ -1117,6 +1148,10 @@ export async function workspaceSupplyImportProviderCatalog(input: {
       input_price: item.input_price,
       output_price: item.output_price,
       cached_input_price: item.cached_input_price,
+      cache_write_price: item.cache_write_price ?? null,
+      cache_write_flat_price: item.cache_write_flat_price ?? null,
+      cache_write_pricing_contract: item.cache_write_pricing_contract ?? '',
+      max_billable_input_tokens: item.max_billable_input_tokens ?? null,
       weight: item.weight,
       max_input_tokens: item.max_input_tokens,
       max_output_tokens: item.max_output_tokens,

@@ -77,10 +77,19 @@ up-prebuilt: init
 	$(PYTHON) scripts/upgrade_lyra.py --apply
 	$(COMPOSE) up -d --no-build --wait --wait-timeout 180
 
-.PHONY: upgrade-lyra
+.PHONY: upgrade-lyra migrate-upgrade
 upgrade-lyra: init
 	$(COMPOSE) up -d --wait postgres
 	$(PYTHON) scripts/upgrade_lyra.py --apply
+
+# Each migration is atomic and the sequence stops on the first failure.
+migrate-upgrade:
+	@set -e; for pattern in 004 005 006 007 008 009 010 011; do \
+	  set -- control-plane/migrations/$${pattern}_*.sql; \
+	  test -f "$$1" && test "$$#" -eq 1 || { echo "Expected exactly one migration for $$pattern" >&2; exit 1; }; \
+	  echo "Applying $$1"; \
+	  $(COMPOSE) exec -T postgres psql -U controlplane -d controlplane -v ON_ERROR_STOP=1 --single-transaction < "$$1"; \
+	done
 
 down:
 	$(COMPOSE) down

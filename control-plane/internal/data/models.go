@@ -213,6 +213,7 @@ type UsageRecord struct {
 	ReasoningTokens      int
 	CacheWrite5mTokens   int `gorm:"column:cache_write_5m_tokens"`
 	CacheWrite1hTokens   int `gorm:"column:cache_write_1h_tokens"`
+	CacheWriteTokens     int `gorm:"column:cache_write_tokens"`
 	OriginalCostUsdCents *int64
 	CostUsdCents         int64
 	OriginalCostUSD      *string `gorm:"column:original_cost_usd;type:numeric(38,18)"`
@@ -339,38 +340,45 @@ type SupplyProvider struct {
 func (SupplyProvider) TableName() string { return "supply_providers" }
 
 type SupplyModel struct {
-	ID                       int64 `gorm:"primaryKey"`
-	Slug                     string
-	DisplayName              string
-	Modalities               []byte `gorm:"type:jsonb"`
-	ContextWindow            int64
-	EmployeeInputPrice       money.Decimal `gorm:"type:numeric(38,18)"`
-	EmployeeOutputPrice      money.Decimal `gorm:"type:numeric(38,18)"`
-	EmployeeCachedInputPrice money.Decimal `gorm:"type:numeric(38,18)"`
-	Manufacturer             string
-	ManufacturerSource       string
-	CreatedAt                time.Time
-	UpdatedAt                time.Time
+	ID                          int64 `gorm:"primaryKey"`
+	Slug                        string
+	DisplayName                 string
+	Modalities                  []byte `gorm:"type:jsonb"`
+	ExposedProtocols            []byte `gorm:"type:jsonb"`
+	ContextWindow               int64
+	EmployeeInputPrice          money.Decimal  `gorm:"type:numeric(38,18)"`
+	EmployeeOutputPrice         money.Decimal  `gorm:"type:numeric(38,18)"`
+	EmployeeCachedInputPrice    money.Decimal  `gorm:"type:numeric(38,18)"`
+	EmployeeCacheWritePrice     *money.Decimal `gorm:"type:numeric(38,18)"`
+	EmployeeCacheWriteFlatPrice *money.Decimal `gorm:"type:numeric(38,18)"`
+	Manufacturer                string
+	ManufacturerSource          string
+	CreatedAt                   time.Time
+	UpdatedAt                   time.Time
 }
 
 func (SupplyModel) TableName() string { return "supply_models" }
 
 type SupplyModelOffer struct {
-	Protocols        []byte `gorm:"type:jsonb"`
-	ID               int64  `gorm:"primaryKey"`
-	ModelID          int64
-	ProviderID       int64
-	UpstreamModel    string
-	InputPrice       money.Decimal `gorm:"type:numeric(38,18)"`
-	OutputPrice      money.Decimal `gorm:"type:numeric(38,18)"`
-	CachedInputPrice money.Decimal `gorm:"type:numeric(38,18)"`
-	Weight           int
-	MaxInputTokens   int64
-	MaxOutputTokens  int64
-	Enabled          bool
-	Version          int64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	Protocols                 []byte `gorm:"type:jsonb"`
+	ID                        int64  `gorm:"primaryKey"`
+	ModelID                   int64
+	ProviderID                int64
+	UpstreamModel             string
+	InputPrice                money.Decimal  `gorm:"type:numeric(38,18)"`
+	OutputPrice               money.Decimal  `gorm:"type:numeric(38,18)"`
+	CachedInputPrice          money.Decimal  `gorm:"type:numeric(38,18)"`
+	CacheWritePrice           *money.Decimal `gorm:"type:numeric(38,18)"`
+	CacheWriteFlatPrice       *money.Decimal `gorm:"type:numeric(38,18)"`
+	CacheWritePricingContract string
+	Weight                    int
+	MaxInputTokens            int64
+	MaxOutputTokens           int64
+	MaxBillableInputTokens    *int64
+	Enabled                   bool
+	Version                   int64
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
 }
 
 func (SupplyModelOffer) TableName() string { return "supply_model_offers" }
@@ -396,37 +404,49 @@ type SupplyOfferCooldown struct {
 func (SupplyOfferCooldown) TableName() string { return "supply_offer_cooldowns" }
 
 type SupplyReservation struct {
-	EmployeeInputPrice       money.Decimal  `gorm:"type:numeric(38,18)"`
-	EmployeeOutputPrice      money.Decimal  `gorm:"type:numeric(38,18)"`
-	EmployeeCachedInputPrice money.Decimal  `gorm:"type:numeric(38,18)"`
-	EmployeeReservedAmount   money.Decimal  `gorm:"type:numeric(38,18)"`
-	EmployeeSettledAmount    *money.Decimal `gorm:"type:numeric(38,18)"`
-	ID                       string         `gorm:"primaryKey;type:uuid"`
-	APIKeyID                 int64
-	RequestID                string  `gorm:"type:uuid"`
-	RootReservationID        *string `gorm:"type:uuid"`
-	PreviousReservationID    *string `gorm:"type:uuid"`
-	Attempt                  int
-	AffinityVersion          int64
-	ModelSlug                string
-	ProviderID               int64
-	OfferID                  int64
-	OfferVersion             int64
-	Protocol                 string
-	UpstreamModel            string
-	InputPrice               money.Decimal `gorm:"type:numeric(38,18)"`
-	OutputPrice              money.Decimal `gorm:"type:numeric(38,18)"`
-	CachedInputPrice         money.Decimal `gorm:"type:numeric(38,18)"`
-	MaxInputTokens           int64
-	MaxOutputTokens          int64
-	ReservedAmount           money.Decimal  `gorm:"type:numeric(38,18)"`
-	SettledAmount            *money.Decimal `gorm:"type:numeric(38,18)"`
-	Status                   string
-	DispatchStatus           string
-	Outcome                  *string
-	CreatedAt                time.Time
-	PreparedExpiresAt        time.Time
-	SettledAt                *time.Time
+	EmployeeInputPrice          money.Decimal  `gorm:"type:numeric(38,18)"`
+	EmployeeOutputPrice         money.Decimal  `gorm:"type:numeric(38,18)"`
+	EmployeeCachedInputPrice    money.Decimal  `gorm:"type:numeric(38,18)"`
+	EmployeeCacheWritePrice     *money.Decimal `gorm:"type:numeric(38,18)"`
+	EmployeeCacheWriteFlatPrice *money.Decimal `gorm:"type:numeric(38,18)"`
+	EmployeeReservedAmount      money.Decimal  `gorm:"type:numeric(38,18)"`
+	EmployeeSettledAmount       *money.Decimal `gorm:"type:numeric(38,18)"`
+	ID                          string         `gorm:"primaryKey;type:uuid"`
+	APIKeyID                    int64
+	RequestID                   string  `gorm:"type:uuid"`
+	RootReservationID           *string `gorm:"type:uuid"`
+	PreviousReservationID       *string `gorm:"type:uuid"`
+	Attempt                     int
+	AffinityVersion             int64
+	ModelSlug                   string
+	ProviderID                  int64
+	OfferID                     int64
+	OfferVersion                int64
+	ContractVersion             int
+	CandidateProtocols          []byte `gorm:"type:jsonb"`
+	RequestContract             []byte `gorm:"type:jsonb"`
+	UpstreamProtocol            *string
+	TargetBaseURL               *string
+	TargetCredentialDigest      *string
+	Protocol                    string
+	EntryProtocol               *string
+	UpstreamModel               string
+	InputPrice                  money.Decimal  `gorm:"type:numeric(38,18)"`
+	OutputPrice                 money.Decimal  `gorm:"type:numeric(38,18)"`
+	CachedInputPrice            money.Decimal  `gorm:"type:numeric(38,18)"`
+	CacheWritePrice             *money.Decimal `gorm:"type:numeric(38,18)"`
+	CacheWriteFlatPrice         *money.Decimal `gorm:"type:numeric(38,18)"`
+	CacheWritePricingContract   string
+	MaxInputTokens              int64
+	MaxOutputTokens             int64
+	ReservedAmount              money.Decimal  `gorm:"type:numeric(38,18)"`
+	SettledAmount               *money.Decimal `gorm:"type:numeric(38,18)"`
+	Status                      string
+	DispatchStatus              string
+	Outcome                     *string
+	CreatedAt                   time.Time
+	PreparedExpiresAt           time.Time
+	SettledAt                   *time.Time
 }
 
 func (SupplyReservation) TableName() string { return "supply_reservations" }

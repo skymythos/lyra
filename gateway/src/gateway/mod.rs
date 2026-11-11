@@ -11,11 +11,13 @@ use hyper::{
 use uuid::Uuid;
 
 mod admission;
+mod decision_adapter;
 mod delivery;
 mod engine;
 mod execution;
 pub(crate) mod internal;
 mod models;
+mod protocol_adapter;
 mod proxy_headers;
 pub(crate) mod supply;
 mod web_search;
@@ -119,6 +121,8 @@ pub(super) fn with_request_id(
 
 pub(super) fn request_protocol(path: &str) -> &'static str {
     match path {
+        "/v1/decisions" => "openai_decisions",
+        "/v1/systemone" => "typesafe_systemone",
         "/v1/chat/completions" => "openai_chat_completions",
         "/v1/responses" => "openai_responses",
         "/v1/embeddings" => "openai_embeddings",

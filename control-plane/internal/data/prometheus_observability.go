@@ -36,7 +36,7 @@ func (r *PrometheusLLMHealthMetrics) QueryObservability(
 	selector := observabilitySelector(window)
 	windowText := promDuration(window.To.Sub(window.From))
 	bucketText := promDuration(window.Bucket)
-	tokenSelector := selector + `,token_type=~"input|cached_input|cache_write_5m|cache_write_1h|output|reasoning"`
+	tokenSelector := selector + `,token_type=~"input|cached_input|cache_write_5m|cache_write_1h|cache_write|output|reasoning"`
 	contract := func(metric string) string {
 		return fmt.Sprintf(
 			`(count(%s{job="tclaw-gateway",scrape_mode="pod"} == 1) / count(up{job="tclaw-gateway",scrape_mode="pod"})) == 1`,
@@ -314,7 +314,7 @@ func observabilityTokenStatus(
 }
 
 func observabilityCacheStatus(ready bool, tokens biz.TokenTrendRawTokens, failures float64) string {
-	prompt := tokens.InputTokens + tokens.CachedInputTokens + tokens.CacheWrite5mTokens + tokens.CacheWrite1hTokens
+	prompt := tokens.InputTokens + tokens.CachedInputTokens + tokens.CacheWrite5mTokens + tokens.CacheWrite1hTokens + tokens.CacheWriteTokens
 	switch {
 	case !ready:
 		return biz.TokenTrendDataUnavailable

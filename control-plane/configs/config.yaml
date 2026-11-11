@@ -33,6 +33,8 @@ auth:
 config_encrypt_key: ${PLATFORM_CONFIG_ENCRYPT_KEY:}
 
 data:
+  # Explicit model decision exposure is projected by default; false disables it.
+  supply_decision_projection_enabled: ${PLATFORM_SUPPLY_DECISION_PROJECTION_ENABLED:true}
   # base_url is the bootstrap fallback for system_configs.gateway_internal;
   # callback_token and stream timeouts remain deployment-owned.
   gateway_internal:

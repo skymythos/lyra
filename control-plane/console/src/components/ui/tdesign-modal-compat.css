@@ -1,0 +1,20 @@
+.ui-modal-compat-drawer .t-drawer__body {
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+}
+.ui-modal-compat-drawer .t-drawer__body > [data-slot='dialog-content'] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.ui-modal-compat-dialog .t-dialog__position.t-dialog--center {
+  padding: 16px 0;
+}
+.ui-modal-compat-dialog .t-dialog {
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}

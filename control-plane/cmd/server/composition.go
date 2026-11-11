@@ -105,7 +105,7 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 	webSearchRuntimeProjector := data.NewWebSearchRuntimeProjector(dataData)
 	webSearchRegistryUsecase := biz.NewWebSearchRegistryUsecase(systemConfigRepo, manager, webSearchRuntimeProjector)
 	systemConfigService := service.NewSystemConfigService(systemConfigUsecase, webSearchRegistryUsecase, bootstrap)
-	supplyRepo := data.NewSupplyRepo(dataData, manager)
+	supplyRepo := data.NewSupplyRepo(dataData, manager, data.SupplyRepoOptions{DecisionProjectionEnabled: confData.SupplyDecisionProjectionEnabled})
 	supplyProjectionSource, ok := supplyRepo.(biz.SupplyProjectionSource)
 	if !ok {
 		cleanup()

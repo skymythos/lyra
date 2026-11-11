@@ -30,9 +30,17 @@ type SupplyProvider struct {
 
 type SupplyModel struct {
 	EmployeeInputPrice, EmployeeOutputPrice, EmployeeCachedInputPrice *money.Decimal
+	EmployeeCacheWritePrice                                           *money.Decimal
+	EmployeeCacheWritePriceSet                                        bool
+	EmployeeCacheWriteFlatPrice                                       *money.Decimal
+	EmployeeCacheWriteFlatPriceSet                                    bool
 	ID                                                                int64
 	Slug, DisplayName                                                 string
 	Modalities                                                        []string
+	// ExposedProtocols is nil when unset; an empty slice explicitly exposes none.
+	ExposedProtocols []string
+	// ExposedProtocolsSet distinguishes an explicit null reset from an omitted update.
+	ExposedProtocolsSet bool
 	// ContextWindow is the operator-declared context window in tokens.
 	// Zero means "follow the bound offers' input limits" (legacy behavior).
 	ContextWindow int64
@@ -50,8 +58,15 @@ type SupplyOffer struct {
 	UpstreamModel                   string
 	InputPrice, OutputPrice         money.Decimal
 	CachedInputPrice                money.Decimal
+	CacheWritePrice                 *money.Decimal
+	CacheWritePriceSet              bool
+	CacheWriteFlatPrice             *money.Decimal
+	CacheWriteFlatPriceSet          bool
+	CacheWritePricingContract       string
+	CacheWritePricingContractSet    bool
 	Weight                          int
 	MaxInputTokens, MaxOutputTokens int64
+	MaxBillableInputTokens          *int64
 	Enabled                         bool
 	Version                         int64
 	CreatedAt, UpdatedAt            time.Time
@@ -75,6 +90,12 @@ type SupplyCatalog struct {
 }
 
 type SupplyReserveInput struct {
+	ContractVersion       int
+	CandidateProtocols    []string
+	Stream                bool
+	ConversionContract    string
+	CacheWriteTTL         string
+	BudgetMode            string
 	APIKeyID              int64
 	RequestID, Model      string
 	Protocol              string
@@ -86,11 +107,16 @@ type SupplyReserveInput struct {
 }
 
 type SupplyReservation struct {
+	ContractVersion                 int
+	EntryProtocol, UpstreamProtocol string
+	Stream                          bool
+	ConversionContract              string
 	ReservationID                   string
 	ProviderID, OfferID             int64
 	Protocol, BaseURL, APIKey       string
 	UpstreamModel                   string
 	MaxInputTokens, MaxOutputTokens int64
+	BudgetMode                      string
 	Attempt                         int
 	AffinityVersion                 int64
 	Replayed, Legacy                bool
@@ -100,6 +126,7 @@ type SupplySettleInput struct {
 	ReservationID, RequestID                                string
 	InputTokens, OutputTokens, CachedInputTokens            int64
 	ReasoningTokens, CacheWrite5mTokens, CacheWrite1hTokens int64
+	CacheWriteTokens                                        int64
 	Outcome                                                 string
 }
 
@@ -277,7 +304,7 @@ func (uc *SupplyUsecase) UpsertProvider(ctx context.Context, userID int64, in Su
 	baseURLs := make(map[string]string, len(in.BaseURLs))
 	for family, raw := range in.BaseURLs {
 		raw = strings.TrimSpace(raw)
-		if family != "openai" && family != "anthropic" && family != "gemini" {
+		if family != "openai" && family != "anthropic" && family != "gemini" && family != "typesafe" {
 			return nil, apierr.New(apierr.ValidationFailed, "base_urls contains an unknown protocol family")
 		}
 		if raw == "" {
@@ -290,7 +317,7 @@ func (uc *SupplyUsecase) UpsertProvider(ctx context.Context, userID int64, in Su
 	}
 	// Legacy clients supplied one protocol/base_url pair. Preserve that exact
 	// family without inventing endpoints for any other protocol.
-	if in.BaseURLs == nil && in.BaseURL != "" && (in.Protocol == "openai" || in.Protocol == "anthropic" || in.Protocol == "gemini") {
+	if in.BaseURLs == nil && in.BaseURL != "" && (in.Protocol == "openai" || in.Protocol == "anthropic" || in.Protocol == "gemini" || in.Protocol == "typesafe") {
 		if err := ValidateProviderUpstreamBaseURL(in.BaseURL); err != nil {
 			return nil, err
 		}
@@ -325,6 +352,9 @@ func SupplyProtocolsForBaseURLs(baseURLs map[string]string) []string {
 	}
 	if strings.TrimSpace(baseURLs["gemini"]) != "" {
 		protocols = append(protocols, "gemini_generate_content")
+	}
+	if strings.TrimSpace(baseURLs["typesafe"]) != "" {
+		protocols = append(protocols, "typesafe_systemone")
 	}
 	return protocols
 }
@@ -367,7 +397,7 @@ func narrowEmbeddingProtocols(protocols []string, modelName string) []string {
 }
 
 func firstSupplyProtocolFamily(baseURLs map[string]string) string {
-	for _, family := range []string{"openai", "anthropic", "gemini"} {
+	for _, family := range []string{"openai", "anthropic", "gemini", "typesafe"} {
 		if strings.TrimSpace(baseURLs[family]) != "" {
 			return family
 		}
@@ -446,6 +476,12 @@ func (uc *SupplyUsecase) UpsertModel(ctx context.Context, userID int64, in Suppl
 			return nil, apierr.New(apierr.ValidationFailed, "explicit non-negative employee prices are required")
 		}
 	}
+	if in.EmployeeCacheWritePrice != nil && in.EmployeeCacheWritePrice.Sign() < 0 {
+		return nil, apierr.New(apierr.ValidationFailed, "cache write price cannot be negative")
+	}
+	if in.EmployeeCacheWriteFlatPrice != nil && in.EmployeeCacheWriteFlatPrice.Sign() < 0 {
+		return nil, apierr.New(apierr.ValidationFailed, "flat cache write price cannot be negative")
+	}
 	// An omitted modality list on update keeps the stored value; an explicit
 	// empty list still means text-only.
 	if in.Modalities == nil && in.ID != 0 {
@@ -454,6 +490,9 @@ func (uc *SupplyUsecase) UpsertModel(ctx context.Context, userID int64, in Suppl
 			return nil, err
 		}
 		in.Modalities = existing.Modalities
+	}
+	if err := validateExposedProtocols(in.ExposedProtocols); err != nil {
+		return nil, err
 	}
 	if err := validateSupplyContextWindow(in.ContextWindow); err != nil {
 		return nil, err
@@ -512,14 +551,14 @@ func (uc *SupplyUsecase) UpsertOffer(ctx context.Context, userID int64, in Suppl
 	if err := uc.authorizeManagement(ctx, userID); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(in.UpstreamModel) == "" || in.InputPrice.Sign() < 0 || in.OutputPrice.Sign() < 0 || in.CachedInputPrice.Sign() < 0 || in.MaxInputTokens <= 0 || in.MaxOutputTokens <= 0 {
-		return nil, apierr.New(apierr.ValidationFailed, "valid model offer fields are required")
+	if err := validateSupplyOfferPurchase(in); err != nil {
+		return nil, err
 	}
 	// The provider's base URLs define the full protocol set the upstream can
 	// serve; an operator-supplied list narrows it to the subset this model
 	// actually speaks. An empty list keeps the full derived set so legacy
 	// clients behave exactly as before.
-	protocols, err := uc.offerProtocols(ctx, in.ProviderID, in.UpstreamModel)
+	protocols, err := uc.offerProtocols(ctx, in.ProviderID, in.UpstreamModel, in.Protocols)
 	if err != nil {
 		return nil, err
 	}
@@ -540,10 +579,36 @@ func (uc *SupplyUsecase) UpsertOffer(ctx context.Context, userID int64, in Suppl
 	return item, err
 }
 
+func validateSupplyOfferPurchase(in SupplyOffer) error {
+	if strings.TrimSpace(in.UpstreamModel) == "" || in.InputPrice.Sign() < 0 || in.OutputPrice.Sign() < 0 || in.CachedInputPrice.Sign() < 0 || in.MaxInputTokens <= 0 || in.MaxOutputTokens <= 0 {
+		return apierr.New(apierr.ValidationFailed, "valid model offer fields are required")
+	}
+	if in.CacheWritePrice != nil && in.CacheWritePrice.Sign() < 0 {
+		return apierr.New(apierr.ValidationFailed, "cache write price cannot be negative")
+	}
+	if in.CacheWriteFlatPrice != nil && in.CacheWriteFlatPrice.Sign() < 0 {
+		return apierr.New(apierr.ValidationFailed, "flat cache write price cannot be negative")
+	}
+	if in.CacheWritePricingContract != "" && in.CacheWritePricingContract != "flat_total_v1" {
+		return apierr.New(apierr.ValidationFailed, "unsupported cache write pricing contract")
+	}
+	for _, protocol := range in.Protocols {
+		if protocol == "openai_decisions" || protocol == "typesafe_systemone" {
+			if in.MaxBillableInputTokens == nil || *in.MaxBillableInputTokens <= 0 || in.OutputPrice.Sign() != 0 {
+				return apierr.New(apierr.ValidationFailed, "decision offers require an explicit billable input ceiling and zero output price")
+			}
+			if protocol == "openai_decisions" && in.CacheWritePrice == nil {
+				return apierr.New(apierr.ValidationFailed, "OpenAI Decisions requires an explicit 30m cache-write purchase price")
+			}
+		}
+	}
+	return nil
+}
+
 // offerProtocols resolves the provider's configured base URLs and derives the
 // offer's protocol set from them. The derivation needs the catalog-capable
 // repository because the base repo surface carries no provider lookup.
-func (uc *SupplyUsecase) offerProtocols(ctx context.Context, providerID int64, upstreamModel string) ([]string, error) {
+func (uc *SupplyUsecase) offerProtocols(ctx context.Context, providerID int64, upstreamModel string, requested []string) ([]string, error) {
 	repo, ok := uc.repo.(SupplyCatalogRepo)
 	if !ok {
 		return nil, fmt.Errorf("supply provider repository unavailable")
@@ -555,11 +620,21 @@ func (uc *SupplyUsecase) offerProtocols(ctx context.Context, providerID int64, u
 	if provider == nil {
 		return nil, apierr.New(apierr.ResourceNotFound, "provider not found")
 	}
-	protocols := DeriveOfferProtocols(provider.BaseURLs, upstreamModel)
+	protocols := deriveSelectableOfferProtocols(provider.BaseURLs, upstreamModel, requested)
 	if len(protocols) == 0 {
 		return nil, apierr.New(apierr.ValidationFailed, "provider does not configure any upstream base URL")
 	}
 	return protocols, nil
+}
+
+func deriveSelectableOfferProtocols(baseURLs map[string]string, upstreamModel string, requested []string) []string {
+	protocols := DeriveOfferProtocols(baseURLs, upstreamModel)
+	for _, protocol := range requested {
+		if protocol == "openai_decisions" && baseURLs["openai"] != "" {
+			protocols = append(protocols, protocol)
+		}
+	}
+	return protocols
 }
 
 // SetOfferEnabled toggles a procurement quote through a dedicated path so a
@@ -654,6 +729,15 @@ func (uc *SupplyUsecase) Reserve(ctx context.Context, in SupplyReserveInput) (*S
 	if in.APIKeyID <= 0 || strings.TrimSpace(in.RequestID) == "" || strings.TrimSpace(in.Model) == "" || strings.TrimSpace(in.Protocol) == "" {
 		return nil, apierr.New(apierr.ValidationFailed, "apikey_id, request_id, model and protocol are required")
 	}
+	if in.ContractVersion == 2 {
+		if err := ValidateSupplyReserveV2(in); err != nil {
+			return nil, err
+		}
+	} else if in.ContractVersion != 0 && in.ContractVersion != 1 {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid contract version")
+	} else if in.CacheWriteTTL != "" || in.BudgetMode != "" {
+		return nil, apierr.New(apierr.ValidationFailed, "decision budget fields require a v2 reservation")
+	}
 	if _, err := uuid.Parse(in.RequestID); err != nil {
 		return nil, apierr.New(apierr.ValidationFailed, "request_id must be a UUID")
 	}
@@ -668,7 +752,7 @@ func (uc *SupplyUsecase) Reserve(ctx context.Context, in SupplyReserveInput) (*S
 }
 
 func (uc *SupplyUsecase) Settle(ctx context.Context, in SupplySettleInput) error {
-	if in.InputTokens < 0 || in.OutputTokens < 0 || in.CachedInputTokens < 0 || in.ReasoningTokens < 0 || in.CacheWrite5mTokens < 0 || in.CacheWrite1hTokens < 0 {
+	if in.InputTokens < 0 || in.OutputTokens < 0 || in.CachedInputTokens < 0 || in.ReasoningTokens < 0 || in.CacheWrite5mTokens < 0 || in.CacheWrite1hTokens < 0 || in.CacheWriteTokens < 0 {
 		return apierr.New(apierr.ValidationFailed, "token counts are invalid")
 	}
 	if in.Outcome != SupplyOutcomeSucceeded && in.Outcome != SupplyOutcomeFailed && in.Outcome != SupplyOutcomeUnknown {
@@ -694,4 +778,28 @@ func (uc *SupplyUsecase) Claim(ctx context.Context, in SupplyClaimInput) error {
 		return fmt.Errorf("supply claim repository unavailable")
 	}
 	return repo.Claim(ctx, in)
+}
+
+func validateExposedProtocols(protocols []string) error {
+	seen := make(map[string]bool, len(protocols))
+	for _, protocol := range protocols {
+		switch protocol {
+		case "openai_chat_completions", "openai_responses", "openai_embeddings", "anthropic_messages", "gemini_generate_content", "openai_decisions", "typesafe_systemone":
+		default:
+			return apierr.New(apierr.ValidationFailed, "invalid exposed protocol")
+		}
+		if seen[protocol] {
+			return apierr.New(apierr.ValidationFailed, "duplicate exposed protocol")
+		}
+		seen[protocol] = true
+	}
+	return nil
+}
+
+func isNativeSupplyProtocol(protocol string) bool {
+	switch protocol {
+	case "openai_chat_completions", "openai_responses", "openai_embeddings", "anthropic_messages", "gemini_generate_content":
+		return true
+	}
+	return false
 }

@@ -14,12 +14,6 @@ import {
   Badge,
   MessageBar,
   MessageBarBody,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import {
@@ -30,7 +24,7 @@ import {
   DialogSurface,
   DialogTitle
 } from '@/components/ui/dialog'
-import { SegmentedOption } from '@/components/ui/segmented'
+import { Radio, Table as TDesignTable } from 'tdesign-react'
 import MemberFilterCombobox from '@/features/console/components/MemberFilterCombobox'
 import { tokens } from '@/components/ui/tokens'
 import { ConsolePanel } from '@/features/console/components/ConsolePanel'
@@ -534,65 +528,21 @@ export default function PlatformKeysView() {
                   />
                 </Field>
                 <Field label={copy('类型', 'Type')}>
-                  <div
-                    role="radiogroup"
-                    aria-label={copy('类型', 'Type')}
-                    className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
-                    <SegmentedOption
-                      value="all"
-                      size="sm"
-                      current={draftFilters.scopeType}
-                      label={copy('全部', 'All')}
-                      onSelect={scopeType =>
-                        setDraftFilters(current => ({ ...current, scopeType }))
-                      }
-                    />
-                    <SegmentedOption
-                      value="user"
-                      size="sm"
-                      current={draftFilters.scopeType}
-                      label={copy('个人', 'Personal')}
-                      onSelect={scopeType =>
-                        setDraftFilters(current => ({ ...current, scopeType }))
-                      }
-                    />
-                    <SegmentedOption
-                      value="project"
-                      size="sm"
-                      current={draftFilters.scopeType}
-                      label={copy('项目', 'Project')}
-                      onSelect={scopeType =>
-                        setDraftFilters(current => ({ ...current, scopeType }))
-                      }
-                    />
+                  <div role="group" aria-label={copy('类型', 'Type')}>
+                    <Radio.Group name="platformkeysview-scopeType" theme="button" variant="default-filled"
+                      value={draftFilters.scopeType} options={[{ label: copy('全部', 'All'), value: 'all' }, { label: copy('个人', 'Personal'), value: 'user' }, { label: copy('项目', 'Project'), value: 'project' }]}
+                      onChange={value => {
+                        if (value === 'all' || value === 'user' || value === 'project') setDraftFilters(current => ({ ...current, scopeType: value }))
+                      }} />
                   </div>
                 </Field>
                 <Field label={copy('状态', 'Status')}>
-                  <div
-                    role="radiogroup"
-                    aria-label={copy('状态', 'Status')}
-                    className="flex w-full rounded-ui-md bg-ui-secondary p-0.5">
-                    <SegmentedOption
-                      value="all"
-                      size="sm"
-                      current={draftFilters.status}
-                      label={copy('全部', 'All')}
-                      onSelect={status => setDraftFilters(current => ({ ...current, status }))}
-                    />
-                    <SegmentedOption
-                      value="active"
-                      size="sm"
-                      current={draftFilters.status}
-                      label={copy('启用', 'Active')}
-                      onSelect={status => setDraftFilters(current => ({ ...current, status }))}
-                    />
-                    <SegmentedOption
-                      value="disabled"
-                      size="sm"
-                      current={draftFilters.status}
-                      label={copy('停用', 'Disabled')}
-                      onSelect={status => setDraftFilters(current => ({ ...current, status }))}
-                    />
+                  <div role="group" aria-label={copy('状态', 'Status')}>
+                    <Radio.Group name="platformkeysview-status" theme="button" variant="default-filled"
+                      value={draftFilters.status} options={[{ label: copy('全部', 'All'), value: 'all' }, { label: copy('启用', 'Active'), value: 'active' }, { label: copy('停用', 'Disabled'), value: 'disabled' }]}
+                      onChange={value => {
+                        if (value === 'all' || value === 'active' || value === 'disabled') setDraftFilters(current => ({ ...current, status: value }))
+                      }} />
                   </div>
                 </Field>
               </>
@@ -600,60 +550,10 @@ export default function PlatformKeysView() {
           />
           <ConsolePanel style={{ minHeight: 0, overflow: 'hidden', padding: 0 }}>
             <DataTableViewport aria-label={copy('API 密钥', 'API Keys')}>
-              <Table className="table-fixed" style={{ minWidth: 1320 }}>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell className="w-[17%]">API Key</TableHeaderCell>
-                    <TableHeaderCell className="w-[7%]">{copy('类型', 'Type')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[12%]">{copy('归属', 'Owner')}</TableHeaderCell>
-                    <TableHeaderCell
-                      className="w-[11%]"
-                      title={copy('已用 / 上限', 'Used / cap')}>
-                      {copy('日', 'Day')}
-                    </TableHeaderCell>
-                    <TableHeaderCell
-                      className="w-[11%]"
-                      title={copy('已用 / 上限', 'Used / cap')}>
-                      {copy('7 日', '7 Days')}
-                    </TableHeaderCell>
-                    <TableHeaderCell
-                      className="w-[12%]"
-                      title={copy('已用 / 上限', 'Used / cap')}>
-                      {copy('30 日', '30 Days')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[7%]">{copy('状态', 'Status')}</TableHeaderCell>
-                    <TableHeaderCell className="w-[10%]">
-                      {copy('活动', 'Activity')}
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-[13%]">{copy('操作', 'Actions')}</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {query.isLoading ? (
-                    <TableRow>
-                      <TableCell colSpan={9}>
-                        <Text>{copy('正在加载…', 'Loading…')}</Text>
-                      </TableCell>
-                    </TableRow>
-                  ) : keys.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={9}>
-                        <Text>
-                          {hasFilters
-                            ? copy(
-                                '没有匹配的密钥，试着换个关键词、成员、类型或状态。',
-                                'No matching keys — adjust the search, member, type or status.'
-                              )
-                            : copy('暂无固定 API Key。', 'No fixed API keys yet.')}
-                        </Text>
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    keys.map(key => {
-                      const next = key.status === 'active' ? 'disabled' : 'active'
-                      return (
-                        <TableRow key={key.id}>
-                          <TableCell>
+              <div role="region" aria-label={copy('平台密钥', 'Platform keys')} ref={node => { node?.querySelector('table')?.setAttribute('aria-label', copy('平台密钥', 'Platform keys')) }}><TDesignTable<(typeof keys)[number]>
+                rowKey="id" data={query.isLoading ? [] : keys} tableLayout="fixed" size="small" style={{ minWidth: 1320 }}
+                empty={query.isLoading ? <Text>{copy('正在加载…', 'Loading…')}</Text> : hasFilters ? copy('没有匹配的密钥，试着换个关键词、成员、类型或状态。', 'No matching keys — adjust the search, member, type or status.') : copy('暂无固定 API Key。', 'No fixed API keys yet.')}
+                columns={[{ colKey: 'column0', title: 'API Key', width: '17%', cell: ({ row: key }) => { return (<>
                             <div className="flex items-center gap-1.5">
                               <Button
                                 appearance="transparent"
@@ -695,8 +595,8 @@ export default function PlatformKeysView() {
                                 onClick={() => void copyKey(key)}
                               />
                             </div>
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column1', title: copy('类型', 'Type'), width: '7%', cell: ({ row: key }) => { return (<>
                             <Badge
                               appearance="tint"
                               color={key.scope_type === 'project' ? 'brand' : 'informative'}>
@@ -704,8 +604,8 @@ export default function PlatformKeysView() {
                                 ? copy('项目', 'Project')
                                 : copy('个人', 'Personal')}
                             </Badge>
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column2', title: copy('归属', 'Owner'), width: '12%', cell: ({ row: key }) => { return (<>
                             <Text block truncate weight="semibold">
                               {key.owner_name ?? '—'}
                             </Text>
@@ -718,29 +618,29 @@ export default function PlatformKeysView() {
                                 {key.use}
                               </Text>
                             ) : null}
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column3', title: copy('日', 'Day'), width: '11%', cell: ({ row: key }) => { return (<>
                             <SpendCapCell
                               spend={key.day_spend_usd}
                               limit={key.day_limit_usd}
                               remaining={key.day_remaining_usd}
                             />
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column4', title: copy('7 日', '7 Days'), width: '11%', cell: ({ row: key }) => { return (<>
                             <SpendCapCell
                               spend={key.d7_spend_usd}
                               limit={key.d7_limit_usd}
                               remaining={key.d7_remaining_usd}
                             />
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column5', title: copy('30 日', '30 Days'), width: '12%', cell: ({ row: key }) => { return (<>
                             <SpendCapCell
                               spend={key.d30_spend_usd}
                               limit={key.d30_limit_usd}
                               remaining={key.d30_remaining_usd}
                             />
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column6', title: copy('状态', 'Status'), width: '7%', cell: ({ row: key }) => { return (<>
                             <Badge
                               appearance="tint"
                               color={key.status === 'active' ? 'success' : 'danger'}>
@@ -748,8 +648,8 @@ export default function PlatformKeysView() {
                                 ? copy('启用', 'Active')
                                 : copy('停用', 'Disabled')}
                             </Badge>
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column7', title: copy('活动', 'Activity'), width: '10%', cell: ({ row: key }) => { return (<>
                             <Text
                               block
                               size={100}
@@ -776,8 +676,8 @@ export default function PlatformKeysView() {
                               }}>
                               {key.last_used_at ? formatBrowserDate(key.last_used_at) : '—'}
                             </Text>
-                          </TableCell>
-                          <TableCell>
+                          </>) } },
+{ colKey: 'column8', title: copy('操作', 'Actions'), width: '13%', cell: ({ row: key }) => { const next = key.status === 'active' ? 'disabled' : 'active'; return (<>
                             <div className="flex items-center gap-3 whitespace-nowrap">
                               <Button
                                 variant="link"
@@ -814,13 +714,8 @@ export default function PlatformKeysView() {
                                 </Button>
                               )}
                             </div>
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })
-                  )}
-                </TableBody>
-              </Table>
+                          </>) } }]}
+              /></div>
             </DataTableViewport>
             <TablePager
               page={page}

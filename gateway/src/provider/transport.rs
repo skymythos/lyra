@@ -87,6 +87,7 @@ pub(crate) enum ProviderProtocol {
     OpenAi,
     Anthropic,
     Gemini,
+    TypeSafe,
 }
 
 impl ProviderProtocol {
@@ -94,7 +95,9 @@ impl ProviderProtocol {
     /// dialect. The path fallback keeps direct callers compatible with Gemini
     /// endpoints that predate the explicit protocol field.
     pub(crate) fn classify(api_protocol: &str, request_path: &str) -> Self {
-        if api_protocol == "anthropic_messages" {
+        if api_protocol == "typesafe_systemone" {
+            Self::TypeSafe
+        } else if api_protocol == "anthropic_messages" {
             Self::Anthropic
         } else if api_protocol.starts_with("gemini_") || is_gemini_path(request_path) {
             Self::Gemini
@@ -156,6 +159,65 @@ impl ReplayableRequest {
         &self.headers
     }
 
+    /// Text conversion cannot preserve query parameters or provider extensions.
+    /// Keep those requests on their native protocol instead of silently dropping
+    /// a caller's version, beta, compression, or account-selection semantics.
+    pub(crate) fn supports_text_conversion(&self) -> bool {
+        self.method == Method::POST
+            && self.uri.query().is_none()
+            && [
+                "anthropic-beta",
+                "openai-beta",
+                "openai-organization",
+                "openai-project",
+            ]
+            .iter()
+            .all(|name| !self.headers.contains_key(*name))
+            && self
+                .headers
+                .get("anthropic-version")
+                .is_none_or(|value| value.as_bytes() == b"2023-06-01")
+            && self
+                .headers
+                .get("content-encoding")
+                .is_none_or(|value| value.as_bytes().eq_ignore_ascii_case(b"identity"))
+    }
+
+    /// Rebuild a converted JSON request with a closed upstream header set.
+    /// Authentication and the target host are applied by `attempt`; inbound
+    /// cookies, query credentials, beta flags, and vendor headers never cross
+    /// the protocol boundary.
+    pub(crate) fn converted(
+        &self,
+        path: &'static str,
+        body: Bytes,
+        protocol: ProviderProtocol,
+    ) -> Result<Self, RewriteError> {
+        let mut converted = Self {
+            method: Method::POST,
+            uri: path.parse()?,
+            version: self.version,
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
+        };
+        converted
+            .headers
+            .insert("content-type", HeaderValue::from_static("application/json"));
+        converted
+            .headers
+            .insert("accept", HeaderValue::from_static("application/json"));
+        converted
+            .headers
+            .insert("accept-encoding", HeaderValue::from_static("identity"));
+        if protocol == ProviderProtocol::Anthropic {
+            converted
+                .headers
+                .insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        }
+        converted.replace_body(body);
+        Ok(converted)
+    }
+
     /// Replaces the captured payload before the first attempt and keeps its
     /// framing headers consistent (used for OpenAI stream usage hints).
     pub(crate) fn replace_body(&mut self, body: Bytes) {
@@ -178,11 +240,25 @@ impl ReplayableRequest {
         target: ProviderTarget<'_>,
         model: Option<&str>,
     ) -> Result<Request<Full<Bytes>>, RewriteError> {
+        if target.protocol == ProviderProtocol::TypeSafe && self.uri.query().is_some() {
+            return Err(RewriteError::UnsupportedTypeSafeQuery);
+        }
         let mut uri = rewrite_uri(target.base_url, &self.uri)?;
         let mut body = self.body.clone();
         let mut headers = self.headers.clone();
 
         strip_client_credentials(&mut headers);
+        if target.protocol == ProviderProtocol::TypeSafe {
+            for name in [
+                "openai-beta",
+                "openai-organization",
+                "openai-project",
+                "anthropic-version",
+                "anthropic-beta",
+            ] {
+                headers.remove(name);
+            }
+        }
         if let Some(user_id) = nonempty_header_value(target.user_id)? {
             headers.insert(&X_APIGO_USER_ID, user_id);
         }
@@ -253,6 +329,10 @@ pub(crate) enum RewriteError {
     InvalidJsonBody(#[from] serde_json::Error),
     #[error("fallback request body must be a JSON object")]
     JsonBodyNotObject,
+    #[error("TypeSafe System One does not accept query parameters")]
+    UnsupportedTypeSafeQuery,
+    #[error("TypeSafe System One requires a provider credential")]
+    MissingTypeSafeCredential,
 }
 
 fn strip_client_credentials(headers: &mut HeaderMap) {
@@ -297,9 +377,25 @@ fn apply_provider_auth(
 ) -> Result<(), RewriteError> {
     let credential = credential.trim();
     if credential.is_empty() {
-        return Ok(());
+        return if protocol == ProviderProtocol::TypeSafe {
+            Err(RewriteError::MissingTypeSafeCredential)
+        } else {
+            Ok(())
+        };
     }
-    let credential = credential.strip_prefix("Bearer ").unwrap_or(credential);
+    let credential = if credential
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+    {
+        credential.get(7..).unwrap_or_default().trim()
+    } else {
+        credential
+    };
+    if protocol == ProviderProtocol::TypeSafe
+        && (credential.is_empty() || credential.eq_ignore_ascii_case("bearer"))
+    {
+        return Err(RewriteError::MissingTypeSafeCredential);
+    }
 
     match protocol {
         ProviderProtocol::Anthropic => {
@@ -308,15 +404,8 @@ fn apply_provider_auth(
         ProviderProtocol::Gemini => {
             *uri = set_gemini_query(uri, credential)?;
         }
-        ProviderProtocol::OpenAi => {
-            let value = if credential
-                .get(..7)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
-            {
-                credential.to_owned()
-            } else {
-                format!("Bearer {credential}")
-            };
+        ProviderProtocol::OpenAi | ProviderProtocol::TypeSafe => {
+            let value = format!("Bearer {credential}");
             headers.insert(AUTHORIZATION, HeaderValue::from_str(&value)?);
         }
     }
@@ -689,18 +778,27 @@ where
             }
         }
     }
-    let safe = complete
-        && serde_json::from_slice::<Value>(&prefix)
-            .ok()
-            .is_some_and(|value| {
-                value.is_object()
-                    && value.get("error").is_some_and(|error| !error.is_null())
-                    && !has_usage_or_output(&value)
-            });
+    let safe = complete && explicit_supply_rejection(&prefix);
     Ok((
         safe,
         ReplayBody::new(Bytes::from(prefix), deferred, trailers, body),
     ))
+}
+
+/// A complete body proves a definite rejection only in the supported error
+/// envelope. Unknown top-level fields may carry generated output or usage.
+pub(crate) fn explicit_supply_rejection(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_FALLBACK_PREREAD_BYTES
+        && serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .is_some_and(|value| {
+                value.as_object().is_some_and(|fields| {
+                    fields
+                        .keys()
+                        .all(|key| matches!(key.as_str(), "error" | "type" | "request_id" | "id"))
+                }) && value.get("error").is_some_and(|error| !error.is_null())
+                    && !has_usage_or_output(&value)
+            })
 }
 
 fn has_usage_or_output(value: &Value) -> bool {
@@ -708,7 +806,15 @@ fn has_usage_or_output(value: &Value) -> bool {
         Value::Object(fields) => fields.iter().any(|(key, value)| {
             matches!(
                 key.as_str(),
-                "usage" | "usageMetadata" | "usage_metadata" | "choices" | "output" | "candidates"
+                "usage"
+                    | "usageMetadata"
+                    | "usage_metadata"
+                    | "choices"
+                    | "output"
+                    | "candidates"
+                    | "content"
+                    | "completion"
+                    | "delta"
             ) || has_usage_or_output(value)
         }),
         Value::Array(values) => values.iter().any(has_usage_or_output),
@@ -802,6 +908,43 @@ mod tests {
         replayable_with_version(uri, body, Version::HTTP_11)
     }
 
+    #[test]
+    fn text_conversion_preserves_native_only_protocol_extensions() {
+        let ordinary = replayable("/v1/responses", br#"{"model":"m","input":"hello"}"#);
+        assert!(ordinary.supports_text_conversion());
+        for (name, value) in [
+            ("anthropic-beta", "future-feature"),
+            ("openai-beta", "future-feature"),
+            ("anthropic-version", "2099-01-01"),
+            ("openai-organization", "org-example"),
+            ("openai-project", "project-example"),
+            ("content-encoding", "gzip"),
+        ] {
+            let mut request = ordinary.clone();
+            request.headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+            assert!(!request.supports_text_conversion(), "{name}");
+        }
+        assert!(!replayable("/v1/responses?beta=true", b"{}").supports_text_conversion());
+    }
+
+    #[test]
+    fn generated_content_or_unknown_error_fields_do_not_prove_safe_rejection() {
+        for raw in [
+            br#"{"error":{"message":"retry"},"content":[{"type":"text","text":"generated"}]}"#
+                .as_slice(),
+            br#"{"error":{"message":"retry"},"future_output":"generated"}"#.as_slice(),
+            br#"{"error":{"message":"retry"},"usage":null}"#.as_slice(),
+        ] {
+            assert!(!explicit_supply_rejection(raw));
+        }
+        assert!(explicit_supply_rejection(
+            br#"{"type":"error","error":{"message":"retry"}}"#
+        ));
+    }
+
     fn replayable_with_version(
         uri: &str,
         body: &'static [u8],
@@ -886,6 +1029,71 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<Value>(&request_body(request).await).expect("JSON"),
             serde_json::json!({"model":"fallback","messages":[]})
+        );
+    }
+
+    #[test]
+    fn typesafe_uses_independent_bearer_target_and_systemone_path() {
+        assert_eq!(
+            ProviderProtocol::classify("typesafe_systemone", "/v1/systemone"),
+            ProviderProtocol::TypeSafe
+        );
+        let mut source = replayable(
+            "/v1/systemone",
+            br#"{"model":"jev-latest","state":"ticket","questions":{}}"#,
+        );
+        source.headers.insert(
+            "openai-organization",
+            HeaderValue::from_static("client-org"),
+        );
+        source
+            .headers
+            .insert("anthropic-version", HeaderValue::from_static("2099-01-01"));
+        let request = source
+            .attempt(
+                ProviderTarget {
+                    base_url: "https://api.typesafe.ai",
+                    credential: "Bearer typesafe-secret",
+                    user_id: "",
+                    protocol: ProviderProtocol::TypeSafe,
+                    request_id: "decision-1",
+                },
+                None,
+            )
+            .expect("TypeSafe request rewrite");
+        assert_eq!(request.uri(), "https://api.typesafe.ai/v1/systemone");
+        assert_eq!(request.headers()[AUTHORIZATION], "Bearer typesafe-secret");
+        assert_eq!(request.headers()[X_REQUEST_ID], "decision-1");
+        assert!(!request.headers().contains_key(&X_API_KEY));
+        assert!(!request.headers().contains_key("openai-organization"));
+        assert!(!request.headers().contains_key("anthropic-version"));
+        assert!(
+            replayable("/v1/systemone?stream=true", b"{}")
+                .attempt(
+                    ProviderTarget {
+                        base_url: "https://api.typesafe.ai",
+                        credential: "typesafe-secret",
+                        user_id: "",
+                        protocol: ProviderProtocol::TypeSafe,
+                        request_id: "decision-1",
+                    },
+                    None,
+                )
+                .is_err()
+        );
+        assert!(
+            replayable("/v1/systemone", b"{}")
+                .attempt(
+                    ProviderTarget {
+                        base_url: "https://api.typesafe.ai",
+                        credential: "Bearer ",
+                        user_id: "",
+                        protocol: ProviderProtocol::TypeSafe,
+                        request_id: "decision-1",
+                    },
+                    None,
+                )
+                .is_err()
         );
     }
 

@@ -1,6 +1,6 @@
 import { apiGet, apiPost, resolveToast, type ToastControl } from '../client'
 
-export type ProviderProtocolFamily = 'openai' | 'anthropic' | 'gemini'
+export type ProviderProtocolFamily = 'openai' | 'anthropic' | 'gemini' | 'typesafe'
 export type ProviderBaseURLs = Partial<Record<ProviderProtocolFamily, string>>
 
 /** IDs and decimal amounts are strings because the supply API must not lose precision in JavaScript. */
@@ -30,6 +30,10 @@ export interface WorkspaceSupplyOffer {
   input_price: string
   output_price: string
   cached_input_price: string
+  cache_write_price?: string | null
+  cache_write_flat_price?: string | null
+  cache_write_pricing_contract?: string
+  max_billable_input_tokens?: number | null
   weight: number
   max_input_tokens: number
   max_output_tokens: number
@@ -47,8 +51,12 @@ export interface WorkspaceSupplyModel {
   employee_input_price: string
   employee_output_price: string
   employee_cached_input_price: string
+  employee_cache_write_price?: string | null
+  employee_cache_write_flat_price?: string | null
   /** Supported input modalities. Older backends omit this field; treat missing as ['text']. */
   modalities?: string[]
+  /** Null inherits available native protocols; an empty list exposes none. */
+  exposed_protocols?: string[] | null
   /** Original model manufacturer; empty means unidentified. */
   manufacturer?: string
   manufacturer_source?: string
@@ -210,7 +218,10 @@ export function workspaceSupplyUpsertModel(input: {
   employee_input_price: string
   employee_output_price: string
   employee_cached_input_price: string
+  employee_cache_write_price?: string | null
+  employee_cache_write_flat_price?: string | null
   modalities?: string[]
+  exposed_protocols?: string[] | null
   /** Manual manufacturer override; empty keeps the stored value. */
   manufacturer?: string
 }, toast?: ToastControl) {
@@ -233,6 +244,10 @@ export function workspaceSupplyUpsertOffer(input: {
   input_price: string
   output_price: string
   cached_input_price: string
+  cache_write_price?: string | null
+  cache_write_flat_price?: string | null
+  cache_write_pricing_contract?: string
+  max_billable_input_tokens?: number | null
   weight: number
   max_input_tokens: number
   max_output_tokens: number
@@ -368,6 +383,12 @@ export interface ProviderCatalogImportModel {
   model_slug?: string
   /** Display name for slug-created models; defaults to the slug. */
   model_display_name?: string
+  model_modalities?: string[]
+  employee_input_price?: string
+  employee_output_price?: string
+  employee_cached_input_price?: string
+  employee_cache_write_price?: string | null
+  employee_cache_write_flat_price?: string | null
   upstream_model: string
   /**
    * Optional operator-narrowed protocol subset for this offer. The backend
@@ -378,6 +399,10 @@ export interface ProviderCatalogImportModel {
   input_price: string
   output_price: string
   cached_input_price: string
+  cache_write_price?: string | null
+  cache_write_flat_price?: string | null
+  cache_write_pricing_contract?: string
+  max_billable_input_tokens?: number | null
   max_input_tokens: number
   max_output_tokens: number
   weight: number

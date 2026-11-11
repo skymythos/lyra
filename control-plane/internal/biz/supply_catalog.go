@@ -24,7 +24,7 @@ var supplySlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 var supplyModelSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 var supplyVendorPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 var logicalModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,299}$`)
-var SupplyProtocols = []string{"openai_chat_completions", "openai_responses", "openai_embeddings", "anthropic_messages", "gemini_generate_content"}
+var SupplyProtocols = []string{"openai_chat_completions", "openai_responses", "openai_embeddings", "anthropic_messages", "gemini_generate_content", "openai_decisions", "typesafe_systemone"}
 
 func validateSupplyProvider(in *SupplyProvider) error {
 	in.Slug = strings.TrimSpace(in.Slug)
@@ -94,8 +94,16 @@ type SupplyCatalogRepo interface {
 // creates it with employee prices defaulting to the procurement prices.
 type SupplyImportEntry struct {
 	SupplyOffer
-	ModelSlug        string
-	ModelDisplayName string
+	ModelSlug                      string
+	ModelDisplayName               string
+	ModelModalities                []string
+	EmployeeInputPrice             *money.Decimal
+	EmployeeOutputPrice            *money.Decimal
+	EmployeeCachedInputPrice       *money.Decimal
+	EmployeeCacheWritePrice        *money.Decimal
+	EmployeeCacheWritePriceSet     bool
+	EmployeeCacheWriteFlatPrice    *money.Decimal
+	EmployeeCacheWriteFlatPriceSet bool
 	// Manufacturer is inferred from the slug and upstream model name; the
 	// repository applies it to newly created models and refreshes
 	// non-manual values on re-import.
@@ -615,13 +623,25 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 		if entry.ModelDisplayName = strings.TrimSpace(entry.ModelDisplayName); entry.ModelDisplayName == "" {
 			entry.ModelDisplayName = entry.ModelSlug
 		}
-		if o.UpstreamModel == "" || len(o.UpstreamModel) > 200 || seen[key] || o.InputPrice.Sign() < 0 || o.OutputPrice.Sign() < 0 || o.CachedInputPrice.Sign() < 0 || o.MaxInputTokens <= 0 || o.MaxOutputTokens <= 0 {
+		if entry.ModelModalities != nil {
+			modalities, err := normalizeSupplyModalities(entry.ModelModalities)
+			if err != nil {
+				return nil, err
+			}
+			entry.ModelModalities = modalities
+		}
+		for _, price := range []*money.Decimal{entry.EmployeeInputPrice, entry.EmployeeOutputPrice, entry.EmployeeCachedInputPrice, entry.EmployeeCacheWritePrice, entry.EmployeeCacheWriteFlatPrice} {
+			if price != nil && price.Sign() < 0 {
+				return nil, apierr.New(apierr.ValidationFailed, "employee prices must be non-negative")
+			}
+		}
+		if o.UpstreamModel == "" || len(o.UpstreamModel) > 200 || seen[key] {
 			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate model binding")
 		}
 		seen[key] = true
 		entry.Manufacturer, entry.ManufacturerSource = uc.InferManufacturer(entry.ModelSlug, o.UpstreamModel)
 		selected := o.Protocols
-		o.Protocols = DeriveOfferProtocols(provider.BaseURLs, o.UpstreamModel)
+		o.Protocols = deriveSelectableOfferProtocols(provider.BaseURLs, o.UpstreamModel, selected)
 		if len(o.Protocols) == 0 {
 			return nil, apierr.New(apierr.ValidationFailed, "provider does not configure any upstream base URL")
 		}
@@ -632,6 +652,9 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 			}
 		}
 		if err := validateSupplyOffer(o); err != nil {
+			return nil, err
+		}
+		if err := validateSupplyOfferPurchase(*o); err != nil {
 			return nil, err
 		}
 	}

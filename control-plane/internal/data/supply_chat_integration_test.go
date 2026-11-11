@@ -237,3 +237,45 @@ func TestSelectChatSupplyFiltersByProtocolAndBaseURLs(t *testing.T) {
 		t.Fatalf("offer without the request protocol error = %v, want ModelNotAvailable", err)
 	}
 }
+
+func TestSelectChatSupplyHonorsExposedProtocols(t *testing.T) {
+	db, port := newGatewaySupplyCostIntegrationDB(t)
+	repo := port.(*supplyRepo)
+	ctx := context.Background()
+	provider := chatSupplyTestProvider(t, repo, "chat-exposed", "secret", true)
+	model := chatSupplyTestModel(t, repo, "chat-exposed-model")
+	chatSupplyTestOffer(t, repo, model.ID, provider.ID, 10, true)
+	selectCases := []struct {
+		name string
+		call func() (*biz.ChatSupplyTarget, error)
+	}{
+		{"normal", func() (*biz.ChatSupplyTarget, error) {
+			return repo.SelectChatSupply(ctx, model.Slug, "openai_chat_completions")
+		}},
+		{"pinned", func() (*biz.ChatSupplyTarget, error) {
+			return repo.SelectChatSupplyForProvider(ctx, model.Slug, "openai_chat_completions", provider.ID)
+		}},
+		{"pinned inferred", func() (*biz.ChatSupplyTarget, error) {
+			return repo.SelectChatSupplyForProvider(ctx, model.Slug, "", provider.ID)
+		}},
+	}
+	for _, state := range []struct {
+		raw     string
+		allowed bool
+	}{{"NULL", true}, {"'[]'", false}, {"'[\"openai_responses\"]'", false}, {"'[\"openai_chat_completions\"]'", true}} {
+		if err := db.Exec("UPDATE supply_models SET exposed_protocols="+state.raw+" WHERE id=?", model.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range selectCases {
+			t.Run(state.raw+"/"+tc.name, func(t *testing.T) {
+				target, err := tc.call()
+				if state.allowed && (err != nil || target == nil) {
+					t.Fatalf("expected target: %v", err)
+				}
+				if !state.allowed && (target != nil || apierr.From(err).Code != apierr.ModelNotAvailable) {
+					t.Fatalf("expected rejection: %v", err)
+				}
+			})
+		}
+	}
+}

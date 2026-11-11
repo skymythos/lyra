@@ -14,7 +14,7 @@ import (
 type chatSupplyCandidate struct {
 	SupplyModelOffer
 	ProviderProtocol, BaseURL, APIKeyEncrypted string
-	BaseURLs                                   []byte
+	BaseURLs, ExposedProtocols                 []byte
 }
 
 // SelectChatSupply picks the direct provider target console chat streams from.
@@ -35,7 +35,7 @@ func (r *supplyRepo) SelectChatSupplyForProvider(ctx context.Context, modelSlug,
 func (r *supplyRepo) selectChatSupply(ctx context.Context, modelSlug, protocol string, providerID int64) (*biz.ChatSupplyTarget, error) {
 	q := r.data.primaryDB().WithContext(ctx).
 		Table("supply_model_offers AS o").
-		Select("o.*, p.protocol AS provider_protocol, p.base_url, p.base_urls, p.api_key_encrypted").
+		Select("o.*, p.protocol AS provider_protocol, p.base_url, p.base_urls, p.api_key_encrypted, m.exposed_protocols").
 		Joins("JOIN supply_models AS m ON m.id = o.model_id").
 		Joins("JOIN supply_providers AS p ON p.id = o.provider_id").
 		Where("m.slug = ? AND o.enabled = true AND p.enabled = true AND o.weight > 0 AND p.api_key_encrypted <> ''", modelSlug)
@@ -49,11 +49,15 @@ func (r *supplyRepo) selectChatSupply(ctx context.Context, modelSlug, protocol s
 	}
 	for i := range rows {
 		c := &rows[i]
+		exposed, err := decodeExposedProtocols(c.ExposedProtocols)
+		if err != nil {
+			return nil, err
+		}
 		chosenProtocol := strings.TrimSpace(protocol)
 		if chosenProtocol == "" {
 			chosenProtocol = playgroundProtocolForOffer(c)
 		}
-		if chosenProtocol == "" {
+		if chosenProtocol == "" || !supplyPublicProtocolAllowed(exposed, chosenProtocol) {
 			continue
 		}
 		provider := SupplyProvider{Protocol: c.ProviderProtocol, BaseURL: c.BaseURL, BaseURLs: c.BaseURLs}
@@ -98,6 +102,10 @@ func playgroundProtocolForOffer(c *chatSupplyCandidate) string {
 		return ""
 	}
 	provider := SupplyProvider{Protocol: c.ProviderProtocol, BaseURL: c.BaseURL, BaseURLs: c.BaseURLs}
+	exposed, err := decodeExposedProtocols(c.ExposedProtocols)
+	if err != nil {
+		return ""
+	}
 	listed := decodeAllowedModels(c.Protocols)
 	ordered := append([]string{defaultRequestProtocolForFamily(c.ProviderProtocol)}, listed...)
 	seen := make(map[string]struct{}, len(ordered))
@@ -106,7 +114,7 @@ func playgroundProtocolForOffer(c *chatSupplyCandidate) string {
 			continue
 		}
 		seen[protocol] = struct{}{}
-		if !supplyOfferProtocol(c.Protocols, c.ProviderProtocol, protocol) {
+		if !supplyPublicProtocolAllowed(exposed, protocol) || !supplyOfferProtocol(c.Protocols, c.ProviderProtocol, protocol) {
 			continue
 		}
 		if supplyBaseURLForProtocol(provider, protocol) == "" {

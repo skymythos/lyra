@@ -33,6 +33,10 @@ func (r *batchGatewayRepo) ReportUsage(_ context.Context, report *biz.GatewayRep
 	return nil
 }
 
+func (r *batchGatewayRepo) RecordUnpriceableSupplyUsage(_ context.Context, _ *biz.GatewayUnpriceableSupplyUsage) error {
+	return r.err
+}
+
 func (r *batchGatewayRepo) ReportUsageBatch(_ context.Context, reports []*biz.GatewayReportInput) []error {
 	r.batchCalls++
 	if r.err != nil {

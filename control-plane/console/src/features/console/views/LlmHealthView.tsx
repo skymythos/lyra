@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Table as TDesignTable } from 'tdesign-react'
 import { useQuery } from '@tanstack/react-query'
 
 import { apikeyList } from '@/api/endpoints/apikey'
@@ -13,12 +14,6 @@ import { Button } from '@/components/ui/button'
 import {
   MessageBar,
   MessageBarBody,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text
 } from '@/components/ui/display'
 import { Checkbox, Field } from '@/components/ui/forms'
@@ -515,44 +510,20 @@ export default function LlmHealthView() {
               </Text>
               {data.providers.length ? (
                 <>
-                <Table className="mt-3 table-fixed">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHeaderCell className="w-[52%]">
-                        {copy('供应商', 'Provider')}
-                      </TableHeaderCell>
-                      <TableHeaderCell className="w-[24%]">
-                        {copy('请求数', 'Requests')}
-                      </TableHeaderCell>
-                      <TableHeaderCell className="w-[24%]">
-                        {copy('成功率', 'Success rate')}
-                      </TableHeaderCell>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {data.providers
-                      .slice(
-                        (Math.min(healthPage, Math.max(1, Math.ceil(data.providers.length / healthPageSize))) - 1) *
-                          healthPageSize,
-                        Math.min(healthPage, Math.max(1, Math.ceil(data.providers.length / healthPageSize))) *
-                          healthPageSize
-                      )
-                      .map(row => (
-                      <TableRow key={row.provider_id}>
-                        <TableCell>
-                          <Text weight="semibold">
-                            {providers.data?.items.find(provider => provider.id === row.provider_id)
-                              ?.name ?? row.provider_id}
-                          </Text>
-                        </TableCell>
-                        <TableCell className="font-mono">{formatNumber(row.requests)}</TableCell>
-                        <TableCell className="font-mono">
-                          {formatPercent(row.success_rate_percent)}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                <div role="region" aria-label={copy('供应商健康', 'Provider health')} ref={node => { node?.querySelector('table')?.setAttribute('aria-label', copy('供应商健康', 'Provider health')) }}><TDesignTable
+                  className="mt-3"
+                  rowKey="provider_id"
+                  tableLayout="fixed"
+                  data={data.providers.slice(
+                    (Math.min(healthPage, Math.max(1, Math.ceil(data.providers.length / healthPageSize))) - 1) * healthPageSize,
+                    Math.min(healthPage, Math.max(1, Math.ceil(data.providers.length / healthPageSize))) * healthPageSize
+                  )}
+                  columns={[
+                    { colKey: 'provider_id', title: copy('供应商', 'Provider'), width: '52%', cell: ({ row }) => <Text weight="semibold">{providers.data?.items.find(provider => provider.id === row.provider_id)?.name ?? row.provider_id}</Text> },
+                    { colKey: 'requests', title: copy('请求数', 'Requests'), width: '24%', cell: ({ row }) => <span className="font-mono">{formatNumber(row.requests)}</span> },
+                    { colKey: 'success_rate_percent', title: copy('成功率', 'Success rate'), width: '24%', cell: ({ row }) => <span className="font-mono">{formatPercent(row.success_rate_percent)}</span> }
+                  ]}
+                /></div>
                 <TablePager
                   page={Math.min(healthPage, Math.max(1, Math.ceil(data.providers.length / healthPageSize)))}
                   pageSize={healthPageSize}

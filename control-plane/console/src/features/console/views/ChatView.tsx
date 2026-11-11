@@ -19,7 +19,7 @@ import {
 import { platformModels, workspaceSupplyModels, workspaceSupplyProviders } from '@/api/endpoints/workspaceSupply'
 import { ProviderModelPicker } from '@/features/console/chat/ProviderModelPicker'
 import { Button } from '@/components/ui/button'
-import { MessageBar, MessageBarBody } from '@/components/ui/display'
+import { Alert } from 'tdesign-react'
 import { ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useI18n } from '@/i18n/I18nProvider'
 import { usePlatform } from '@/state/PlatformContext'
@@ -521,10 +521,11 @@ export default function ChatView() {
           </header>
           {queryError ? (
             <div className="px-6 pt-4">
-              <MessageBar intent="error">
-                <MessageBarBody>
-                  {copy('聊天模型列表暂不可用。', 'The chat model list is unavailable.')}{' '}
-                  <Button
+              <div role="alert">
+                <Alert
+                  theme="error"
+                  message={copy('聊天模型列表暂不可用。', 'The chat model list is unavailable.')}
+                  operation={<Button
                     size="small"
                     appearance="subtle"
                     onClick={() => {
@@ -533,9 +534,9 @@ export default function ChatView() {
                       void supplyModelsQuery.refetch()
                     }}>
                     {copy('重试', 'Retry')}
-                  </Button>
-                </MessageBarBody>
-              </MessageBar>
+                  </Button>}
+                />
+              </div>
             </div>
           ) : null}
           {messages.length === 0 ? (

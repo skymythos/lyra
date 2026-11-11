@@ -48,6 +48,7 @@ function applyTheme(effective: EffectiveTheme) {
   const isDark = effective === 'dark'
   root.classList.toggle('dark', isDark)
   root.dataset.theme = effective
+  root.setAttribute('theme-mode', effective)
   root.style.colorScheme = effective
 
   // Scalar Docs owns its content theme through body classes and a separate
