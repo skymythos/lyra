@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ai-gateway.name" . }}-control-plane
+  labels:
+    {{- include "ai-gateway.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: control-plane}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: control-plane}
+      annotations:
+        checksum/configuration: {{ toJson (omit .Values "images" "persistence") | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {fsGroup: 10001}
+      terminationGracePeriodSeconds: 40
+      {{- with .Values.images.pullSecrets }}
+      imagePullSecrets: {{ toJson . }}
+      {{- end }}
+      containers:
+        - name: control-plane
+          image: {{ .Values.images.controlPlane | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "ai-gateway.runtimeSecurity" . | nindent 12 }}
+          env:
+            - {name: PLATFORM_ENV, value: production}
+            - {name: PLATFORM_SERVER_PUBLIC_HTTP_ADDR, value: "0.0.0.0:18888"}
+            - {name: PLATFORM_SERVER_INTERNAL_HTTP_ADDR, value: "0.0.0.0:18889"}
+            - {name: PLATFORM_SERVER_CORS_ALLOWED_ORIGINS, value: {{ .Values.consoleOrigin | quote }}}
+            - {name: PLATFORM_DATA_REDIS_ADDR, value: {{ .Values.redis.address | quote }}}
+            - {name: PLATFORM_DATA_REDIS_DB, value: {{ .Values.redis.db | toString | quote }}}
+            - {name: PLATFORM_DATA_REDIS_TLS, value: {{ .Values.redis.tls | toString | quote }}}
+            - {name: PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL, value: {{ printf "http://%s-gateway:8080" (include "ai-gateway.name" .) | quote }}}
+            {{- range $name, $key := dict "PLATFORM_AUTH_JWT_SECRET" "jwt-secret" "PLATFORM_AUTH_INTERNAL_API_TOKEN" "internal-api-token" "PLATFORM_CONFIG_ENCRYPT_KEY" "encryption-key" "PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN" "gateway-callback-token" }}
+            {{- include "ai-gateway.secretEnv" (dict "name" $name "key" $key "secret" $.Values.existingSecret) | nindent 12 }}
+            {{- end }}
+            {{- include "ai-gateway.secretEnv" (dict "name" "PLATFORM_DATA_DATABASE_PRIMARY_DSN" "key" .Values.postgresql.dsnKey "secret" .Values.postgresql.existingSecret) | nindent 12 }}
+            {{- include "ai-gateway.secretEnv" (dict "name" "PLATFORM_DATA_REDIS_PASSWORD" "key" .Values.redis.passwordKey "secret" .Values.redis.existingSecret) | nindent 12 }}
+            {{- if .Values.integration.enabled }}
+            - {name: PLATFORM_INTEGRATION_INSTALLATION_ID, value: {{ .Values.integration.installationID | quote }}}
+            - {name: PLATFORM_INTEGRATION_ISSUER, value: {{ .Values.integration.issuer | quote }}}
+            {{- include "ai-gateway.secretEnv" (dict "name" "PLATFORM_INTEGRATION_TOKEN" "key" .Values.integration.tokenKey "secret" .Values.integration.existingSecret) | nindent 12 }}
+            {{- end }}
+            {{- if .Values.oidc.enabled }}
+            - {name: PLATFORM_OIDC_ISSUER, value: {{ .Values.oidc.issuer | quote }}}
+            - {name: PLATFORM_OIDC_CLIENT_ID, value: {{ .Values.oidc.clientID | quote }}}
+            - {name: PLATFORM_OIDC_REDIRECT_URL, value: {{ .Values.oidc.redirectURL | quote }}}
+            - {name: PLATFORM_OIDC_ALLOW_HTTP, value: "false"}
+            {{- include "ai-gateway.secretEnv" (dict "name" "PLATFORM_OIDC_CLIENT_SECRET" "key" .Values.oidc.clientSecretKey "secret" .Values.oidc.existingSecret) | nindent 12 }}
+            {{- end }}
+          ports:
+            - {name: public, containerPort: 18888}
+            - {name: internal, containerPort: 18889}
+          startupProbe: {httpGet: {path: /healthz, port: public}, periodSeconds: 2, failureThreshold: 60}
+          readinessProbe: {httpGet: {path: /healthz, port: public}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: public}, periodSeconds: 15}
+          resources: {{ toJson .Values.controlPlane.resources }}
+          volumeMounts:
+            - {name: logs, mountPath: /app/logs}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: logs, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}

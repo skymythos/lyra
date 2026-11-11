@@ -14,7 +14,7 @@
 .apigo-features-console-views-auditview-6-table td{min-width:0;}
 .apigo-features-console-views-auditview-7-headerCell{position:sticky;top:0;z-index:3;background-color:var(--colorNeutralBackground2);color:var(--colorNeutralForeground2);font-size:var(--fontSizeBase200);font-weight:var(--fontWeightSemibold);}
 .apigo-features-console-views-auditview-8-row{cursor:pointer;}
-.apigo-features-console-views-auditview-8-row :hover{background-color:var(--colorNeutralBackground1Hover);}
+.apigo-features-console-views-auditview-8-row:hover{background-color:var(--colorNeutralBackground1Hover);}
 .apigo-features-console-views-auditview-9-mono{font-family:var(--fontFamilyMonospace);font-variant-numeric:tabular-nums;}
 .apigo-features-console-views-auditview-10-action{font-family:var(--fontFamilyMonospace);font-size:var(--fontSizeBase200);}
 .apigo-features-console-views-auditview-11-empty{display:flex;min-height:260px;align-items:center;justify-content:center;flex-direction:column;gap:var(--spacingVerticalS);color:var(--colorNeutralForeground3);}

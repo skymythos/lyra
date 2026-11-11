@@ -586,7 +586,7 @@ function FilterChip({
     <button
       aria-pressed={selected}
       onClick={onClick}
-      className={`max-w-full truncate rounded-md border px-3 py-1.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-ring ${selected ? 'border-ui-primary/50 bg-ui-primary/10 text-ui-primary' : 'border-ui-border text-ui-muted-foreground hover:border-ui-muted-foreground hover:text-ui-foreground'}`}>
+      className={`max-w-full truncate rounded-md border px-3 py-1.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-ring ${selected ? 'border-ui-primary/50 bg-ui-primary/10 text-ui-primary-text' : 'border-ui-border text-ui-muted-foreground hover:border-ui-muted-foreground hover:text-ui-foreground'}`}>
       {children}
     </button>
   )

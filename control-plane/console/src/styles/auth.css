@@ -19,15 +19,10 @@
   display: none;
   position: relative;
   overflow: hidden;
-  /* Matches the apigo.ai login brand panel (near-black ink + faint white
-     grid) with a whisper of brand violet mixed into the dark. */
   background:
-    linear-gradient(rgb(255 255 255 / 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(255 255 255 / 0.05) 1px, transparent 1px),
     radial-gradient(56% 46% at 24% 18%, rgb(91 79 240 / 0.2), transparent 70%),
     radial-gradient(46% 52% at 82% 86%, rgb(126 87 255 / 0.13), transparent 72%),
     rgb(8 8 17);
-  background-size: 48px 48px, 48px 48px, auto, auto, auto;
 }
 
 /* Canvas is a replaced element and does not stretch via inset-0; size it
@@ -44,20 +39,13 @@
   display: grid;
   place-items: center;
   width: 100%;
-  padding: 40px 24px;
+  padding: 72px 24px 40px;
   box-sizing: border-box;
-  /* Industry-standard calm treatment for auth canvases: a faint ink grid on
-     the theme background plus a whisper of brand glow behind the card. Both
-     stay far quieter than the brand panel so the form remains the focus. */
-  background:
-    radial-gradient(
-      46% 38% at 50% 44%,
-      color-mix(in oklab, var(--accent) 6%, transparent),
-      transparent 72%
-    ),
-    linear-gradient(color-mix(in oklab, var(--fg) 4%, transparent) 1px, transparent 1px),
-    linear-gradient(90deg, color-mix(in oklab, var(--fg) 4%, transparent) 1px, transparent 1px);
-  background-size: auto, 48px 48px, 48px 48px;
+  background: radial-gradient(
+    46% 38% at 50% 44%,
+    color-mix(in oklab, var(--accent) 6%, transparent),
+    transparent 72%
+  );
 }
 
 .auth-card {
@@ -67,9 +55,6 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow:
-    0 1px 2px oklch(20% 0.02 285 / 0.06),
-    0 28px 56px -28px oklch(30% 0.08 285 / 0.28);
 }
 
 .auth-card h1 {
@@ -80,16 +65,16 @@
   line-height: 1.2;
 }
 
-.auth-eyebrow {
-  margin: 0 0 10px;
-  font-size: 0.75rem;
+.auth-identity {
+  position: absolute;
+  inset-block-start: 24px;
+  inset-inline-start: 24px;
+  font-size: 0.875rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--accent);
+  color: var(--fg);
 }
 
-.auth-card > p:not(.auth-eyebrow):not(.auth-error):not(.auth-status) {
+.auth-card > p:not(.auth-error):not(.auth-status) {
   margin: 10px 0 0;
   font-size: 0.875rem;
   line-height: 1.55;

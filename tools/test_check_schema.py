@@ -3,7 +3,7 @@
 import unittest
 from pathlib import Path
 
-from check_schema import check_schema_text, check_protocol_upgrade, check_reservation_upgrade, check_reservation_v2_upgrade, check_decisions_cache_upgrade, check_usage_review_upgrade, check_decision_budget_upgrade, check_upstream_review_upgrade, check_text_cache_write_flat_upgrade, check_text_cache_write_ttl_upgrade
+from check_schema import check_schema_text, check_integration_upgrade, check_protocol_upgrade, check_reservation_upgrade, check_reservation_v2_upgrade, check_decisions_cache_upgrade, check_usage_review_upgrade, check_decision_budget_upgrade, check_upstream_review_upgrade, check_text_cache_write_flat_upgrade, check_text_cache_write_ttl_upgrade
 
 
 class SchemaPublicationTests(unittest.TestCase):
@@ -44,6 +44,14 @@ class SchemaPublicationTests(unittest.TestCase):
     def test_rejects_sample_account_data(self):
         errors = check_schema_text(self.schema + "\nINSERT INTO users (id) VALUES (1);")
         self.assertTrue(any("sample rows" in error for error in errors))
+
+    def test_additive_integration_upgrade_matches_canonical_and_rejects_backfills(self):
+        upgrade = (Path(__file__).resolve().parent.parent / "control-plane/migrations/003_platform_integration.sql").read_text()
+        self.assertEqual(check_integration_upgrade(self.schema, upgrade), [])
+        for extra in ("DELETE FROM users;", "DROP TABLE api_keys;", "CREATE TABLE archive (id bigint);", "UPDATE users SET role = 'admin';"):
+            with self.subTest(extra=extra):
+                self.assertTrue(check_integration_upgrade(self.schema, upgrade + extra))
+        self.assertTrue(check_integration_upgrade(self.schema, upgrade.replace("subject varchar(255)", "subject varchar(64)")))
 
     def test_rejects_loss_of_supply_reservations(self):
         errors = check_schema_text(self.schema.replace("CREATE TABLE IF NOT EXISTS supply_reservations", "CREATE TABLE IF NOT EXISTS removed_reservations"))

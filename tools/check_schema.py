@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 CANONICAL_SCHEMA = Path("control-plane/migrations/001_schema.sql")
+INTEGRATION_UPGRADE = Path("control-plane/migrations/003_platform_integration.sql")
 PROTOCOL_UPGRADE = Path("control-plane/migrations/004_supply_exposed_protocols.sql")
 RESERVATION_UPGRADE = Path("control-plane/migrations/005_supply_reservation_entry_protocol.sql")
 RESERVATION_V2_UPGRADE = Path("control-plane/migrations/006_supply_reservation_v2.sql")
@@ -18,6 +19,7 @@ UPSTREAM_REVIEW_UPGRADE = Path("control-plane/migrations/010_supply_upstream_req
 TEXT_CACHE_WRITE_FLAT_UPGRADE = Path("control-plane/migrations/011_text_cache_write_flat.sql")
 TEXT_CACHE_WRITE_TTL_UPGRADE = Path("control-plane/migrations/012_text_cache_write_ttl.sql")
 REQUIRED_TABLES = {
+    "platform_identities", "integration_projects",
     "users", "sessions", "platform_settings",
     "api_keys", "usage_records",
     "usage_settlement_keys", "supply_providers", "supply_models",
@@ -68,6 +70,24 @@ def check_schema_text(content: str) -> list[str]:
     if re.search(r"\bALTER\s+TABLE\b", sql, re.IGNORECASE):
         errors.append("define the final empty-installation table shape directly, without historical ALTER guards")
     return errors
+
+
+def check_integration_upgrade(canonical: str, content: str) -> list[str]:
+    """Allow only the two additive identity definitions, identical to the empty-install schema."""
+    sql = re.sub(r"(?m)^\s*--[^\n]*", "", content)
+    definitions = re.compile(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(platform_identities|integration_projects)\s*\(.*?\);", re.IGNORECASE | re.DOTALL)
+    normalize = lambda value: re.sub(r"\s+", "", value).lower()
+    expected = {name: normalize(statement.group()) for statement in definitions.finditer(canonical) for name in [statement.group(1)]}
+    actual = {statement.group(1): normalize(statement.group()) for statement in definitions.finditer(sql)}
+    function = re.compile(r"CREATE OR REPLACE FUNCTION protect_platform_creator\(\) RETURNS trigger AS \$\$.*?\$\$ LANGUAGE plpgsql;", re.DOTALL)
+    canonical_function = function.search(canonical)
+    upgrade_function = function.search(sql)
+    if canonical_function is None or upgrade_function is None or normalize(canonical_function.group()) != normalize(upgrade_function.group()):
+        return ["integration upgrade creator protection must match the canonical function"]
+    remainder = function.sub("", definitions.sub("", sql))
+    if normalize(remainder) != "begin;commit;" or actual != expected or len(list(definitions.finditer(sql))) != 2:
+        return ["integration upgrade must only add canonical identity tables and their creator protection in one transaction"]
+    return []
 
 
 def check_protocol_upgrade(canonical: str, content: str) -> list[str]:
@@ -286,7 +306,9 @@ def check_schema(root: Path) -> list[str]:
         return [f"missing canonical schema: {CANONICAL_SCHEMA}"]
     errors = check_schema_text(schema.read_text(encoding="utf-8"))
     for path in sorted((root / "control-plane/migrations").glob("*.sql")):
-        if path == root / PROTOCOL_UPGRADE:
+        if path == root / INTEGRATION_UPGRADE:
+            errors.extend(check_integration_upgrade(schema.read_text(encoding="utf-8"), path.read_text(encoding="utf-8")))
+        elif path == root / PROTOCOL_UPGRADE:
             errors.extend(check_protocol_upgrade(schema.read_text(encoding="utf-8"), path.read_text(encoding="utf-8")))
         elif path == root / RESERVATION_UPGRADE:
             errors.extend(check_reservation_upgrade(schema.read_text(encoding="utf-8"), path.read_text(encoding="utf-8")))

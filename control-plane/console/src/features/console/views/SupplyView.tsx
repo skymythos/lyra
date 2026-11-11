@@ -2327,6 +2327,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
               <ConsolePanel>
                 <div className="flex flex-wrap items-center gap-3">
                 <Dropdown
+                  aria-label={copy('供应商', 'Provider')}
                   className="h-9"
                   selectedOptions={[ledgerFilter]}
                   value={
@@ -2397,6 +2398,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   onChange={(_, data) => setProviderSearch(data.value)}
                 />
                 <Dropdown
+                  aria-label={copy('协议', 'Protocol')}
                   className="h-9"
                   selectedOptions={[protocolFilter]}
                   value={
@@ -2472,6 +2474,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                   onChange={(_, data) => setModelSearch(data.value)}
                 />
                 <Dropdown
+                  aria-label={copy('供应商', 'Provider')}
                   className="h-9"
                   selectedOptions={[providerFilter]}
                   value={
@@ -2904,7 +2907,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                       href={createTemplate.docs_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="self-start text-sm text-ui-primary underline">
+                      className="self-start text-sm text-ui-primary-text underline">
                       {copy('如何获取 API Key？', 'How do I get an API key?')}
                     </a>
                   ) : null}

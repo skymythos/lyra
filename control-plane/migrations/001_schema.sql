@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS platform_settings (
   created_at               timestamptz NOT NULL DEFAULT now(),
   updated_at               timestamptz NOT NULL DEFAULT now()
 );
--- The bootstrap administrator remains active and retains administrator access.
+-- Local bootstrap administrators retain access; trusted identity sync can revoke managed access.
 CREATE OR REPLACE FUNCTION protect_platform_creator() RETURNS trigger AS $$
 DECLARE creator_id bigint;
 BEGIN
@@ -126,8 +126,13 @@ BEGIN
     IF TG_OP = 'DELETE' THEN
       RAISE EXCEPTION 'platform creator cannot be deleted';
     END IF;
-    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.role <> 'admin' OR
-       NEW.status <> 'active' OR NEW.access_status <> 'active' OR NEW.removed_at IS NOT NULL THEN
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.status <> 'active' OR NEW.removed_at IS NOT NULL THEN
+      RAISE EXCEPTION 'platform creator cannot be removed';
+    END IF;
+    IF (NEW.role <> 'admin' OR NEW.access_status <> 'active') AND NOT (
+      COALESCE(current_setting('app.managed_identity_sync', true), '') = OLD.id::text AND
+      EXISTS (SELECT 1 FROM platform_identities WHERE user_id = OLD.id)
+    ) THEN
       RAISE EXCEPTION 'platform creator must remain active admin';
     END IF;
   END IF;
@@ -783,3 +788,23 @@ CREATE TABLE IF NOT EXISTS spend_budget_allocations (
 );
 CREATE INDEX IF NOT EXISTS idx_spend_budget_reservations_key
   ON spend_budget_reservations (api_key_id, created_at DESC);
+
+-- Stable external identity and installation-owned project bindings.
+CREATE TABLE IF NOT EXISTS platform_identities (
+ installation_id varchar(128) NOT NULL,
+ external_id varchar(255) NOT NULL,
+ issuer text NOT NULL,
+ subject varchar(255) NOT NULL,
+ user_id bigint NOT NULL REFERENCES users(id),
+ suspended_key_id bigint REFERENCES api_keys(id),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY (installation_id, external_id),
+ UNIQUE (issuer, subject),
+ UNIQUE (user_id)
+);
+CREATE TABLE IF NOT EXISTS integration_projects (
+ installation_id varchar(128) PRIMARY KEY,
+ project_id bigint NOT NULL UNIQUE REFERENCES projects(id),
+ created_at timestamptz NOT NULL DEFAULT now()
+);

@@ -76,7 +76,7 @@ function ProjectMembersCell({
       <PopoverTrigger>
         <button
           type="button"
-          className="text-ui-primary flex items-center gap-1.5 text-sm transition-opacity hover:opacity-80">
+          className="text-ui-primary-text flex items-center gap-1.5 text-sm transition-opacity hover:opacity-80">
           <span className="flex -space-x-1.5">
             {project.members.slice(0, 3).map(member => (
               <MemberAvatar key={member.user_id} member={member} size={22} />

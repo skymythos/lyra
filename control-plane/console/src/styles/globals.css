@@ -13,6 +13,7 @@
   --color-ui-popover: var(--ui-popover);
   --color-ui-popover-foreground: var(--ui-popover-foreground);
   --color-ui-primary: var(--ui-primary);
+  --color-ui-primary-text: var(--colorBrandForeground1);
   --color-ui-primary-foreground: var(--ui-primary-foreground);
   --color-ui-secondary: var(--ui-secondary);
   --color-ui-secondary-foreground: var(--ui-secondary-foreground);

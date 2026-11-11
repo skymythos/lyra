@@ -1,0 +1,56 @@
+# Images and secrets must be supplied by the operator; Helm never generates keys.
+images:
+  controlPlane: ""
+  gateway: ""
+  migrations: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+# This Secret is retained outside the Helm release. See the deployment guide.
+existingSecret: ""
+consoleOrigin: ""
+postgresql:
+  existingSecret: ""
+  dsnKey: database-url
+redis:
+  address: ""
+  existingSecret: ""
+  passwordKey: redis-password
+  db: 0
+  tls: false
+integration:
+  enabled: false
+  installationID: ""
+  issuer: ""
+  existingSecret: ""
+  tokenKey: integration-token
+oidc:
+  enabled: false
+  issuer: ""
+  clientID: ""
+  redirectURL: ""
+  existingSecret: ""
+  clientSecretKey: client-secret
+  allowHTTP: false
+migration:
+  enabled: false
+  # initialize is only for an empty database; upgrade never reruns the initial schema.
+  mode: ""
+  activeDeadlineSeconds: 600
+persistence:
+  existingClaim: ""
+  storageClass: ""
+  size: 10Gi
+networkPolicy:
+  enabled: true
+controlPlane:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "2", memory: 2Gi}
+gateway:
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "2", memory: 1Gi}
+engine:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "2", memory: 2Gi}

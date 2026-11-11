@@ -36,9 +36,7 @@ export default function App() {
   return (
     <Provider>
       <div className="site-shell">
-        <main>
-          <Outlet />
-        </main>
+        <Outlet />
       </div>
     </Provider>
   )

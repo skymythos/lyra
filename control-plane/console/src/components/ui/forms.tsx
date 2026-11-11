@@ -317,7 +317,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
         )}
         style={inputStyle}
       />
-      {contentAfter ?? searchClear ? (
+      {(contentAfter ?? searchClear) ? (
         <span
           data-slot="input-adornment-after"
           className="ui-input-adornment inline-flex shrink-0 items-center text-ui-muted-foreground [&_svg]:size-4">
@@ -328,10 +328,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
   )
 })
 
-export function SearchBox({
-  contentBefore = <Search size={16} />,
-  ...props
-}: InputProps) {
+export function SearchBox({ contentBefore = <Search size={16} />, ...props }: InputProps) {
   // The shared Input owns the search clear button; SearchBox only pins the
   // leading search icon and the search semantics.
   return <Input {...props} type="search" contentBefore={contentBefore} />

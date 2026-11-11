@@ -609,20 +609,21 @@
 }
 
 .chat-side-item:hover svg {
-  color: var(--accent);
+  color: var(--colorBrandForeground1);
 }
 
 .chat-side-item--primary {
   background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
-  color: var(--accent);
+  color: var(--colorBrandForeground1);
 }
 
 .chat-side-item--primary svg {
-  color: var(--accent);
+  color: var(--colorBrandForeground1);
 }
 
 .chat-side-item--primary:hover {
   background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
+  color: var(--colorBrandForeground1);
 }
 
 .chat-side-search {
@@ -760,7 +761,7 @@
 
 .chat-conv-item {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: 1fr auto;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
@@ -777,6 +778,27 @@
 .chat-conv-item.active {
   background: white;
   box-shadow: 0 6px 14px -10px rgba(60, 30, 140, 0.24);
+}
+
+.chat-conv-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-conv-open:focus-visible,
+.chat-conv-del:focus-visible {
+  outline: 2px solid var(--colorStrokeFocus2);
+  outline-offset: 2px;
 }
 
 .chat-conv-title {
@@ -802,6 +824,7 @@
     color 160ms ease;
 }
 
+.chat-conv-item:focus-within .chat-conv-del,
 .chat-conv-item:hover .chat-conv-del,
 .chat-conv-item.active .chat-conv-del {
   opacity: 1;
@@ -1134,6 +1157,16 @@
     transition: transform 180ms ease;
   }
 
+  .chat-sidebar:not(.is-mobile-open) {
+    visibility: hidden;
+  }
+
+  .chat-conv-del {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+
   .chat-sidebar.is-mobile-open {
     transform: translateX(0);
   }
@@ -1376,8 +1409,8 @@
 .chat-msg.is-user .chat-msg-content {
   padding: 10px 14px;
   border-radius: 16px 16px 4px 16px;
-  background: color-mix(in srgb, var(--accent) 92%, var(--surface));
-  color: white;
+  background: var(--colorBrandBackground);
+  color: var(--colorNeutralForegroundOnBrand);
 }
 .chat-msg.is-user .chat-msg-content .chat-inline-code {
   background: rgba(255, 255, 255, 0.18);

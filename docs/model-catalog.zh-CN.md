@@ -2,7 +2,7 @@
 
 [English](model-catalog.md) · [简体中文](model-catalog.zh-CN.md)
 
-`GET /v1/models` 接受个人或项目模型 API Key。响应只包含该 Key 获准访问且存在受支持路由的模型。
+`GET /v1/models` 接受个人或项目模型 API Key。响应只包含该 Key 获准访问且存在受支持路由的模型。集成管理 token 与 OIDC token 不能用于此接口。
 
 兼容 OpenAI 的列表在根对象增加 `catalog_version: "ai-gateway.v1"`。消费方可以凭显式版本在任意部署地址解析扩展元数据，无须识别公网域名。版本缺失或不支持时，除非另行明确协商其他 profile，否则应按仅含 ID 的目录处理。模型配置仍由管理员决定，目录发现不会自动启用模型。
 

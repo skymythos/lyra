@@ -14,7 +14,8 @@ import {
   DialogActions,
   DialogBody,
   DialogContent,
-  DialogSurface
+  DialogSurface,
+  DialogTitle
 } from '@/components/ui/dialog'
 import { Dropdown, Option } from '@/components/ui/select'
 import { Radio, Table as TDesignTable } from 'tdesign-react'
@@ -599,9 +600,9 @@ export default function AuditView() {
             <DialogContent>
               {selected?.platformScope === sessionKey ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-                  <Text as="h2" size={500} weight="semibold">
+                  <DialogTitle>
                     {actionLabel(selected.entry.action, copy)}
-                  </Text>
+                  </DialogTitle>
                   <div className={styles.detailGrid}>
                     <Text>{copy('时间', 'Time')}</Text>
                     <Text className={styles.detailValue}>

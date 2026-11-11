@@ -1,5 +1,6 @@
 import '@/styles/auth.css'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { apiGet } from '@/api/client'
 import { Eye, EyeOff } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -27,6 +28,8 @@ export default function LoginPage() {
         <SphereBackground />
       </aside>
       <main className="auth-shell">
+        <header className="auth-identity">Mars Console</header>
+        <OIDCSignIn />
         {required ? (
           <SetupCard onInitialized={() => setInitialized(true)} />
         ) : (
@@ -35,6 +38,21 @@ export default function LoginPage() {
       </main>
     </AppThemeSurface>
   )
+}
+
+function OIDCSignIn() {
+  const { copy } = useI18n()
+  const config = useQuery({
+    queryKey: ['auth', 'oidc-config'],
+    queryFn: ({ signal }) => apiGet<{ enabled: boolean }>('/api/v1/auth/oidc/config', {}, { auth: false, signal, cache: 'no-store' }),
+    retry: false
+  })
+  if (!config.data?.enabled) return null
+  return <section className="auth-card" aria-label={copy('统一登录', 'Single sign-on')}>
+    <h2>{copy('统一登录', 'Single sign-on')}</h2>
+    <p>{copy('使用平台身份登录，无需另外设置 MaaS 密码。', 'Use your platform identity without a separate MaaS password.')}</p>
+    <Button appearance="primary" onClick={() => window.location.assign('/api/v1/auth/oidc/login')}>{copy('使用平台账号登录', 'Sign in with platform account')}</Button>
+  </section>
 }
 
 function LoginCard({ initialized }: { initialized: boolean }) {
@@ -61,7 +79,6 @@ function LoginCard({ initialized }: { initialized: boolean }) {
     <>
       <ErrorDialog error={opError} onClose={() => setOpError(null)} />
       <section className="auth-card" aria-label={copy('密码登录', 'Password sign in')}>
-      <p className="auth-eyebrow">Mars Console</p>
       <h1>{copy('登录', 'Sign in')}</h1>
       <p>{copy('使用管理员创建的账户登录。', 'Use the account created by an administrator.')}</p>
       {initialized ? (
@@ -136,7 +153,6 @@ function SetupCard({ onInitialized }: { onInitialized: () => void }) {
     <>
       <ErrorDialog error={opError} onClose={() => setOpError(null)} />
       <section className="auth-card" aria-label={copy('初始化账号密码', 'Initialize account password')}>
-      <p className="auth-eyebrow">Mars Console</p>
       <h1>{copy('初始化账号密码', 'Initialize account password')}</h1>
       <p>{copy('欢迎使用 Mars。创建首个管理员账户后，即可登录并配置平台。', 'Welcome to Mars. Create the first administrator account, then sign in to configure the platform.')}</p>
       <form onSubmit={submit} className="auth-form" noValidate>

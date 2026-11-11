@@ -1,3 +1,146 @@
+## OrbStack isolated MaaS deployment / OrbStack 独立 MaaS 部署 · 2026-10-30
+
+### English
+
+Deploy the current open-source source snapshot to namespace `maas-oss` on context `orbstack`. Preserve existing workspace changes and other namespaces. Use independent PostgreSQL, Redis, secrets and persistent volumes. No commit, remote push or real provider calls.
+
+- [x] Inspect deployment inputs, first-run flow and target cluster.
+- [x] Build task-owned ARM64 images from a fixed source snapshot.
+- [x] Initialize a fresh database and deploy the isolated workloads.
+- [x] Verify readiness, console assets, authentication and resource isolation.
+
+### 中文
+
+将当前开源代码快照部署到 `orbstack` 的 `maas-oss` namespace；保留工作区已有改动及其他 namespace。数据库、Redis、密钥和持久卷独立。不提交、不推送、不调用真实供应商。
+
+- [x] 检查部署输入、首次初始化流程和目标集群。
+- [x] 从固定源码快照构建本任务 ARM64 镜像。
+- [x] 初始化新数据库并部署隔离工作负载。
+- [x] 验证就绪、控制台资源、认证与资源隔离。
+
+### Review / 验证结果
+
+The control plane, Gateway, PostgreSQL and Redis are Ready in `maas-oss`; three independent PVCs are Bound. Application images use immutable digests. The deployment uses NodePort 31888/31880 without changing the existing shared Gateway. The empty database contains 30 tables and no users; the first-administrator form renders in the browser. Listener, SPA assets/routes, unauthenticated rejection, Redis, persistent outbox and authenticated callback capability checks passed. Other namespaces' Deployment/StatefulSet/DaemonSet/Service/ConfigMap/Secret/PVC/Gateway/HTTPRoute specifications and existing tracked source/staging match the baseline. No real provider inference, account creation, Git commit or remote Git push was performed.
+
+控制面、Gateway、PostgreSQL 与 Redis 在 `maas-oss` 全部就绪，三个独立 PVC 已绑定；应用镜像使用固定 digest。通过 NodePort 31888/31880 访问，未修改现有共享 Gateway。空库包含 30 张表且无用户，浏览器已展示首个管理员初始化表单。监听器、SPA 资源与路由、匿名拒绝、Redis、持久 outbox 及认证回调能力验证通过。其他 namespace 的上述资源配置、已有受跟踪源码及暂存区与基线一致。未调用真实供应商、创建账号、提交或远程推送 Git。
+
+Build adaptation: dependency downloads timed out in the original image build. The control plane was built from the fixed snapshot through the root Make target using Go 1.27.1 with GOOS=linux/GOARCH=arm64/CGO_ENABLED=0, then packaged with the repository runtime stage. Gateway used the repository Dockerfile with a local read-only registry cache mounted into its offline cook/build steps. Repository Dockerfiles were preserved. Local evidence and matching source archive are under `.local/orbstack-maas-oss-20261030/`.
+
+构建调整：原始镜像构建的依赖下载超时；控制面从固定快照经根 Make 入口使用 Go 1.27.1 交叉编译 Linux ARM64，再按仓库运行时阶段打包。Gateway 在原 Dockerfile 的离线 cook/build 步骤只读挂载本机依赖缓存。仓库 Dockerfile 保持原样。本地证据和对应源码归档位于 `.local/orbstack-maas-oss-20261030/`。
+
+Current changes pass the open-source checker with `--base-ref HEAD`. Its default historical check reports an existing non-English commit `fa6b38bd2948568f4baee418eba0f2938ca068a9`; no history was rewritten. Full unit/lint suites and real provider business acceptance were not run for this deployment-only task.
+
+当前改动通过 `--base-ref HEAD` 开源检查。默认历史检查报告既有提交 `fa6b38bd2948568f4baee418eba0f2938ca068a9` 的英文文案不合规，未改写历史。本次仅部署，未重跑全量单测/lint，也未执行真实供应商业务验收。
+
+### Local domain follow-up / 本地域名调整
+
+- [x] Configure `maas-oss.localhost` for the console and its `/v1` API entry; preserve the existing shared Gateway and routes.
+- [x] Persist the named backend ReferenceGrant, CORS origin and domain routing manifests; verify real HTTP responses and the browser page.
+- [x] 将控制台域名设为 `maas-oss.localhost`，API 使用同域名 `/v1`；保留现有共享 Gateway 与既有路由。
+- [x] 持久化指定后端的 ReferenceGrant、CORS 与域名路由清单，并验证实际 HTTP 请求和浏览器页面。
+
+Review: one HTTPRoute was added in the existing ingress namespace `tidemind`, with a named-Service ReferenceGrant in `maas-oss`; all application and datastore workloads remain in `maas-oss`. CORS permits the requested origin. The route is Accepted with ResolvedRefs, health and nine console assets return 200, unauthenticated console/API calls return 401, and CORS preflight returns 204. SPA deep links and the rendered first-administrator page pass. Existing Gateway and HTTPRoute specifications remain unchanged. Local evidence also records unrelated concurrent Fusion release changes; these are not part of this operation.
+
+验证：在既有入口 namespace `tidemind` 新增一条 HTTPRoute，`maas-oss` 内添加限定公开 Service 名称的 ReferenceGrant；应用和数据库工作负载仍在 `maas-oss`。CORS 已允许指定 Origin。路由 Accepted/ResolvedRefs、健康及九个控制台资源 200、控制台/API 未认证请求 401、CORS 预检 204 均通过；SPA 深链和首个管理员页面实际渲染正常。既有 Gateway 和 HTTPRoute 规格保持不变。本地证据另记录了无关的并行 Fusion 发布变化，不属于本操作。
+
+## Console audit and polish / 控制台全页面审计与精修
+
+### English
+
+Scope: audit and refine all existing console pages, sign-in and setup. Preserve the current brand, product copy, roles and authorization. Preserve the untracked PRODUCT.md and Impeccable configuration from initialization. Use isolated local services and synthetic data; do not call paid models, commit, push or deploy.
+
+- [x] Inspect the routes, implementation and rendered desktop/mobile, light/dark baseline.
+- [x] Record verified accessibility, performance, theme, responsive and implementation integrity findings.
+- [x] Repair shared and page-specific defects and add regression coverage without redesigning the product.
+- [x] Revisit every page, representative dialogs, member/admin access, keyboard and touch paths, languages and themes; run project checks and the detector.
+
+Implementation integrity: **Pass** within the audited scope. The existing purple brand, information architecture and data-oriented layouts remain coherent. Findings: **P0 0 / P1 4 / P2 5 / P3 1**, all ten finding groups addressed. Scores are an engineering assessment, not a WCAG certification or performance benchmark.
+
+| Dimension | Before / 4 | After / 4 | Evidence |
+| --- | --- | --- | --- |
+| Accessibility | 2 | 3 | Accessible field/dialog names, native actions, focus handling and contrast fixes; automated and keyboard checks below. |
+| Performance | 2 | 3 | Hidden and reduced-motion auth canvases stop continuous drawing; existing route lazy loading retained. |
+| Theming | 2 | 3 | Separate brand text and solid background tokens; verify light/dark rendered states. |
+| Responsive | 3 | 3 | Desktop/tablet/mobile layouts and emulated touch pass; device and browser coverage remains bounded. |
+| Implementation integrity | 2 | 3 | Repair inert selectors and history restoration; reduce decorative chrome without changing the product. |
+| **Total** | **11/20 — Acceptable** | **15/20 — Good** | No claim of exhaustive browser, assistive technology or model acceptance. |
+
+| Severity | Location | Verified impact and completed remedy | Standard / basis |
+| --- | --- | --- | --- |
+| P1 | `components/ui/forms.tsx`, `Field`, `Checkbox`, `Switch` | Anonymous toggles were not linked to their field labels. Link direct toggles, preserve explicit IDs and caller ARIA attributes, keep grouped controls independent, and forward both switch callbacks. | WCAG 1.3.1, 4.1.2 |
+| P1 | `features/console/views/AuditView.tsx:684` | The detail dialog lacked its accessible title relationship. Use `DialogTitle`. | WCAG 4.1.2 |
+| P1 | `styles/tokens.css`, brand text consumers, `styles/chat.css` user messages | Muted text, dark selected/link states and populated dark chat bubbles failed contrast. Use readable text tokens and a matched brand background/foreground pair; retain solid button backgrounds. | WCAG 1.4.3 |
+| P1 | `features/console/views/ChatView.tsx:169` | Cancelled history restoration could permanently show an empty history. Retry cancelled reads and commit a complete result. Account changes invalidate old reads; late restoration retains the list without overriding a new user selection. | Observed history loss in production assets; async state integrity |
+| P2 | `ChatView.tsx`, `AuditView.tsx`, `styles/chat.css` | Conversation actions and audit details lacked consistent native keyboard behavior. Use sibling native conversation/open-delete buttons and a native audit detail action. Hide the closed mobile sidebar from focus, manage open/close focus, and give mobile deletion a 44px target. | WCAG 2.1.1, 2.4.3, 2.4.7 |
+| P2 | `ConsoleLayout.styles.css`, `AuditView.styles.css`, `LogsView.styles.css`, `LlmRequestDetailDrawer.styles.css` | Spaces before pseudo-classes made intended hover/focus selectors ineffective. Repair selectors and add explicit navigation focus treatment. | Keyboard focus visibility and intended interaction feedback |
+| P2 | `SupplyView.tsx:2184`, `2255`, `2331` | Provider/protocol filters could lack a name while loading. Add localized explicit accessible labels. | WCAG 4.1.2 |
+| P2 | `root.tsx:38` | An outer main landmark wrapped page-owned main landmarks. Remove the redundant wrapper. | HTML landmark semantics |
+| P2 | `components/auth/SphereBackground.tsx:228` | The hidden mobile canvas continued scheduling animation. Gate drawing by viewport, visibility and live reduced-motion preference, with complete cleanup. | Reduced-motion preference and unnecessary background work |
+| P3 | `styles/auth.css`, `pages/LoginPage.tsx`, `ConsoleLayout.styles.css` | Repeated grid decoration, heavy card shadow and an active-item stripe added visual noise. Simplify surfaces and move the unchanged brand label into its own header; preserve clear active navigation. | Impeccable integrity review |
+
+Verification:
+
+- Production assets, with 38 asset resources and no Vite source modules, were served locally against an isolated real control plane, PostgreSQL and Redis. Providers, models, users, balances, usage and chat messages were synthetic. No upstream inference was requested.
+- The 14 admin page types are overview, API keys, providers, supply models, model catalog, chat, provider ledger, members, projects, health, call logs, audit, billing and profile. The matrix covers EN/ZH × light/dark × 1440px desktop, 1024px tablet and 390px mobile: **168 captures**, no document overflow, one main landmark per page, correct locale/theme and no captured page errors. All 12 chat captures were refreshed after the final chat fixes.
+- The provider-specific model deep link, sign-in/setup states, provider dialog, audit detail and mobile log filters were inspected separately. Setup layout used a bootstrap-status fixture after initial real bootstrap; the final layout fixture did not submit setup again.
+- **34 page/theme axe checks** across the 14 admin pages, login, setup and provider-model deep link have zero reported WCAG A/AA tag violations after targeted rechecks. This does not establish complete WCAG conformance.
+- An independent member session visited all eight member pages. Admin navigation was absent, direct admin navigation returned to API keys, and the provider API returned the existing permission-denied envelope (`HTTP 200`, `code 40301`). Member UI made no provider/model management queries. Chromium touch emulation opened and closed the global and chat drawers.
+- Label click and Space toggle the provider switch. Space opens audit details and conversations; dialog/sidebar close restores focus. Mobile conversation deletion is independent and 44×44px. A 1.2-second delayed IndexedDB read preserves a newly started chat while retaining history; normal reload restores messages. A 600px-high dialog and 200% CSS zoom remain usable without document overflow; CSS zoom is not browser zoom.
+- In separate 300ms canvas samples: desktop 36 draws, hidden mobile 0, reduced motion 0, and motion resumed 37. These samples confirm scheduling behavior, not a performance benchmark.
+- `CHECK_BASE_REF=HEAD make verify-control-plane` passed, including Go checks, frontend lint/typecheck/build and tests. The final frontend lint, typecheck, production build and **68 tests** passed again after the localized fixes. Three new server-rendered form contract tests cover label/ID association, grouped controls and caller ARIA preservation. `git diff --check` and the open-source checker passed. Independent read-only review found no blocking regression.
+
+Detector disposition: one scan returned nine findings. Two current-page decorations were removed. The Markdown blockquote border remains as a semantic quote marker. Six findings concern unused legacy selectors in `globals.css` or unimported `token-factory.css`; no current route references those surfaces. These are explicit dispositions, not a claim of a zero-finding detector run. Future cleanup can remove the legacy styles as a separate task.
+
+Evidence: local scripts and JSON results are in `.local/ui-polish-20261030/`; before/after captures are in `output/playwright/console-polish/`. Neither directory is published. The task-owned services, containers and browser were stopped; pre-existing services and initialization files were preserved. Physical devices, WebKit, screen readers, true browser zoom, live provider inference and production deployment were not tested. Keep the current route-based layouts, scoped authorization, local conversation storage and bilingual copy. For future UI changes, run `$impeccable audit`, address verified findings, then finish with `$impeccable polish`.
+
+### 中文
+
+范围：审计并精修全部现有控制台页面、登录和初始化页面，保留当前品牌、产品文案、角色和授权规则；保留初始化留下的未跟踪 PRODUCT.md 和 Impeccable 配置。使用隔离本地服务及合成数据，不调用付费模型，不提交、推送或部署。
+
+- [x] 检查路由、实现，以及桌面/移动端、亮色/暗色渲染基线。
+- [x] 记录已验证的无障碍、性能、主题、响应式和实现完整性问题。
+- [x] 修复共享和页面局部缺陷，补充回归验证，不重设计产品。
+- [x] 回访全部页面、代表弹窗、成员/管理员权限、键盘和触控路径、语言和主题，执行项目检查和检测器。
+
+实现完整性：审计范围内**通过**。现有紫色品牌、信息架构和数据型布局保持一致。发现问题组：**P0 0 / P1 4 / P2 5 / P3 1**，共十组，均已处理。评分属于工程判断，不等于 WCAG 认证或性能基准。
+
+| 维度 | 修复前 / 4 | 修复后 / 4 | 证据 |
+| --- | --- | --- | --- |
+| 无障碍 | 2 | 3 | 修复字段/弹窗命名、原生操作入口、焦点和对比度；自动与键盘检查见下文。 |
+| 性能 | 2 | 3 | 隐藏或减少动态效果时，鉴权画布停止持续绘制；保留现有路由懒加载。 |
+| 主题 | 2 | 3 | 分离品牌文字和实心背景 token，验证亮暗主题的实际状态。 |
+| 响应式 | 3 | 3 | 桌面、平板、手机布局及模拟触控通过；设备与浏览器覆盖仍有限。 |
+| 实现完整性 | 2 | 3 | 修复失效选择器和历史恢复，减少装饰，保留产品原貌。 |
+| **总分** | **11/20 — Acceptable** | **15/20 — Good** | 不宣称完成所有浏览器、辅助技术或模型业务验收。 |
+
+| 严重程度 | 位置 | 已验证影响与完成的修复 | 标准 / 依据 |
+| --- | --- | --- | --- |
+| P1 | `components/ui/forms.tsx` 的 `Field`、`Checkbox`、`Switch` | 无自身标签的开关未关联字段标签。关联直接子开关，保留显式 ID 和调用方 ARIA 属性，保持组合控件独立，并转发两种开关回调。 | WCAG 1.3.1、4.1.2 |
+| P1 | `features/console/views/AuditView.tsx:684` | 详情弹窗缺少可访问标题关系，改用 `DialogTitle`。 | WCAG 4.1.2 |
+| P1 | `styles/tokens.css`、品牌文字使用处、`styles/chat.css` 用户消息 | 次要文字、暗色选中/链接状态及有内容的暗色聊天气泡对比度不足。使用可读文字 token 与配对的品牌背景/前景，保留实心按钮背景。 | WCAG 1.4.3 |
+| P1 | `features/console/views/ChatView.tsx:169` | 历史恢复被取消后可能永久显示空列表。允许被取消的读取重试，完整读取后统一提交；账户变化使旧读取失效，迟到的恢复仍填充列表，但不覆盖用户的新选择。 | 生产产物中复现的历史不可见问题；异步状态完整性 |
+| P2 | `ChatView.tsx`、`AuditView.tsx`、`styles/chat.css` | 会话操作和审计详情缺少一致的原生键盘行为。使用并列原生打开/删除按钮和审计详情按钮；关闭的移动会话栏退出焦点路径，管理开关焦点，并将移动删除目标扩大至 44px。 | WCAG 2.1.1、2.4.3、2.4.7 |
+| P2 | `ConsoleLayout.styles.css`、`AuditView.styles.css`、`LogsView.styles.css`、`LlmRequestDetailDrawer.styles.css` | 伪类前的空格使预期 hover/focus 选择器失效。修正选择器，补充明确的导航焦点样式。 | 键盘焦点可见性和预期交互反馈 |
+| P2 | `SupplyView.tsx:2184`、`2255`、`2331` | 供应商/协议筛选器在加载时可能无名称，补充本地化可访问标签。 | WCAG 4.1.2 |
+| P2 | `root.tsx:38` | 外层 main 包裹页面已有 main，移除冗余包装。 | HTML 地标语义 |
+| P2 | `components/auth/SphereBackground.tsx:228` | 手机隐藏画布仍持续调度动画。按视口、页面可见性和动态变化的减少动态效果偏好控制绘制，并完整清理监听。 | 减少动态效果偏好及无效后台工作 |
+| P3 | `styles/auth.css`、`pages/LoginPage.tsx`、`ConsoleLayout.styles.css` | 重复网格装饰、厚重卡片阴影和导航色条增加视觉噪声。简化表面，将不变的品牌名称移到独立页头，保留明确的导航选中状态。 | Impeccable 完整性审查 |
+
+验证：
+
+- 本地提供生产构建产物，观察到 38 个产物资源且无 Vite 源码模块，连接隔离的真实控制面、PostgreSQL 和 Redis。供应商、模型、用户、余额、用量和聊天消息均为合成数据，未发起上游推理。
+- 14 类管理员页面为概览、API 密钥、供应商、供应模型、模型目录、对话、供应商账本、成员、项目、健康、调用日志、审计、用量账单和个人资料。覆盖中英文 × 亮暗主题 × 1440px 桌面、1024px 平板、390px 手机，共 **168 份截图**；无文档级横向溢出，每页一个 main，语言/主题正确，未捕获页面异常。最终 Chat 修复后已刷新其全部 12 份截图。
+- 另行检查供应商模型深链、登录/初始化状态、供应商弹窗、审计详情和移动日志筛选。初次真实初始化之后，最终初始化布局使用 bootstrap 状态夹具展示，未再次提交初始化。
+- 14 类管理员页面、登录、初始化和供应商模型深链共 **34 组页面/主题 axe 检查**，针对性复检后 WCAG A/AA 标签下报告的违规为零；这不等于完整 WCAG 合规证明。
+- 独立成员会话访问全部八个成员页面：无管理员导航，直接访问管理员页面回到 API 密钥；供应商 API 返回原有权限拒绝业务信封（`HTTP 200`、`code 40301`）。成员界面未查询供应商/模型管理接口。Chromium 模拟触控完成全局菜单和会话抽屉开关。
+- 点击标签和空格键均可切换供应商开关；空格可打开审计详情和会话，关闭弹窗/侧栏恢复焦点；移动会话删除独立且为 44×44px。IndexedDB 延迟 1.2 秒时，新会话不被迟到历史覆盖且保留历史列表；正常重载恢复消息。600px 短窗口弹窗和 200% CSS 缩放仍可操作且无文档横向溢出；CSS 缩放不等于浏览器缩放。
+- 分别采样 300ms：桌面绘制 36 次、手机隐藏状态 0 次、减少动态效果状态 0 次、恢复动态效果后 37 次。这只证明调度行为，不构成性能基准。
+- `CHECK_BASE_REF=HEAD make verify-control-plane` 通过，包含 Go 检查、前端 lint/typecheck/build 和测试；局部修复后再次通过最终前端 lint、typecheck、生产构建及 **68 项测试**。新增三个服务端渲染表单合同测试，覆盖标签/ID 关联、组合控件和调用方 ARIA 保留。`git diff --check` 和开源检查通过；独立只读复核未发现阻断性回归。
+
+检测器处置：运行一次得到九条提示。已移除两处当前界面装饰；Markdown blockquote 边框保留为语义引用标记；六条来自 `globals.css` 未使用的旧选择器或未导入的 `token-factory.css`，当前路由未引用这些界面。这里记录的是明确处置，不宣称检测器零提示；旧样式可作为独立任务清理。
+
+证据：本地脚本和 JSON 结果位于 `.local/ui-polish-20261030/`，前后截图位于 `output/playwright/console-polish/`，两者均不发布。本次专用服务、容器和浏览器均已关闭，原有服务及初始化文件保持不变。未验证物理设备、WebKit、屏幕阅读器、真正浏览器缩放、真实供应商推理或生产部署。保留现有按路由组织的布局、授权隔离、本地会话存储和双语文案。后续界面变更先用 `$impeccable audit` 检查并处理实证问题，最后以 `$impeccable polish` 收尾。
+
 ## Model discovery metadata parity / 模型发现元数据对齐
 
 ### English
@@ -902,3 +1045,17 @@ Compose 基础、TLS 和本地开发配置使用临时 env 解析通过；模拟
 补充 Redis/TLS 验收：使用本地缓存 Redis 镜像新建普通与仅 TLS 两个一次性实例，随机容器名、随机 loopback 端口、独立测试口令及内存数据目录，不连接既有 Redis。临时自建 CA 签发带 127.0.0.1/localhost SAN 的服务证书，不修改系统信任库。显式执行 cargo test -p lyra-engine --lib <feature-flag> --locked adapters::sessionredis::tests::real_redis -- --ignored --nocapture --test-threads=1，分别使用 --all-features 和 --no-default-features。真实 Redis 测试验证 20 个并发 claim 仅一个成功、未完成父节点不可使用、完成记录不可覆写及客户端 owner 隔离；真实 TLS 测试验证受信 CA 下会话写读成功、未受信证书返回 SessionStoreUnavailable。两种配置全部通过，无需修改生产代码或测试。专属容器、内存数据和临时 CA/私钥/证书已清理，未提交、推送或部署。
 
 提交整理补充：用户后续授权先单独提交同步 usage 前置，再提交 Lyra 闭环，其他 UI、初始化资产及本地部署历史继续保留在工作区。两份提交候选分别从干净基线在隔离工作树中完成 CHECK_BASE_REF=HEAD make verify；Lyra 候选的 Console 为 69 项测试，不含前轮其他 UI 修改新增的测试，Rust/Go 与真实结算、Lyra 全栈回归均通过。前轮浏览器和镜像证据对应完整工作区快照，本次没有重新构建与发布提交镜像。整理同时修订源码导入阶段遗留的许可说明及 combined 角色提示，并补上升级脚本的 CI 触发条件；不推送或部署。
+
+## 文本及决策协议与 TDesign 迁移 · 2026-11-11
+
+- [ ] 分离模型对外协议与供给上游协议，生成原生或转换执行路径并保持零权重过滤。
+- [ ] 实现 Responses → Messages、Responses → Chat、Messages → Chat 与决策双向转换，明确不支持能力。
+- [ ] 贯通模型管理、供应商价格、用量、结算与 JSON 日志和指标；不引入 Trace。
+- [ ] 将控制台页面及共享交互控件迁移到 TDesign React，保持业务、双语、主题及权限。
+- [ ] 运行相关自动检查及浏览器验证，记录真实供应商与计费验证缺口。
+
+### Review / 验证结果
+
+进行中；本任务从现有包含并行改动的工作区开始，保留已有改动。
+
+阶段记录：模型 exposed_protocols 的 NULL/空列表/明确协议及同协议供给投影、Reserve 和控制台直连选择已实现；隔离 PostgreSQL/Redis 与本地 fixture Gateway 验证允许及拒绝路径，非真实供应商验收。004 迁移与初始化/升级脚本的重复执行和数据保留已验证。跨协议模块尚未接入请求与结算链路，TDesign 页面迁移仍在进行。

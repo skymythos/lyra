@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ai-gateway.name" . }}-gateway
+  labels:
+    {{- include "ai-gateway.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: gateway}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: gateway}
+      annotations:
+        checksum/configuration: {{ toJson (dict "redis" .Values.redis "secret" .Values.existingSecret) | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {fsGroup: 10001, fsGroupChangePolicy: OnRootMismatch}
+      terminationGracePeriodSeconds: 60
+      {{- with .Values.images.pullSecrets }}
+      imagePullSecrets: {{ toJson . }}
+      {{- end }}
+      containers:
+        - name: gateway
+          image: {{ .Values.images.gateway | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "ai-gateway.runtimeSecurity" . | nindent 12 }}
+          env:
+            - {name: ADDR, value: "0.0.0.0:8080"}
+            - {name: METRICS_ADDR, value: "127.0.0.1:9090"}
+            - {name: REDIS_ADDR, value: {{ .Values.redis.address | quote }}}
+            - {name: REDIS_DB, value: {{ .Values.redis.db | toString | quote }}}
+            - {name: REDIS_TLS, value: {{ .Values.redis.tls | toString | quote }}}
+            - {name: GATEWAY_INSTANCE_ID, value: {{ include "ai-gateway.name" . | quote }}}
+            - {name: PLATFORM_USAGE_REPORT_URL, value: {{ printf "http://%s-internal:18889/inner/api/v1/gateway/usage/report" (include "ai-gateway.name" .) | quote }}}
+            - {name: PLATFORM_HYDRATE_URL, value: {{ printf "http://%s-internal:18889/inner/api/v1/apikey/hydrate" (include "ai-gateway.name" .) | quote }}}
+            - {name: LYRA_ENGINE_URL, value: "http://127.0.0.1:8082"}
+            - {name: LYRA_INTERNAL_ADDR, value: "127.0.0.1:8081"}
+            {{- range $name, $key := dict "PLATFORM_GATEWAY_TOKEN" "gateway-callback-token" "LYRA_ENGINE_TOKEN" "lyra-engine-token" "LYRA_GATEWAY_TOKEN" "lyra-gateway-token" "LYRA_DELEGATION_KEY" "lyra-delegation-key" }}
+            {{- include "ai-gateway.secretEnv" (dict "name" $name "key" $key "secret" $.Values.existingSecret) | nindent 12 }}
+            {{- end }}
+            {{- include "ai-gateway.secretEnv" (dict "name" "REDIS_PASSWORD" "key" .Values.redis.passwordKey "secret" .Values.redis.existingSecret) | nindent 12 }}
+          ports: [{name: public, containerPort: 8080}]
+          startupProbe: {httpGet: {path: /ready, port: public}, periodSeconds: 2, failureThreshold: 90}
+          readinessProbe: {httpGet: {path: /ready, port: public}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /health, port: public}, periodSeconds: 15}
+          resources: {{ toJson .Values.gateway.resources }}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+        - name: engine
+          image: {{ .Values.images.gateway | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "ai-gateway.runtimeSecurity" . | nindent 12 }}
+          env:
+            - {name: AI_GATEWAY_MODE, value: engine}
+            - {name: ADDR, value: "127.0.0.1:8082"}
+            - {name: GATEWAY_INTERNAL_URL, value: "http://127.0.0.1:8081"}
+            - {name: PLATFORM_INTERNAL_URL, value: {{ printf "http://%s-internal:18889" (include "ai-gateway.name" .) | quote }}}
+            - {name: LYRA_REPORT_OUTBOX_DIR, value: /var/lib/lyra-engine/reports}
+            - {name: LYRA_SESSION_REDIS_ADDR, value: {{ .Values.redis.address | quote }}}
+            - {name: LYRA_SESSION_REDIS_DB, value: {{ .Values.redis.db | toString | quote }}}
+            - {name: LYRA_SESSION_REDIS_TLS, value: {{ .Values.redis.tls | toString | quote }}}
+            {{- range $name, $key := dict "LYRA_GATEWAY_TOKEN" "lyra-gateway-token" "LYRA_ENGINE_TOKEN" "lyra-engine-token" "LYRA_PLATFORM_TOKEN" "internal-api-token" "LYRA_EXECUTION_REPORT_TOKEN" "gateway-callback-token" }}
+            {{- include "ai-gateway.secretEnv" (dict "name" $name "key" $key "secret" $.Values.existingSecret) | nindent 12 }}
+            {{- end }}
+            {{- include "ai-gateway.secretEnv" (dict "name" "LYRA_SESSION_REDIS_PASSWORD" "key" .Values.redis.passwordKey "secret" .Values.redis.existingSecret) | nindent 12 }}
+          startupProbe:
+            exec: {command: [curl, --fail, --silent, "http://127.0.0.1:8082/ready"]}
+            periodSeconds: 2
+            failureThreshold: 90
+          readinessProbe:
+            exec: {command: [curl, --fail, --silent, "http://127.0.0.1:8082/ready"]}
+            periodSeconds: 5
+          resources: {{ toJson .Values.engine.resources }}
+          volumeMounts:
+            - {name: reports, mountPath: /var/lib/lyra-engine}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: reports
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-reports" (include "ai-gateway.name" .)) .Values.persistence.existingClaim | quote }}
+        - {name: tmp, emptyDir: {}}

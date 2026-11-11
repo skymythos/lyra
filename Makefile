@@ -38,6 +38,11 @@ check:
 	$(PYTHON) tools/check_open_source.py
 	$(PYTHON) -m unittest discover -s scripts -p 'test_*.py'
 
+.PHONY: verify-deployment
+verify-deployment:
+	$(PYTHON) deploy/helm/test-chart.py
+	$(PYTHON) deploy/test-migrations.py
+
 verify-control-plane:
 	$(MAKE) -C control-plane check
 
@@ -84,11 +89,15 @@ upgrade-lyra: init
 
 # Each migration is atomic and the sequence stops on the first failure.
 migrate-upgrade:
-	@set -e; for pattern in 004 005 006 007 008 009 010 011 012; do \
+	@set -e; for pattern in 003 004 005 006 007 008 009 010 011 012; do \
 	  set -- control-plane/migrations/$${pattern}_*.sql; \
 	  test -f "$$1" && test "$$#" -eq 1 || { echo "Expected exactly one migration for $$pattern" >&2; exit 1; }; \
 	  echo "Applying $$1"; \
-	  $(COMPOSE) exec -T postgres psql -U controlplane -d controlplane -v ON_ERROR_STOP=1 --single-transaction < "$$1"; \
+		  if [ "$$pattern" = 003 ]; then \
+	    $(COMPOSE) exec -T postgres psql -U controlplane -d controlplane -v ON_ERROR_STOP=1 < "$$1"; \
+	  else \
+	    $(COMPOSE) exec -T postgres psql -U controlplane -d controlplane -v ON_ERROR_STOP=1 --single-transaction < "$$1"; \
+	  fi; \
 	done
 
 down:

@@ -1,0 +1,7 @@
+**
+!LICENSE
+!control-plane/
+!control-plane/migrations/
+!control-plane/migrations/*.sql
+!deploy/
+!deploy/migrate.sh

@@ -2,7 +2,7 @@
 
 [English](model-catalog.md) · [简体中文](model-catalog.zh-CN.md)
 
-`GET /v1/models` accepts a personal or project model API key. The response contains only models authorized for that key and supported by configured routes.
+`GET /v1/models` accepts a personal or project model API key. The response contains only models authorized for that key and supported by configured routes. Integration management tokens and OIDC tokens do not authorize this endpoint.
 
 The OpenAI-compatible list adds `catalog_version: "ai-gateway.v1"` at its root. Consumers may use this explicit version to parse additional metadata at any deployment URL, without recognizing a public hostname. An absent or unsupported version must be treated as an ID-only catalog unless another profile was explicitly negotiated. Model configuration remains an administrator decision; discovery does not enable models automatically.
 
