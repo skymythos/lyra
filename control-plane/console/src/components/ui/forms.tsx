@@ -38,7 +38,7 @@ function SwitchFormInput({
       defaultChecked={checked}
       aria-hidden="true"
       tabIndex={-1}
-      style={{ position: 'absolute', opacity: 0, pointerEvents: 'none', width: 1, height: 1 }}
+      style={{ position: 'absolute', top: 0, left: 0, opacity: 0, pointerEvents: 'none', width: 1, height: 1 }}
     />
   )
 }
@@ -483,7 +483,7 @@ export function Checkbox({
         data-slot="checkbox-field"
         data-size={size}
         className={cn(
-          'ui-checkbox-field inline-flex min-h-8 items-center gap-2 text-sm',
+          'relative ui-checkbox-field inline-flex min-h-8 items-center gap-2 text-sm',
           className
         )}>
         <span
@@ -546,7 +546,7 @@ export function Checkbox({
     <span
       data-slot="checkbox-field"
       data-size={size}
-      className={cn('ui-checkbox-field inline-flex min-h-8 items-center gap-2 text-sm', className)}>
+      className={cn('relative ui-checkbox-field inline-flex min-h-8 items-center gap-2 text-sm', className)}>
       <CheckboxPrimitive.Root
         {...props}
         asChild
@@ -622,7 +622,7 @@ export function Switch({
     return (
       <span
         data-slot="switch-field"
-        className={cn('ui-switch-field inline-flex min-h-8 items-center gap-2 text-sm', className)}>
+        className={cn('relative ui-switch-field inline-flex min-h-8 items-center gap-2 text-sm', className)}>
         <SwitchPrimitive.Root
           {...props}
           id={inputId}
@@ -662,7 +662,7 @@ export function Switch({
   return (
     <span
       data-slot="switch-field"
-      className={cn('ui-switch-field inline-flex min-h-8 items-center gap-2 text-sm', className)}>
+      className={cn('relative ui-switch-field inline-flex min-h-8 items-center gap-2 text-sm', className)}>
       <SwitchControl
         {...props}
         id={inputId}

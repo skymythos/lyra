@@ -16,6 +16,13 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 )
 
+const (
+	// Upstream catalogs with full pricing metadata can exceed 4 MiB.
+	maxSupplyCatalogResponseBytes = 32 * 1024 * 1024
+	maxSupplyCatalogModels        = 10000
+	maxSupplyImportModels         = 2000
+)
+
 var supplySlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
 // Model slugs additionally allow dots and underscores because versioned
@@ -220,8 +227,8 @@ func supplyCatalogGet(ctx context.Context, req *http.Request) ([]byte, error) {
 		}
 		return nil, apierr.New(apierr.ValidationFailed, message)
 	}
-	raw, err := io.ReadAll(io.LimitReader(response.Body, 4*1024*1024+1))
-	if err != nil || len(raw) > 4*1024*1024 {
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxSupplyCatalogResponseBytes+1))
+	if err != nil || len(raw) > maxSupplyCatalogResponseBytes {
 		return nil, apierr.New(apierr.ValidationFailed, "provider catalog response exceeds limit")
 	}
 	return raw, nil
@@ -302,7 +309,7 @@ func parseAnthropicModelCatalog(raw []byte) ([]SupplyCatalogModel, error) {
 	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Data == nil {
 		return nil, apierr.New(apierr.ValidationFailed, "invalid provider model catalog")
 	}
-	if len(envelope.Data) > 2000 {
+	if len(envelope.Data) > maxSupplyCatalogModels {
 		return nil, apierr.New(apierr.ValidationFailed, "too many catalog models")
 	}
 	out := make([]SupplyCatalogModel, 0, len(envelope.Data))
@@ -360,7 +367,7 @@ func parseGeminiModelCatalog(raw []byte) ([]SupplyCatalogModel, error) {
 	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Models == nil {
 		return nil, apierr.New(apierr.ValidationFailed, "invalid provider model catalog")
 	}
-	if len(envelope.Models) > 2000 {
+	if len(envelope.Models) > maxSupplyCatalogModels {
 		return nil, apierr.New(apierr.ValidationFailed, "too many catalog models")
 	}
 	out := make([]SupplyCatalogModel, 0, len(envelope.Models))
@@ -415,7 +422,7 @@ func parseOpenAIModelsLenient(raw []byte) ([]SupplyCatalogModel, error) {
 	if len(entries) == 0 {
 		return nil, apierr.New(apierr.ValidationFailed, "invalid provider model catalog")
 	}
-	if len(entries) > 2000 {
+	if len(entries) > maxSupplyCatalogModels {
 		return nil, apierr.New(apierr.ValidationFailed, "too many catalog models")
 	}
 	perTokenToPer1M := func(value string) *string {
@@ -517,8 +524,10 @@ func upstreamErrorSnippet(body io.Reader) string {
 	return snippet
 }
 
-// ParseSupplyCatalog reads the public /v1/models contract. Unknown prices remain
-// null, including tiered and time-dependent prices that require manual review.
+// ParseSupplyCatalog reads the public /v1/models contract, selecting the
+// highest valid non-negative price across pricing_headline, price_items, and
+// time_range_prices (including above_threshold tiers). Prices remain null when
+// no known unit price is present.
 func ParseSupplyCatalog(raw []byte, providerProtocols []string) ([]SupplyCatalogModel, error) {
 	var envelope struct {
 		Object string `json:"object"`
@@ -535,7 +544,7 @@ func ParseSupplyCatalog(raw []byte, providerProtocols []string) ([]SupplyCatalog
 	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Object != "list" || envelope.Data == nil {
 		return nil, apierr.New(apierr.ValidationFailed, "invalid provider model catalog")
 	}
-	if len(envelope.Data) > 2000 {
+	if len(envelope.Data) > maxSupplyCatalogModels {
 		return nil, apierr.New(apierr.ValidationFailed, "too many catalog models")
 	}
 	mapping := map[string]string{"chat_completions": "openai_chat_completions", "responses": "openai_responses", "embeddings": "openai_embeddings", "anthropic_messages": "anthropic_messages", "gemini_generate_content": "gemini_generate_content"}
@@ -559,38 +568,122 @@ func ParseSupplyCatalog(raw []byte, providerProtocols []string) ([]SupplyCatalog
 		}
 		item.Protocols = narrowEmbeddingProtocols(item.Protocols, item.Name)
 		item.RawPricing, _ = json.Marshal(map[string]any{"pricing_headline": m.PricingHeadline, "price_items": m.PriceItems, "time_range_prices": m.TimeRangePrices})
-		if len(m.TimeRangePrices) == 0 || string(m.TimeRangePrices) == "null" || string(m.TimeRangePrices) == "[]" {
-			price := func(key string) *string {
-				value := m.PricingHeadline[key]
-				if len(value) == 0 || string(value) == "null" {
-					return nil
-				}
-				var text string
-				if json.Unmarshal(value, &text) != nil {
-					text = string(value)
-				}
-				d, e := money.ParseDecimal(text)
-				if e != nil || d.Sign() < 0 {
-					return nil
-				}
-				text = d.String()
-				return &text
-			}
-			item.InputPrice = price("input_usd_per_1m")
-			item.OutputPrice = price("output_usd_per_1m")
-			item.CachedInputPrice = price("cached_input_usd_per_1m")
-		}
+		item.InputPrice, item.OutputPrice, item.CachedInputPrice = resolveMaxCatalogPrices(m.PricingHeadline, m.PriceItems, m.TimeRangePrices)
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+func parseCatalogNonNegativeDecimal(raw json.RawMessage) (*money.Decimal, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+	var text string
+	if json.Unmarshal(raw, &text) != nil {
+		text = string(raw)
+	}
+	d, err := money.ParseDecimal(text)
+	if err != nil || d.Sign() < 0 {
+		return nil, false
+	}
+	return &d, true
+}
+
+func updateMaxCatalogDecimal(dst **money.Decimal, raw json.RawMessage) {
+	candidate, ok := parseCatalogNonNegativeDecimal(raw)
+	if !ok {
+		return
+	}
+	if *dst == nil || candidate.Cmp(**dst) > 0 {
+		*dst = candidate
+	}
+}
+
+func collectCatalogHeadlineMax(headline map[string]json.RawMessage, maxInput, maxOutput, maxCached **money.Decimal) {
+	if len(headline) == 0 {
+		return
+	}
+	for _, key := range []string{"input_usd_per_1m", "effective_input_usd_per_1m"} {
+		updateMaxCatalogDecimal(maxInput, headline[key])
+	}
+	for _, key := range []string{"output_usd_per_1m", "effective_output_usd_per_1m"} {
+		updateMaxCatalogDecimal(maxOutput, headline[key])
+	}
+	updateMaxCatalogDecimal(maxCached, headline["cached_input_usd_per_1m"])
+	if rawTier := headline["above_threshold"]; len(rawTier) > 0 && string(rawTier) != "null" {
+		var tier map[string]json.RawMessage
+		if json.Unmarshal(rawTier, &tier) == nil {
+			for _, key := range []string{"input_usd_per_1m", "effective_input_usd_per_1m"} {
+				updateMaxCatalogDecimal(maxInput, tier[key])
+			}
+			for _, key := range []string{"output_usd_per_1m", "effective_output_usd_per_1m"} {
+				updateMaxCatalogDecimal(maxOutput, tier[key])
+			}
+			updateMaxCatalogDecimal(maxCached, tier["cached_input_usd_per_1m"])
+		}
+	}
+}
+
+func collectCatalogItemsMax(raw json.RawMessage, maxInput, maxOutput, maxCached **money.Decimal) {
+	if len(raw) == 0 || string(raw) == "null" || string(raw) == "[]" {
+		return
+	}
+	var items []struct {
+		ID    string          `json:"id"`
+		Price json.RawMessage `json:"price"`
+		Unit  string          `json:"unit"`
+	}
+	if json.Unmarshal(raw, &items) != nil {
+		return
+	}
+	for _, it := range items {
+		unit := strings.TrimSpace(it.Unit)
+		if unit != "" && !strings.EqualFold(unit, priceUnitPerMillionTokens) {
+			continue
+		}
+		switch it.ID {
+		case "input", "input_text", "input_above_threshold", "input_text_long":
+			updateMaxCatalogDecimal(maxInput, it.Price)
+		case "output", "output_text", "output_above_threshold":
+			updateMaxCatalogDecimal(maxOutput, it.Price)
+		case "cache_read", "cached_input", "cached_input_above_threshold":
+			updateMaxCatalogDecimal(maxCached, it.Price)
+		}
+	}
+}
+
+func resolveMaxCatalogPrices(pricingHeadline map[string]json.RawMessage, priceItems, timeRangePrices json.RawMessage) (inputPrice, outputPrice, cachedInputPrice *string) {
+	var maxInput, maxOutput, maxCached *money.Decimal
+	collectCatalogHeadlineMax(pricingHeadline, &maxInput, &maxOutput, &maxCached)
+	collectCatalogItemsMax(priceItems, &maxInput, &maxOutput, &maxCached)
+	if len(timeRangePrices) > 0 && string(timeRangePrices) != "null" && string(timeRangePrices) != "[]" {
+		var ranges []struct {
+			PricingHeadline map[string]json.RawMessage `json:"pricing_headline"`
+			PriceItems      json.RawMessage            `json:"price_items"`
+		}
+		if json.Unmarshal(timeRangePrices, &ranges) == nil {
+			for _, tr := range ranges {
+				collectCatalogHeadlineMax(tr.PricingHeadline, &maxInput, &maxOutput, &maxCached)
+				collectCatalogItemsMax(tr.PriceItems, &maxInput, &maxOutput, &maxCached)
+			}
+		}
+	}
+	format := func(d *money.Decimal) *string {
+		if d == nil {
+			return nil
+		}
+		s := d.String()
+		return &s
+	}
+	return format(maxInput), format(maxOutput), format(maxCached)
 }
 
 func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID int64, entries []SupplyImportEntry) ([]SupplyModel, error) {
 	if err := uc.authorizeManagement(ctx, userID); err != nil {
 		return nil, err
 	}
-	if len(entries) == 0 || len(entries) > 200 {
-		return nil, apierr.New(apierr.ValidationFailed, "select between 1 and 200 models")
+	if len(entries) == 0 || len(entries) > maxSupplyImportModels {
+		return nil, apierr.New(apierr.ValidationFailed, "select between 1 and 2000 models")
 	}
 	repo, ok := uc.repo.(SupplyCatalogRepo)
 	if !ok {

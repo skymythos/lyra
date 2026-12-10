@@ -1,6 +1,10 @@
 package biz
 
 import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -17,8 +21,8 @@ func TestSupplyCatalogPreservesContractAndUnknownPricing(t *testing.T) {
 	if models[0].InputPrice == nil || *models[0].InputPrice != "0.123456789123456789" || models[0].CachedInputPrice != nil {
 		t.Fatalf("exact/unknown price: %+v", models[0])
 	}
-	if models[1].InputPrice != nil || !strings.Contains(string(models[1].RawPricing), "00:00") {
-		t.Fatalf("time-dependent pricing must require review: %+v", models[1])
+	if models[1].InputPrice == nil || *models[1].InputPrice != "0.5" || !strings.Contains(string(models[1].RawPricing), "00:00") {
+		t.Fatalf("time-dependent pricing headline must still project max price: %+v", models[1])
 	}
 }
 func TestSupplyCatalogRejectsInvalidAndDoesNotInventProtocols(t *testing.T) {
@@ -169,5 +173,123 @@ func TestParseOpenAIModelsLenient(t *testing.T) {
 		if _, err := parseOpenAIModelsLenient([]byte(bad)); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
+	}
+}
+
+func TestSupplyCatalogSelectsHighestPriceAcrossTimeRangesAndTiers(t *testing.T) {
+	raw := []byte(`{
+		"object": "list",
+		"data": [
+			{
+				"id": "deepseek-v4.1-flash-1017",
+				"capabilities": {"chat_completions": true, "responses": true},
+				"pricing_headline": {
+					"input_usd_per_1m": 0.15,
+					"output_usd_per_1m": 0.6,
+					"cached_input_usd_per_1m": 0.015,
+					"above_threshold": {"threshold_tokens": 200000}
+				},
+				"price_items": [
+					{"id": "input", "price": 0.15, "unit": "/1M"},
+					{"id": "output", "price": 0.6, "unit": "/1M"},
+					{"id": "cached_input", "price": 0.015, "unit": "/1M"}
+				],
+				"time_range_prices": [
+					{
+						"name": "peak",
+						"pricing_headline": {
+							"input_usd_per_1m": 0.3,
+							"output_usd_per_1m": 1.2,
+							"cached_input_usd_per_1m": 0.03
+						},
+						"price_items": [
+							{"id": "input", "price": 0.3, "unit": "/1M"},
+							{"id": "output", "price": 1.2, "unit": "/1M"},
+							{"id": "cache_read", "price": 0.03, "unit": "/1M"}
+						]
+					},
+					{
+						"name": "off-peak",
+						"pricing_headline": {
+							"input_usd_per_1m": 0.15,
+							"output_usd_per_1m": 0.6,
+							"cached_input_usd_per_1m": 0.015
+						}
+					}
+				]
+			},
+			{
+				"id": "tiered-model",
+				"capabilities": {"chat_completions": true},
+				"pricing_headline": {
+					"input_usd_per_1m": "2",
+					"output_usd_per_1m": "8",
+					"cached_input_usd_per_1m": "0.2",
+					"above_threshold": {
+						"threshold_tokens": 200000,
+						"input_usd_per_1m": "4",
+						"output_usd_per_1m": "18",
+						"cached_input_usd_per_1m": "0.5"
+					}
+				},
+				"price_items": [
+					{"id": "input", "price": "2", "unit": "/1M"},
+					{"id": "input_above_threshold", "price": "4", "unit": "/1M"},
+					{"id": "output", "price": "8", "unit": "/1M"},
+					{"id": "output_above_threshold", "price": "18", "unit": "/1M"},
+					{"id": "cached_input", "price": "0.2", "unit": "/1M"},
+					{"id": "cached_input_above_threshold", "price": "0.5", "unit": "/1M"}
+				]
+			},
+			{
+				"id": "items-only-model",
+				"capabilities": {"chat_completions": true},
+				"price_items": [
+					{"id": "input", "price": "1.25", "unit": "/1M"},
+					{"id": "output", "price": "5", "unit": "/1M"},
+					{"id": "cache_read", "price": "0.125", "unit": "/1M"},
+					{"id": "input", "price": "99", "unit": "/1K"}
+				]
+			}
+		]
+	}`)
+	models, err := ParseSupplyCatalog(raw, []string{"openai_chat_completions", "openai_responses"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPrices := func(idx int, wantIn, wantOut, wantCached string) {
+		t.Helper()
+		m := models[idx]
+		if m.InputPrice == nil || *m.InputPrice != wantIn ||
+			m.OutputPrice == nil || *m.OutputPrice != wantOut ||
+			m.CachedInputPrice == nil || *m.CachedInputPrice != wantCached {
+			t.Fatalf("%s prices = (%v, %v, %v), want (%s, %s, %s)", m.ID, m.InputPrice, m.OutputPrice, m.CachedInputPrice, wantIn, wantOut, wantCached)
+		}
+	}
+	assertPrices(0, "0.3", "1.2", "0.03")
+	assertPrices(1, "4", "18", "0.5")
+	assertPrices(2, "1.25", "5", "0.125")
+}
+
+func TestSupplyCatalogGetSupportsLargeResponsesOver4MiB(t *testing.T) {
+	payload := append([]byte(`{"object":"list","data":[{"id":"big-model","name":"`), bytes.Repeat([]byte("a"), 5*1024*1024)...)
+	payload = append(payload, []byte(`","capabilities":{"chat_completions":true}}]}`)...)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := supplyCatalogGet(context.Background(), req)
+	if err != nil {
+		t.Fatalf("supplyCatalogGet failed for 5 MiB payload: %v", err)
+	}
+	models, err := ParseSupplyCatalog(raw, []string{"openai_chat_completions"})
+	if err != nil || len(models) != 1 || models[0].ID != "big-model" {
+		t.Fatalf("ParseSupplyCatalog failed on large catalog: len=%d err=%v", len(models), err)
 	}
 }

@@ -80,3 +80,14 @@ test('textarea keeps its field association and native validation attributes', ()
   assert.match(html, /t-is-error/)
   assert.match(html, /t-textarea/)
 })
+
+test('checkbox and switch anchor hidden form inputs within a relative wrapper', () => {
+  for (const element of [
+    React.createElement(Checkbox, { name: 'cb', label: 'Model' }),
+    React.createElement(Switch, { name: 'sw', label: 'Enabled' })
+  ]) {
+    const html = renderToStaticMarkup(element)
+    assert.match(html, /class="[^"]*\brelative\b/)
+    assert.match(html, /position:\s*absolute;[^"]*top:\s*0;[^"]*left:\s*0/)
+  }
+})

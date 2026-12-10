@@ -58,6 +58,7 @@ import { toastDanger, toastInfo, toastSuccess } from '@/features/console/compone
 import { TablePager } from '@/features/console/components/TablePager'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
 import { useConsoleState } from '@/features/console/state/platformConsoleState'
+import { CatalogModelPicker } from './CatalogModelPicker'
 import { useI18n } from '@/i18n/I18nProvider'
 import { toUserLocale } from '@/i18n/locale'
 import { createRandomUUID } from '@/lib/randomUUID'
@@ -526,6 +527,7 @@ function SupplyDialog({
   title,
   children,
   wide = false,
+  maxWidth,
   autoFocus = true,
   onOpenChange
 }: {
@@ -533,6 +535,7 @@ function SupplyDialog({
   title: string
   children: ReactNode
   wide?: boolean
+  maxWidth?: number
   // The offer dialog opts out: auto-focusing its model combobox would expand
   // the suggestion list before the operator has typed anything.
   autoFocus?: boolean
@@ -541,7 +544,7 @@ function SupplyDialog({
   return (
     <Dialog open={open} onOpenChange={(_, data) => onOpenChange(data.open)}>
       <DialogSurface
-        style={{ maxWidth: wide ? 960 : 620 }}
+        style={{ maxWidth: maxWidth ?? (wide ? 960 : 620) }}
         onOpenAutoFocus={autoFocus ? undefined : event => event.preventDefault()}>
         <DialogBody>
           <DialogTitle>{title}</DialogTitle>
@@ -1323,7 +1326,13 @@ export default function SupplyView({ mode }: { mode: Mode }) {
           }
           return { ...base, model_id: modelId }
         })
-        await supply.workspaceSupplyImportProviderCatalog({ provider_id: saved.id, models: entries }, false)
+        const batchSize = 200
+        for (let offset = 0; offset < entries.length; offset += batchSize) {
+          await supply.workspaceSupplyImportProviderCatalog(
+            { provider_id: saved.id, models: entries.slice(offset, offset + batchSize) },
+            false
+          )
+        }
         await load()
         resetCreateCatalogState()
         setProviderDraft(null)
@@ -3693,11 +3702,12 @@ export default function SupplyView({ mode }: { mode: Mode }) {
       {/* Upstream model picker for the create-provider drawer */}
       <SupplyDialog
         open={createCatalog !== null}
+        maxWidth={780}
         title={copy('选择要导入的模型', 'Select models to import')}
         onOpenChange={open => !open && setCreateCatalog(null)}>
         {createCatalog ? (
           <>
-            <DialogContent className="flex flex-col gap-3">
+            <DialogContent className="flex min-h-0 flex-col gap-3">
               <Text size={200} className="text-ui-muted-foreground">
                 {copy(
                   '按已填写的 API 地址探测到的上游模型；确认后作为待导入标签加入抽屉。',
@@ -3713,39 +3723,12 @@ export default function SupplyView({ mode }: { mode: Mode }) {
               {createCatalog.length === 0 ? (
                 <Text>{copy('未从上游发现可用模型。', 'No models discovered upstream.')}</Text>
               ) : (
-                <>
-                  <Checkbox
-                    checked={
-                      createCatalog.length > 0 &&
-                      createCatalogSelected.size === createCatalog.length
-                    }
-                    onCheckedChange={checked =>
-                      setCreateCatalogSelected(
-                        checked === true
-                          ? new Set(createCatalog.map(model => model.id))
-                          : new Set()
-                      )
-                    }
-                    label={copy('全选', 'Select all')}
-                  />
-                  <div className="flex max-h-64 flex-col gap-2 overflow-y-auto rounded-ui-md border border-ui-border p-3">
-                    {createCatalog.map(model => (
-                      <Checkbox
-                        key={model.id}
-                        checked={createCatalogSelected.has(model.id)}
-                        onCheckedChange={checked =>
-                          setCreateCatalogSelected(previous => {
-                            const next = new Set(previous)
-                            if (checked === true) next.add(model.id)
-                            else next.delete(model.id)
-                            return next
-                          })
-                        }
-                        label={`${model.name}（${model.id}）${model.manufacturer ? ` · ${model.manufacturer}` : ''}`}
-                      />
-                    ))}
-                  </div>
-                </>
+                <CatalogModelPicker
+                  models={createCatalog}
+                  selected={createCatalogSelected}
+                  onChange={setCreateCatalogSelected}
+                  copy={copy}
+                />
               )}
             </DialogContent>
             <DialogActions>
@@ -5106,7 +5089,6 @@ function CatalogImportWizard({
   const [catalog, setCatalog] = useState<realSupply.ProviderCatalogModel[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [drafts, setDrafts] = useState<Record<string, CatalogDraft>>({})
-  const [search, setSearch] = useState('')
   const [batchWeight, setBatchWeight] = useState('100')
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -5126,7 +5108,6 @@ function CatalogImportWizard({
     setCatalog([])
     setSelected(new Set())
     setDrafts({})
-    setSearch('')
     setError(null)
     setOpError(null)
     setProviderId(initialProviderId ?? (providers[0]?.id ?? null))
@@ -5211,35 +5192,15 @@ function CatalogImportWizard({
     )
   }, [provider, logicalModels])
 
-  const keyword = search.trim().toLowerCase()
-  const visibleCatalog = keyword
-    ? catalog.filter(
-        model =>
-          model.id.toLowerCase().includes(keyword) || model.name.toLowerCase().includes(keyword)
-      )
-    : catalog
-  // Importable rows surface first so operators do not scroll past already
-  // bound entries to find what they can still import; the catalog order is
-  // preserved within each group (Array#sort is stable).
-  const sortedCatalog = [...visibleCatalog].sort(
-    (a, b) => Number(boundUpstream.has(a.id)) - Number(boundUpstream.has(b.id))
+  const importableCatalog = useMemo(
+    () => catalog.filter(model => !boundUpstream.has(model.id)),
+    [catalog, boundUpstream]
   )
-  // Select-all applies to the visible (search-filtered) rows only, so a
-  // filtered view never silently selects hidden models. Models without a
-  // protocol declaration stay importable: their drafts carry the default
-  // OpenAI protocol.
-  const selectableIds = visibleCatalog
-    .filter(model => !boundUpstream.has(model.id))
-    .map(model => model.id)
   const selectedModels = catalog.filter(model => selected.has(model.id))
   const invalidCount = selectedModels.filter(model => !catalogDraftValid(drafts[model.id], logicalModels)).length
 
   const update = <K extends keyof CatalogDraft>(id: string, key: K, value: CatalogDraft[K]) =>
     setDrafts(previous => ({ ...previous, [id]: { ...previous[id], [key]: value } }))
-
-  function toggleAll(checked: boolean) {
-    setSelected(checked ? new Set(selectableIds) : new Set())
-  }
 
   function applyBatchWeight() {
     const weight = Number(batchWeight)
@@ -5305,11 +5266,16 @@ function CatalogImportWizard({
         )
         return
       }
-      const result = await supply.workspaceSupplyImportProviderCatalog({
-        provider_id: providerId,
-        models: items
-      })
-      onImported(result.items.map(item => item.id), providerId)
+      const importedIds: string[] = []
+      const batchSize = 200
+      for (let offset = 0; offset < items.length; offset += batchSize) {
+        const result = await supply.workspaceSupplyImportProviderCatalog({
+          provider_id: providerId,
+          models: items.slice(offset, offset + batchSize)
+        })
+        importedIds.push(...result.items.map(item => item.id))
+      }
+      onImported(importedIds, providerId)
     } catch (cause) {
       setOpError(requestError(cause, copy))
     } finally {
@@ -5332,7 +5298,12 @@ function CatalogImportWizard({
           : copy('导入供应商目录', 'Import provider catalog')
       }
       onOpenChange={nextOpen => !nextOpen && !saving && onClose()}>
-      <DialogContent className="flex max-h-[70vh] flex-col gap-4 overflow-auto">
+      <DialogContent
+        className={
+          step === 1
+            ? 'flex min-h-0 flex-col gap-4'
+            : 'thin-scroll flex max-h-[70vh] min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain'
+        }>
         <div className="flex items-center gap-3">
           {stepTitles.map((label, index) => (
             <div key={label} className="flex items-center gap-2">
@@ -5385,7 +5356,7 @@ function CatalogImportWizard({
               )}
             </Text>
           ) : (
-            <div className="flex flex-col gap-3">
+            <div className="flex min-h-0 flex-col gap-3">
               {loading ? (
                 <Text>{copy('正在从供应商拉取目录…', 'Fetching the provider catalog…')}</Text>
               ) : catalog.length === 0 ? (
@@ -5397,47 +5368,22 @@ function CatalogImportWizard({
                     </Text>
                   )
               ) : (
-                <>
-              <div className="flex flex-wrap items-center gap-3">
-                <SearchBox
-                  className="w-64"
-                  placeholder={copy('搜索上游模型', 'Search upstream models')}
-                  value={search}
-                  onChange={(_, data) => setSearch(data.value)}
-                />
-                <Checkbox
-                  checked={
-                    selectableIds.length > 0 && selectableIds.every(id => selected.has(id))
+                <CatalogModelPicker
+                  models={catalog}
+                  importedIds={boundUpstream}
+                  showImportStatus
+                  selected={selected}
+                  onChange={next =>
+                    setSelected(
+                      new Set(
+                        importableCatalog
+                          .filter(model => next.has(model.id))
+                          .map(model => model.id)
+                      )
+                    )
                   }
-                  onCheckedChange={checked => toggleAll(checked === true)}
-                  label={copy('全选可见可导入项', 'Select all visible importable')}
+                  copy={copy}
                 />
-              </div>
-              <TDesignTable<realSupply.ProviderCatalogModel>
-                rowKey="id"
-                tableLayout="fixed"
-                data={sortedCatalog}
-                rowClassName={({ row }) => boundUpstream.has(row.id) ? 'opacity-50' : ''}
-                columns={[
-                  { colKey: 'selection', width: '6%', title: '', cell: ({ row }) => (
-                    <Checkbox disabled={boundUpstream.has(row.id)} checked={selected.has(row.id)} aria-label={row.id}
-                      onCheckedChange={checked => setSelected(previous => {
-                        const next = new Set(previous)
-                        if (checked === true) next.add(row.id)
-                        else next.delete(row.id)
-                        return next
-                      })} />
-                  ) },
-                  { colKey: 'id', width: '40%', title: copy('上游模型名', 'Upstream model'), cell: ({ row }) => <><Text className="font-mono" weight="semibold" size={200}>{row.id}</Text><Text size={200} block className="text-ui-muted-foreground">{row.name}</Text></> },
-                  { colKey: 'price', width: '22%', title: copy('建议价 入/出（$/M）', 'Suggested in/out ($/M)'), cell: ({ row }) => <span className="font-mono">{row.input_price || row.output_price ? `$${formatPrice(row.input_price ?? '0')} / $${formatPrice(row.output_price ?? '0')}` : '—'}</span> },
-                  { colKey: 'context_window', width: '16%', title: copy('上下文窗口', 'Context window'), cell: ({ row }) => <span className="font-mono">{row.context_window ? row.context_window.toLocaleString() : '—'}</span> },
-                  { colKey: 'status', width: '16%', title: copy('状态', 'Status'), cell: ({ row }) => boundUpstream.has(row.id) ? <Badge appearance="tint" color="subtle">{copy('已绑定过', 'Already bound')}</Badge> : row.protocols.length === 0 ? <Tooltip content={copy(
-                    '上游未声明协议能力，导入时协议将按供应商已配置的 Base URL 自动派生，价格未提供则按 0 创建，可稍后在模型管理中修改。',
-                    "The upstream declares no protocols; on import the offer protocols derive from the provider's configured Base URLs, with prices defaulting to 0 when omitted — editable later in model management."
-                  )}><Badge appearance="tint" color="informative">{copy('自动派生协议', 'Auto-derived protocols')}</Badge></Tooltip> : <Badge appearance="tint" color="informative">{copy('可导入', 'Importable')}</Badge> }
-                ]}
-              />
-                </>
               )}
             </div>
           )

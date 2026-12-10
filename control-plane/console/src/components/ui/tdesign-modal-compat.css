@@ -15,6 +15,23 @@
   padding: 16px 0;
 }
 .ui-modal-compat-dialog .t-dialog {
+  display: flex;
+  flex-direction: column;
   max-height: calc(100dvh - 2rem);
-  overflow: auto;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.ui-modal-compat-dialog .t-dialog__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ui-modal-compat-dialog .t-dialog__body > [data-slot='dialog-content'] {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
 }
