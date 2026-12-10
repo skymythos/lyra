@@ -8,7 +8,7 @@ Lyra 可组合现有供给模型，也可使用 Auto 从可用模型中选择。
 
 1. 在仓库根目录运行 `make init` 和 `make up`。对于已有的普通 `.env` 文件，`make init` 仅补充缺失的 Lyra 密钥和端口设置，不替换已有值。随备份保留 `.env`，不要泄露其中的密钥。新增密钥为 `LYRA_ENGINE_TOKEN`、`LYRA_GATEWAY_TOKEN` 和 `LYRA_DELEGATION_KEY`；新增的本地开发端口为 `LYRA_ENGINE_PORT` 和 `LYRA_INTERNAL_PORT`。Compose 连接各服务，并将 Engine 报告持久保存在 `lyra-data` 卷。
 2. 以管理员登录。配置供应商、凭据与采购资金，导入并启用供给模型和报价。可选模型需要供应商已启用且配置凭据，并有支持所选接口、已启用且权重大于零的报价。
-3. 在控制台打开 **Lyra 模型**，创建命名模型，选择支持的接口和工作方式：**组合**为每种接口选择一个综合模型和最多四个候选模型；**Auto** 为每种接口选择一个路由模型，候选取自保存时的可用供给；新增供给后需重新保存，不可用候选会从发现中排除。保存并启用模型。修改会发布新的定义版本。
+3. 在控制台打开 **Lyra 模型**，创建命名模型，选择支持的接口和工作方式：**组合**为每种接口选择一个综合模型和最多四个候选模型；**Auto** 为每种接口选择一个路由模型，候选取自保存时的可用供给；新增供给后需重新保存。Auto 按接口跳过不可用候选，每种接口的路由模型必须保持可用且已授权。保存并启用模型。修改会发布新的定义版本。
 4. 确保成员的 API Key 可访问该 Lyra 模型及其底层供给模型，且相关供给可用。使用成员 Key 调用 `GET /v1/models` 检查模型发现。获授权成员可在控制台 Chat 选用模型并查看自己的 Lyra 执行记录；管理员可查看所有用户的执行记录。
 5. 根据配置，通过 `/v1/chat/completions`、`/v1/responses` 或 `/v1/messages` 调用 `lyra/<slug>`。例如，将下方占位 Key 和模型名替换为实际值：
 
@@ -20,6 +20,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 ```
 
 模型出现在列表中，不保证上游供应商、余额或凭据持续可用；发生错误时应检查对应的供给、授权或服务状态。
+
+三个创建接口都支持 JSON 和 SSE 文本生成。Responses 组合模式拒绝函数工具。Lyra Responses 使用调用方提供的会话历史，暂不支持 `previous_response_id` 或按 ID 查询响应。Lyra 创建接口接收文本输入。携带 `lyra.hard_cost_cap_usd` 的请求会在调用任何模型前被拒绝。预算控制可使用已有的成员或 API Key 花费上限。
 
 本地开发时，`make dev` 在宿主机运行控制面、Gateway、Engine 和控制台，并在容器中运行 PostgreSQL 与 Redis。构建并初始化环境后，`python3 scripts/dev.py lyra-engine` 可单独启动 Engine；依赖和其他服务需另行启动。各项集成设置与测试见 [Engine 参考](../crates/lyra-engine/README.zh-CN.md)。
 

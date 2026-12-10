@@ -168,6 +168,56 @@ func TestSupplyDiscoveryProjectionAndMetadata(t *testing.T) {
 	}
 }
 
+func TestLyraAutoDiscoveryDropsFrozenRouterAfterNativeOfferChanges(t *testing.T) {
+	db, _ := newGatewaySupplyCostIntegrationDB(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`INSERT INTO supply_providers(id,name,slug,protocol,base_url,base_urls,api_key_encrypted,enabled,available_balance) VALUES
+ (1,'provider','provider','openai','https://example.com','{"openai":"https://example.com"}','key',true,1)`,
+		`INSERT INTO supply_models(id,slug,display_name,exposed_protocols,employee_input_price,employee_output_price,employee_cached_input_price) VALUES
+ (1,'router','Router','["openai_chat_completions"]',1,1,1),(2,'other','Other','["openai_chat_completions"]',1,1,1)`,
+		`INSERT INTO supply_model_offers(id,model_id,provider_id,upstream_model,input_price,output_price,cached_input_price,protocols,weight,max_input_tokens,max_output_tokens,enabled) VALUES
+ (1,1,1,'router',1,1,1,'["openai_chat_completions"]',1,4096,2048,true),
+ (2,2,1,'other',1,1,1,'["openai_chat_completions"]',1,4096,2048,true)`,
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := &lyraRepo{data: &Data{primary: db, analytics: db}}
+	chat := biz.LyraProtocolChat
+	model, err := repo.UpsertLyraModel(ctx, biz.LyraModel{
+		Slug: "lyra/test-auto", Name: "Test Auto", Mode: "auto", Enabled: true,
+		APIProtocols: []string{chat}, RouterModels: map[string]string{chat: "router"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen, err := repo.GetLyraModel(ctx, model.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, protocols, err := repo.EnabledLyraDefinitions(ctx)
+	if err != nil || !reflect.DeepEqual(protocols[model.Slug], []string{chat}) || string(definitions[model.Slug]) != string(frozen.Definition) {
+		t.Fatalf("initial discovery: protocols=%v definitions=%v err=%v", protocols, definitions, err)
+	}
+	if err := db.Exec(`UPDATE supply_model_offers SET protocols='["openai_responses"]' WHERE id=1`).Error; err != nil {
+		t.Fatal(err)
+	}
+	available, err := repo.AvailableLyraCandidates(ctx)
+	if err != nil || len(available[chat]) != 1 || available[chat][0].Model != "other" {
+		t.Fatalf("native Chat candidates after offer update: %v err=%v", available, err)
+	}
+	definitions, protocols, err = repo.EnabledLyraDefinitions(ctx)
+	if err != nil || len(definitions[model.Slug]) != 0 || len(protocols[model.Slug]) != 0 {
+		t.Fatalf("conversion-only frozen router remained in discovery: protocols=%v definitions=%v err=%v", protocols, definitions, err)
+	}
+	stored, err := repo.GetLyraModel(ctx, model.Slug)
+	if err != nil || string(stored.Definition) != string(frozen.Definition) {
+		t.Fatalf("supply change rewrote the frozen definition: %v", err)
+	}
+}
+
 func TestSupplyDiscoveryLegacyEmptyProtocolsMatchesRouting(t *testing.T) {
 	db, port := newGatewaySupplyCostIntegrationDB(t)
 	repo := port.(*supplyRepo)

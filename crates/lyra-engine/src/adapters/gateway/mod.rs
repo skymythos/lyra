@@ -190,15 +190,22 @@ fn failed(error: EngineError) -> InvocationOutcome {
     }
 }
 fn failure(status: u16, bytes: &[u8]) -> EngineError {
-    if let Ok(value) = serde_json::from_slice::<Value>(bytes)
-        && (value["error"]["code"] == "model_output_limit_missing"
-            || value["error"]["type"] == "model_output_limit_missing"
-            || value["type"] == "model_output_limit_missing")
+    let value = serde_json::from_slice::<Value>(bytes).unwrap_or(Value::Null);
+    let code = value["error"]["code"].as_str();
+    if code == Some("model_output_limit_missing")
+        || value["error"]["type"] == "model_output_limit_missing"
+        || value["type"] == "model_output_limit_missing"
     {
         return EngineError::ModelOutputLimitMissing;
     }
+    // Gateway uses these exact pairs for model-specific supply failures. Other
+    // 404/422 responses can represent a missing route or invalid request.
+    let supply_exhausted = matches!(
+        (status, code),
+        (404, Some("supply_model_unavailable")) | (422, Some("supplier_token_limit_exceeded"))
+    );
     EngineError::RetryableInvocation {
-        retryable: status == 408 || status == 429 || status >= 500,
+        retryable: supply_exhausted || status == 408 || status == 429 || status >= 500,
     }
 }
 async fn read_body(
@@ -241,9 +248,13 @@ fn parse_json(raw: &[u8], invocation: &Invocation, provider: String) -> Invocati
     if invocation.role.as_str() != "answer" && invocation.protocol == "openai_chat_completions" {
         reasoning.clear();
     }
+    let responses = invocation.protocol == "openai_responses";
+    let incomplete_details =
+        (responses && value["status"] == "incomplete").then(|| value["incomplete_details"].clone());
     let mut response = ModelResponse {
         output: content,
         reasoning,
+        responses_incomplete_details: incomplete_details,
         usage: Usage {
             provider,
             native: value["usage"].clone(),
@@ -251,8 +262,14 @@ fn parse_json(raw: &[u8], invocation: &Invocation, provider: String) -> Invocati
         ..Default::default()
     };
     let tool = output::tool_output(&value, &invocation.protocol);
-    let mut error = (response.output.trim().is_empty() && !(invocation.allow_native_tools && tool))
-        .then(|| output::error("provider response has no assistant output"));
+    let mut error = if responses && (value["status"] == "failed" || !value["error"].is_null()) {
+        Some(output::error("provider response failed"))
+    } else {
+        (response.output.trim().is_empty()
+            && response.responses_incomplete_details.is_none()
+            && !(invocation.allow_native_tools && tool))
+            .then(|| output::error("provider response has no assistant output"))
+    };
     if matches!(invocation.role.as_str(), "answer" | "synthesizer") && error.is_none() {
         if invocation.allow_native_tools {
             response.native_response = value;

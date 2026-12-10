@@ -122,6 +122,7 @@ pub(super) fn error_message(code: &str) -> &str {
     match code {
         "invalid_lyra_members" => "X-Lyra-Members must be one value 1 on a streaming request",
         "lyra_members_unsupported" => "This execution does not support live Lyra members",
+        "lyra_cost_cap_unsupported" => "Lyra does not support hard_cost_cap_usd",
         "model_output_limit_missing" => {
             "模型缺少有效的 max_output_tokens 配置。请在模型目录中设置该模型支持的最大输出 token 数后重试。"
         }
@@ -132,7 +133,10 @@ pub(super) fn error_message(code: &str) -> &str {
 pub(super) fn public_error(path: &str, status: StatusCode, code: &str) -> Response {
     let message = error_message(code);
     let value = if path == "/v1/messages" {
-        if matches!(code, "invalid_lyra_members" | "lyra_members_unsupported") {
+        if matches!(
+            code,
+            "invalid_lyra_members" | "lyra_members_unsupported" | "lyra_cost_cap_unsupported"
+        ) {
             json!({"type":"error","error":{"type":"invalid_request_error","message":message,"code":code}})
         } else {
             json!({"type":"error","error":{"type":"api_error","message":message}})

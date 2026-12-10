@@ -195,10 +195,16 @@ impl Engine {
         };
         self.transition(ctx, execution, terminal).await?;
         Ok(RunResult {
+            reasoning: if response.responses_incomplete_details.is_some() {
+                response.reasoning
+            } else {
+                String::new()
+            },
             output: response.output,
             citations,
             native_response: response.native_response,
             native_stream_response: response.native_stream_response,
+            responses_incomplete_details: response.responses_incomplete_details,
             ..RunResult::default()
         })
     }

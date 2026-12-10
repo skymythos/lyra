@@ -27,6 +27,7 @@ ROOT = fixture.ROOT
 PROTOCOLS = ["openai_chat_completions", "openai_responses", "anthropic_messages"]
 PATHS = ["/v1/chat/completions", "/v1/responses", "/v1/messages"]
 SECOND_MODEL = "lyra-e2e-second"
+INCOMPLETE_INPUT = "Exercise the output token limit"
 
 
 class Supplier(BaseHTTPRequestHandler):
@@ -67,14 +68,19 @@ class Supplier(BaseHTTPRequestHandler):
                       ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
                       ("message_stop", {"type": "message_stop"})]
         elif self.path.endswith("/responses"):
-            item = {"id": "msg_" + identity, "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": text}]}
-            result = {"id": identity, "object": "response", "model": body["model"], "status": "completed", "output": [item], "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
+            incomplete = body.get("input") == INCOMPLETE_INPUT
+            status = "incomplete" if incomplete else "completed"
+            terminal = "response." + status
+            item = {"id": "msg_" + identity, "type": "message", "role": "assistant", "status": status, "content": [{"type": "output_text", "text": text}]}
+            result = {"id": identity, "object": "response", "model": body["model"], "status": status, "output": [item], "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
+            if incomplete:
+                result["incomplete_details"] = {"reason": "max_output_tokens"}
             events = [("response.created", {"type": "response.created", "response": {**result, "output": [], "status": "in_progress"}}),
                       ("response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": {**item, "content": [], "status": "in_progress"}}),
                       ("response.content_part.added", {"type": "response.content_part.added", "item_id": item["id"], "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": ""}}),
                       ("response.output_text.delta", {"type": "response.output_text.delta", "item_id": item["id"], "output_index": 0, "content_index": 0, "delta": text}),
                       ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": item}),
-                      ("response.completed", {"type": "response.completed", "response": result})]
+                      (terminal, {"type": terminal, "response": result})]
         else:
             result = {"id": identity, "object": "chat.completion", "model": body["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}], "usage": usage}
             events = [(None, {"id": identity, "object": "chat.completion.chunk", "model": body["model"], "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]}),
@@ -126,11 +132,11 @@ class Callback(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def make_offer(public, admin, model, provider, offer_id=None):
+def make_offer(public, admin, model, provider, offer_id=None, protocols=PROTOCOLS):
     fixture.api(public, "/api/v1/supply/model-offers/upsert", {
         **({"id": offer_id} if offer_id else {}), "model_id": model["id"], "provider_id": provider["id"],
         "upstream_model": "supplier-" + model["slug"], "input_price": "1", "output_price": "2",
-        "cached_input_price": "0.5", "weight": 1, "protocols": PROTOCOLS,
+        "cached_input_price": "0.5", "weight": 1, "protocols": protocols,
         "max_input_tokens": 128000, "max_output_tokens": 4096, "enabled": True,
     }, admin)
 
@@ -153,29 +159,34 @@ def provision(public, upstream):
     return data
 
 
+def call_wire(gateway, secret, path, body, headers=None):
+    req = urllib.request.Request(gateway + path, data=json.dumps(body).encode(), headers={
+        "Authorization": "Bearer " + secret, "Content-Type": "application/json", **(headers or {}),
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers, error.read()
+
+
 def call(gateway, secret, model, path, stream):
     body = {"model": model, "stream": stream}
     body.update({"input": "Explain why this works", "max_output_tokens": 100} if path == "/v1/responses" else {"messages": [{"role": "user", "content": "Explain why this works"}], "max_tokens": 100})
     request_id = str(uuid.uuid4())
-    req = urllib.request.Request(gateway + path, data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json", "X-Request-ID": request_id})
-    try:
-        response = urllib.request.urlopen(req, timeout=30)
-    except urllib.error.HTTPError as error:
-        raise AssertionError(f"{model} {path} stream={stream} HTTP {error.code}: {error.read().decode()}") from error
-    with response:
-        raw = response.read()
-        fixture.check(response.status == 200 and b"lyra answer" in raw, f"{model} {path} stream={stream} did not return an answer")
-        if stream:
-            terminal = b"[DONE]" if path.endswith("completions") else b"response.completed" if path.endswith("responses") else b"message_stop"
-            fixture.check(terminal in raw, "stream is missing a success terminal event")
+    status, _, raw = call_wire(gateway, secret, path, body, {"X-Request-ID": request_id})
+    fixture.check(status == 200 and b"lyra answer" in raw, f"{model} {path} stream={stream} HTTP {status}: {raw.decode()}")
+    if stream:
+        terminal = b"[DONE]" if path.endswith("completions") else b"response.completed" if path.endswith("responses") else b"message_stop"
+        fixture.check(terminal in raw, "stream is missing a success terminal event")
     return request_id
 
 
-def assert_execution(pg, parent):
+def assert_execution(pg, parent, expected_calls=2):
     fixture.wait_until(lambda: fixture.sql(pg, "SELECT count(*) FROM lyra_execution_reports WHERE parent_request_id='" + parent + "'") == "1", "durable Lyra execution report", timeout=15)
     row = fixture.sql(pg, "SELECT count(*), COALESCE(sum(cost_usd),0)::text, bool_and(settled)::text FROM usage_records WHERE lyra_parent_request_id='" + parent + "'")
     count, cost, settled = row.split("|")
-    fixture.check(int(count) >= 2 and Decimal(cost) == Decimal(count) * Decimal("0.000055") and settled == "true", f"member usage was lost, duplicated, or unsettled: {row}")
+    fixture.check(int(count) == expected_calls and Decimal(cost) == Decimal(count) * Decimal("0.000055") and settled == "true", f"member usage was lost, duplicated, or unsettled: {row}")
     fixture.check(fixture.sql(pg, "SELECT count(*) FROM usage_records WHERE request_id='" + parent + "'") == "0", "outer execution was billed a second time")
     return count
 
@@ -186,7 +197,7 @@ def call_chat(public, token, model, pg):
     with urllib.request.urlopen(req, timeout=30) as response:
         raw = response.read()
     fixture.check(b"lyra answer" in raw and b"event: error" not in raw and b"event: done" in raw, f"console Chat failed: {raw.decode()}")
-    count = assert_execution(pg, parent)
+    count = assert_execution(pg, parent, 1 if model == "lyra/auto" else 2)
     print(f"PASS: console Chat {model} ({count} settled member calls)", flush=True)
 
 
@@ -216,6 +227,82 @@ def assert_running_grant_revoked(public, gateway, pg, data, change):
     fixture.check(fixture.sql(pg, "SELECT count(*) FROM usage_records WHERE lyra_parent_request_id='" + parent + "'") == "1", "revoked attempt created additional usage")
 
 
+def assert_protocol_boundaries(gateway, pg, secret):
+    before = len(Supplier.calls)
+    body = {"model": "lyra/team", "input": "hello", "max_output_tokens": 100}
+    tool = {"type": "function", "name": "lookup", "parameters": {"type": "object", "properties": {}}}
+    for stream in (False, True):
+        status, headers, raw = call_wire(gateway, secret, "/v1/responses", {**body, "tools": [tool], "stream": stream})
+        fixture.check(status == 400 and headers.get_content_type() == "application/json"
+                      and json.loads(raw)["error"]["code"] == "lyra_input_unsupported",
+                      f"invalid tool request returned HTTP {status}: {raw!r}")
+        for cap in ("0", "0.10", None):
+            status, _, raw = call_wire(gateway, secret, "/v1/responses", {
+                **body, "lyra": {"hard_cost_cap_usd": cap}, "stream": stream,
+            })
+            fixture.check(status == 400 and json.loads(raw)["error"]["code"] == "lyra_cost_cap_unsupported",
+                          f"unenforced cost cap returned HTTP {status}: {raw!r}")
+    fixture.check(len(Supplier.calls) == before, "rejected requests reached the supplier")
+
+    for name in ("X-Request-ID", "Idempotency-Key"):
+        trace_id = f"trace-{name.lower()}-fixture"
+        status, headers, raw = call_wire(gateway, secret, "/v1/responses", body, {name: trace_id})
+        fixture.check(status == 200 and headers.get("x-request-id") == trace_id, f"opaque request ID failed: {raw!r}")
+        execution_id = str(uuid.UUID(json.loads(raw)["lyra"]["execution_id"]))
+        parent = fixture.sql(pg, f"SELECT parent_request_id::text FROM lyra_execution_reports WHERE execution_id='{execution_id}'")
+        assert_execution(pg, str(uuid.UUID(parent)))
+
+    for stream in (False, True):
+        parent = str(uuid.uuid4())
+        status, headers, raw = call_wire(gateway, secret, "/v1/responses", {
+            **body, "model": "lyra/auto", "input": INCOMPLETE_INPUT, "max_output_tokens": 16, "stream": stream,
+        }, {"X-Request-ID": parent})
+        fixture.check(status == 200, f"truncated response failed: {raw!r}")
+        if stream:
+            fixture.check(headers.get_content_type() == "text/event-stream", "missing SSE content type")
+            frames = [
+                json.loads(line[6:]) for line in raw.splitlines() if line.startswith(b"data: ")
+            ]
+            types = [frame["type"] for frame in frames]
+            fixture.check(types[-1:] == ["response.incomplete"]
+                          and types.count("response.incomplete") == 1
+                          and not {"response.completed", "response.failed", "error"}.intersection(types),
+                          f"truncated stream has conflicting terminal events: {types}")
+            sequences = [frame["sequence_number"] for frame in frames]
+            fixture.check(sequences == list(range(len(frames))), f"invalid Responses event sequence: {sequences}")
+            response = frames[-1]["response"]
+        else:
+            response = json.loads(raw)
+        fixture.check(response["status"] == "incomplete"
+                      and response["incomplete_details"]["reason"] == "max_output_tokens"
+                      and response["usage"]["output_tokens"] == 5,
+                      f"truncated response lost reason or usage: {response}")
+        assert_execution(pg, parent, 1)
+    print("PASS: stream admission, unsupported cap, opaque trace IDs, and Responses truncation", flush=True)
+
+
+def assert_auto_protocol_change(public, gateway, pg, data, second):
+    admin, secret = data["admin_token"], data["secret"]
+    offer_id = second["offers"][0]["id"]
+    make_offer(public, admin, second, data["provider"], offer_id, ["openai_responses"])
+    try:
+        def messages_withdrawn():
+            status, result = fixture.http_json(gateway, "/v1/models", token=secret)
+            return status == 200 and any(model["id"] == SECOND_MODEL and not model["capabilities"]["anthropic_messages"]
+                                         for model in result["data"])
+        fixture.wait_until(messages_withdrawn, "candidate protocol withdrawal")
+        before = len(Supplier.calls)
+        parent = call(gateway, secret, "lyra/auto", "/v1/messages", False)
+        assert_execution(pg, parent, 1)
+        fixture.check(all(body["model"] != "supplier-" + SECOND_MODEL for _, body in Supplier.calls[before:]),
+                      "Auto called the candidate whose Messages offer was withdrawn")
+        parent = call(gateway, secret, "lyra/auto", "/v1/responses", False)
+        assert_execution(pg, parent, 1)
+    finally:
+        make_offer(public, admin, second, data["provider"], offer_id)
+    print("PASS: Auto drops a single withdrawn protocol and keeps healthy candidates", flush=True)
+
+
 def run_cases(public, inner, gateway, pg, data, callback_token):
     status, models = fixture.http_json(gateway, "/v1/models", token=data["secret"])
     fixture.check(status == 200 and {"lyra/team", "lyra/auto"} <= {m["id"] for m in models["data"]}, "authorized Lyra models are absent")
@@ -226,7 +313,7 @@ def run_cases(public, inner, gateway, pg, data, callback_token):
         for path in PATHS:
             for stream in [False, True]:
                 parent = call(gateway, data["secret"], model, path, stream)
-                count = assert_execution(pg, parent)
+                count = assert_execution(pg, parent, 1 if model == "lyra/auto" else 2)
                 print(f"PASS: {model} {path} {'SSE' if stream else 'JSON'} ({count} settled member calls)", flush=True)
     for model in ["lyra/team", "lyra/auto"]:
         call_chat(public, data["member_token"], model, pg)
@@ -268,7 +355,9 @@ def run_cases(public, inner, gateway, pg, data, callback_token):
     fixture.wait_until(disabled, "Lyra disable invalidation")
     fixture.api(public, "/api/v1/lyra/models/status", {"slug": "team", "enabled": True}, data["admin_token"])
     fixture.wait_until(lambda: "lyra/team" in gateway_models(gateway, data["secret"]), "Lyra enable invalidation")
+    assert_protocol_boundaries(gateway, pg, data["secret"])
     models = fixture.api(public, "/api/v1/supply/models", token=data["admin_token"])["items"]
+    assert_auto_protocol_change(public, gateway, pg, data, next(model for model in models if model["slug"] == SECOND_MODEL))
     offers = [offer for model in models for offer in model["offers"]]
     calls_before = len(Supplier.calls)
     for offer in offers:

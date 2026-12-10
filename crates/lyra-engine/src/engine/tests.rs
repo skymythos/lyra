@@ -124,15 +124,10 @@ fn auto_request() -> RunRequest {
             api_protocols: Some(vec!["openai_chat_completions".into()]),
             modality_input: Some(vec!["text".into()]),
             modality_output: Some(vec!["text".into()]),
+            capabilities: (i == 0).then(|| vec!["coding".into()]),
             ..CandidateModel::default()
         })
         .collect::<Vec<_>>();
-    let encoded = super::auto::candidate_json(&candidates).unwrap();
-    use sha2::Digest;
-    let hash = sha2::Sha256::digest(encoded.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     let protocols = candidates
         .iter()
         .map(|c| (c.model.clone(), "openai_chat_completions".into()))
@@ -152,8 +147,8 @@ fn auto_request() -> RunRequest {
             auto: Some(AutoPlan {
                 schema_version: 5,
                 candidate_source: "workspace_available".into(),
+                candidate_snapshot_hash: auto_candidate_hash(&candidates),
                 candidate_models: candidates,
-                candidate_snapshot_hash: hash,
                 router_model: "model-0".into(),
                 router_models: BTreeMap::from([(
                     "openai_chat_completions".into(),
@@ -173,6 +168,14 @@ fn auto_request() -> RunRequest {
         },
         ..RunRequest::default()
     }
+}
+fn auto_candidate_hash(candidates: &[CandidateModel]) -> String {
+    use sha2::Digest;
+    let encoded = super::auto::candidate_json(candidates).unwrap();
+    sha2::Sha256::digest(encoded.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 const TASK: &str = r#"{"task_type":"coding","difficulty":"high","continuity":"new_task","preferred_capabilities":["coding"],"uncertainty":"low"}"#;
 #[tokio::test]
@@ -829,22 +832,34 @@ async fn auto_ranking_uses_exact_decimal_then_model_id() {
     let mut r = auto_request();
     let a = r.plan.auto.as_mut().unwrap();
     for c in &mut a.candidate_models {
+        c.capabilities = Some(vec!["streaming".into()]);
         c.input_usd_per_1m = "1.0000000000000000000000000000000000000000000000001".into();
         c.output_usd_per_1m = "0".into()
     }
     a.candidate_models[2].input_usd_per_1m =
         "1.0000000000000000000000000000000000000000000000000".into();
-    use sha2::Digest;
-    a.candidate_snapshot_hash = sha2::Sha256::digest(
-        super::auto::candidate_json(&a.candidate_models)
-            .unwrap()
-            .as_bytes(),
-    )
-    .iter()
-    .map(|b| format!("{b:02x}"))
-    .collect();
+    a.candidate_snapshot_hash = auto_candidate_hash(&a.candidate_models);
+    let (e, _) = engine(|_, i| async move {
+        assert_eq!(i.role, Role::Answer);
+        assert_eq!(i.model, "model-2");
+        response("answer")
+    });
+    let out = e.run(RunContext::default(), r).await;
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.metadata.selected_model, "model-2");
+    assert!(!out.result.metadata.decision.advisor_used);
+}
+#[tokio::test]
+async fn auto_calls_advisor_when_a_capability_can_change_the_ranking() {
+    let mut r = auto_request();
+    let a = r.plan.auto.as_mut().unwrap();
+    a.candidate_models[0].capabilities = Some(vec!["streaming".into()]);
+    a.candidate_models[2].capabilities = Some(vec!["coding".into()]);
+    a.candidate_snapshot_hash = auto_candidate_hash(&a.candidate_models);
+    r.auto_protocol_limits = Some(BTreeMap::new());
     let (e, _) = engine(|_, i| async move {
         if i.role == Role::Router {
+            assert_eq!(i.model, "model-0");
             return response(TASK);
         }
         assert_eq!(i.model, "model-2");
@@ -852,7 +867,100 @@ async fn auto_ranking_uses_exact_decimal_then_model_id() {
     });
     let out = e.run(RunContext::default(), r).await;
     assert_eq!(out.error, None);
+    assert_eq!(out.result.execution.attempts.len(), 2);
     assert_eq!(out.result.metadata.selected_model, "model-2");
+    assert_eq!(out.result.metadata.decision.selection_reason, "task_match");
+    assert!(out.result.metadata.decision.advisor_used);
+}
+#[tokio::test]
+async fn public_auto_uses_one_offer_pair_and_defers_stale_limits_to_reserve() {
+    let mut r = auto_request();
+    let a = r.plan.auto.as_mut().unwrap();
+    for candidate in &mut a.candidate_models {
+        candidate.capabilities = Some(vec!["coding".into()]);
+        candidate.max_input_tokens = 1;
+        candidate.max_output_tokens = 1;
+    }
+    a.candidate_snapshot_hash = auto_candidate_hash(&a.candidate_models);
+    let offer = |max_input_tokens, max_output_tokens| AutoOfferLimits {
+        max_input_tokens,
+        max_output_tokens,
+    };
+    r.auto_protocol_limits = Some(BTreeMap::from([
+        ("model-0".into(), vec![offer(4096, 64), offer(64, 4096)]),
+        ("model-1".into(), vec![offer(4096, 4096)]),
+        ("model-2".into(), vec![offer(64, 64)]),
+    ]));
+    let (e, _) = engine(|_, i| async move {
+        assert_eq!(i.role, Role::Answer);
+        match i.model.as_str() {
+            "model-1" => failed(EngineError::RetryableInvocation { retryable: true }),
+            "model-0" => response("answer after live reserve"),
+            _ => panic!("unexpected model {}", i.model),
+        }
+    });
+    let out = e.run(RunContext::default(), r).await;
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.execution.attempts.len(), 2);
+    assert_eq!(out.result.metadata.selected_model, "model-0");
+    assert!(!out.result.metadata.decision.advisor_used);
+}
+#[tokio::test]
+async fn public_auto_prefers_a_model_with_room_in_its_context_window() {
+    for output in [512, 0] {
+        let mut r = auto_request();
+        r.max_output_tokens = output;
+        r.use_model_output_defaults = output == 0;
+        let a = r.plan.auto.as_mut().unwrap();
+        a.candidate_models.truncate(2);
+        a.candidate_models[0].capabilities = None;
+        // Both quotes fit either axis. The smaller window has room for the
+        // estimated input, but for neither 512 output tokens nor the default.
+        a.candidate_models[0].context_window = 1_400;
+        a.candidate_models[1].context_window = 4_096;
+        a.candidate_snapshot_hash = auto_candidate_hash(&a.candidate_models);
+        r.attempt_protocols.as_mut().unwrap().remove("model-2");
+        let offer = AutoOfferLimits {
+            max_input_tokens: 4_096,
+            max_output_tokens: 1_024,
+        };
+        r.auto_protocol_limits = Some(BTreeMap::from([
+            ("model-0".into(), vec![offer]),
+            ("model-1".into(), vec![offer]),
+        ]));
+        let (e, _) = engine(|_, i| async move {
+            assert_eq!(i.role, Role::Answer);
+            assert_eq!(i.model, "model-1");
+            response("answer")
+        });
+        let out = e.run(RunContext::default(), r).await;
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.metadata.selected_model, "model-1");
+    }
+}
+#[tokio::test]
+async fn public_auto_does_not_fallback_outside_the_frozen_catalog() {
+    let mut r = auto_request();
+    let a = r.plan.auto.as_mut().unwrap();
+    a.candidate_models.truncate(1);
+    a.candidate_snapshot_hash = auto_candidate_hash(&a.candidate_models);
+    r.attempt_protocols
+        .as_mut()
+        .unwrap()
+        .retain(|model, _| model == &a.router_model);
+    r.auto_protocol_limits = Some(BTreeMap::new());
+    let (e, _) = engine(|_, i| async move {
+        assert_eq!(i.role, Role::Answer);
+        assert_eq!(i.model, "model-0");
+        failed(EngineError::RetryableInvocation { retryable: true })
+    });
+    let out = e.run(RunContext::default(), r).await;
+    assert_eq!(
+        out.error,
+        Some(EngineError::RetryableInvocation { retryable: true })
+    );
+    assert_eq!(out.result.execution.attempts.len(), 1);
+    assert!(!out.result.metadata.decision.fallback_used);
 }
 #[test]
 fn candidate_hash_encoding_preserves_go_field_order_null_and_html() {

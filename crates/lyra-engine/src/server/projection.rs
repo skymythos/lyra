@@ -149,9 +149,7 @@ pub(super) fn public_json(
     } else {
         let id = &result.execution.id;
         match path {
-            "/v1/responses" => {
-                json!({"id":id,"object":"response","created_at":result.execution.created_at.timestamp(),"status":"completed","model":model,"output":[{"id":format!("{id}_message"),"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":result.output,"annotations":[]}]}],"output_text":result.output})
-            }
+            "/v1/responses" => projected_response(result, model),
             "/v1/messages" => {
                 json!({"id":id,"type":"message","role":"assistant","model":model,"content":[{"type":"text","text":result.output}],"stop_reason":"end_turn","stop_sequence":null})
             }
@@ -164,4 +162,32 @@ pub(super) fn public_json(
     value["usage"] = native_usage(path, usage);
     value["lyra"] = metadata(result, session);
     value
+}
+
+fn projected_response(result: &RunResult, model: &str) -> Value {
+    let id = &result.execution.id;
+    let (status, items, details) = if let Some(details) = &result.responses_incomplete_details {
+        let mut items = Vec::new();
+        if !result.reasoning.is_empty() {
+            items.push(json!({"id":format!("{id}_reasoning"),"type":"reasoning","summary":[{"type":"summary_text","text":result.reasoning}]}));
+        }
+        if !result.output.is_empty() {
+            items.push(response_message(id, "incomplete", &result.output));
+        }
+        ("incomplete", items, Some(details))
+    } else {
+        (
+            "completed",
+            vec![response_message(id, "completed", &result.output)],
+            None,
+        )
+    };
+    let mut response = json!({"id":id,"object":"response","created_at":result.execution.created_at.timestamp(),"status":status,"model":model,"output":items,"output_text":result.output});
+    if let Some(details) = details {
+        response["incomplete_details"] = details.clone();
+    }
+    response
+}
+fn response_message(id: &str, status: &str, output: &str) -> Value {
+    json!({"id":format!("{id}_message"),"type":"message","role":"assistant","status":status,"content":[{"type":"output_text","text":output,"annotations":[]}]})
 }

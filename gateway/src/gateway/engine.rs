@@ -421,14 +421,35 @@ where
                 .reported_error(&snapshot, &metadata, &path, started, status, message, code)
                 .await;
         }
+        let mut lyra_auto = false;
         if let Some((runtime, call)) = &internal {
-            if !crate::lyra::grant_model_is_current(&snapshot, &call.grant) {
+            let mode = crate::lyra::current_grant_mode(&snapshot, &call.grant);
+            lyra_auto = mode == Some(crate::lyra::GrantMode::Auto);
+            if mode.is_none() || lyra_auto && request_protocol(&path) != call.grant.lyra_protocol {
                 return with_request_id(
                     protocol_error(
                         &path,
                         StatusCode::FORBIDDEN,
                         "Lyra model authorization changed",
                         "lyra_model_unavailable",
+                        &metadata.request_id,
+                    ),
+                    &metadata.request_id,
+                );
+            }
+            if lyra_auto
+                && !crate::lyra::auto_member_has_protocol(
+                    &snapshot,
+                    &requested_model,
+                    &call.grant.lyra_protocol,
+                )
+            {
+                return with_request_id(
+                    protocol_error(
+                        &path,
+                        StatusCode::NOT_FOUND,
+                        "Lyra candidate has no native supply for this protocol",
+                        "supply_model_unavailable",
                         &metadata.request_id,
                     ),
                     &metadata.request_id,
@@ -611,7 +632,13 @@ where
                             &requested_model,
                             &path,
                             &replayable,
-                            self.text_stream_conversion_enabled,
+                            if lyra_auto {
+                                super::supply::SupplyRouting::NativeOnly
+                            } else {
+                                super::supply::SupplyRouting::TextConversion {
+                                    stream_enabled: self.text_stream_conversion_enabled,
+                                }
+                            },
                         )
                         .await
                 };
