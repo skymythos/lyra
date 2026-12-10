@@ -44,6 +44,7 @@ pub(crate) struct LyraProxy {
 
 struct Prepared {
     context: String,
+    parent_request_id: String,
     timeout: Duration,
 }
 
@@ -132,7 +133,7 @@ impl LyraProxy {
             .header("Content-Type", "application/json")
             .header("Connection", "close")
             .header("X-Gateway-Provider-Context", prepared.context)
-            .header("X-Request-ID", &metadata.request_id)
+            .header("X-Request-ID", &prepared.parent_request_id)
             .timeout(prepared.timeout)
             .body(request.body().clone());
         // Only public protocol/session hints may cross this boundary; caller trust headers are never copied.
@@ -208,10 +209,11 @@ impl LyraProxy {
         if !snapshot.config.lyra_enabled {
             return Err("lyra_disabled");
         }
-        // The durable report and usage association store this correlation as a UUID.
-        if uuid::Uuid::parse_str(&metadata.request_id).is_err() {
-            return Err("invalid_request_id");
-        }
+        // Keep the public trace ID on the response. The delegation, report and member
+        // usage share a PostgreSQL UUID, including when the caller uses an opaque ID.
+        let parent_request_id = uuid::Uuid::parse_str(&metadata.request_id)
+            .unwrap_or_else(|_| uuid::Uuid::now_v7())
+            .to_string();
         let root: Value = serde_json::from_slice(request.body()).map_err(|_| "invalid_request")?;
         let model = root["model"].as_str().ok_or("invalid_request")?;
         let definitions: Value = serde_json::from_str(&snapshot.config.lyra_models_raw)
@@ -234,14 +236,21 @@ impl LyraProxy {
             definition["protocol_compositions"] = json!({protocol:selected});
         }
         let allowed = selected_models(&definition, protocol)?;
+        let auto = definition["mode"] == "auto_v1";
         let allowed: Vec<_> = allowed
             .into_iter()
             .filter(|model| {
                 snapshot.config.allows_authorized_model(model)
                     && snapshot.config.allows_model(model)
+                    && (!auto || auto_member_has_protocol(snapshot, model, protocol))
             })
             .collect();
-        if allowed.is_empty() {
+        if allowed.is_empty()
+            || auto
+                && (!snapshot.config.supports_protocol(model, protocol)
+                    || auto_router(&definition, protocol)
+                        .is_none_or(|router| !allowed.iter().any(|model| model == router)))
+        {
             return Err("lyra_model_unavailable");
         }
         let max_calls = call_budget(&definition, protocol)?;
@@ -257,7 +266,7 @@ impl LyraProxy {
             api_key_id: snapshot.apikey_id,
             workspace_id: snapshot.config.workspace_id.clone(),
             provider_id: PROVIDER_ID.into(),
-            parent_request_id: metadata.request_id.clone(),
+            parent_request_id: parent_request_id.clone(),
             lyra_model: model.into(),
             lyra_model_version: model_version,
             lyra_protocol: protocol.into(),
@@ -299,14 +308,29 @@ impl LyraProxy {
         let model_metadata: serde_json::Map<_, _> = allowed
             .iter()
             .filter_map(|m| {
-                snapshot
-                    .config
-                    .model_metadata
-                    .get(m)
-                    .map(|meta| (m.clone(), json!(meta)))
+                let metadata = snapshot.config.model_metadata.get(m)?;
+                let projected = if auto {
+                    // Price display fields and other protocols are not needed in
+                    // the bounded trust header for a single Auto request.
+                    let mut value = json!({"capabilities":metadata.capabilities});
+                    if let Some(limits) = &metadata.protocol_limits {
+                        value["protocol_limits"] = match limits.get(protocol) {
+                            Some(offers) => json!({protocol:offers}),
+                            None => json!({}),
+                        };
+                    }
+                    value
+                } else {
+                    let mut value = json!(metadata);
+                    if let Some(fields) = value.as_object_mut() {
+                        fields.remove("protocol_limits");
+                    }
+                    value
+                };
+                Some((m.clone(), projected))
             })
             .collect();
-        let context = json!({"version":1,"provider_id":PROVIDER_ID,"request_id":metadata.request_id,"api_key_id":snapshot.apikey_id,"workspace_id":snapshot.config.workspace_id,"client_ip":metadata.client_ip,"authorized_models":allowed,"model_protocols":model_protocols,"model_metadata":model_metadata,"max_output_tokens":snapshot.config.max_output_tokens,"delegation":delegation,"affinity_key":URL_SAFE_NO_PAD.encode(affinity),"configuration":{"lyra_enabled":true,"lyra_enabled_present":true,"lyra_models_raw":{model:definition},"lyra_policy_raw":snapshot.config.lyra_policy_raw}});
+        let context = json!({"version":1,"provider_id":PROVIDER_ID,"request_id":parent_request_id,"api_key_id":snapshot.apikey_id,"workspace_id":snapshot.config.workspace_id,"client_ip":metadata.client_ip,"authorized_models":allowed,"model_protocols":model_protocols,"model_metadata":model_metadata,"max_output_tokens":snapshot.config.max_output_tokens,"delegation":delegation,"affinity_key":URL_SAFE_NO_PAD.encode(affinity),"configuration":{"lyra_enabled":true,"lyra_enabled_present":true,"lyra_models_raw":{model:definition},"lyra_policy_raw":snapshot.config.lyra_policy_raw}});
         let context = URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&context).map_err(|_| "invalid_lyra_context")?);
         if context.len() > MAX_CONTEXT_BYTES {
@@ -314,12 +338,22 @@ impl LyraProxy {
         }
         Ok(Prepared {
             context,
+            parent_request_id,
             timeout: Duration::from_secs(seconds as u64),
         })
     }
 }
 
-pub(crate) fn grant_model_is_current(snapshot: &ApiKeySnapshot, grant: &Delegation) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GrantMode {
+    Auto,
+    Configured,
+}
+
+pub(crate) fn current_grant_mode(
+    snapshot: &ApiKeySnapshot,
+    grant: &Delegation,
+) -> Option<GrantMode> {
     if !snapshot.config.lyra_enabled
         || !snapshot.config.allows_model(&grant.lyra_model)
         || !snapshot.config.allows_authorized_model(&grant.lyra_model)
@@ -327,19 +361,49 @@ pub(crate) fn grant_model_is_current(snapshot: &ApiKeySnapshot, grant: &Delegati
             .config
             .supports_protocol(&grant.lyra_model, &grant.lyra_protocol)
     {
-        return false;
+        return None;
     }
-    serde_json::from_str::<Value>(&snapshot.config.lyra_models_raw)
-        .ok()
-        .and_then(|definitions| definitions.get(&grant.lyra_model).cloned())
-        .and_then(|definition| definition.get("version").and_then(Value::as_i64))
-        == Some(grant.lyra_model_version)
+    let definitions: Value = serde_json::from_str(&snapshot.config.lyra_models_raw).ok()?;
+    let definition = definitions.get(&grant.lyra_model)?;
+    if definition["version"].as_i64() != Some(grant.lyra_model_version) {
+        return None;
+    }
+    Some(if definition["mode"] == "auto_v1" {
+        GrantMode::Auto
+    } else {
+        GrantMode::Configured
+    })
+}
+
+/// The old snapshot only advertised entry protocols. A new snapshot lists
+/// native offers explicitly, including an empty map for conversion-only supply.
+pub(crate) fn auto_member_has_protocol(
+    snapshot: &ApiKeySnapshot,
+    model: &str,
+    protocol: &str,
+) -> bool {
+    snapshot.config.supports_protocol(model, protocol)
+        && snapshot
+            .config
+            .model_metadata
+            .get(model)
+            .and_then(|metadata| metadata.protocol_limits.as_ref())
+            .is_none_or(|limits| limits.contains_key(protocol))
+}
+
+fn auto_router<'a>(definition: &'a Value, protocol: &str) -> Option<&'a str> {
+    let auto = &definition["auto"];
+    if auto["router_models"].is_null() {
+        auto["router_model"].as_str()
+    } else {
+        auto["router_models"][protocol].as_str()
+    }
 }
 
 fn selected_models(definition: &Value, protocol: &str) -> Result<BTreeSet<String>, &'static str> {
     let mut models: BTreeSet<String> = BTreeSet::new();
     if definition["mode"] == "auto_v1" {
-        if let Some(router) = definition["auto"]["router_models"][protocol].as_str() {
+        if let Some(router) = auto_router(definition, protocol) {
             models.insert(router.into());
         }
         for candidate in definition["auto"]["candidate_models"]
@@ -482,19 +546,22 @@ mod tests {
             allowed_models: vec!["a".into()],
             max_calls: 1,
         };
-        assert!(grant_model_is_current(&snapshot, &grant));
+        assert_eq!(
+            current_grant_mode(&snapshot, &grant),
+            Some(GrantMode::Configured)
+        );
         snapshot.config.lyra_models_raw = json!({"lyra/auto":definition()}).to_string();
         assert!(snapshot.config.lyra_enabled);
-        assert!(!grant_model_is_current(&snapshot, &grant));
+        assert_eq!(current_grant_mode(&snapshot, &grant), None);
         let mut changed = definition();
         changed["version"] = json!(2);
         snapshot.config.lyra_models_raw =
             json!({"lyra/team":changed, "lyra/auto":definition()}).to_string();
-        assert!(!grant_model_is_current(&snapshot, &grant));
+        assert_eq!(current_grant_mode(&snapshot, &grant), None);
         snapshot.config.lyra_models_raw =
             json!({"lyra/team":definition(), "lyra/auto":definition()}).to_string();
         snapshot.config.model_protocols.remove("lyra/team");
-        assert!(!grant_model_is_current(&snapshot, &grant));
+        assert_eq!(current_grant_mode(&snapshot, &grant), None);
     }
     fn metadata() -> RequestMetadata {
         RequestMetadata {
@@ -555,6 +622,57 @@ mod tests {
             assert!(!text.contains("untrusted"));
         }
     }
+    #[tokio::test]
+    async fn auto_grants_only_current_native_supply_and_projects_one_protocol() {
+        let proxy = LyraProxy::new("http://127.0.0.1:1", "engine", &[9; 32], 1).unwrap();
+        let mut snapshot = snapshot();
+        let protocol = "anthropic_messages";
+        let responses = "openai_responses";
+        snapshot.config.lyra_models_raw = json!({"lyra/team":{
+            "version":1,"mode":"auto_v1","auto":{"router_models":{protocol:"a"},"candidate_models":[
+                {"model":"a","api_protocols":[protocol,responses]},
+                {"model":"b","api_protocols":[protocol,responses]}
+            ]}
+        }})
+        .to_string();
+        let messages_offer = json!({"max_input_tokens":4096,"max_output_tokens":100});
+        let responses_offer = json!({"max_input_tokens":2048,"max_output_tokens":200});
+        snapshot.config.model_metadata.insert("a".into(), serde_json::from_value(json!({
+            "capabilities":["coding"], "protocol_limits":{protocol:[messages_offer],responses:[responses_offer]}
+        })).unwrap());
+        snapshot.config.model_metadata.insert(
+            "b".into(),
+            serde_json::from_value(json!({
+                "protocol_limits":{responses:[responses_offer]}
+            }))
+            .unwrap(),
+        );
+        let path = "/v1/messages";
+        let request = request(path).await;
+        let prepared = proxy
+            .prepare(&snapshot, path, &request, &metadata())
+            .unwrap();
+        let context: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(prepared.context).unwrap()).unwrap();
+        assert_eq!(context["authorized_models"], json!(["a"]));
+        assert_eq!(
+            context["model_metadata"],
+            json!({
+                "a":{"capabilities":["coding"],"protocol_limits":{protocol:[messages_offer]}}
+            })
+        );
+        snapshot
+            .config
+            .model_metadata
+            .get_mut("a")
+            .unwrap()
+            .protocol_limits = Some(Default::default());
+        assert_eq!(
+            proxy.prepare(&snapshot, path, &request, &metadata()).err(),
+            Some("lyra_model_unavailable")
+        );
+    }
+
     struct Answer;
     #[async_trait::async_trait]
     impl lyra_engine::engine::ModelInvoker for Answer {

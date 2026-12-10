@@ -11,8 +11,12 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
+    time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::{Instant, Interval, MissedTickBehavior},
+};
 /// Go public streams allow 32 MiB and native frames 16 MiB; reserve separate space for errors/member terminal states.
 const MAX_STREAM_BYTES: usize = 32 << 20;
 const MAX_FRAME_BYTES: usize = 16 << 20;
@@ -36,7 +40,7 @@ pub(super) struct State {
     pub(super) progress: bool,
     pub(super) native_final: bool,
     pub(super) closed: bool,
-    pub(super) started: bool,
+    pub(super) admission: Option<oneshot::Sender<()>>,
     pub(super) final_output: bool,
     pub(super) error: Option<EngineError>,
     pub(super) business_bytes: usize,
@@ -62,7 +66,7 @@ pub(super) struct BodyState {
     receiver: mpsc::Receiver<Bytes>,
     guard: Arc<Guard>,
     bytes: usize,
-    first: Option<Bytes>,
+    heartbeat: Option<Interval>,
     log: Option<super::request_logging::RequestLog>,
     completed: bool,
 }
@@ -97,7 +101,7 @@ impl Stream {
             progress: false,
             native_final: false,
             closed: false,
-            started: false,
+            admission: None,
             final_output: false,
             error: None,
             business_bytes: 0,
@@ -155,31 +159,34 @@ impl Stream {
         guard: Arc<Guard>,
         members: bool,
         log: Option<super::request_logging::RequestLog>,
+        heartbeat: bool,
     ) -> Response {
-        Self::response_with_first(receiver, guard, members, None, log)
-    }
-    pub(super) fn response_with_first(
-        receiver: mpsc::Receiver<Bytes>,
-        guard: Arc<Guard>,
-        members: bool,
-        first: Option<Bytes>,
-        log: Option<super::request_logging::RequestLog>,
-    ) -> Response {
+        let heartbeat = heartbeat.then(|| {
+            let period = Duration::from_secs(15);
+            let mut interval = tokio::time::interval_at(Instant::now() + period, period);
+            interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            interval
+        });
         let body = futures_util::stream::unfold(
             BodyState {
                 receiver,
                 guard,
                 bytes: 0,
-                first,
+                heartbeat,
                 log,
                 completed: false,
             },
             |mut state| async move {
-                if let Some(first) = state.first.take() {
-                    state.bytes += first.len();
-                    return Some((Ok::<_, std::convert::Infallible>(first), state));
-                }
-                match state.receiver.recv().await {
+                let bytes = if let Some(heartbeat) = &mut state.heartbeat {
+                    tokio::select! {
+                        biased;
+                        bytes = state.receiver.recv() => bytes,
+                        _ = heartbeat.tick() => Some(Bytes::from_static(b": keep-alive\n\n")),
+                    }
+                } else {
+                    state.receiver.recv().await
+                };
+                match bytes {
                     Some(bytes) => {
                         state.bytes += bytes.len();
                         Some((Ok::<_, std::convert::Infallible>(bytes), state))
@@ -227,18 +234,17 @@ impl State {
         self.cancel.cancel();
         error
     }
-    pub(super) fn write(&mut self, bytes: Vec<u8>, business: bool) -> Result<(), EngineError> {
+    pub(super) fn write(&mut self, bytes: Vec<u8>) -> Result<(), EngineError> {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
         if self.closed {
             return Err(EngineError::Internal("output_after_terminal".into()));
         }
-        if business
-            && bytes.len()
-                > MAX_STREAM_BYTES
-                    .saturating_sub(self.reserve())
-                    .saturating_sub(self.business_bytes)
+        if bytes.len()
+            > MAX_STREAM_BYTES
+                .saturating_sub(self.reserve())
+                .saturating_sub(self.business_bytes)
         {
             return Err(self.failure("public_stream_limit"));
         }
@@ -246,10 +252,7 @@ impl State {
         if self.sender.try_send(Bytes::from(bytes)).is_err() {
             return Err(self.failure("response_write_failed"));
         }
-        if business {
-            self.business_bytes += length;
-        }
-        self.started = true;
+        self.business_bytes += length;
         Ok(())
     }
     pub(super) fn emit(&mut self, name: &str, mut value: Value) -> Result<(), EngineError> {
@@ -262,10 +265,7 @@ impl State {
         } else {
             format!("event: {name}\n")
         };
-        self.write(format!("{prefix}data: {value}\n\n").into_bytes(), true)
-    }
-    pub(super) fn heartbeat(&mut self) -> Result<(), EngineError> {
-        self.write(b": keep-alive\n\n".to_vec(), false)
+        self.write(format!("{prefix}data: {value}\n\n").into_bytes())
     }
     pub(super) fn observe(
         &mut self,
@@ -282,6 +282,11 @@ impl State {
                 }
             }
             return Ok(());
+        }
+        if event.event_type == "execution.received"
+            && let Some(admission) = self.admission.take()
+        {
+            let _ = admission.send(());
         }
         if !self.members || event.attempt_id.is_empty() {
             return Ok(());
@@ -448,14 +453,27 @@ impl State {
             }
         }
         let data = data.join("\n");
-        if data == "[DONE]" || event == "message_stop" {
+        let responses = self.path == "/v1/responses";
+        // Invocation and billing failures share one public error event.
+        if responses && matches!(event.as_str(), "response.failed" | "error") {
+            return Ok(());
+        }
+        if data.trim() == "[DONE]" || event == "message_stop" {
             return Ok(());
         }
         let Ok(mut value) = serde_json::from_str::<Value>(&data) else {
-            return self.write(frame, true);
+            return self.write(frame);
         };
-        if event.is_empty() && self.path != "/v1/chat/completions" {
-            event = text(&value, "type").into();
+        let event_type = text(&value, "type");
+        if responses
+            && (matches!(event_type, "response.failed" | "error") || !value["error"].is_null())
+        {
+            return Ok(());
+        }
+        if (event.is_empty() && self.path != "/v1/chat/completions")
+            || responses && !event_type.is_empty()
+        {
+            event = event_type.into();
         }
         if event == "message_stop" {
             return Ok(());
@@ -466,7 +484,8 @@ impl State {
         {
             return Ok(());
         }
-        let terminal = event == "response.completed"
+        let terminal = responses
+            && matches!(event.as_str(), "response.completed" | "response.incomplete")
             || self.path == "/v1/messages"
                 && event == "message_delta"
                 && !value["delta"]["stop_reason"].is_null()
@@ -477,15 +496,23 @@ impl State {
                     .is_some_and(|v| !v["finish_reason"].is_null());
         self.rewrite_native(&mut value);
         if terminal && value.is_object() {
-            self.native_terminal = Some((event, value));
+            if !responses || self.native_terminal.is_none() {
+                if responses && value["type"].is_null() {
+                    value["type"] = json!(event);
+                }
+                self.native_terminal = Some((event, value));
+            }
             return Ok(());
+        }
+        if responses {
+            return self.emit(&event, value);
         }
         let prefix = if event.is_empty() {
             String::new()
         } else {
             format!("event: {event}\n")
         };
-        self.write(format!("{prefix}data: {value}\n\n").into_bytes(), true)
+        self.write(format!("{prefix}data: {value}\n\n").into_bytes())
     }
     fn rewrite_native(&mut self, value: &mut Value) {
         if !value.is_object() {
@@ -684,7 +711,7 @@ mod tests {
         assert_eq!(values[2]["sequence"], 3);
     }
     #[test]
-    fn native_frames_preserve_absent_fields_and_only_deferred_terminal_gets_sequence() {
+    fn native_responses_frames_keep_ordered_sequence_and_absent_optional_fields() {
         let (stream, mut receiver) = Stream::new(
             "/v1/responses",
             "product",
@@ -700,7 +727,8 @@ mod tests {
         assert_eq!(values.len(), 2);
         assert!(values[0].get("message").is_none());
         assert!(values[1].get("response").is_none());
-        assert!(values.iter().all(|v| v.get("sequence_number").is_none()));
+        assert_eq!(values[0]["sequence_number"], 0);
+        assert_eq!(values[1]["sequence_number"], 1);
         stream
             .with(|s| {
                 s.finish(
@@ -712,8 +740,154 @@ mod tests {
             .unwrap()
             .unwrap();
         values.extend(frames(&mut receiver));
-        assert_eq!(values[2]["sequence_number"], 0);
+        assert_eq!(values[2]["sequence_number"], 2);
     }
+    #[test]
+    fn native_responses_failures_result_in_one_public_error() {
+        for failure in [
+            "event: response.failed\ndata: {\"response\":{\"status\":\"failed\"}}\n\n",
+            "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n",
+            "event: error\ndata: {\"message\":\"provider error\"}\n\n",
+            "data: {\"type\":\"error\",\"message\":\"provider error\"}\n\n",
+            "data: {\"error\":{\"message\":\"provider error\"}}\n\n",
+        ] {
+            let (stream, mut receiver) = Stream::new(
+                "/v1/responses",
+                "product",
+                tokio_util::sync::CancellationToken::new(),
+                false,
+            );
+            let wire = format!(
+                "event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"partial\",\"sequence_number\":8}}\n\n{failure}"
+            );
+            stream
+                .with(|s| {
+                    s.native(json!({"execution_id":"e","data":STANDARD.encode(wire)}))?;
+                    s.stream_error("lyra_execution_failed", &Execution::default())
+                })
+                .unwrap()
+                .unwrap();
+            let values = frames(&mut receiver);
+            assert_eq!(values.len(), 2, "upstream frame {failure}");
+            assert_eq!(values[0]["delta"], "partial");
+            assert_eq!(values[0]["sequence_number"], 0);
+            assert_eq!(values[1]["type"], "error");
+            assert_eq!(values[1]["code"], "lyra_execution_failed");
+            assert_eq!(values[1]["sequence_number"], 1);
+        }
+    }
+
+    #[test]
+    fn native_responses_incomplete_waits_for_usage_and_is_not_emitted_after_error() {
+        for report_failed in [false, true] {
+            let (stream, mut receiver) = Stream::new(
+                "/v1/responses",
+                "product",
+                tokio_util::sync::CancellationToken::new(),
+                false,
+            );
+            let terminal = json!({"type":"response.incomplete","response":{
+                "id":"upstream","model":"real","status":"incomplete",
+                "incomplete_details":{"reason":"max_output_tokens"},
+                "output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]}],
+                "usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}
+            }});
+            let raw = format!(
+                "event: response.incomplete\ndata: {terminal}\n\nevent: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{}}}}\n\ndata: [DONE]\n\n"
+            );
+            stream
+                .with(|s| s.native(json!({"execution_id":"e","data":STANDARD.encode(raw)})))
+                .unwrap()
+                .unwrap();
+            assert!(receiver.try_recv().is_err());
+
+            stream
+                .with(|s| {
+                    if report_failed {
+                        s.stream_error("lyra_execution_report_failed", &Execution::default())
+                    } else {
+                        s.finish(
+                            &RunResult::default(),
+                            &json!({"prompt_tokens":8,"completion_tokens":9,"total_tokens":17}),
+                            "",
+                        )
+                    }
+                })
+                .unwrap()
+                .unwrap();
+            let values = frames(&mut receiver);
+            assert_eq!(values.len(), 1);
+            if report_failed {
+                assert_eq!(values[0]["type"], "error");
+                assert_eq!(values[0]["code"], "lyra_execution_report_failed");
+            } else {
+                assert_eq!(values[0]["type"], "response.incomplete");
+                let value = &values[0]["response"];
+                assert_eq!(value["id"], "e");
+                assert_eq!(value["model"], "product");
+                assert_eq!(value["status"], "incomplete");
+                assert_eq!(value["incomplete_details"]["reason"], "max_output_tokens");
+                assert_eq!(value["output"][0]["content"][0]["text"], "partial");
+                assert_eq!(value["usage"]["total_tokens"], 17);
+            }
+        }
+    }
+
+    #[test]
+    fn projected_responses_incomplete_agrees_with_json_for_partial_and_empty_output() {
+        for text in ["partial", ""] {
+            let (stream, mut receiver) = Stream::new(
+                "/v1/responses",
+                "product",
+                tokio_util::sync::CancellationToken::new(),
+                false,
+            );
+            let result = RunResult {
+                execution: Execution {
+                    id: "e".into(),
+                    ..Execution::default()
+                },
+                output: text.into(),
+                responses_incomplete_details: Some(json!({"reason":"content_filter"})),
+                ..RunResult::default()
+            };
+            let usage = json!({"prompt_tokens":8,"completion_tokens":9,"total_tokens":17});
+            stream
+                .with(|s| s.finish(&result, &usage, ""))
+                .unwrap()
+                .unwrap();
+            let values = frames(&mut receiver);
+            assert_eq!(values[0]["type"], "response.created");
+            assert_eq!(
+                values
+                    .iter()
+                    .filter(|v| v["type"] == "response.incomplete")
+                    .count(),
+                1
+            );
+            assert!(
+                values
+                    .iter()
+                    .all(|v| v["type"] != "response.completed" && v["type"] != "error")
+            );
+            let last = values.last().unwrap();
+            assert_eq!(last["type"], "response.incomplete");
+            let terminal = &last["response"];
+            let json = projection::public_json("/v1/responses", "product", &result, &usage, "");
+            for value in [terminal, &json] {
+                assert_eq!(value["status"], "incomplete");
+                assert_eq!(value["incomplete_details"]["reason"], "content_filter");
+                assert_eq!(value["usage"]["total_tokens"], 17);
+                if text.is_empty() {
+                    assert_eq!(value["output"], json!([]));
+                } else {
+                    assert_eq!(value["output"][0]["status"], "incomplete");
+                    assert_eq!(value["output"][0]["content"][0]["text"], text);
+                }
+            }
+        }
+    }
+
     #[test]
     fn slow_receiver_cancels_without_silent_drop() {
         let cancel = tokio_util::sync::CancellationToken::new();

@@ -483,3 +483,187 @@ fn native_json_tool_fixture(protocol: &str) -> (Value, Value) {
     native["stream"] = json!(false);
     (native, response)
 }
+
+#[tokio::test]
+async fn responses_incomplete_preserves_usage_reason_and_partial_or_empty_output() {
+    for (reason, text) in [("max_output_tokens", "partial"), ("content_filter", "")] {
+        let output = if text.is_empty() {
+            json!([])
+        } else {
+            json!([{"type":"message","status":"incomplete","content":[{"type":"output_text","text":text}]}])
+        };
+        let snapshot = json!({
+            "status":"incomplete","incomplete_details":{"reason":reason},
+            "output":output,"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}
+        });
+        for (streaming, native) in [(true, true), (true, false), (false, true), (false, false)] {
+            let wire = if streaming {
+                let delta = if text.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "data: {}\n\n",
+                        json!({"type":"response.output_text.delta","delta":"part"})
+                    )
+                };
+                format!(
+                    "{delta}event: response.incomplete\ndata: {}\n\nevent: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"total_tokens\":25}}}}}}\n\ndata: [DONE]\n\n",
+                    json!({"type":"response.incomplete","response":snapshot})
+                )
+            } else {
+                snapshot.to_string()
+            };
+            let content_type = if streaming {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            let (base, _, task) = server(content_type, &wire, StatusCode::OK, true).await;
+            let mut input = invocation("openai_responses");
+            input.allow_native_tools = native;
+            let deltas = Arc::new(Mutex::new(Vec::new()));
+            if streaming {
+                let received = deltas.clone();
+                input.require_live_output = true;
+                input.on_delta = Some(Arc::new(move |delta| {
+                    received.lock().unwrap().push(delta.delta);
+                    Ok(())
+                }));
+            }
+            let outcome = GatewayInvoker::new(&base, "token", client())
+                .unwrap()
+                .invoke(RunContext::default(), input)
+                .await;
+            assert_eq!(outcome.error, None);
+            assert_eq!(outcome.response.output, text);
+            assert_eq!(
+                outcome.response.responses_incomplete_details,
+                Some(json!({"reason":reason}))
+            );
+            assert_eq!(outcome.response.usage.native["total_tokens"], 10);
+            if streaming {
+                assert_eq!(deltas.lock().unwrap().concat(), text);
+                if native {
+                    assert_eq!(outcome.response.native_stream_response, wire);
+                }
+            } else if native {
+                assert_eq!(outcome.response.native_response, snapshot);
+            }
+            task.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_failed_or_unmetered_incomplete_remain_errors() {
+    for (terminal, usage, has_usage) in [
+        (
+            "response.failed",
+            json!({"input_tokens":7,"output_tokens":3}),
+            true,
+        ),
+        ("response.incomplete", Value::Null, false),
+    ] {
+        let wire = format!(
+            "data: {}\n\n",
+            json!({
+                "type":terminal,"response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":usage}
+            })
+        );
+        let (base, _, task) = server("text/event-stream", &wire, StatusCode::OK, true).await;
+        let mut input = invocation("openai_responses");
+        input.on_delta = Some(Arc::new(|_| Ok(())));
+        let outcome = GatewayInvoker::new(&base, "token", client())
+            .unwrap()
+            .invoke(RunContext::default(), input)
+            .await;
+        assert!(outcome.error.is_some());
+        assert_eq!(!outcome.response.usage.native.is_null(), has_usage);
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn responses_requires_its_terminal_and_rejects_named_failures() {
+    for terminal in [
+        "data: [DONE]\n\n",
+        "event: response.failed\ndata: {\"response\":{\"status\":\"failed\",\"usage\":{\"input_tokens\":7}}}\n\n",
+        "event: error\ndata: {\"message\":\"provider error\"}\n\n",
+    ] {
+        // A response with text and usage would otherwise look successful with only a Chat marker.
+        let wire = format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"partial\",\"response\":{{\"usage\":{{\"input_tokens\":7}}}}}}\n\n{terminal}"
+        );
+        let (base, _, task) = server("text/event-stream", &wire, StatusCode::OK, true).await;
+        let mut input = invocation("openai_responses");
+        input.on_delta = Some(Arc::new(|_| Ok(())));
+        let outcome = GatewayInvoker::new(&base, "token", client())
+            .unwrap()
+            .invoke(RunContext::default(), input)
+            .await;
+        assert!(outcome.error.is_some(), "terminal {terminal}");
+        assert_eq!(outcome.response.output, "partial");
+        assert_eq!(outcome.response.usage.native["input_tokens"], 7);
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn only_model_specific_supply_rejections_are_retryable() {
+    for (protocol, status, wire, retryable) in [
+        (
+            "openai_responses",
+            StatusCode::NOT_FOUND,
+            r#"{"error":{"code":"supply_model_unavailable","message":"No compatible supplier is configured for this model"}}"#,
+            true,
+        ),
+        (
+            "anthropic_messages",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"The request exceeds the configured supplier token limit","code":"supplier_token_limit_exceeded"},"request_id":"attempt"}"#,
+            true,
+        ),
+        (
+            "openai_chat_completions",
+            StatusCode::NOT_FOUND,
+            r#"{"error":{"code":"internal_path_not_found"}}"#,
+            false,
+        ),
+        (
+            "openai_responses",
+            StatusCode::FORBIDDEN,
+            r#"{"error":{"code":"supplier_permission_denied"}}"#,
+            false,
+        ),
+        (
+            "openai_responses",
+            StatusCode::NOT_FOUND,
+            r#"{"error":{"code":"supplier_token_limit_exceeded"}}"#,
+            false,
+        ),
+        (
+            "openai_responses",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            r#"{"error":{"code":"invalid_supply_request"}}"#,
+            false,
+        ),
+        (
+            "openai_responses",
+            StatusCode::NOT_FOUND,
+            "not a Gateway JSON error",
+            false,
+        ),
+    ] {
+        let (base, _, task) = server("application/json", wire, status, false).await;
+        let outcome = GatewayInvoker::new(&base, "token", client())
+            .unwrap()
+            .invoke(RunContext::default(), invocation(protocol))
+            .await;
+        assert_eq!(
+            outcome.error,
+            Some(EngineError::RetryableInvocation { retryable }),
+            "protocol {protocol}, status {status}, wire {wire}"
+        );
+        task.abort();
+    }
+}

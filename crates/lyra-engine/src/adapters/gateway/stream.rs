@@ -17,6 +17,7 @@ struct Parser {
     content: String,
     reasoning: String,
     ended: bool,
+    responses_incomplete_details: Option<Value>,
     guard: output::TextGuard,
     output_error: Option<EngineError>,
     emit_error: Option<EngineError>,
@@ -62,6 +63,7 @@ pub(super) async fn consume(
     let mut result = ModelResponse {
         output: parser.content.clone(),
         reasoning: parser.reasoning.clone(),
+        responses_incomplete_details: parser.responses_incomplete_details.take(),
         ..Default::default()
     };
     if invocation.allow_native_tools {
@@ -80,6 +82,7 @@ pub(super) async fn consume(
         .or_else(|| (!valid_usage).then(|| output::error("attempt stream missing usage")))
         .or_else(|| {
             (result.output.trim().is_empty()
+                && result.responses_incomplete_details.is_none()
                 && !(invocation.allow_native_tools && parser.output_error.is_some()))
             .then(|| output::error("attempt stream has no answer"))
         });
@@ -109,6 +112,15 @@ impl Parser {
     }
     fn frame(&mut self, raw: &[u8], invocation: &Invocation) -> Result<(), EngineError> {
         let raw = std::str::from_utf8(raw).map_err(|_| output::error("invalid provider UTF-8"))?;
+        let responses = invocation.protocol == "openai_responses";
+        let event = raw
+            .lines()
+            .filter_map(|line| line.strip_prefix("event:"))
+            .next_back()
+            .map(str::trim);
+        if responses && matches!(event, Some("response.failed" | "error")) {
+            return Err(output::error("provider response failed"));
+        }
         let data: Vec<&str> = raw
             .lines()
             .filter_map(|line| {
@@ -121,13 +133,41 @@ impl Parser {
         }
         let data = data.join("\n");
         if data.trim() == "[DONE]" {
-            self.ended = true;
+            if !responses {
+                self.ended = true;
+            }
             return Ok(());
         }
-        let value: Value =
+        let mut value: Value =
             serde_json::from_str(&data).map_err(|_| output::error("invalid provider JSON"))?;
         if !value["error"].is_null() || value["type"] == "error" {
             return Err(output::error("provider stream error"));
+        }
+        if responses
+            && value.is_object()
+            && value["type"].is_null()
+            && let Some(event @ ("response.completed" | "response.incomplete")) = event
+        {
+            value["type"] = Value::String(event.into());
+        }
+        let responses_incomplete = responses && value["type"] == "response.incomplete";
+        if self.ended
+            && responses
+            && (value["type"] == "response.completed" || responses_incomplete)
+        {
+            return Ok(());
+        }
+        if responses_incomplete {
+            let response = &value["response"];
+            if !response.is_object()
+                || !response["error"].is_null()
+                || response["status"]
+                    .as_str()
+                    .is_some_and(|status| status != "incomplete")
+            {
+                return Err(output::error("invalid incomplete provider response"));
+            }
+            self.responses_incomplete_details = Some(response["incomplete_details"].clone());
         }
         if output::tool_output(&value, &invocation.protocol) {
             self.output_error = Some(output::error(output::TOOL_OUTPUT));
@@ -137,7 +177,12 @@ impl Parser {
             &invocation.protocol,
             !invocation.require_live_output,
         )?;
-        if value["type"] == "response.completed" {
+        if responses_incomplete {
+            // A terminal snapshot can supply the final suffix of a truncated answer.
+            // Keep deltas already published if the provider's snapshot diverges.
+            retain_snapshot_suffix(&mut content, &self.content);
+            retain_snapshot_suffix(&mut reasoning, &self.reasoning);
+        } else if responses && value["type"] == "response.completed" {
             if !self.content.is_empty() {
                 content.clear();
             }
@@ -228,6 +273,13 @@ impl Parser {
         }
     }
 }
+fn retain_snapshot_suffix(snapshot: &mut String, emitted: &str) {
+    if snapshot.starts_with(emitted) {
+        snapshot.drain(..emitted.len());
+    } else {
+        snapshot.clear();
+    }
+}
 fn frame_boundary(buffer: &[u8]) -> Option<(usize, usize)> {
     let lf = buffer
         .windows(2)
@@ -245,18 +297,37 @@ fn frame_boundary(buffer: &[u8]) -> Option<(usize, usize)> {
 }
 fn stream_usage(raw: &[u8], protocol: &str) -> Value {
     let mut merged = Map::new();
+    let mut responses_terminal_seen = false;
+    let mut event = None;
     for line in raw.split(|byte| *byte == b'\n') {
         let Ok(line) = std::str::from_utf8(line) else {
             continue;
         };
-        let Some(data) = line.trim().strip_prefix("data:") else {
+        let line = line.trim();
+        if line.is_empty() {
+            event = None;
+        }
+        if let Some(name) = line.strip_prefix("event:") {
+            event = Some(name.trim());
+        }
+        let Some(data) = line.strip_prefix("data:") else {
             continue;
         };
         let Ok(value) = serde_json::from_str::<Value>(data.trim()) else {
             continue;
         };
         let usage = match protocol {
-            "openai_responses" => &value["response"]["usage"],
+            "openai_responses" => {
+                let event_type = value["type"].as_str().or(event);
+                if matches!(
+                    event_type,
+                    Some("response.completed" | "response.incomplete")
+                ) && std::mem::replace(&mut responses_terminal_seen, true)
+                {
+                    continue;
+                }
+                &value["response"]["usage"]
+            }
             "anthropic_messages" if !value["usage"].is_object() => &value["message"]["usage"],
             "anthropic_messages" | "openai_chat_completions" => &value["usage"],
             _ => continue,

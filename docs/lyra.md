@@ -8,7 +8,7 @@ Lyra combines existing supply models or selects among available models with Auto
 
 1. Run `make init` and `make up` from the repository root. On an existing regular `.env`, `make init` adds missing Lyra secrets and port settings without replacing existing values. Preserve `.env` with backups; do not share its secrets. The added secrets are `LYRA_ENGINE_TOKEN`, `LYRA_GATEWAY_TOKEN`, and `LYRA_DELEGATION_KEY`; the added native-development ports are `LYRA_ENGINE_PORT` and `LYRA_INTERNAL_PORT`. Compose connects the services and persists Engine reports in the `lyra-data` volume.
 2. Sign in as an administrator. Configure a provider, its credential and procurement funds, then import and enable supply models and offers. A selectable model needs an enabled provider with a credential and an enabled, positive-weight offer supporting the selected API.
-3. Open **Lyra models** in the console and create a named model. Choose supported APIs and either **Composition**, with a synthesizer and up to four candidate models per API, or **Auto**, with a router model per API. Auto's candidate set is captured from available supply when saved. Save again to include newly added supply; unavailable candidates are excluded from discovery. Save and enable the model. Changes publish a new definition version.
+3. Open **Lyra models** in the console and create a named model. Choose supported APIs and either **Composition**, with a synthesizer and up to four candidate models per API, or **Auto**, with a router model per API. Auto's candidate set is captured from available supply when saved. Save again to include newly added supply. Auto skips unavailable candidates for each API and requires that API's router to remain available and authorized. Save and enable the model. Changes publish a new definition version.
 4. Ensure the member's API key permits the Lyra model and the underlying supply models, and that the relevant supply is available. Use the member's key with `GET /v1/models` to check discovery. In the console, an authorized member can select the model in Chat and see their own Lyra executions; administrators can inspect executions across users.
 5. Call `lyra/<slug>` using `/v1/chat/completions`, `/v1/responses`, or `/v1/messages` as configured. For example, replace the placeholder key and slug:
 
@@ -20,6 +20,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 ```
 
 A listed model does not guarantee its upstream provider, balance or credentials remain available. Errors should be resolved at the relevant supply, authorization or service boundary.
+
+All three creation endpoints support text generation in JSON and SSE. Responses Composition rejects function tools. Lyra Responses uses caller-supplied conversation history; it does not support `previous_response_id` or retrieving a response by ID. The Lyra creation APIs accept text input. A request carrying `lyra.hard_cost_cap_usd` is rejected before any model call. Use the existing member or API key spending limits for budget controls.
 
 For native development, `make dev` runs the control plane, Gateway, Engine and console alongside containerized PostgreSQL and Redis. After building and initializing the environment, `python3 scripts/dev.py lyra-engine` starts Engine alone; its dependencies and the other services must be running separately. See the [Engine reference](../crates/lyra-engine/README.md) for individual integration settings and tests.
 

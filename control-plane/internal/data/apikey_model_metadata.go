@@ -1,9 +1,11 @@
 package data
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -110,6 +112,7 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 		return fmt.Errorf("load supply offer metadata: %w", err)
 	}
 	limits := make(map[string][2]int64)
+	protocolLimits := make(map[string]map[string][]apikeycache.ModelProtocolLimits)
 	for _, offer := range offers {
 		provider := SupplyProvider{Protocol: offer.Protocol, BaseURL: offer.BaseURL, BaseURLs: offer.BaseURLs}
 		exposed, err := decodeExposedProtocols(offer.ExposedProtocols)
@@ -130,6 +133,15 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 					decisionEligible = true
 				} else {
 					textEligible = true
+				}
+				if nativeLyraOffer(protocol, provider, offer.Protocols, exposed, quote) {
+					if protocolLimits[offer.Slug] == nil {
+						protocolLimits[offer.Slug] = make(map[string][]apikeycache.ModelProtocolLimits)
+					}
+					current := protocolLimits[offer.Slug][protocol]
+					protocolLimits[offer.Slug][protocol] = addProtocolLimit(current, apikeycache.ModelProtocolLimits{
+						MaxInputTokens: offer.MaxInputTokens, MaxOutputTokens: offer.MaxOutputTokens,
+					})
 				}
 			}
 		}
@@ -169,6 +181,16 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 				TimeRangePrices: []apikeycache.ModelTimeRangePrice{},
 			}
 		}
+		native := protocolLimits[model.Slug]
+		if native == nil {
+			native = make(map[string][]apikeycache.ModelProtocolLimits)
+		}
+		for _, offers := range native {
+			slices.SortFunc(offers, func(a, b apikeycache.ModelProtocolLimits) int {
+				return cmp.Compare(a.MaxInputTokens, b.MaxInputTokens)
+			})
+		}
+		value.ProtocolLimits = &native
 		if manufacturer := strings.TrimSpace(model.Manufacturer); manufacturer != "" {
 			value.OwnedBy = manufacturer
 		}
@@ -219,4 +241,18 @@ func (w *APIKeyCacheWriter) supplyModelMetadata(ctx context.Context, inventory m
 		metadata[model.Slug] = value
 	}
 	return nil
+}
+
+// addProtocolLimit drops only offers dominated on both axes by one real offer.
+// For example, (100, 20) and (20, 100) remain separate ceilings.
+func addProtocolLimit(offers []apikeycache.ModelProtocolLimits, limit apikeycache.ModelProtocolLimits) []apikeycache.ModelProtocolLimits {
+	for _, offer := range offers {
+		if offer.MaxInputTokens >= limit.MaxInputTokens && offer.MaxOutputTokens >= limit.MaxOutputTokens {
+			return offers
+		}
+	}
+	offers = slices.DeleteFunc(offers, func(offer apikeycache.ModelProtocolLimits) bool {
+		return limit.MaxInputTokens >= offer.MaxInputTokens && limit.MaxOutputTokens >= offer.MaxOutputTokens
+	})
+	return append(offers, limit)
 }

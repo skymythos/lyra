@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -154,37 +156,58 @@ func (r *lyraRepo) SetLyraModelStatus(ctx context.Context, slug string, enabled 
 }
 
 type lyraSupplyRow struct {
-	Slug                string
-	DisplayName         string
-	Modalities          []byte
-	ContextWindow       int64
-	EmployeeInputPrice  string
-	EmployeeOutputPrice string
-	Protocols           []byte
-	MaxInputTokens      int64
-	MaxOutputTokens     int64
-	ProviderProtocol    string
-	BaseURL             string
-	BaseURLs            []byte
+	Slug                       string
+	DisplayName                string
+	Modalities                 []byte
+	ContextWindow              int64
+	EmployeeInputPrice         string
+	EmployeeOutputPrice        string
+	Protocols                  []byte
+	MaxInputTokens             int64
+	MaxOutputTokens            int64
+	ProviderProtocol           string
+	BaseURL                    string
+	BaseURLs                   []byte
+	ExposedProtocols           []byte
+	CacheWritePricingContract  string
+	CacheWrite5mPrice          *money.Decimal `gorm:"column:cache_write_5m_price"`
+	CacheWrite1hPrice          *money.Decimal `gorm:"column:cache_write_1h_price"`
+	CacheWrite30mPrice         *money.Decimal `gorm:"column:cache_write_30m_price"`
+	CacheWrite12hPrice         *money.Decimal `gorm:"column:cache_write_12h_price"`
+	EmployeeCacheWrite5mPrice  *money.Decimal `gorm:"column:employee_cache_write_5m_price"`
+	EmployeeCacheWrite1hPrice  *money.Decimal `gorm:"column:employee_cache_write_1h_price"`
+	EmployeeCacheWrite30mPrice *money.Decimal `gorm:"column:employee_cache_write_30m_price"`
+	EmployeeCacheWrite12hPrice *money.Decimal `gorm:"column:employee_cache_write_12h_price"`
+}
+
+var lyraSupplyProtocols = []string{biz.LyraProtocolChat, biz.LyraProtocolResponses, biz.LyraProtocolAnthropic}
+
+func nativeLyraOffer(protocol string, provider SupplyProvider, declared []byte, exposed []string, quote decisionProjectionQuote) bool {
+	return slices.Contains(lyraSupplyProtocols, protocol) && supplyPublicProtocolAllowed(exposed, protocol) &&
+		supplyOfferProtocol(declared, provider.Protocol, protocol) && supplyBaseURLForProtocol(provider, protocol) != "" && quote.supportsText(protocol)
 }
 
 // AvailableLyraCandidates derives the same executable inventory as supply
 // reservation: only funded, enabled, keyed, weighted offers with an endpoint.
 func (r *lyraRepo) AvailableLyraCandidates(ctx context.Context) (map[string][]biz.LyraCandidate, error) {
 	var rows []lyraSupplyRow
-	err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select(`m.slug,m.display_name,m.modalities,m.context_window,m.employee_input_price::text AS employee_input_price,m.employee_output_price::text AS employee_output_price,o.protocols,o.max_input_tokens,o.max_output_tokens,p.protocol AS provider_protocol,p.base_url,p.base_urls`).Joins("JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted<>'' AND p.available_balance>0").Order("o.weight DESC, m.slug").Scan(&rows).Error
+	err := r.data.primaryDB().WithContext(ctx).Table("supply_models AS m").Select(`m.slug,m.display_name,m.modalities,m.context_window,m.employee_input_price::text AS employee_input_price,m.employee_output_price::text AS employee_output_price,o.protocols,o.max_input_tokens,o.max_output_tokens,p.protocol AS provider_protocol,p.base_url,p.base_urls,m.exposed_protocols,o.cache_write_pricing_contract,o.cache_write_5m_price,o.cache_write_1h_price,o.cache_write_30m_price,o.cache_write_12h_price,m.employee_cache_write_5m_price,m.employee_cache_write_1h_price,m.employee_cache_write_30m_price,m.employee_cache_write_12h_price`).Joins("JOIN supply_model_offers AS o ON o.model_id=m.id").Joins("JOIN supply_providers AS p ON p.id=o.provider_id").Where("o.enabled=true AND o.weight>0 AND p.enabled=true AND p.api_key_encrypted<>'' AND p.available_balance>0").Order("o.weight DESC, o.id ASC").Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
 	result := map[string][]biz.LyraCandidate{}
 	seen := map[string]map[string]bool{}
 	for _, row := range rows {
+		exposed, err := decodeExposedProtocols(row.ExposedProtocols)
+		if err != nil {
+			return nil, err
+		}
 		provider := SupplyProvider{Protocol: row.ProviderProtocol, BaseURL: row.BaseURL, BaseURLs: row.BaseURLs}
-		for _, protocol := range decodeStringArray(row.Protocols) {
-			if protocol != biz.LyraProtocolChat && protocol != biz.LyraProtocolResponses && protocol != biz.LyraProtocolAnthropic {
-				continue
-			}
-			if supplyBaseURLForProtocol(provider, protocol) == "" {
+		quote := decisionProjectionQuote{CacheWritePricingContract: row.CacheWritePricingContract,
+			CacheWrite5mPrice: row.CacheWrite5mPrice, CacheWrite1hPrice: row.CacheWrite1hPrice, CacheWrite30mPrice: row.CacheWrite30mPrice, CacheWrite12hPrice: row.CacheWrite12hPrice,
+			EmployeeCacheWrite5mPrice: row.EmployeeCacheWrite5mPrice, EmployeeCacheWrite1hPrice: row.EmployeeCacheWrite1hPrice, EmployeeCacheWrite30mPrice: row.EmployeeCacheWrite30mPrice, EmployeeCacheWrite12hPrice: row.EmployeeCacheWrite12hPrice}
+		for _, protocol := range lyraSupplyProtocols {
+			if !nativeLyraOffer(protocol, provider, row.Protocols, exposed, quote) {
 				continue
 			}
 			if seen[protocol] == nil {
@@ -243,10 +266,16 @@ func (r *lyraRepo) EnabledLyraDefinitions(ctx context.Context) (map[string]json.
 				if !all {
 					continue
 				}
-			} else if !valid[model.RouterModels[protocol]] || len(available[protocol]) == 0 {
+			} else if !valid[model.RouterModels[protocol]] {
 				continue
 			}
 			live = append(live, protocol)
+		}
+		live, err = filterLyraAutoProtocols(model.Definition, live, func(candidate, protocol string) bool {
+			return slices.ContainsFunc(available[protocol], func(c biz.LyraCandidate) bool { return c.Model == candidate })
+		})
+		if err != nil {
+			return nil, nil, err
 		}
 		if len(live) == 0 {
 			continue
@@ -255,6 +284,41 @@ func (r *lyraRepo) EnabledLyraDefinitions(ctx context.Context) (map[string]json.
 		protocols[model.Slug] = live
 	}
 	return definitions, protocols, nil
+}
+
+// filterLyraAutoProtocols only advertises protocols with a usable frozen router
+// and a usable candidate. It projects discovery without rehashing the definition.
+func filterLyraAutoProtocols(raw json.RawMessage, protocols []string, usable func(candidate, protocol string) bool) ([]string, error) {
+	var definition struct {
+		Mode string `json:"mode"`
+		Auto struct {
+			Routers    map[string]string `json:"router_models"`
+			Candidates []struct {
+				Model     string   `json:"model"`
+				Protocols []string `json:"api_protocols"`
+			} `json:"candidate_models"`
+		} `json:"auto"`
+	}
+	if err := json.Unmarshal(raw, &definition); err != nil {
+		return nil, fmt.Errorf("decode Lyra definition for discovery: %w", err)
+	}
+	if definition.Mode != "auto_v1" {
+		return protocols, nil
+	}
+	var live []string
+	for _, protocol := range protocols {
+		router := definition.Auto.Routers[protocol]
+		if router == "" || !usable(router, protocol) {
+			continue
+		}
+		for _, candidate := range definition.Auto.Candidates {
+			if candidate.Model == router && slices.Contains(candidate.Protocols, protocol) {
+				live = append(live, protocol)
+				break
+			}
+		}
+	}
+	return live, nil
 }
 func (r *lyraRepo) version(ctx context.Context, slug string, version int) (json.RawMessage, error) {
 	var row lyraModelVersionRow

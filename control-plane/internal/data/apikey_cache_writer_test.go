@@ -319,7 +319,7 @@ func TestHydrateSupplyMetadataAndReadFailure(t *testing.T) {
 	expectBase()
 	created := time.Unix(1700000000, 0).UTC()
 	mock.ExpectQuery(`SELECT "id","slug","manufacturer","context_window","employee_input_price","employee_output_price","employee_cached_input_price","employee_cache_write_price","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"id", "slug", "manufacturer", "context_window", "employee_input_price", "employee_output_price", "employee_cached_input_price", "employee_cache_write_price", "created_at"}).AddRow(1, "catalog", " Supply owner ", 200, "1.125", "2", "0.1", nil, created).AddRow(2, "supply", "Maker", 0, "0.000000000000000001", "3", "0", nil, created))
-	mock.ExpectQuery(`SELECT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens, o.max_billable_input_tokens, o.weight, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price, m.exposed_protocols, o.cache_write_pricing_contract.* FROM supply_model_offers AS o`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"slug", "protocol", "base_url", "base_urls", "protocols", "max_input_tokens", "max_output_tokens"}).AddRow("supply", "openai", "https://example.com/v1", nil, `[]`, 16000, 4000).AddRow("supply", "openai", "https://example.com/v1", nil, `[]`, 8000, 2000).AddRow("supply", "anthropic", "https://example.com", nil, `["anthropic_messages"]`, 10, 10))
+	mock.ExpectQuery(`SELECT m.slug, p.protocol, p.base_url, p.base_urls, o.protocols, o.max_input_tokens, o.max_output_tokens, o.max_billable_input_tokens, o.weight, o.output_price, o.cache_write_price, m.employee_output_price, m.employee_cache_write_price, m.exposed_protocols, o.cache_write_pricing_contract.* FROM supply_model_offers AS o`).WithArgs("catalog", "supply").WillReturnRows(sqlmock.NewRows([]string{"slug", "protocol", "base_url", "base_urls", "protocols", "max_input_tokens", "max_output_tokens"}).AddRow("supply", "openai", "https://example.com/v1", nil, `[]`, 16000, 4000).AddRow("supply", "openai", "https://example.com/v1", nil, `[]`, 8000, 2000).AddRow("supply", "openai", "https://example.com/v1", nil, `["openai_responses"]`, 12000, 5000).AddRow("supply", "anthropic", "https://example.com", nil, `["anthropic_messages"]`, 10, 10))
 	mock.ExpectQuery(`SELECT \* FROM "api_key_secret_history"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	if _, err := writer.hydrateReplacingHashesForTimezoneUnlocked(ctx, 42, nil, nil); err != nil {
 		t.Fatal(err)
@@ -334,6 +334,13 @@ func TestHydrateSupplyMetadataAndReadFailure(t *testing.T) {
 	}
 	if len(got) != 3 || got["Lyra/example"].OwnedBy != "Lyra" || got["Lyra/example"].ContextWindow != 42 || got["catalog"].OwnedBy != "Supply owner" || got["catalog"].ContextWindow != 200 || got["catalog"].Created != 123 || got["supply"].OwnedBy != "Maker" || got["supply"].ContextWindow != 8000 || got["supply"].MaxInputTokens != 8000 || got["supply"].MaxOutputTokens != 2000 || got["supply"].Created != 1700000000 || got["supply"].Capabilities == nil || got["supply"].TimeRangePrices == nil || !strings.Contains(string(got["supply"].PricingHeadline), `"input_usd_per_1m":0.000000000000000001`) {
 		t.Fatalf("metadata = %s", before["model_metadata"])
+	}
+	want := map[string][]apikeycache.ModelProtocolLimits{"openai_responses": {{MaxInputTokens: 12000, MaxOutputTokens: 5000}, {MaxInputTokens: 16000, MaxOutputTokens: 4000}}}
+	if limits := got["supply"].ProtocolLimits; limits == nil || !reflect.DeepEqual(*limits, want) {
+		t.Fatalf("supply protocol limits = %v", limits)
+	}
+	if limits := got["catalog"].ProtocolLimits; limits == nil || len(*limits) != 0 || got["Lyra/example"].ProtocolLimits != nil {
+		t.Fatalf("empty and absent protocol limits were conflated: %s", before["model_metadata"])
 	}
 	expectBase()
 	mock.ExpectQuery(`SELECT "id","slug","manufacturer","context_window","employee_input_price","employee_output_price","employee_cached_input_price","employee_cache_write_price","created_at" FROM "supply_models"`).WithArgs("catalog", "supply").WillReturnError(errors.New("database unavailable"))

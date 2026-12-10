@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -460,11 +461,6 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 			authorizedProtocols[slug] = protocols[slug]
 		}
 	}
-	lyraRaw, err := json.Marshal(lyraDefinitions)
-	if err != nil {
-		return 0, fmt.Errorf("encode Lyra projection: %w", err)
-	}
-
 	// 4. Every Platform API key enters the same unified external LLM Gateway.
 	//    Protocol-specific provider routing belongs to that upstream, not to
 	//    per-family Platform rows.
@@ -504,13 +500,44 @@ func (w *APIKeyCacheWriter) hydrateReplacingHashesForTimezoneUnlocked(ctx contex
 	} else {
 		modelProtocols = filterModelProtocols(authorizedProtocols, allowed)
 	}
-	modelWebSearchAdapters := webSearchAdapters(authorizedModels, modelProtocols)
 	metadata := modelMetadata(authorizedModels, modelProtocols)
 	if supplyEnabled {
 		if err := w.supplyModelMetadata(ctx, modelProtocols, metadata); err != nil {
 			return 0, err
 		}
 	}
+	removedLyra := map[string]bool{}
+	for slug, definition := range lyraDefinitions {
+		protocols := authorizedProtocols[slug]
+		live, err := filterLyraAutoProtocols(definition, protocols, func(candidate, protocol string) bool {
+			if !slices.Contains(modelProtocols[slug], protocol) || !slices.Contains(modelProtocols[candidate], protocol) ||
+				len(allowed) > 0 && !slices.ContainsFunc(allowed, func(model string) bool { return strings.EqualFold(strings.TrimSpace(model), candidate) }) {
+				return false
+			}
+			if limits := metadata[candidate].ProtocolLimits; limits != nil {
+				_, native := (*limits)[protocol]
+				return native
+			}
+			return true
+		})
+		if err != nil {
+			return 0, err
+		}
+		if len(live) == 0 {
+			delete(lyraDefinitions, slug)
+			delete(modelProtocols, slug)
+			delete(metadata, slug)
+			removedLyra[slug] = true
+		} else if len(live) < len(protocols) {
+			modelProtocols[slug] = live
+		}
+	}
+	authorizedSlugs = slices.DeleteFunc(authorizedSlugs, func(slug string) bool { return removedLyra[slug] })
+	lyraRaw, err := json.Marshal(lyraDefinitions)
+	if err != nil {
+		return 0, fmt.Errorf("encode Lyra projection: %w", err)
+	}
+	modelWebSearchAdapters := webSearchAdapters(authorizedModels, modelProtocols)
 
 	spendProjection := apikeycache.SpendProjection{Timezone: biz.PlatformTimezoneOrDefault(ws.Timezone)}
 	if active, ok, err := w.cache.LoadSpendProjection(ctx); err != nil {

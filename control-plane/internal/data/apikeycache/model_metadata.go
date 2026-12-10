@@ -18,6 +18,15 @@ type ModelMetadata struct {
 	TimeZone        string                `json:"time_zone"`
 	UTCOffset       string                `json:"utc_offset"`
 	TimeRangePrices []ModelTimeRangePrice `json:"time_range_prices"`
+	// ProtocolLimits is present for supply models. A key identifies a native
+	// protocol and its list contains compatible input/output limits from real offers.
+	ProtocolLimits *map[string][]ModelProtocolLimits `json:"protocol_limits,omitempty"`
+}
+
+// ModelProtocolLimits keeps both token ceilings of one offer together.
+type ModelProtocolLimits struct {
+	MaxInputTokens  int64 `json:"max_input_tokens"`
+	MaxOutputTokens int64 `json:"max_output_tokens"`
 }
 
 // ModelTimeRangePrice describes a recurring pricing window and its display prices.

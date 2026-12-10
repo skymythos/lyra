@@ -270,18 +270,30 @@ fn auto_plan(
     let mut candidates = Vec::new();
     for mut candidate in array(auto, "candidate_models") {
         let model = text(&candidate, "model").to_owned();
+        let metadata = &context["model_metadata"][&model];
         if array(&candidate, "api_protocols")
             .iter()
             .any(|v| v == protocol)
-            && let Some(bound) = bind(&model, protocol, context, false)
+            && metadata["protocol_limits"]
+                .as_object()
+                .is_none_or(|limits| limits.contains_key(protocol))
+            && let Some(bound) = bind(&model, protocol, context, true)
         {
             candidate["api_protocols"] = json!([protocol]);
+            if let Some(capabilities) = metadata["capabilities"].as_array() {
+                let tags: BTreeSet<_> = capabilities
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|tag| crate::engine::CandidateModel::ranking_capability(tag))
+                    .collect();
+                candidate["capabilities"] = json!(tags);
+            }
             protocols[&model] = json!(bound);
             candidates.push(candidate);
         }
     }
-    if candidates.is_empty() {
-        return Err("auto candidates");
+    if protocols.get(router).is_none() {
+        return Err("auto router");
     }
     // CandidateModel is canonicalized by Engine's serde field order to preserve the Go hash contract.
     let typed: Vec<crate::engine::CandidateModel> =
@@ -298,9 +310,81 @@ fn auto_plan(
     ))
 }
 
+pub(super) fn auto_protocol_limits(
+    context: &Value,
+    protocols: &Value,
+) -> std::collections::BTreeMap<String, Vec<crate::engine::AutoOfferLimits>> {
+    protocols
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(model, protocol)| {
+            let limits = &context["model_metadata"][model]["protocol_limits"][protocol.as_str()?];
+            let mut offers: Vec<crate::engine::AutoOfferLimits> =
+                serde_json::from_value(limits.clone()).ok()?;
+            offers.retain(|v| v.max_input_tokens > 0 && v.max_output_tokens > 0);
+            (!offers.is_empty()).then(|| (model.clone(), offers))
+        })
+        .collect()
+}
+
 fn hex_digest(value: &[u8]) -> String {
     Sha256::digest(value)
         .iter()
         .map(|v| format!("{v:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_intersects_frozen_native_and_authorized_models() {
+        let chat = "openai_chat_completions";
+        let responses = "openai_responses";
+        let definition = json!({"mode":"auto_v1","auto":{
+            "router_models":{chat:"router"},
+            "candidate_models":[
+                {"model":"converted","api_protocols":[chat]},
+                {"model":"denied","api_protocols":[chat]},
+                {"model":"other-protocol","api_protocols":[chat]},
+                {"model":"router","api_protocols":[chat,responses]},
+                {"model":"valid","api_protocols":[chat,responses]}
+            ]
+        }});
+        let mut context = json!({
+            "authorized_models":["converted","new","other-protocol","router","valid"],
+            "model_protocols":{
+                "converted":[chat], "denied":[chat], "new":[chat],
+                "other-protocol":[responses], "router":[chat], "valid":[chat,responses]
+            },
+            "model_metadata":{
+                "converted":{"protocol_limits":{}},
+                "valid":{
+                    "capabilities":["coding","streaming","coding","reasoning"],
+                    "protocol_limits":{
+                        chat:[{"max_input_tokens":1000,"max_output_tokens":100}],
+                        responses:[{"max_input_tokens":4000,"max_output_tokens":200}]
+                    }
+                }
+            }
+        });
+        let (plan, protocols) = super::plan(&definition, chat, &context).unwrap();
+        assert_eq!(protocols, json!({"router":chat,"valid":chat}));
+        let candidates = plan["auto"]["candidate_models"].as_array().unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0]["model"], "router");
+        assert_eq!(candidates[1]["model"], "valid");
+        assert_eq!(
+            candidates[1]["capabilities"],
+            json!(["coding", "reasoning"])
+        );
+        let limits = auto_protocol_limits(&context, &protocols);
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits["valid"][0].max_input_tokens, 1000);
+        assert_eq!(limits["valid"][0].max_output_tokens, 100);
+        context["model_protocols"]["router"] = json!([responses]);
+        assert_eq!(super::plan(&definition, chat, &context), Err("auto router"));
+    }
 }

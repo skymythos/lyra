@@ -47,7 +47,7 @@ pub struct Options {
     pub reporter: Option<Arc<Reporter>>,
     pub drain: Arc<DrainState>,
 }
-/// The JSON response waiter owns client cancellation; the execution task owns the drain lease.
+/// Until the response body takes over, the waiter cancels disconnected clients while the execution task retains the drain lease.
 struct CancelOnDrop(Option<tokio_util::sync::CancellationToken>);
 impl CancelOnDrop {
     fn new(cancel: tokio_util::sync::CancellationToken) -> Self {
@@ -260,7 +260,7 @@ async fn execute_private(
             run_private_stream(options, ctx, request, stream, log).await;
         });
         return with_request_id(
-            Stream::response(receiver, guard, false, Some(body_log)),
+            Stream::response(receiver, guard, false, Some(body_log), false),
             &id,
         );
     }
@@ -347,10 +347,10 @@ async fn execute_public(
             return public_error(
                 path,
                 StatusCode::BAD_REQUEST,
-                if code == "invalid_request" {
-                    "lyra_input_unsupported"
-                } else {
-                    "lyra_model_unavailable"
+                match code {
+                    "invalid_request" => "lyra_input_unsupported",
+                    "lyra_cost_cap_unsupported" => code,
+                    _ => "lyra_model_unavailable",
                 },
             );
         }
@@ -367,10 +367,8 @@ async fn execute_public(
     }
     .with_timeout(prepared.timeout);
     if prepared.stream {
-        let (stream, mut receiver) =
-            Stream::new(path, &prepared.model, guard.cancel.clone(), false);
-        let delay_headers = prepared.run.client_session.is_some();
-        let (finished_tx, mut finished_rx) = tokio::sync::oneshot::channel();
+        let (stream, receiver) = Stream::new(path, &prepared.model, guard.cancel.clone(), false);
+        let (admitted, admission) = tokio::sync::oneshot::channel();
         let mut ctx = ctx;
         let native = crate::engine::validate_native_tool_request(
             &prepared.run.public_protocol,
@@ -378,6 +376,7 @@ async fn execute_public(
         )
         .is_ok_and(|v| v.tools || v.has_tool_history);
         let _ = stream.with(|s| {
+            s.admission = Some(admitted);
             s.members = members;
             s.collaboration = prepared.run.plan.composition_mode;
             s.progress = header(headers, "x-lyra-progress") == "1";
@@ -393,27 +392,22 @@ async fn execute_public(
         }
         let task_guard = guard.clone();
         let body_log = log.clone();
-        let path = path.to_owned();
-        tokio::spawn(async move {
+        let owned_path = path.to_owned();
+        let task = tokio::spawn(async move {
             let _guard = task_guard;
-            let response =
-                run_public_stream(options, ctx, prepared, context, (path, stream, log)).await;
-            let _ = finished_tx.send(response);
+            run_public_stream(options, ctx, prepared, context, (owned_path, stream, log)).await
         });
-        if delay_headers {
-            tokio::select! {
-                biased;
-                first = receiver.recv() => {
-                    if let Some(first) = first { return Stream::response_with_first(receiver,guard,members,Some(first),Some(body_log)); }
-                    return finished_rx.await.unwrap_or_else(|_|private_error(StatusCode::BAD_GATEWAY,"execution_failed"));
-                },
-                result = &mut finished_rx => {
-                    if let Ok(first) = receiver.try_recv() { return Stream::response_with_first(receiver,guard,members,Some(first),Some(body_log)); }
-                    return result.unwrap_or_else(|_|private_error(StatusCode::BAD_GATEWAY,"execution_failed"));
-                }
-            }
-        }
-        return Stream::response(receiver, guard, members, Some(body_log));
+        // The observer acknowledges the persisted admission event. A rejected run drops the signal
+        // and returns the same HTTP status and body used by the JSON path.
+        let mut client = CancelOnDrop::new(guard.cancel.clone());
+        let response = if admission.await.is_ok() {
+            Stream::response(receiver, guard, members, Some(body_log), true)
+        } else {
+            task.await
+                .unwrap_or_else(|_| public_error(path, StatusCode::BAD_GATEWAY, "execution_failed"))
+        };
+        client.disarm();
+        return response;
     }
     let mut client = CancelOnDrop::new(guard.cancel.clone());
     let owned_path = path.to_owned();
@@ -463,16 +457,6 @@ async fn run_public_stream(
     state: (String, Stream, RequestLog),
 ) -> Response {
     let (path, stream, log) = state;
-    let heartbeat = stream.clone();
-    let stop = tokio_util::sync::CancellationToken::new();
-    let stopped = stop.clone();
-    let heartbeat_task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
-        interval.tick().await;
-        loop {
-            tokio::select! {_ = stopped.cancelled()=>break,_ = interval.tick()=>{if heartbeat.with(|s|s.heartbeat()).is_err(){break;}}}
-        }
-    });
     let outcome = run(&options, ctx, prepared.run.clone()).await;
     log.execution(&outcome);
     let _ = stream.with(|s| s.reconcile(&outcome.result.execution, outcome.error.as_ref()));
@@ -485,8 +469,6 @@ async fn run_public_stream(
         Some(&stream),
     )
     .await;
-    stop.cancel();
-    let _ = heartbeat_task.await;
     if response.status() != StatusCode::OK {
         log.fail("http_error");
     }
@@ -524,15 +506,6 @@ async fn finish_public(
         } else {
             projection::error_code(error)
         };
-        if let Some(stream) = stream {
-            let _ = stream.with(|s| {
-                if s.started {
-                    s.stream_error(code, &outcome.result.execution)
-                } else {
-                    Ok(())
-                }
-            });
-        }
         return public_error(
             path,
             if invalid {
@@ -593,7 +566,9 @@ async fn finish_public(
     .into_response()
 }
 fn fail_public(path: &str, code: &str, outcome: &RunOutcome, stream: Option<&Stream>) -> Response {
-    if let Some(stream) = stream {
+    if let Some(stream) = stream
+        && !outcome.result.execution.id.is_empty()
+    {
         let _ = stream.with(|s| s.stream_error(code, &outcome.result.execution));
     }
     public_error(path, StatusCode::BAD_GATEWAY, code)
@@ -606,7 +581,7 @@ fn public_report(
     usage: &Value,
     valid: bool,
 ) -> Value {
-    json!({"api_key_id":context["api_key_id"],"parent_request_id":context["request_id"],"execution_id":outcome.result.execution.id,"status":if outcome.error.is_none() && valid {outcome.result.execution.status.as_str()} else {"failed"},"attempt_count":outcome.result.execution.attempts.len(),"usage":usage,"client_ip":context["client_ip"],"is_stream":prepared.stream,"request_path":path,"duration_ms":prepared.started.elapsed().as_millis() as u64,"model_id":prepared.definition_model,"model_version":prepared.version,"preview":prepared.preview,"preset":prepared.preset,"effort":prepared.effort,"hard_cost_cap_usd":prepared.hard_cost_cap,"metadata":outcome.result.metadata,"markup_percent":prepared.markup,"minimum_fee_usd":prepared.minimum})
+    json!({"api_key_id":context["api_key_id"],"parent_request_id":context["request_id"],"execution_id":outcome.result.execution.id,"status":if outcome.error.is_none() && valid {outcome.result.execution.status.as_str()} else {"failed"},"attempt_count":outcome.result.execution.attempts.len(),"usage":usage,"client_ip":context["client_ip"],"is_stream":prepared.stream,"request_path":path,"duration_ms":prepared.started.elapsed().as_millis() as u64,"model_id":prepared.definition_model,"model_version":prepared.version,"preview":prepared.preview,"preset":prepared.preset,"effort":prepared.effort,"hard_cost_cap_usd":"","metadata":outcome.result.metadata,"markup_percent":prepared.markup,"minimum_fee_usd":prepared.minimum})
 }
 
 #[cfg(test)]

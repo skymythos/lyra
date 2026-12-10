@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use std::collections::BTreeMap;
 
 /// Preserve catalog decimals without parsing them through floating-point values.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -40,6 +41,14 @@ pub(crate) struct ModelMetadata {
     pub(crate) time_zone: String,
     pub(crate) utc_offset: String,
     pub(crate) time_range_prices: CatalogJson,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) protocol_limits: Option<BTreeMap<String, Vec<ModelProtocolLimits>>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct ModelProtocolLimits {
+    pub(crate) max_input_tokens: i64,
+    pub(crate) max_output_tokens: i64,
 }
 
 fn is_zero(value: &u64) -> bool {

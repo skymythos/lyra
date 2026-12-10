@@ -94,16 +94,18 @@ impl Journal for Audit {
         Ok(())
     }
 }
-fn options() -> Options {
+fn engine(invoker: impl ModelInvoker + 'static) -> Engine {
     let next = Arc::new(AtomicUsize::new(0));
-    let engine = Engine::new(
-        Arc::new(Invoker),
+    Engine::new(
+        Arc::new(invoker),
         Arc::new(Audit),
         Arc::new(move || Ok(format!("id-{}", next.fetch_add(1, Ordering::Relaxed)))),
         Arc::new(chrono::Utc::now),
-    );
+    )
+}
+fn options() -> Options {
     Options {
-        runner: Some(Arc::new(engine)),
+        runner: Some(Arc::new(engine(Invoker))),
         service_token: "secret".into(),
         ..Options::default()
     }
@@ -208,4 +210,186 @@ async fn malformed_affinity_is_ignored_for_json_and_sse_execution() {
         }
     }
     task.abort();
+}
+
+fn responses_request(body: Value, session: bool) -> Request {
+    let context = json!({
+        "version":1,"provider_id":"p","request_id":"r","api_key_id":1,"workspace_id":"w",
+        "delegation":"cap","affinity_key":URL_SAFE_NO_PAD.encode([0_u8;32]),
+        "authorized_models":["synth"],"model_protocols":{"synth":["openai_responses"]},
+        "configuration":{"lyra_enabled":true,"lyra_models_raw":{
+            "lyra/team":{"version":1,"source":"custom","protocol_compositions":{
+                "openai_responses":{"candidate_models":[],"synthesizer_model":"synth"}
+            }}
+        }}
+    });
+    let mut request = Request::builder()
+        .uri("/v1/responses")
+        .header("Authorization", "Bearer secret")
+        .header(
+            "X-Gateway-Provider-Context",
+            URL_SAFE_NO_PAD.encode(context.to_string()),
+        );
+    if session {
+        request = request.header("Session-ID", "session");
+    }
+    request.body(Body::from(body.to_string())).unwrap()
+}
+
+#[tokio::test]
+async fn composition_responses_tool_rejection_matches_json_and_sse() {
+    let options = Arc::new(options());
+    for streaming in [false, true] {
+        let response = execute(
+            State(options.clone()),
+            responses_request(
+                json!({
+                    "model":"lyra/team","input":"hi","stream":streaming,
+                    "tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]
+                }),
+                false,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.headers()["content-type"], "application/json");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "lyra_input_unsupported");
+    }
+}
+
+#[derive(Default)]
+struct BlockingSessionClaim {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    cancelled: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl crate::engine::ClientSessionStore for BlockingSessionClaim {
+    async fn claim_client(
+        &self,
+        ctx: RunContext,
+        _: crate::engine::ClientSessionRef,
+        _: String,
+        _: std::time::Duration,
+    ) -> Result<crate::engine::ClientSessionRecord, EngineError> {
+        self.started.notify_one();
+        tokio::select! {
+            _ = self.release.notified() => Err(EngineError::SessionConflict),
+            _ = ctx.cancel.cancelled() => {
+                self.cancelled.notify_one();
+                Err(EngineError::Cancelled)
+            }
+        }
+    }
+
+    async fn finish_client(
+        &self,
+        _: RunContext,
+        _: crate::engine::ClientSessionRef,
+        _: String,
+        _: crate::engine::ClientSessionRecord,
+    ) -> Result<(), EngineError> {
+        panic!("a rejected or cancelled claim must not be finished");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn public_sse_waiter_does_not_heartbeat_before_session_admission() {
+    let claim = Arc::new(BlockingSessionClaim::default());
+    let options = Arc::new(Options {
+        runner: Some(Arc::new(
+            engine(Invoker).with_client_session_store(claim.clone()),
+        )),
+        ..options()
+    });
+    let request = responses_request(
+        json!({"model":"lyra/team","input":"hi","stream":true}),
+        true,
+    );
+    let waiter = tokio::spawn(execute(State(options), request));
+    claim.started.notified().await;
+    // Keep the fixture claim pending past the heartbeat interval to expose an early HTTP 200.
+    tokio::time::advance(std::time::Duration::from_secs(16)).await;
+    tokio::task::yield_now().await;
+    assert!(!waiter.is_finished());
+    claim.release.notify_one();
+    let response = waiter.await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let response = to_bytes(response.into_body(), 4096).await.unwrap();
+    let response: Value = serde_json::from_slice(&response).unwrap();
+    assert_eq!(response["error"]["code"], "session_conflict");
+}
+
+#[tokio::test]
+async fn dropping_the_public_sse_waiter_cancels_pending_admission() {
+    let claim = Arc::new(BlockingSessionClaim::default());
+    let options = Arc::new(Options {
+        runner: Some(Arc::new(
+            engine(Invoker).with_client_session_store(claim.clone()),
+        )),
+        ..options()
+    });
+    let request = responses_request(
+        json!({"model":"lyra/team","input":"hi","stream":true}),
+        true,
+    );
+    let waiter = tokio::spawn(execute(State(options), request));
+    claim.started.notified().await;
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        claim.cancelled.notified(),
+    )
+    .await
+    .unwrap();
+}
+
+#[derive(Default)]
+struct BlockingFailure {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+#[async_trait]
+impl ModelInvoker for Arc<BlockingFailure> {
+    async fn invoke(&self, _: RunContext, _: Invocation) -> InvocationOutcome {
+        self.started.notify_one();
+        self.release.notified().await;
+        InvocationOutcome {
+            error: Some(EngineError::Invocation("fixture failure".into())),
+            ..Default::default()
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn admitted_sse_sends_heartbeats_and_one_error_on_execution_failure() {
+    let failure = Arc::new(BlockingFailure::default());
+    let options = Arc::new(Options {
+        runner: Some(Arc::new(engine(failure.clone()))),
+        ..options()
+    });
+    let request = responses_request(
+        json!({"model":"lyra/team","input":"hi","stream":true}),
+        false,
+    );
+    let response = execute(State(options), request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut stream = response.into_body().into_data_stream();
+    failure.started.notified().await;
+    use futures_util::StreamExt;
+    let heartbeat = stream.next().await.unwrap().unwrap();
+    assert_eq!(heartbeat, ": keep-alive\n\n");
+    failure.release.notify_one();
+    let mut events = String::new();
+    while let Some(chunk) = stream.next().await {
+        events.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+    }
+    assert_eq!(events.matches("event: error\n").count(), 1);
+    assert!(events.contains("lyra_execution_failed"));
+    assert!(!events.contains("response.completed"));
 }

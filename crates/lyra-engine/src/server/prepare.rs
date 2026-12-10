@@ -46,7 +46,6 @@ pub(super) struct Prepared {
     pub affinity: Option<affinity::Affinity>,
     pub preview: bool,
     pub effort: String,
-    pub hard_cost_cap: String,
     pub markup: String,
     pub minimum: String,
     pub timeout: Duration,
@@ -122,12 +121,15 @@ pub(super) fn decode_context(raw: &str) -> Result<Value, &'static str> {
     }
     Ok(value)
 }
-fn product_options(root: &Value) -> Result<(String, String), &'static str> {
+fn product_effort(root: &Value) -> Result<String, &'static str> {
     let ext = &root["lyra"];
-    for key in ["effort", "hard_cost_cap_usd"] {
-        if !ext[key].is_null() && !ext[key].is_string() {
-            return Err("lyra");
-        }
+    // Member calls reserve and settle independently. Reject an explicit parent
+    // cap before execution until a shared reservation can enforce it.
+    if ext.get("hard_cost_cap_usd").is_some() {
+        return Err("lyra_cost_cap_unsupported");
+    }
+    if !ext["effort"].is_null() && !ext["effort"].is_string() {
+        return Err("lyra");
     }
     let effort = match text(ext, "effort") {
         "" => "medium",
@@ -136,16 +138,7 @@ fn product_options(root: &Value) -> Result<(String, String), &'static str> {
     if !["low", "medium", "high"].contains(&effort) {
         return Err("effort");
     }
-    let cap = text(ext, "hard_cost_cap_usd");
-    if cap.len() > 32
-        || !cap.is_empty()
-            && cap
-                .parse::<f64>()
-                .map_or(true, |v| !v.is_finite() || v < 0.0)
-    {
-        return Err("cost cap");
-    }
-    Ok((effort.into(), cap.into()))
+    Ok(effort.into())
 }
 fn effective_model<'a>(model: &'a str, preset: &str) -> &'a str {
     if model != "apigo/lyra-auto" {
@@ -196,7 +189,7 @@ pub(super) fn prepare(
         return Err("model");
     }
     let (input, preset) = input::normalize(&root, protocol)?;
-    let (effort, cap) = product_options(&root)?;
+    let effort = product_effort(&root)?;
     let definition_model = effective_model(&model, &preset).to_owned();
     let definition = definition(&root, context, &model, &definition_model)?;
     let (mut plan, protocols) = definitions::plan(&definition, protocol, context)?;
@@ -239,7 +232,12 @@ pub(super) fn prepare(
         crate::engine::validate_native_tool_request(protocol, &root)
             .map_err(|_| "invalid_request")?;
     }
-    let generated = preferred_protocols(context, &protocols);
+    let is_auto = plan["auto"].is_object();
+    let generated = if is_auto {
+        json!({})
+    } else {
+        preferred_protocols(context, &protocols)
+    };
     let mut run = json!({"execution_version":version,"provider_id":context["provider_id"],"public_protocol":protocol,"native_request":if version == 9 {root} else {Value::Null},"affinity":hint,"client_session":client,"native_headers":native_headers,"parent_request_id":context["request_id"],"delegation":context["delegation"],"input":input,"search_requested":search,"attempt_protocols":protocols,"generated_text_protocols":generated,"plan":plan,"max_output_tokens":limit,"use_model_output_defaults":limit == 0});
     if text(&definition, "mode") == "accuracy_research_v2" {
         run["snapshot"] = json!({"composition_id":definition_model,"version":definition["version"],"hash":definition["snapshot_hash"]});
@@ -247,6 +245,9 @@ pub(super) fn prepare(
     let mut run: crate::engine::RunRequest =
         serde_json::from_value(run).map_err(|_| "invalid_request")?;
     run.native_request_bytes = 0;
+    if is_auto {
+        run.auto_protocol_limits = Some(definitions::auto_protocol_limits(context, &protocols));
+    }
     let timeout = if (definition["auto"].is_object()
         || text(&definition, "mode") == "accuracy_research_v2")
         && number(&definition, "execution_timeout_ms") > 0
@@ -268,7 +269,6 @@ pub(super) fn prepare(
         affinity,
         preview: flag(context, "preview_attempted"),
         effort,
-        hard_cost_cap: cap,
         markup: text(&definition["auto"], "markup_percent").into(),
         minimum: text(&definition["auto"], "minimum_fee_usd").into(),
         timeout,

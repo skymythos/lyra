@@ -67,11 +67,24 @@ impl State {
         if self.execution_id.is_empty() {
             self.execution_id.clone_from(&result.execution.id);
         }
+        let incomplete_details = result.responses_incomplete_details.as_ref();
         if !self.final_output {
             if !result.reasoning.is_empty() {
                 self.standard_delta("reasoning", &result.reasoning)?;
             }
-            self.standard_delta("content", &result.output)?;
+            if !result.output.is_empty()
+                || self.path != "/v1/responses"
+                || incomplete_details.is_none()
+            {
+                self.standard_delta("content", &result.output)?;
+            }
+        } else if self.path == "/v1/responses"
+            && incomplete_details.is_some()
+            && !self.native_final
+            && self.response_reasoning.is_empty()
+            && !result.reasoning.is_empty()
+        {
+            self.standard_delta("reasoning", &result.reasoning)?;
         }
         self.native_buf.clear();
         if self.progress && !self.collaboration && result.metadata.mode == "auto_v1" {
@@ -87,6 +100,9 @@ impl State {
             if self.path == "/v1/responses" {
                 if terminal["response"].is_object() {
                     terminal["response"]["usage"] = projection::native_usage(&self.path, usage);
+                    if event == "response.incomplete" {
+                        terminal["response"]["status"] = json!("incomplete");
+                    }
                 }
             } else {
                 terminal["usage"] = projection::native_usage(&self.path, usage);
@@ -94,7 +110,7 @@ impl State {
             self.emit(&event, terminal)?;
             self.final_marker()?;
         } else {
-            self.projected_terminal(usage)?;
+            self.projected_terminal(usage, incomplete_details)?;
         }
         self.closed = true;
         Ok(())
@@ -103,13 +119,17 @@ impl State {
         if self.path == "/v1/messages" {
             self.emit("message_stop", json!({"type":"message_stop"}))?;
         } else if self.path == "/v1/chat/completions" {
-            self.write(b"data: [DONE]\n\n".to_vec(), true)?;
+            self.write(b"data: [DONE]\n\n".to_vec())?;
         }
         Ok(())
     }
-    fn projected_terminal(&mut self, usage: &Value) -> Result<(), EngineError> {
+    fn projected_terminal(
+        &mut self,
+        usage: &Value,
+        incomplete_details: Option<&Value>,
+    ) -> Result<(), EngineError> {
         match self.path.as_str() {
-            "/v1/responses" => self.finish_response(usage),
+            "/v1/responses" => self.finish_response(usage, incomplete_details),
             "/v1/messages" => {
                 self.emit("message_delta",json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":projection::native_usage(&self.path,usage)}))?;
                 self.final_marker()
@@ -153,11 +173,15 @@ impl State {
         self.closed = true;
         Ok(())
     }
-    fn response_delta(&mut self, kind: &str, text: &str) -> Result<(), EngineError> {
+    fn start_response(&mut self) -> Result<(), EngineError> {
         if !self.response_started {
             self.emit("response.created",json!({"type":"response.created","response":{"id":self.execution_id,"object":"response","created_at":chrono::Utc::now().timestamp(),"status":"in_progress","model":self.model,"output":[]}}))?;
             self.response_started = true;
         }
+        Ok(())
+    }
+    fn response_delta(&mut self, kind: &str, text: &str) -> Result<(), EngineError> {
+        self.start_response()?;
         if kind == "reasoning" {
             self.reasoning_delta(text)
         } else {
@@ -198,15 +222,29 @@ impl State {
         self.response_text.push_str(text);
         Ok(())
     }
-    fn finish_response(&mut self, usage: &Value) -> Result<(), EngineError> {
+    fn finish_response(
+        &mut self,
+        usage: &Value,
+        incomplete_details: Option<&Value>,
+    ) -> Result<(), EngineError> {
+        self.start_response()?;
+        let (event, status) = if incomplete_details.is_some() {
+            ("response.incomplete", "incomplete")
+        } else {
+            ("response.completed", "completed")
+        };
         let mut items = vec![Value::Null; self.next_index];
         if let Some(index) = self.reasoning_index {
             items[index] = self.finish_reasoning(index)?;
         }
         if let Some(index) = self.text_index {
-            items[index] = self.finish_text(index)?;
+            items[index] = self.finish_text(index, status)?;
         }
-        self.emit("response.completed",json!({"type":"response.completed","response":{"id":self.execution_id,"object":"response","created_at":chrono::Utc::now().timestamp(),"status":"completed","model":self.model,"output":items,"usage":projection::native_usage(&self.path,usage)}}))
+        let mut response = json!({"id":self.execution_id,"object":"response","created_at":chrono::Utc::now().timestamp(),"status":status,"model":self.model,"output":items,"usage":projection::native_usage(&self.path,usage)});
+        if let Some(details) = incomplete_details {
+            response["incomplete_details"] = details.clone();
+        }
+        self.emit(event, json!({"type":event,"response":response}))
     }
     fn finish_reasoning(&mut self, index: usize) -> Result<Value, EngineError> {
         let id = format!("{}_reasoning", self.execution_id);
@@ -221,11 +259,12 @@ impl State {
         )?;
         Ok(item)
     }
-    fn finish_text(&mut self, index: usize) -> Result<Value, EngineError> {
+    fn finish_text(&mut self, index: usize, status: &str) -> Result<Value, EngineError> {
         let id = format!("{}_message", self.execution_id);
         let text = self.response_text.clone();
         let part = json!({"type":"output_text","text":text,"annotations":[],"logprobs":[]});
-        let item = json!({"id":id,"type":"message","role":"assistant","status":"completed","content":[part]});
+        let item =
+            json!({"id":id,"type":"message","role":"assistant","status":status,"content":[part]});
         self.emit("response.output_text.done",json!({"type":"response.output_text.done","item_id":id,"output_index":index,"content_index":0,"text":text,"logprobs":[]}))?;
         self.emit("response.content_part.done",json!({"type":"response.content_part.done","item_id":id,"output_index":index,"content_index":0,"part":part}))?;
         self.emit(

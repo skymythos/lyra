@@ -159,6 +159,11 @@ pub struct CandidateModel {
     pub input_usd_per_1m: String,
     pub output_usd_per_1m: String,
 }
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub(crate) struct AutoOfferLimits {
+    pub(crate) max_input_tokens: i64,
+    pub(crate) max_output_tokens: i64,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingPolicy {
@@ -328,6 +333,9 @@ pub struct ModelResponse {
     pub citations: Vec<Citation>,
     pub native_response: Value,
     pub native_stream_response: String,
+    /// Present when a Responses invocation ends with the protocol's incomplete terminal state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responses_incomplete_details: Option<Value>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModelDelta {
@@ -365,6 +373,9 @@ pub struct RunRequest {
     /// Raw UTF-8 length is only used for Go's conservative admission estimate; 0 means the caller did not provide it.
     #[serde(skip)]
     pub native_request_bytes: usize,
+    /// Public plans use live offer projections as ranking hints. None preserves private schema5 admission.
+    #[serde(skip)]
+    pub(crate) auto_protocol_limits: Option<BTreeMap<String, Vec<AutoOfferLimits>>>,
     pub session: Option<SessionRef>,
     pub client_session: Option<ClientSessionRef>,
     pub native_headers: BTreeMap<String, String>,
@@ -428,6 +439,9 @@ pub struct RunResult {
     pub affinity: Option<Affinity>,
     pub native_response: Value,
     pub native_stream_response: String,
+    /// Present when a Responses invocation ends with the protocol's incomplete terminal state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responses_incomplete_details: Option<Value>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct RunOutcome {

@@ -76,6 +76,11 @@ pub(super) struct ResponseConversion {
     pub(super) context: Option<ResponseContext>,
 }
 
+pub(super) enum SupplyRouting {
+    NativeOnly,
+    TextConversion { stream_enabled: bool },
+}
+
 struct SupplyRequestPlan {
     original: ReplayableRequest,
     path: String,
@@ -91,7 +96,7 @@ impl SupplyRequestPlan {
     fn new(
         path: &str,
         original: &ReplayableRequest,
-        text_stream_conversion_enabled: bool,
+        routing: SupplyRouting,
     ) -> Result<Self, SupplyError> {
         let body: Value = serde_json::from_slice(original.body())
             .map_err(|_| SupplyError(StatusCode::BAD_REQUEST, "invalid_supply_request"))?;
@@ -118,9 +123,20 @@ impl SupplyRequestPlan {
             original.body(),
         );
         let require_affinity = request_requires_affinity(original.body());
-        let mut profile =
-            preflight_with_stream(path, original.body(), text_stream_conversion_enabled);
-        if require_affinity || !original.supports_text_conversion() {
+        let mut profile = preflight_with_stream(
+            path,
+            original.body(),
+            matches!(
+                routing,
+                SupplyRouting::TextConversion {
+                    stream_enabled: true
+                }
+            ),
+        );
+        if matches!(routing, SupplyRouting::NativeOnly)
+            || require_affinity
+            || !original.supports_text_conversion()
+        {
             profile.restrict_to_native();
         }
         let input_bound = profile.input_bound(original.body().len());
@@ -198,13 +214,9 @@ impl SupplyClient {
         model: &str,
         path: &str,
         replayable: &ReplayableRequest,
-        text_stream_conversion_enabled: bool,
+        routing: SupplyRouting,
     ) -> Result<SupplyDispatch, SupplyError> {
-        let plan = Arc::new(SupplyRequestPlan::new(
-            path,
-            replayable,
-            text_stream_conversion_enabled,
-        )?);
+        let plan = Arc::new(SupplyRequestPlan::new(path, replayable, routing)?);
         tracing::debug!(
             target: "gateway.route", event = "route.preflight",
             request_profile = plan.profile.classification(),
@@ -942,12 +954,28 @@ mod tests {
             parts,
             Bytes::from_static(br#"{"model":"m","input":"hello","stream":true}"#),
         );
-        let disabled = SupplyRequestPlan::new("/v1/responses", &request, false)
-            .unwrap_or_else(|_| panic!("valid request plan"));
+        let disabled = SupplyRequestPlan::new(
+            "/v1/responses",
+            &request,
+            SupplyRouting::TextConversion {
+                stream_enabled: false,
+            },
+        )
+        .unwrap_or_else(|_| panic!("valid request plan"));
         assert_eq!(disabled.profile.candidates(), &["openai_responses"]);
-        let plan = SupplyRequestPlan::new("/v1/responses", &request, true)
-            .ok()
-            .expect("valid request plan");
+        let native = SupplyRequestPlan::new("/v1/responses", &request, SupplyRouting::NativeOnly)
+            .unwrap_or_else(|_| panic!("valid native request plan"));
+        assert_eq!(native.profile.candidates(), &["openai_responses"]);
+        assert_ne!(native.profile.conversion_contract(), "text-v1");
+        let plan = SupplyRequestPlan::new(
+            "/v1/responses",
+            &request,
+            SupplyRouting::TextConversion {
+                stream_enabled: true,
+            },
+        )
+        .ok()
+        .expect("valid request plan");
         assert!(plan.stream);
         assert_eq!(
             plan.profile.candidates(),
@@ -1179,7 +1207,9 @@ mod tests {
                 "public-model",
                 "/v1/chat/completions",
                 &request,
-                false,
+                SupplyRouting::TextConversion {
+                    stream_enabled: false,
+                },
             )
             .await
             .ok()
@@ -1235,7 +1265,9 @@ mod tests {
                     "public-model",
                     "/v1/chat/completions",
                     &request,
-                    false,
+                    SupplyRouting::TextConversion {
+                        stream_enabled: false,
+                    },
                 )
                 .await
                 .err()
@@ -1274,7 +1306,9 @@ mod tests {
                     "public-model",
                     "/v1/chat/completions",
                     &request,
-                    false,
+                    SupplyRouting::TextConversion {
+                        stream_enabled: false,
+                    },
                 )
                 .await;
             assert_eq!(result.err().unwrap().0, expected);
@@ -1329,7 +1363,9 @@ mod tests {
                     "public-model",
                     "/v1/chat/completions",
                     &request,
-                    false,
+                    SupplyRouting::TextConversion {
+                        stream_enabled: false,
+                    },
                 )
                 .await
                 .err()
@@ -1360,7 +1396,9 @@ mod tests {
                     "public-model",
                     "/v1/chat/completions",
                     &request,
-                    false,
+                    SupplyRouting::TextConversion {
+                        stream_enabled: false,
+                    },
                 )
                 .await;
             assert_eq!(result.is_ok(), returned_limit == 64);
@@ -1412,7 +1450,9 @@ mod tests {
                     "public-model",
                     path,
                     &request,
-                    false,
+                    SupplyRouting::TextConversion {
+                        stream_enabled: false,
+                    },
                 )
                 .await
                 .ok()
@@ -1457,7 +1497,9 @@ mod tests {
                     "public-model",
                     "/v1/chat/completions",
                     &request,
-                    false,
+                    SupplyRouting::TextConversion {
+                        stream_enabled: false,
+                    },
                 )
                 .await
                 .ok()

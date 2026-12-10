@@ -198,15 +198,15 @@ pub(super) fn delta(
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 Ok((String::new(), string(&raw["delta"]).into(), false))
             }
-            "response.completed" => {
-                let (c, r) = if allow_snapshot {
+            "response.completed" | "response.incomplete" => {
+                let (c, r) = if allow_snapshot || raw["type"] == "response.incomplete" {
                     snapshot(&raw["response"], protocol)
                 } else {
                     (String::new(), String::new())
                 };
                 Ok((c, r, true))
             }
-            "response.failed" | "response.incomplete" => Err(error("provider response incomplete")),
+            "response.failed" => Err(error("provider response failed")),
             _ => Ok((String::new(), String::new(), false)),
         },
         "anthropic_messages" => {
