@@ -62,7 +62,7 @@ export function ConsoleTopBar({ onOpenNavigation }: ConsoleTopBarProps) {
           <Button
             appearance="subtle"
             aria-label={copy('打开菜单', 'Open menu')}
-            className="!h-9 !w-9 !min-w-9 !rounded-full !border-0 !bg-transparent !p-0 !text-ink-700 !shadow-none hover:!bg-accent-50 hover:!text-accent-600 min-[1080px]:hidden"
+            className="!h-9 !w-9 !min-w-9 !rounded-full !border-0 !bg-transparent !p-0 !text-ink-700 !shadow-none hover:!bg-accent-50 hover:!text-accent-600 min-[1080px]:!hidden"
             icon={<Navigation24Regular />}
             onClick={onOpenNavigation}
           />
