@@ -255,12 +255,17 @@ async fn execute_private(
         stream.attach(&mut ctx, &mut request);
         let task_guard = guard.clone();
         let body_log = log.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _guard = task_guard;
-            run_private_stream(options, ctx, request, stream, log).await;
+            stream
+                .supervise(&log, async {
+                    run_private_stream(options, ctx, request, stream.clone(), log.clone()).await;
+                    Response::new(Body::empty())
+                })
+                .await
         });
         return with_request_id(
-            Stream::response(receiver, guard, false, Some(body_log), false),
+            Stream::response(receiver, guard, false, body_log, false, task),
             &id,
         );
     }
@@ -395,13 +400,24 @@ async fn execute_public(
         let owned_path = path.to_owned();
         let task = tokio::spawn(async move {
             let _guard = task_guard;
-            run_public_stream(options, ctx, prepared, context, (owned_path, stream, log)).await
+            stream
+                .supervise(
+                    &log,
+                    run_public_stream(
+                        options,
+                        ctx,
+                        prepared,
+                        context,
+                        (owned_path, stream.clone(), log.clone()),
+                    ),
+                )
+                .await
         });
         // The observer acknowledges the persisted admission event. A rejected run drops the signal
         // and returns the same HTTP status and body used by the JSON path.
         let mut client = CancelOnDrop::new(guard.cancel.clone());
         let response = if admission.await.is_ok() {
-            Stream::response(receiver, guard, members, Some(body_log), true)
+            Stream::response(receiver, guard, members, body_log, true, task)
         } else {
             task.await
                 .unwrap_or_else(|_| public_error(path, StatusCode::BAD_GATEWAY, "execution_failed"))

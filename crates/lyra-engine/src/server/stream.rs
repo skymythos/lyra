@@ -7,6 +7,7 @@ use axum::{
     response::Response,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,17 +68,16 @@ pub(super) struct BodyState {
     guard: Arc<Guard>,
     bytes: usize,
     heartbeat: Option<Interval>,
-    log: Option<super::request_logging::RequestLog>,
+    log: super::request_logging::RequestLog,
+    task: tokio::task::JoinHandle<Response>,
     completed: bool,
 }
 impl Drop for BodyState {
     fn drop(&mut self) {
         self.guard.cancel.cancel();
-        if let Some(log) = &self.log
-            && !self.completed
-        {
-            log.fail("response_write_failed");
-            log.finish(200, self.bytes, "interrupted");
+        if !self.completed {
+            self.log.fail("response_write_failed");
+            self.log.finish(200, self.bytes, "interrupted");
         }
     }
 }
@@ -154,12 +154,38 @@ impl Stream {
             stream.with(|s| s.native(value))?
         }));
     }
+    pub(super) async fn supervise(
+        &self,
+        log: &super::request_logging::RequestLog,
+        work: impl std::future::Future<Output = Response>,
+    ) -> Response {
+        let outcome = std::panic::AssertUnwindSafe(work).catch_unwind().await;
+        let terminal = self.with(|state| {
+            if state.admission.is_some() || state.closed {
+                return true;
+            }
+            let mut execution = Execution::default();
+            execution.id.clone_from(&state.execution_id);
+            execution.status = crate::engine::Status::Failed;
+            let _ = state.stream_error("lyra_execution_failed", &execution);
+            false
+        });
+        if !matches!(terminal, Ok(true)) || outcome.is_err() {
+            log.interrupt("lyra_execution_failed");
+        }
+        outcome.unwrap_or_else(|_| {
+            let path = self.with(|s| s.path.clone()).unwrap_or_default();
+            super::public_error(&path, StatusCode::BAD_GATEWAY, "lyra_execution_failed")
+        })
+    }
+
     pub(super) fn response(
         receiver: mpsc::Receiver<Bytes>,
         guard: Arc<Guard>,
         members: bool,
-        log: Option<super::request_logging::RequestLog>,
+        log: super::request_logging::RequestLog,
         heartbeat: bool,
+        task: tokio::task::JoinHandle<Response>,
     ) -> Response {
         let heartbeat = heartbeat.then(|| {
             let period = Duration::from_secs(15);
@@ -174,6 +200,7 @@ impl Stream {
                 bytes: 0,
                 heartbeat,
                 log,
+                task,
                 completed: false,
             },
             |mut state| async move {
@@ -192,10 +219,11 @@ impl Stream {
                         Some((Ok::<_, std::convert::Infallible>(bytes), state))
                     }
                     None => {
-                        state.completed = true;
-                        if let Some(log) = &state.log {
-                            log.finish(200, state.bytes, "completed");
+                        if (&mut state.task).await.is_err() {
+                            state.log.interrupt("execution_task_aborted");
                         }
+                        state.completed = true;
+                        state.log.finish(200, state.bytes, "completed");
                         None
                     }
                 }

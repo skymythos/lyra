@@ -393,3 +393,49 @@ async fn admitted_sse_sends_heartbeats_and_one_error_on_execution_failure() {
     assert!(events.contains("lyra_execution_failed"));
     assert!(!events.contains("response.completed"));
 }
+
+struct PanicAfterAdmission;
+
+#[async_trait]
+impl Journal for PanicAfterAdmission {
+    async fn record(&self, _: RunContext, _: Execution, event: Event) -> Result<(), EngineError> {
+        if event.event_type != "execution.received" {
+            panic!("fixture panic after admission");
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn admitted_stream_panic_yields_one_error_and_never_success() {
+    let runner = Engine::new(
+        Arc::new(Invoker),
+        Arc::new(PanicAfterAdmission),
+        Arc::new(crate::idgen::new),
+        Arc::new(chrono::Utc::now),
+    );
+    let options = Arc::new(Options {
+        runner: Some(Arc::new(runner)),
+        ..options()
+    });
+    let response = execute(
+        State(options),
+        responses_request(
+            json!({"model":"lyra/team","input":"hi","stream":true}),
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        to_bytes(response.into_body(), 8192),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert_eq!(text.matches("event: error\n").count(), 1);
+    assert!(!text.contains("response.completed"));
+    assert!(!text.contains("[DONE]"));
+}
