@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -259,87 +260,100 @@ func (r *platformRepo) CreateMemberAccount(ctx context.Context, in biz.NewUserIn
 	return toBizMember(row), nil
 }
 
-func (r *platformRepo) UpdateMember(ctx context.Context, userID int64, fields map[string]any) (*biz.Member, error) {
-	if len(fields) == 0 {
-		return r.GetMember(ctx, userID)
-	}
-	fields["updated_at"] = time.Now()
-	result := r.data.primaryDB().WithContext(ctx).Model(&User{}).Where("id = ?", userID).Updates(fields)
-	if isUniqueViolation(result.Error) {
-		return nil, biz.ErrAccountEmailExists
-	}
-	if result.Error != nil {
-		return nil, result.Error
-	}
-	if result.RowsAffected == 0 {
-		return nil, nil
-	}
-	return r.GetMember(ctx, userID)
+func (r *platformRepo) UpdateMember(ctx context.Context, actorID, userID int64, fields map[string]any) (*biz.Member, error) {
+	member, _, err := r.changeMember(ctx, actorID, userID, fields, false)
+	return member, err
 }
 
-func (r *platformRepo) SetMemberAccessStatus(ctx context.Context, userID int64, status string) (*biz.Member, int64, error) {
-	now := time.Now()
+func (r *platformRepo) RemoveMemberAccess(ctx context.Context, actorID, userID int64) (int64, error) {
+	_, count, err := r.changeMember(ctx, actorID, userID, map[string]any{"access_status": biz.AccessSuspended}, true)
+	return count, err
+}
+
+func (r *platformRepo) changeMember(ctx context.Context, actorID, userID int64, fields map[string]any, remove bool) (*biz.Member, int64, error) {
 	var keyIDs []int64
+	var member *biz.Member
 	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var user User
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", userID).Take(&user).Error; err != nil {
+		var settings PlatformSettings
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("creator_user_id").Where("id = ?", platformSingletonID).Take(&settings).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&User{}).Where("id = ?", userID).Updates(map[string]any{"access_status": status, "updated_at": now}).Error; err != nil {
+		var users []User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", []int64{actorID, userID}).Order("id").Find(&users).Error; err != nil {
 			return err
 		}
-		if status == biz.AccessSuspended {
-			if err := tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status = ?", biz.APIKeyScopeUser, userID, biz.APIKeyActive).Pluck("id", &keyIDs).Error; err != nil {
+		var target *User
+		authorized := false
+		for i := range users {
+			u := &users[i]
+			if u.ID == actorID {
+				authorized = u.Status == "active" && u.Role == biz.RoleAdmin && u.AccessStatus == biz.AccessActive && u.RemovedAt == nil
+			}
+			if u.ID == userID {
+				target = u
+			}
+		}
+		if !authorized {
+			return apierr.New(apierr.PermissionDenied, "requires active platform administrator")
+		}
+		if target == nil || target.RemovedAt != nil {
+			return apierr.New(apierr.ResourceNotFound, "member not found")
+		}
+		creator := settings.CreatorUserID == userID
+		suspend := fields["access_status"] == biz.AccessSuspended
+		if creator && (suspend || fields["role"] == biz.RoleMember) {
+			return apierr.New(apierr.PlatformCreatorProtected, "platform creator is protected")
+		}
+		if suspend && actorID == userID {
+			return apierr.New(apierr.SelfSuspensionForbidden, "current administrator cannot suspend itself")
+		}
+		now := time.Now()
+		if remove {
+			fields["removed_at"] = now
+		}
+		if len(fields) > 0 {
+			fields["updated_at"] = now
+			result := tx.Model(target).Clauses(clause.Returning{}).Where("id = ?", userID).Updates(fields)
+			if isUniqueViolation(result.Error) {
+				return biz.ErrAccountEmailExists
+			}
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return apierr.New(apierr.ResourceNotFound, "member not found")
+			}
+		}
+		if suspend {
+			if err := tx.Model(&APIKey{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("scope_type = ? AND scope_id = ? AND status = ?", biz.APIKeyScopeUser, userID, biz.APIKeyActive).
+				Order("id").Pluck("id", &keyIDs).Error; err != nil {
 				return err
 			}
-			if err := tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status = ?", biz.APIKeyScopeUser, userID, biz.APIKeyActive).
-				Updates(map[string]any{"status": biz.APIKeyDisabled, "updated_at": now}).Error; err != nil {
+			if len(keyIDs) > 0 {
+				if err := tx.Model(&APIKey{}).Where("id IN ?", keyIDs).Updates(map[string]any{"status": biz.APIKeyDisabled, "updated_at": now}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if remove {
+			if err := tx.Where("user_id = ?", userID).Delete(&ProjectMember{}).Error; err != nil {
 				return err
 			}
 		}
+		member = toBizMember(target)
+		member.IsPlatformCreator = creator
 		return nil
 	})
 	if err != nil {
 		return nil, 0, err
 	}
-	for _, keyID := range keyIDs {
-		if r.cache != nil {
+	if r.cache != nil {
+		for _, keyID := range keyIDs {
 			r.cache.OnAPIKeyChange(ctx, keyID)
 		}
 	}
-	member, err := r.GetMember(ctx, userID)
-	return member, int64(len(keyIDs)), err
-}
-
-func (r *platformRepo) RemoveMemberAccess(ctx context.Context, userID int64) (int64, error) {
-	now := time.Now()
-	var keyIDs []int64
-	err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status = ?", biz.APIKeyScopeUser, userID, biz.APIKeyActive).Pluck("id", &keyIDs).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&APIKey{}).Where("scope_type = ? AND scope_id = ? AND status = ?", biz.APIKeyScopeUser, userID, biz.APIKeyActive).
-			Updates(map[string]any{"status": biz.APIKeyDisabled, "updated_at": now}).Error; err != nil {
-			return err
-		}
-		// A removed member leaves every project membership; project keys are
-		// unaffected because ownership never ran through the member.
-		if err := tx.Where("user_id = ?", userID).Delete(&ProjectMember{}).Error; err != nil {
-			return err
-		}
-		return tx.Model(&User{}).Where("id = ?", userID).Updates(map[string]any{
-			"access_status": biz.AccessSuspended, "removed_at": now, "updated_at": now,
-		}).Error
-	})
-	if err != nil {
-		return 0, err
-	}
-	for _, keyID := range keyIDs {
-		if r.cache != nil {
-			r.cache.OnAPIKeyChange(ctx, keyID)
-		}
-	}
-	return int64(len(keyIDs)), nil
+	return member, int64(len(keyIDs)), nil
 }
 
 // avatarURLString coalesces the optional avatar column for API projection.

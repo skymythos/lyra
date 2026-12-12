@@ -5,7 +5,6 @@ package data
 import (
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,9 +15,9 @@ import (
 )
 
 func TestAPIKeyOwnershipSchemaAndUniquenessPostgres(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("PLATFORM_TEST_POSTGRES_DSN"))
+	dsn := testPostgresDSN(t)
 	if dsn == "" {
-		t.Skip("PLATFORM_TEST_POSTGRES_DSN is required")
+		t.Skip("isolated database file .local/lyra-test/postgres-dsn is required")
 	}
 	admin, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {

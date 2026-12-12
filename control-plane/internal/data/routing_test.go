@@ -169,6 +169,7 @@ func TestRoutingPolicyUpdateMapsConcurrentDeleteToNotFound(t *testing.T) {
 
 	mock.ExpectBegin()
 	mock.ExpectExec(`UPDATE "routing_rules"`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT "id" FROM "routing_rules"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectRollback()
 
 	policy, err := repo.Update(context.Background(), &biz.RoutingPolicy{

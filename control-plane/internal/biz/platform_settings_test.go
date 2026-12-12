@@ -30,20 +30,20 @@ func (r *platformRepoStub) CreateMemberAccount(_ context.Context, in NewUserInpu
 	r.lastNewMember = in
 	return &Member{UserID: 2, Email: in.Email, Name: in.Name, Role: RoleMember, AccessStatus: AccessActive}, nil
 }
-func (r *platformRepoStub) UpdateMember(_ context.Context, id int64, fields map[string]any) (*Member, error) {
+func (r *platformRepoStub) UpdateMember(_ context.Context, _, id int64, fields map[string]any) (*Member, error) {
 	r.lastFields = fields
 	m := *r.members[id]
 	if role, ok := fields["role"].(string); ok {
 		m.Role = role
 	}
+	if status, ok := fields["access_status"].(string); ok {
+		m.AccessStatus = status
+	}
 	return &m, nil
 }
-func (r *platformRepoStub) SetMemberAccessStatus(_ context.Context, id int64, status string) (*Member, int64, error) {
-	m := *r.members[id]
-	m.AccessStatus = status
-	return &m, 1, nil
+func (r *platformRepoStub) RemoveMemberAccess(context.Context, int64, int64) (int64, error) {
+	return 1, nil
 }
-func (r *platformRepoStub) RemoveMemberAccess(context.Context, int64) (int64, error) { return 1, nil }
 
 type identityRepoStub map[int64]*UserIdentity
 

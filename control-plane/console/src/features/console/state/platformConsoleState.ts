@@ -436,10 +436,9 @@ export function useConsoleState(options: UseConsoleStateOptions = {}): ConsoleSt
   const saveRoutingRule = useCallback(
     async (rule: LegacyRoutingRule) => {
       const payload = fromLegacyRoutingRule(rule)
-      const existing = (routingQuery.data ?? []).find(r => r.id === rule.id)
       try {
-        const saved = existing
-          ? await featApis.routingPolicyUpdate({ ...payload, policy_id: rule.id })
+        const saved = rule.id
+          ? await featApis.routingPolicyUpdate({ ...payload, policy_id: rule.id, expected_version: rule.version })
           : await featApis.routingPolicyCreate(payload)
         return toLegacyRoutingRule(saved)
       } finally {
@@ -449,7 +448,7 @@ export function useConsoleState(options: UseConsoleStateOptions = {}): ConsoleSt
         qc.invalidateQueries({ queryKey: ['apikey/list', sessionKey] })
       }
     },
-    [sessionKey, routingQuery.data, qc]
+    [sessionKey, qc]
   )
 
   const setRoutingRuleStatus = useCallback(

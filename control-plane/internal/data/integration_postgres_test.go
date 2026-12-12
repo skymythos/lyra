@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,11 +28,27 @@ func (c *integrationTestCache) HydrateBySecretHash(context.Context, string) (int
 	return 1, true, nil
 }
 
+func testPostgresDSN(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("../../../.local/lyra-test/postgres-dsn")
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn := strings.TrimSpace(string(data))
+	if dsn == "" {
+		t.Fatal("empty database connection file")
+	}
+	return dsn
+}
+
 func integrationTestRepo(t *testing.T) (*integrationRepo, *integrationTestCache) {
 	t.Helper()
-	dsn := os.Getenv("PLATFORM_TEST_POSTGRES_DSN")
+	dsn := testPostgresDSN(t)
 	if dsn == "" {
-		t.Skip("PLATFORM_TEST_POSTGRES_DSN is required")
+		t.Skip("isolated database file .local/lyra-test/postgres-dsn is required")
 	}
 	admin, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {

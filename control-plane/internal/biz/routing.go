@@ -60,13 +60,13 @@ type RoutingPolicyRepo interface {
 	// Update replaces a policy's mutable fields and bumps version.
 	Update(ctx context.Context, p *RoutingPolicy, apiKeyIDs []int64) (*RoutingPolicy, error)
 	// SetStatus flips active↔paused. Returns the updated row.
-	SetStatus(ctx context.Context, policyID int64, status string) (*RoutingPolicy, error)
+	SetStatus(ctx context.Context, policyID int64, status string, version int) (*RoutingPolicy, error)
 	// Delete removes the policy and all its bindings. Idempotent.
-	Delete(ctx context.Context, policyID int64) error
+	Delete(ctx context.Context, policyID int64, version int) error
 
 	// Bind assigns one selected-scope policy to an API key, replacing its prior
 	// selected policy when present.
-	Bind(ctx context.Context, policyID, apiKeyID int64) error
+	Bind(ctx context.Context, policyID, apiKeyID int64, version int) error
 	// Unbind removes one policy/key assignment. policyID=0 preserves the legacy
 	// endpoint semantics and removes whichever selected assignment the key has.
 	// The legacy path is retained for rolling Website/Platform deployments.
@@ -156,15 +156,16 @@ func (uc *RoutingUsecase) attachBoundAPIKeyIDs(ctx context.Context, policy *Rout
 
 // PolicyInput carries a create/update request.
 type PolicyInput struct {
-	PolicyID       int64 // 0 on create
-	Name           string
-	Status         string
-	APIKeyScope    string
-	APIKeyIDs      []int64
-	Priority       int
-	AllowedModels  []string
-	FallbackMode   string
-	FallbackChains []FallbackChain
+	ExpectedVersion *int
+	PolicyID        int64 // 0 on create
+	Name            string
+	Status          string
+	APIKeyScope     string
+	APIKeyIDs       []int64
+	Priority        int
+	AllowedModels   []string
+	FallbackMode    string
+	FallbackChains  []FallbackChain
 	// FallbackChainsPresent distinguishes an omitted canonical field (where the
 	// rolling legacy fallback_models adapter may run) from an explicitly empty
 	// canonical field, which must fail closed in explicit mode.
@@ -216,6 +217,9 @@ func (uc *RoutingUsecase) Update(ctx context.Context, userID int64, in PolicyInp
 	}
 	if existing == nil {
 		return nil, apierr.New(apierr.RuleNotFound, "routing policy not found")
+	}
+	if in.ExpectedVersion != nil && *in.ExpectedVersion != existing.Version {
+		return nil, apierr.New(apierr.Conflict, "routing policy changed; reload before saving")
 	}
 	if in.APIKeyScope == "" {
 		in.APIKeyScope = existing.APIKeyScope
@@ -359,7 +363,7 @@ func (uc *RoutingUsecase) SetStatus(ctx context.Context, userID, policyID int64,
 	if current.Status == status {
 		return current, nil
 	}
-	updated, err := uc.repo.SetStatus(ctx, policyID, status)
+	updated, err := uc.repo.SetStatus(ctx, policyID, status, current.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +386,7 @@ func (uc *RoutingUsecase) Delete(ctx context.Context, userID, policyID int64) er
 	if policy == nil {
 		return apierr.New(apierr.RuleNotFound, "routing policy not found")
 	}
-	if err := uc.repo.Delete(ctx, policyID); err != nil {
+	if err := uc.repo.Delete(ctx, policyID, policy.Version); err != nil {
 		return err
 	}
 	return uc.refreshAll(ctx)
@@ -406,7 +410,7 @@ func (uc *RoutingUsecase) Bind(ctx context.Context, userID, policyID, apiKeyID i
 	if err := uc.assertAPIKey(ctx, apiKeyID); err != nil {
 		return err
 	}
-	if err := uc.repo.Bind(ctx, policyID, apiKeyID); err != nil {
+	if err := uc.repo.Bind(ctx, policyID, apiKeyID, p.Version); err != nil {
 		return err
 	}
 	uc.cache.OnAPIKeyChange(ctx, apiKeyID)

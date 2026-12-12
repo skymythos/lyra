@@ -62,6 +62,7 @@ export async function routingPolicyCreate(input: {
 }
 
 export async function routingPolicyUpdate(input: {
+  expected_version?: number
   policy_id: string
   name: string
   status?: RoutingStatus

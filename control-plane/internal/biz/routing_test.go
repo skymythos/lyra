@@ -63,15 +63,15 @@ func (r *routingRepoFake) Update(_ context.Context, p *RoutingPolicy, ids []int6
 	}
 	return p, nil
 }
-func (r *routingRepoFake) SetStatus(_ context.Context, id int64, status string) (*RoutingPolicy, error) {
+func (r *routingRepoFake) SetStatus(_ context.Context, id int64, status string, _ int) (*RoutingPolicy, error) {
 	r.policies[id].Status = status
 	return r.policies[id], nil
 }
-func (r *routingRepoFake) Delete(_ context.Context, id int64) error {
+func (r *routingRepoFake) Delete(_ context.Context, id int64, _ int) error {
 	delete(r.policies, id)
 	return nil
 }
-func (r *routingRepoFake) Bind(_ context.Context, pid, kid int64) error {
+func (r *routingRepoFake) Bind(_ context.Context, pid, kid int64, _ int) error {
 	r.bindings[kid] = pid
 	return nil
 }
@@ -156,10 +156,7 @@ func TestRoutingBindingRejectsUnknownKey(t *testing.T) {
 	}
 }
 
-// TestRoutingUpdateIsLastWriteWins proves console writes carry no client
-// version: two consecutive updates against the same policy both succeed and
-// the final state equals the second write.
-func TestRoutingUpdateIsLastWriteWins(t *testing.T) {
+func TestRoutingUpdateRejectsStaleVersionAndAcceptsLegacyClients(t *testing.T) {
 	uc, repo, _ := routingUC(RoleAdmin)
 	created, err := uc.Create(context.Background(), 1, PolicyInput{Name: "Primary", APIKeyIDs: []int64{7}, AllowedModels: []string{"gpt-5"}})
 	if err != nil {
@@ -168,6 +165,10 @@ func TestRoutingUpdateIsLastWriteWins(t *testing.T) {
 	first, err := uc.Update(context.Background(), 1, PolicyInput{PolicyID: created.ID, Name: "First rename", AllowedModels: []string{"gpt-5"}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	_, err = uc.Update(context.Background(), 1, PolicyInput{PolicyID: created.ID, ExpectedVersion: &created.Version, Name: "stale edit", AllowedModels: []string{"gpt-5"}})
+	if err == nil || apierr.From(err).Code != apierr.Conflict || repo.policies[created.ID].Name != "First rename" {
+		t.Fatalf("stale edit = %v, policy = %+v", err, repo.policies[created.ID])
 	}
 	second, err := uc.Update(context.Background(), 1, PolicyInput{PolicyID: created.ID, Name: "Second rename", Priority: 9, AllowedModels: []string{"gpt-5"}})
 	if err != nil {

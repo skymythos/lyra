@@ -164,16 +164,17 @@ func (s *RoutingService) Metrics(ctx transporthttp.Context) error {
 const routingMetricsFreshness = "prometheus"
 
 type policyMutateRequest struct {
-	PolicyID       string          `json:"policy_id"`
-	Name           string          `json:"name"`
-	Status         string          `json:"status"`
-	APIKeyScope    string          `json:"api_key_scope"`
-	APIKeyIDs      []string        `json:"api_key_ids"`
-	Priority       int             `json:"priority"`
-	AllowedModels  []string        `json:"allowed_models"`
-	FallbackMode   string          `json:"fallback_mode"`
-	FallbackChains json.RawMessage `json:"fallback_chains"`
-	FallbackModels []string        `json:"fallback_models"` // legacy request-only transition field
+	ExpectedVersion *int            `json:"expected_version"`
+	PolicyID        string          `json:"policy_id"`
+	Name            string          `json:"name"`
+	Status          string          `json:"status"`
+	APIKeyScope     string          `json:"api_key_scope"`
+	APIKeyIDs       []string        `json:"api_key_ids"`
+	Priority        int             `json:"priority"`
+	AllowedModels   []string        `json:"allowed_models"`
+	FallbackMode    string          `json:"fallback_mode"`
+	FallbackChains  json.RawMessage `json:"fallback_chains"`
+	FallbackModels  []string        `json:"fallback_models"` // legacy request-only transition field
 }
 
 // Create handles POST /api/v1/routing/policy/create.
@@ -235,6 +236,7 @@ func (s *RoutingService) Update(ctx transporthttp.Context) error {
 		return fail(ctx, derr)
 	}
 	p, err := s.uc.Update(ctx, userID, biz.PolicyInput{
+		ExpectedVersion:       req.ExpectedVersion,
 		PolicyID:              pid,
 		Name:                  req.Name,
 		Status:                req.Status,

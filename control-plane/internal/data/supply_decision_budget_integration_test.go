@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -355,7 +354,7 @@ func TestDecisionInputMigrationIsIdempotentAcrossSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Exec(`DROP SCHEMA IF EXISTS "` + otherSchema + `" CASCADE`).Error })
-	dsn := strings.TrimSpace(os.Getenv("PLATFORM_TEST_POSTGRES_DSN"))
+	dsn := testPostgresDSN(t)
 	other, err := gorm.Open(postgres.Open(withSearchPath(t, dsn, otherSchema)), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
 	if err != nil {
 		t.Fatal(err)

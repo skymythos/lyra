@@ -6,8 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,9 +16,9 @@ import (
 )
 
 func TestLoginDevicePersistencePostgres(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("PLATFORM_TEST_POSTGRES_DSN"))
+	dsn := testPostgresDSN(t)
 	if dsn == "" {
-		t.Fatal("PLATFORM_TEST_POSTGRES_DSN is required")
+		t.Fatal("isolated database file .local/lyra-test/postgres-dsn is required")
 	}
 	admin, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
 	if err != nil {

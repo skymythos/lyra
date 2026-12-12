@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/log"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/idcodec"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -104,6 +106,9 @@ func (r *routingRepo) List(ctx context.Context, filter biz.RoutingPolicyFilter, 
 func (r *routingRepo) Create(ctx context.Context, p *biz.RoutingPolicy, apiKeyIDs []int64) (*biz.RoutingPolicy, error) {
 	m := toRoutingRule(p)
 	if err := r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockRoutingAssignments(tx, p.ID, apiKeyIDs); err != nil {
+			return err
+		}
 		if err := tx.Create(m).Error; err != nil {
 			return err
 		}
@@ -117,7 +122,10 @@ func (r *routingRepo) Create(ctx context.Context, p *biz.RoutingPolicy, apiKeyID
 func (r *routingRepo) Update(ctx context.Context, p *biz.RoutingPolicy, apiKeyIDs []int64) (*biz.RoutingPolicy, error) {
 	db := r.data.primaryDB().WithContext(ctx)
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&RoutingRule{}).Where("id = ?", p.ID).
+		if err := lockRoutingAssignments(tx, p.ID, apiKeyIDs); err != nil {
+			return err
+		}
+		result := tx.Model(&RoutingRule{}).Where("id = ? AND version = ?", p.ID, p.Version-1).
 			Updates(map[string]any{
 				"name":            p.Name,
 				"status":          p.Status,
@@ -134,7 +142,11 @@ func (r *routingRepo) Update(ctx context.Context, p *biz.RoutingPolicy, apiKeyID
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
-			return gorm.ErrRecordNotFound
+			var current RoutingRule
+			if err := tx.Select("id").Where("id = ?", p.ID).Take(&current).Error; err != nil {
+				return err
+			}
+			return policyConflict()
 		}
 		return replaceRoutingPolicyBindings(tx, p.ID, apiKeyIDs)
 	}); err != nil {
@@ -143,7 +155,44 @@ func (r *routingRepo) Update(ctx context.Context, p *biz.RoutingPolicy, apiKeyID
 		}
 		return nil, err
 	}
-	return r.Get(ctx, p.ID)
+	return p, nil
+}
+
+func policyConflict() error {
+	return apierr.New(apierr.Conflict, "routing policy changed; reload before saving")
+}
+
+func lockRoutingAssignments(tx *gorm.DB, policyID int64, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	ordered := slices.Clone(ids)
+	slices.Sort(ordered)
+	ordered = slices.Compact(ordered)
+	var locked []int64
+	if err := tx.Model(&APIKey{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id IN ? AND status <> ?", ordered, biz.APIKeyDeleted).Order("id").Pluck("id", &locked).Error; err != nil {
+		return err
+	}
+	if len(locked) != len(ordered) {
+		return apierr.New(apierr.ResourceNotFound, "API key not found")
+	}
+	var previous []int64
+	if err := tx.Model(&RoutingPolicyBinding{}).Distinct("policy_id").
+		Where("api_key_id IN ? AND policy_id <> ?", ordered, policyID).Pluck("policy_id", &previous).Error; err != nil {
+		return err
+	}
+	if len(previous) == 0 {
+		return nil
+	}
+	var rows []RoutingRule
+	if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id IN ?", append(slices.Clone(previous), policyID)).Order("id").Find(&rows).Error; err != nil {
+		return err
+	}
+	return tx.Model(&RoutingRule{}).Where("id IN ?", previous).Updates(map[string]any{
+		"version": gorm.Expr("version + 1"), "updated_at": time.Now(),
+	}).Error
 }
 
 func replaceRoutingPolicyBindings(tx *gorm.DB, policyID int64, apiKeyIDs []int64) error {
@@ -175,17 +224,33 @@ func replaceRoutingPolicyBindings(tx *gorm.DB, policyID int64, apiKeyIDs []int64
 	}).Create(&bindings).Error
 }
 
-func (r *routingRepo) SetStatus(ctx context.Context, policyID int64, status string) (*biz.RoutingPolicy, error) {
-	if err := r.data.primaryDB().WithContext(ctx).Model(&RoutingRule{}).
-		Where("id = ?", policyID).
-		Updates(map[string]any{"status": status, "updated_at": time.Now()}).Error; err != nil {
-		return nil, err
+func (r *routingRepo) SetStatus(ctx context.Context, policyID int64, status string, version int) (*biz.RoutingPolicy, error) {
+	var rule RoutingRule
+	result := r.data.primaryDB().WithContext(ctx).Model(&rule).Clauses(clause.Returning{}).
+		Where("id = ? AND version = ?", policyID, version).
+		Updates(map[string]any{"status": status, "updated_at": time.Now(), "version": gorm.Expr("version + 1")})
+	if result.Error != nil {
+		return nil, result.Error
 	}
-	return r.Get(ctx, policyID)
+	if result.RowsAffected != 1 {
+		return nil, policyConflict()
+	}
+	return toRoutingPolicy(&rule), nil
 }
 
-func (r *routingRepo) Delete(ctx context.Context, policyID int64) error {
+func (r *routingRepo) Delete(ctx context.Context, policyID int64, version int) error {
 	return r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row RoutingRule
+		err := tx.Select("id", "version").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", policyID).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row.Version != version {
+			return policyConflict()
+		}
 		if err := tx.Where("policy_id = ?", policyID).Delete(&RoutingPolicyBinding{}).Error; err != nil {
 			return err
 		}
@@ -193,26 +258,60 @@ func (r *routingRepo) Delete(ctx context.Context, policyID int64) error {
 	})
 }
 
-func (r *routingRepo) Bind(ctx context.Context, policyID, apiKeyID int64) error {
-	b := &RoutingPolicyBinding{
-		ID:        idcodec.New(),
-		PolicyID:  policyID,
-		APIKeyID:  apiKeyID,
-		CreatedAt: time.Now(),
-	}
-	return r.data.primaryDB().WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "api_key_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"policy_id"}),
-	}).Create(b).Error
+func (r *routingRepo) Bind(ctx context.Context, policyID, apiKeyID int64, version int) error {
+	return r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockRoutingAssignments(tx, policyID, []int64{apiKeyID}); err != nil {
+			return err
+		}
+		result := tx.Model(&RoutingRule{}).Where("id = ? AND version = ? AND api_key_scope = ?", policyID, version, biz.RoutingAPIKeyScopeSelected).
+			Updates(map[string]any{"version": gorm.Expr("version + 1"), "updated_at": time.Now()})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return policyConflict()
+		}
+		return tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "api_key_id"}}, DoUpdates: clause.AssignmentColumns([]string{"policy_id"}),
+		}).Create(&RoutingPolicyBinding{ID: idcodec.New(), PolicyID: policyID, APIKeyID: apiKeyID, CreatedAt: time.Now()}).Error
+	})
 }
 
 func (r *routingRepo) Unbind(ctx context.Context, policyID, apiKeyID int64) error {
-	db := r.data.primaryDB().WithContext(ctx).
-		Where("api_key_id = ?", apiKeyID)
-	if policyID != 0 {
-		db = db.Where("policy_id = ?", policyID)
-	}
-	return db.Delete(&RoutingPolicyBinding{}).Error
+	return r.data.primaryDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var key APIKey
+		if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", apiKeyID).Take(&key).Error; err != nil {
+			return err
+		}
+		var current RoutingPolicyBinding
+		err := tx.Where("api_key_id = ?", apiKeyID).Take(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if policyID != 0 && current.PolicyID != policyID {
+			return policyConflict()
+		}
+		update := tx.Model(&RoutingRule{}).Where("id = ?", current.PolicyID).Updates(map[string]any{
+			"version": gorm.Expr("version + 1"), "updated_at": time.Now(),
+		})
+		if update.Error != nil {
+			return update.Error
+		}
+		if update.RowsAffected != 1 {
+			return policyConflict()
+		}
+		result := tx.Where("policy_id = ? AND api_key_id = ?", current.PolicyID, apiKeyID).Delete(&RoutingPolicyBinding{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return policyConflict()
+		}
+		return nil
+	})
 }
 
 func (r *routingRepo) GetPolicyForAPIKey(ctx context.Context, apiKeyID int64) (*biz.RoutingPolicy, error) {

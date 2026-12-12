@@ -66,9 +66,8 @@ type PlatformRepo interface {
 	ListMembers(context.Context, MemberListFilter, int, int) ([]*Member, int64, error)
 	GetMember(context.Context, int64) (*Member, error)
 	CreateMemberAccount(context.Context, NewUserInput) (*Member, error)
-	UpdateMember(context.Context, int64, map[string]any) (*Member, error)
-	SetMemberAccessStatus(context.Context, int64, string) (*Member, int64, error)
-	RemoveMemberAccess(context.Context, int64) (int64, error)
+	UpdateMember(context.Context, int64, int64, map[string]any) (*Member, error)
+	RemoveMemberAccess(context.Context, int64, int64) (int64, error)
 }
 
 type PlatformUsecase struct {
@@ -322,19 +321,9 @@ func (uc *PlatformUsecase) UpdateMember(ctx context.Context, in UpdateMemberInpu
 		if in.ActorUserID == in.UserID && *in.AccessStatus != AccessActive {
 			return nil, apierr.New(apierr.SelfSuspensionForbidden, "current administrator cannot suspend itself")
 		}
-		return uc.setAccessStatus(ctx, in.UserID, *in.AccessStatus, fields)
+		fields["access_status"] = *in.AccessStatus
 	}
-	return uc.repo.UpdateMember(ctx, in.UserID, fields)
-}
-
-func (uc *PlatformUsecase) setAccessStatus(ctx context.Context, userID int64, status string, fields map[string]any) (*Member, error) {
-	if len(fields) > 0 {
-		if _, err := uc.repo.UpdateMember(ctx, userID, fields); err != nil {
-			return nil, err
-		}
-	}
-	member, _, err := uc.repo.SetMemberAccessStatus(ctx, userID, status)
-	return member, err
+	return uc.repo.UpdateMember(ctx, in.ActorUserID, in.UserID, fields)
 }
 
 func (uc *PlatformUsecase) RemoveMember(ctx context.Context, actorUserID, userID int64) (int64, error) {
@@ -354,5 +343,5 @@ func (uc *PlatformUsecase) RemoveMember(ctx context.Context, actorUserID, userID
 	if actorUserID == userID {
 		return 0, apierr.New(apierr.Conflict, "current administrator cannot remove itself")
 	}
-	return uc.repo.RemoveMemberAccess(ctx, userID)
+	return uc.repo.RemoveMemberAccess(ctx, actorUserID, userID)
 }

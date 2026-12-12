@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,9 +18,9 @@ import (
 )
 
 func TestAuthBootstrapIsAtomicAndSuspendedIdentityIsRejectedPostgres(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("PLATFORM_TEST_POSTGRES_DSN"))
+	dsn := testPostgresDSN(t)
 	if dsn == "" {
-		t.Skip("PLATFORM_TEST_POSTGRES_DSN is required")
+		t.Skip("isolated database file .local/lyra-test/postgres-dsn is required")
 	}
 	admin, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
@@ -100,11 +99,11 @@ func TestAuthBootstrapIsAtomicAndSuspendedIdentityIsRejectedPostgres(t *testing.
 				return err
 			}
 			for _, requestID := range []string{"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"} {
-				if err := tx.Exec(`INSERT INTO usage_settlement_keys (api_key_id,request_id,usage_ts) SELECT id,?::uuid,now() FROM api_keys WHERE user_id=?`, requestID, member.ID).Error; err != nil {
+				if err := tx.Exec(`INSERT INTO usage_settlement_keys (api_key_id,request_id,usage_ts) SELECT id,?::uuid,now() FROM api_keys WHERE scope_type='user' AND scope_id=?`, requestID, member.ID).Error; err != nil {
 					return err
 				}
 				result := tx.Exec(`INSERT INTO usage_records (request_id, ts, api_key_id, user_id, model, family, vendor, first_token_ms, duration_ms, input_tokens, output_tokens, cost_usd_cents, cost_usd, settled, ok)
-					SELECT ?::uuid, now(), id, user_id, 'test-model', 'openai', 'test', 0, 1, 1000, 100, 1, 0.0031, true, true FROM api_keys WHERE user_id=?`, requestID, member.ID)
+					SELECT ?::uuid, now(), id, scope_id, 'test-model', 'openai', 'test', 0, 1, 1000, 100, 1, 0.0031, true, true FROM api_keys WHERE scope_type='user' AND scope_id=?`, requestID, member.ID)
 				if result.Error != nil {
 					return result.Error
 				}

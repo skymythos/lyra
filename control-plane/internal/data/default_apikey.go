@@ -16,7 +16,7 @@ import (
 // transaction. An existing disabled credential is never silently reactivated.
 func ensureUserDefaultAPIKey(tx *gorm.DB, userID int64, now time.Time) (*APIKey, bool, string, error) {
 	var user User
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", userID).Take(&user).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status", "access_status", "removed_at").Where("id = ?", userID).Take(&user).Error; err != nil {
 		return nil, false, "", err
 	}
 	var existing APIKey
@@ -48,6 +48,9 @@ func ensureUserDefaultAPIKey(tx *gorm.DB, userID int64, now time.Time) (*APIKey,
 		Status: biz.APIKeyActive, AutoCreated: true, DayLimitUsdCents: defaults.DayLimitUsdCents,
 		D7LimitUsdCents: defaults.D7LimitUsdCents, D30LimitUsdCents: defaults.D30LimitUsdCents,
 		LimitsAnchor: &now, CreatedAt: now, UpdatedAt: now,
+	}
+	if user.Status != "active" || user.AccessStatus != biz.AccessActive || user.RemovedAt != nil {
+		key.Status = biz.APIKeyDisabled
 	}
 	if err := tx.Create(key).Error; err != nil {
 		return nil, false, "", err
