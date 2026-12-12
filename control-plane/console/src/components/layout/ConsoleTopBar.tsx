@@ -39,14 +39,14 @@ export function ConsoleTopBar({ onOpenNavigation }: ConsoleTopBarProps) {
     <header className="site-nav-glass sticky top-0 z-40 flex h-14 items-center">
       <div className="site-nav-shell flex h-full min-w-0 items-center gap-3">
         <RouterLink
-          aria-label="ApiGo"
+          aria-label="Lyra"
           className="flex shrink-0 items-center rounded-md"
           to="/workspace/api-keys">
           <img
-            alt="ApiGo"
-            className="h-6 w-auto select-none"
+            alt="Lyra"
+            className="h-6 w-auto select-none dark:brightness-[1.7]"
             draggable={false}
-            src="/images/brand/apigo-wordmark.png"
+            src="/images/brand/lyra-logo.png"
           />
         </RouterLink>
 
