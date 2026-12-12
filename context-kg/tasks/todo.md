@@ -1,3 +1,21 @@
+## Console chat controls / 对话设置与附件
+
+### English
+
+- [x] Trace the local history, provider selection and chat request formats.
+- [x] Connect per-conversation reasoning, model capabilities, attachments and message history.
+- [x] Check request payloads, responsive layout and failure recovery with isolated fixtures.
+
+Review covered channel-specific protocols, request size limits, cancellation, IndexedDB restoration and model changes. Console tests and build, Go tests, vet and build passed. Browser checks used simulated responses. Live E2E awaits configuration.
+
+### 中文
+
+- [x] 核对本地历史、供应商选择及聊天接口。
+- [x] 接入会话思考强度、模型能力、文件选择与历史上下文。
+- [x] 用隔离夹具检查请求、响应式布局及异常恢复。
+
+复核覆盖渠道协议差异、请求体大小限制、取消生成、IndexedDB 恢复和切换模型。控制台测试与构建、Go 测试、vet 和构建均通过。浏览器检查使用模拟响应，真实业务 E2E 待配置后进行。
+
 ## File-based startup and execution safety / 文件启动与执行可靠性
 
 ### English

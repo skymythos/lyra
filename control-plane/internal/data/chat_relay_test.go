@@ -400,10 +400,41 @@ func TestChatRelayRetriesTransientStatusBeforeStreaming(t *testing.T) {
 	if err := json.Unmarshal(requestBody, &sent); err != nil {
 		t.Fatalf("decode upstream request: %v", err)
 	}
-	modelExtra, _ := sent["model_extra"].(map[string]any)
-	reasoning, _ := modelExtra["reasoning"].(map[string]any)
-	if reasoning["effort"] != "high" {
-		t.Fatalf("reasoning effort = %v, want high", reasoning["effort"])
+	if sent["reasoning_effort"] != "high" {
+		t.Fatalf("reasoning_effort = %v, want high", sent["reasoning_effort"])
+	}
+}
+
+func TestChatRelaySendsReasoningEffortToPinnedOpenAIProvider(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode upstream request: %v", err)
+		}
+		if r.URL.Path != "/v1/chat/completions" || body["model"] != "gpt-upstream" || body["reasoning_effort"] != "low" {
+			t.Errorf("upstream path = %q, body = %#v", r.URL.Path, body)
+		}
+		if _, exists := body["model_extra"]; exists {
+			t.Errorf("unexpected model_extra field: %#v", body)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	supply := &chatPinSupply{target: &biz.ChatSupplyTarget{
+		Protocol: "openai_chat_completions", BaseURL: server.URL, APIKey: "test-key", UpstreamModel: "gpt-upstream",
+	}}
+	relay := &chatRelay{http: server.Client(), supply: supply, log: log.NewHelper(log.NewStdLogger(io.Discard))}
+	result, err := relay.StreamMessageWithOptions(
+		context.Background(), "gpt-5.1", nil, &biz.Message{Role: "user", Content: "hello"},
+		"", "low", biz.ChatOptions{ProviderID: 91}, biz.ChatStreamObserver{},
+	)
+	if err != nil || result == nil || result.Content != "ok" {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	if supply.gotProvider != 91 {
+		t.Fatalf("pinned provider = %d, want 91", supply.gotProvider)
 	}
 }
 
@@ -738,6 +769,16 @@ func TestChatGatewayDoesNotReplayTransientFailure(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer user-key" {
 			t.Error("gateway request did not use the user key")
 		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode gateway request: %v", err)
+		}
+		if body["reasoning_effort"] != "medium" {
+			t.Errorf("gateway reasoning_effort = %v, want medium", body["reasoning_effort"])
+		}
+		if _, exists := body["model_extra"]; exists {
+			t.Errorf("unexpected model_extra field: %#v", body)
+		}
 		w.Header().Set("X-Request-Id", "req-gateway-123")
 		http.Error(w, "gateway failure", http.StatusBadGateway)
 	}))
@@ -745,7 +786,7 @@ func TestChatGatewayDoesNotReplayTransientFailure(t *testing.T) {
 	relay := &chatRelay{http: server.Client(), log: log.NewHelper(log.NewStdLogger(io.Discard))}
 	model := &biz.CatalogModel{Slug: "lyra/test", APIProtocols: []string{biz.APIProtocolOpenAIChatCompletions, biz.APIProtocolOpenAIResponses}}
 	result, err := relay.streamChatMessage(context.Background(), model, model.Slug, nil,
-		&biz.Message{Role: "user", Content: "hello"}, "", "", biz.ChatOptions{}, biz.ChatStreamObserver{},
+		&biz.Message{Role: "user", Content: "hello"}, "", "medium", biz.ChatOptions{}, biz.ChatStreamObserver{},
 		&chatGatewayTarget{baseURL: server.URL, secret: "user-key"})
 	if err == nil || result == nil || result.RequestID != "req-gateway-123" {
 		t.Fatalf("result = %+v, err = %v", result, err)

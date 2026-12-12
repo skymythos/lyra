@@ -47,7 +47,10 @@ test('member catalog uses a distinct safe projection and admin mutations use its
     .split('export function platformModels')[0]
   assert.match(catalog, /id: string/)
   assert.match(catalog, /model_id: string/)
-  assert.match(catalog, /providers: Array<\{ id: string; name: string; enabled: boolean \}>/)
+  assert.match(
+    catalog,
+    /providers: Array<\{ id: string; name: string; enabled: boolean; protocols\?: string\[\] \}>/
+  )
   assert.match(catalog, /max_input_tokens: number/)
   assert.match(catalog, /modalities\?: string\[\]/)
   assert.doesNotMatch(catalog, /offers:/)

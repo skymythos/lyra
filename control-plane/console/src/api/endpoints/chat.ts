@@ -25,6 +25,8 @@ export function chatModelList(signal?: AbortSignal) {
 }
 
 export interface ChatSupplyModel {
+  modalities?: string[]
+  protocols?: string[]
   slug: string
   name: string
   /** Logical model's original manufacturer; empty/missing means unidentified. */
@@ -48,6 +50,7 @@ export function buildChatSupplyGroups(
   models: WorkspaceSupplyModel[]
 ): ChatProviderGroup[] {
   const modelsByProvider = new Map<string, ChatSupplyModel[]>()
+  const providersById = new Map(providers.map(provider => [provider.id, provider]))
   for (const model of models) {
     const name = (model.display_name ?? '').trim() || model.slug
     const placed = new Set<string>()
@@ -55,7 +58,15 @@ export function buildChatSupplyGroups(
       if (!offer.enabled || offer.weight <= 0 || placed.has(offer.provider_id)) continue
       placed.add(offer.provider_id)
       const list = modelsByProvider.get(offer.provider_id) ?? []
-      list.push({ slug: model.slug, name, manufacturer: model.manufacturer ?? '' })
+      list.push({
+        slug: model.slug,
+        name,
+        manufacturer: model.manufacturer ?? '',
+        modalities: model.modalities,
+        protocols: offer.protocols?.length
+          ? offer.protocols
+          : providersById.get(offer.provider_id)?.protocols
+      })
       modelsByProvider.set(offer.provider_id, list)
     }
   }
@@ -79,11 +90,18 @@ export function buildChatCatalogGroups(models: PlatformModel[]): ChatProviderGro
   const modelsByProvider = new Map<string, ChatSupplyModel[]>()
   for (const model of models) {
     const name = (model.display_name ?? '').trim() || model.id
-    const entry = { slug: model.id, name, manufacturer: model.manufacturer ?? '' }
     for (const provider of model.providers) {
       if (!provider.enabled) continue
       const list = modelsByProvider.get(provider.id) ?? []
-      if (!list.some(item => item.slug === entry.slug)) list.push(entry)
+      if (!list.some(item => item.slug === model.id)) {
+        list.push({
+          slug: model.id,
+          name,
+          manufacturer: model.manufacturer ?? '',
+          modalities: model.modalities,
+          protocols: provider.protocols ?? model.protocols
+        })
+      }
       modelsByProvider.set(provider.id, list)
     }
   }
@@ -134,9 +152,22 @@ export function initialChatSelection(
 }
 
 // ─── SSE message send ──────────────────────────────────────────────────
+export interface ChatAttachment {
+  filename: string
+  mime_type: string
+  source_mime_type: string
+  representation: 'native' | 'extracted_text'
+  encoding: 'base64'
+  size_bytes: number
+  data: string
+}
+
+export type ChatReasoningEffort = 'low' | 'medium' | 'high'
+
 export interface ChatHistoryMessage {
   role: 'user' | 'assistant'
   content: string
+  attachments?: ChatAttachment[]
 }
 
 export interface ChatMessageSendInput {
@@ -146,6 +177,8 @@ export interface ChatMessageSendInput {
   history?: ChatHistoryMessage[]
   system_prompt?: string
   api_key_id?: string
+  reasoning_effort?: ChatReasoningEffort
+  attachments?: ChatAttachment[]
 }
 
 export interface ChatUsageEvent {
@@ -224,6 +257,8 @@ export async function chatMessageSend(
   if (input.provider_id) body.provider_id = input.provider_id
   if (input.history?.length) body.history = input.history
   if (input.system_prompt) body.system_prompt = input.system_prompt
+  if (input.reasoning_effort) body.reasoning_effort = input.reasoning_effort
+  if (input.attachments?.length) body.attachments = input.attachments
 
   try {
     await apiSse(

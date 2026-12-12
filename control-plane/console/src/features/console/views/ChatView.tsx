@@ -1,4 +1,5 @@
 import '@/styles/chat.css'
+import '../chat/ChatWorkspace.css'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -13,10 +14,15 @@ import {
   chatModelList,
   formatChatStreamError,
   initialChatSelection,
-  type ChatHistoryMessage,
+  type ChatAttachment,
+  type ChatReasoningEffort,
   type ChatSelection
 } from '@/api/endpoints/chat'
-import { platformModels, workspaceSupplyModels, workspaceSupplyProviders } from '@/api/endpoints/workspaceSupply'
+import {
+  platformModels,
+  workspaceSupplyModels,
+  workspaceSupplyProviders
+} from '@/api/endpoints/workspaceSupply'
 import { ProviderModelPicker } from '@/features/console/chat/ProviderModelPicker'
 import { Button } from '@/components/ui/button'
 import { Alert } from 'tdesign-react'
@@ -38,84 +44,113 @@ import {
   type LocalChatMessage
 } from '@/features/console/chat/localChatStore'
 
-const HISTORY_LIMIT = 20
+import {
+  acceptsFile,
+  buildChatHistory,
+  chatCapabilities,
+  MAX_MESSAGE_BYTES
+} from '@/features/console/chat/chatContext'
+
 const TITLE_LENGTH = 30
 
-function storeSafe(task: Promise<unknown>): void {
-  task.catch(error => console.warn('[chat] local store write failed', error))
-}
-
-function toChatMessage(message: LocalChatMessage): ChatMessage {
-  return {
-    id: message.id,
-    role: message.role,
-    content: message.content,
-    reasoning: message.reasoning,
-    status: message.status,
-    error: message.error,
-    model: message.model,
-    usage: message.usage
-  }
+function toChatMessage({
+  conversationId: _id,
+  createdAt: _time,
+  ...message
+}: LocalChatMessage): ChatMessage {
+  return message
 }
 
 export default function ChatView() {
-  const { copy } = useI18n()
   const { userId, isAdmin } = usePlatform()
+  return <ChatSession key={userId} userId={userId} isAdmin={isAdmin} />
+}
+
+function ChatSession({ userId, isAdmin }: { userId: string | null; isAdmin: boolean }) {
+  const { copy } = useI18n()
+  const [storageFailed, setStorageFailed] = useState(false)
+  const storeSafe = useCallback((task: Promise<unknown>) => {
+    task.catch(() => setStorageFailed(true))
+  }, [])
   // Supply providers/models are platform-admin endpoints; skip the queries
   // for regular accounts instead of firing requests that 403.
   const chatModelsQuery = useQuery({
-    queryKey: ['chat/model-list'],
+    queryKey: ['chat/model-list', userId],
     queryFn: ({ signal }) => chatModelList(signal)
   })
   const providersQuery = useQuery({
-    queryKey: ['supply/providers'],
+    queryKey: ['supply/providers', userId],
     queryFn: ({ signal }) => workspaceSupplyProviders(signal),
     enabled: isAdmin
   })
   const supplyModelsQuery = useQuery({
-    queryKey: ['supply/models'],
+    queryKey: ['supply/models', userId],
     queryFn: ({ signal }) => workspaceSupplyModels(signal),
     enabled: isAdmin
   })
   // Regular members cannot read the supply endpoints; their picker cascade
   // comes from the member-visible platform catalog projection instead.
   const platformModelsQuery = useQuery({
-    queryKey: ['platform/models'],
+    queryKey: ['platform/models', userId],
     queryFn: ({ signal }) => platformModels(signal),
     enabled: !isAdmin
   })
   const groups = useMemo(
     () =>
-      addLyraChatGroup(isAdmin
-        ? buildChatSupplyGroups(
-            providersQuery.data?.items ?? [],
-            supplyModelsQuery.data?.items ?? []
-          )
-        : buildChatCatalogGroups(platformModelsQuery.data?.items ?? []), chatModelsQuery.data?.items ?? []),
-    [isAdmin, providersQuery.data, supplyModelsQuery.data, platformModelsQuery.data, chatModelsQuery.data]
+      addLyraChatGroup(
+        isAdmin
+          ? buildChatSupplyGroups(
+              providersQuery.data?.items ?? [],
+              supplyModelsQuery.data?.items ?? []
+            )
+          : buildChatCatalogGroups(platformModelsQuery.data?.items ?? []),
+        chatModelsQuery.data?.items ?? []
+      ),
+    [
+      isAdmin,
+      providersQuery.data,
+      supplyModelsQuery.data,
+      platformModelsQuery.data,
+      chatModelsQuery.data
+    ]
   )
 
   const [providerId, setProviderId] = useState('')
   const [modelSlug, setModelSlug] = useState('')
   const initializedRef = useRef(false)
-  const selectModel = useCallback((selection: ChatSelection) => {
-    if (!selection.modelSlug || !selection.providerId) return
-    setProviderId(selection.providerId)
-    setModelSlug(selection.modelSlug)
-  }, [])
+  const [effort, setEffort] = useState<ChatReasoningEffort>()
+  const [files, setFiles] = useState<ChatAttachment[]>([])
+  const [loadingHistory, setLoadingHistory] = useState(false)
+  const selectedGroup = groups.find(group => group.id === providerId)
+  const selectedModel = selectedGroup?.models.find(model => model.slug === modelSlug)
+  const capabilities = useMemo(
+    () =>
+      chatCapabilities(
+        selectedModel,
+        chatModelsQuery.data?.items.find(model => model.slug === modelSlug)
+      ),
+    [selectedModel, chatModelsQuery.data, modelSlug]
+  )
+  const activeEffort = effort && capabilities.efforts.includes(effort) ? effort : undefined
+  const modelsReady =
+    chatModelsQuery.isSuccess &&
+    (isAdmin
+      ? providersQuery.isSuccess && supplyModelsQuery.isSuccess
+      : platformModelsQuery.isSuccess)
+
   useEffect(() => {
-    if (initializedRef.current || !groups.length) return
-    if (chatModelsQuery.isLoading) return
+    if (initializedRef.current || !modelsReady) return
     const selection = initialChatSelection(groups, chatModelsQuery.data?.default_slug ?? '')
     if (!selection) return
     initializedRef.current = true
     setProviderId(selection.providerId)
     setModelSlug(selection.modelSlug)
-  }, [groups, chatModelsQuery.isLoading, chatModelsQuery.data])
+  }, [groups, modelsReady, chatModelsQuery.data])
 
   const [conversations, setConversations] = useState<LocalChatConversation[]>([])
   // Null means the current chat has not been persisted yet.
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
+  const [newChatKey, setNewChatKey] = useState(0)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const sidebarToggleRef = useRef<HTMLButtonElement>(null)
   const sidebarRef = useRef<HTMLElement>(null)
@@ -144,44 +179,27 @@ export default function ChatView() {
 
   useEffect(
     () => () => {
+      loadTokenRef.current++
       abortRef.current?.abort()
     },
     []
   )
 
-  const applyConversationSelection = useCallback(
-    (conversation: LocalChatConversation) => {
-      const group = groups.find(item => item.id === conversation.providerId)
-      if (group?.models.some(model => model.slug === conversation.modelSlug)) {
-        setProviderId(conversation.providerId)
-        setModelSlug(conversation.modelSlug)
-        return
-      }
-      const fallback = groups.find(item =>
-        item.models.some(model => model.slug === conversation.modelSlug)
-      )
-      if (fallback) {
-        setProviderId(fallback.id)
-        setModelSlug(conversation.modelSlug)
-      }
-    },
-    [groups]
-  )
+  const applyConversationSelection = useCallback((conversation: LocalChatConversation) => {
+    setEffort(conversation.reasoningEffort)
+    // Keep the original target even if unavailable. Only an explicit picker
+    // action may move an existing conversation to a different channel.
+    initializedRef.current = true
+    setProviderId(conversation.providerId)
+    setModelSlug(conversation.modelSlug)
+  }, [])
 
-  // Reset local state when the signed-in account changes.
   const restoredRef = useRef(false)
-  useEffect(() => {
-    restoredRef.current = false
-    loadTokenRef.current += 1
-    setConversations([])
-    setActiveConversationId(null)
-    setMessages([])
-  }, [userId])
-
   // Restore the most recent conversation once the account and model groups are known.
   useEffect(() => {
-    if (restoredRef.current || !userId || !groups.length) return
+    if (restoredRef.current || !userId || !modelsReady) return
     restoredRef.current = true
+    setLoadingHistory(true)
     const loadToken = loadTokenRef.current
     let cancelled = false
     let completed = false
@@ -191,7 +209,7 @@ export default function ChatView() {
         if (cancelled) return
         const latest = list[0]
         const stored = latest ? await loadMessages(userId, latest.id) : []
-        if (cancelled) return
+        if (cancelled || loadToken !== loadTokenRef.current) return
         completed = true
         setConversations(list)
         if (!latest || loadToken !== loadTokenRef.current) return
@@ -199,22 +217,31 @@ export default function ChatView() {
         applyConversationSelection(latest)
         setMessages(stored.map(toChatMessage))
       } catch (error) {
+        if (!cancelled) setStorageFailed(true)
         console.warn('[chat] unable to restore local conversations', error)
+      } finally {
+        if (!cancelled && loadToken === loadTokenRef.current) setLoadingHistory(false)
       }
     })()
     return () => {
       cancelled = true
       if (!completed && loadToken === loadTokenRef.current) restoredRef.current = false
     }
-  }, [userId, groups, applyConversationSelection])
+  }, [userId, modelsReady, applyConversationSelection])
 
-  // Keep the active conversation's stored provider/model in sync with the picker.
-  useEffect(() => {
-    if (!userId || !activeConversationId || !modelSlug) return
-    storeSafe(
-      updateConversationSelection(userId, activeConversationId, { providerId, modelSlug })
+  const changeSelection = (selection: ChatSelection, reasoningEffort?: ChatReasoningEffort) => {
+    if (!selection.modelSlug || !selection.providerId) return
+    initializedRef.current = true
+    setProviderId(selection.providerId)
+    setModelSlug(selection.modelSlug)
+    setEffort(reasoningEffort)
+    if (!userId || !activeConversationId) return
+    const settings = { ...selection, reasoningEffort }
+    setConversations(previous =>
+      previous.map(item => (item.id === activeConversationId ? { ...item, ...settings } : item))
     )
-  }, [userId, activeConversationId, providerId, modelSlug])
+    storeSafe(updateConversationSelection(userId, activeConversationId, settings))
+  }
 
   const touchConversation = useCallback((conversationId: string) => {
     setConversations(prev =>
@@ -233,137 +260,179 @@ export default function ChatView() {
     []
   )
 
-  const send = useCallback(async () => {
+  const lyraPrompt = modelSlug.startsWith('lyra/') ? draft.trim() : ''
+  const { history, excludedFiles, oversized } = useMemo(
+    () =>
+      streaming
+        ? { history: [], excludedFiles: 0, oversized: false }
+        : buildChatHistory(messages, { providerId, modelSlug }, capabilities, files, lyraPrompt),
+    [streaming, messages, providerId, modelSlug, capabilities, files, lyraPrompt]
+  )
+  const unsupported = files.find(file => !acceptsFile(file, capabilities))
+  const validationError = unsupported
+    ? copy(
+        '当前模型不支持这个附件，请移除或切换模型。',
+        'Remove this attachment or switch models.'
+      ) +
+      ' ' +
+      unsupported.filename
+    : oversized
+      ? copy(
+          'Lyra 的请求上限为 8 MiB，请减小文件或缩短消息。',
+          'Lyra requests are limited to 8 MiB. Use smaller files or shorten the message.'
+        )
+      : draft.length > MAX_MESSAGE_BYTES / 3 &&
+          new TextEncoder().encode(draft.trim()).length > MAX_MESSAGE_BYTES
+        ? copy(
+            '消息过长，请缩短内容或添加为文本文件。',
+            'Shorten the message or attach it as a text file.'
+          )
+        : undefined
+
+  const send = async () => {
     const content = draft.trim()
-    if (!content || streaming || !modelSlug) return
-    const history: ChatHistoryMessage[] = messages
-      .filter(
-        message =>
-          message.content &&
-          (message.role === 'user' || (message.role === 'assistant' && message.status === 'done'))
-      )
-      .slice(-HISTORY_LIMIT)
-      .map(message => ({ role: message.role, content: message.content }))
-
-    // Lazily persist the conversation on the first send; if IndexedDB is
-    // unavailable the chat simply stays ephemeral.
-    let conversationId = activeConversationId
-    if (!conversationId && userId) {
-      try {
-        const conversation = await createConversation(userId, {
-          title: content.length > TITLE_LENGTH ? `${content.slice(0, TITLE_LENGTH)}…` : content,
-          modelSlug,
-          providerId
-        })
-        conversationId = conversation.id
-        setActiveConversationId(conversation.id)
-        setConversations(prev => [conversation, ...prev])
-      } catch (error) {
-        console.warn('[chat] unable to persist conversation', error)
-      }
-    }
-
-    const now = Date.now()
-    const userMessage: ChatMessage = {
-      id: createLocalChatId('msg'),
-      role: 'user',
-      content,
-      reasoning: '',
-      status: 'done'
-    }
-    const assistantId = createLocalChatId('msg')
-    const assistantMessage: ChatMessage = {
-      id: assistantId,
-      role: 'assistant',
-      content: '',
-      reasoning: '',
-      status: 'streaming',
-      model: modelSlug
-    }
-    setMessages(prev => [...prev, userMessage, assistantMessage])
-    setDraft('')
-    setStreaming(true)
-
-    // The store mirrors terminal states only; chunks stay in memory.
-    const assistantDraft: ChatMessage = { ...assistantMessage }
-    const persistAssistant = () => {
-      if (!conversationId || !userId) return
-      storeSafe(
-        updateMessage(userId, { ...assistantDraft, conversationId, createdAt: now + 1 })
-      )
-    }
-    if (conversationId && userId) {
-      storeSafe(appendMessage(userId, { ...userMessage, conversationId, createdAt: now }))
-      storeSafe(appendMessage(userId, { ...assistantMessage, conversationId, createdAt: now + 1 }))
-      touchConversation(conversationId)
-    }
-
+    if (
+      (!content && !files.length) ||
+      validationError ||
+      !modelsReady ||
+      loadingHistory ||
+      abortRef.current ||
+      !selectedModel
+    )
+      return
     const controller = new AbortController()
     abortRef.current = controller
-    let finished = false
-    let failed = false
-    await chatMessageSend(
-      { content, model_slug: modelSlug, provider_id: providerId === LYRA_CHAT_GROUP ? undefined : providerId || undefined, history },
-      {
-        onMeta: data => {
-          assistantDraft.model = data.model ?? assistantDraft.model
-          patchMessage(assistantId, message => ({ model: data.model ?? message.model }))
-        },
-        onChunk: delta => {
-          assistantDraft.content += delta
-          patchMessage(assistantId, message => ({ content: message.content + delta }))
-        },
-        onReasoning: delta => {
-          assistantDraft.reasoning += delta
-          patchMessage(assistantId, message => ({ reasoning: message.reasoning + delta }))
-        },
-        onUsage: usage => {
-          assistantDraft.usage = usage
-          patchMessage(assistantId, () => ({ usage }))
-        },
-        onFinish: () => {
-          finished = true
-          // The server still emits `done` after an `error` event; keep the error visible.
-          if (!failed) {
-            assistantDraft.status = 'done'
-            patchMessage(assistantId, () => ({ status: 'done' }))
-            persistAssistant()
+    setStreaming(true)
+    ++loadTokenRef.current
+    const title = content || files[0].filename
+    try {
+      // Lazily persist the conversation on the first send; if IndexedDB is
+      // unavailable the chat simply stays ephemeral.
+      let conversationId = activeConversationId
+      if (!conversationId && userId) {
+        try {
+          const conversation = await createConversation(userId, {
+            title: title.length > TITLE_LENGTH ? title.slice(0, TITLE_LENGTH) + '…' : title,
+            reasoningEffort: activeEffort,
+            modelSlug,
+            providerId
+          })
+          if (controller.signal.aborted) {
+            storeSafe(deleteConversation(userId, conversation.id))
+            return
           }
-        },
-        onStreamError: streamError => {
-          failed = true
-          const message = formatChatStreamError(streamError, copy)
-          assistantDraft.status = 'error'
-          assistantDraft.error = message
-          patchMessage(assistantId, () => ({ status: 'error', error: message }))
-          persistAssistant()
-        },
-        onClose: () => {
-          if (!finished && !failed) {
-            const status = controller.signal.aborted ? 'cancelled' : 'interrupted'
-            assistantDraft.status = status
-            patchMessage(assistantId, () => ({ status }))
-            persistAssistant()
-          }
+          conversationId = conversation.id
+          setActiveConversationId(conversation.id)
+          setConversations(prev => [conversation, ...prev])
+        } catch (error) {
+          setStorageFailed(true)
+          console.warn('[chat] unable to persist conversation', error)
         }
-      },
-      controller.signal
-    )
-    if (abortRef.current === controller) {
-      abortRef.current = null
-      setStreaming(false)
+      }
+
+      if (controller.signal.aborted) return
+      const now = Date.now()
+      const userMessage: ChatMessage = {
+        id: createLocalChatId('msg'),
+        role: 'user',
+        content,
+        ...(files.length
+          ? { attachments: files, attachmentSource: { providerId, modelSlug } }
+          : {}),
+        reasoning: '',
+        status: 'done'
+      }
+      const assistantId = createLocalChatId('msg')
+      const assistantMessage: ChatMessage = {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        reasoning: '',
+        status: 'streaming',
+        model: modelSlug,
+        reasoningEffort: activeEffort
+      }
+      setMessages(prev => [...prev, userMessage, assistantMessage])
+      setDraft(current => (current === draft ? '' : current))
+      setFiles([])
+
+      // The store mirrors terminal states only; chunks stay in memory.
+      const assistantDraft: ChatMessage = { ...assistantMessage }
+      const persistAssistant = () => {
+        if (!conversationId || !userId) return
+        storeSafe(updateMessage(userId, { ...assistantDraft, conversationId, createdAt: now + 1 }))
+      }
+      if (conversationId && userId) {
+        storeSafe(appendMessage(userId, { ...userMessage, conversationId, createdAt: now }))
+        storeSafe(
+          appendMessage(userId, { ...assistantMessage, conversationId, createdAt: now + 1 })
+        )
+        touchConversation(conversationId)
+      }
+
+      let finished = false
+      let failed = false
+      await chatMessageSend(
+        {
+          content,
+          model_slug: modelSlug,
+          provider_id: providerId === LYRA_CHAT_GROUP ? undefined : providerId || undefined,
+          history,
+          reasoning_effort: activeEffort,
+          attachments: files
+        },
+        {
+          onMeta: data => {
+            assistantDraft.model = data.model ?? assistantDraft.model
+            patchMessage(assistantId, message => ({ model: data.model ?? message.model }))
+          },
+          onChunk: delta => {
+            assistantDraft.content += delta
+            patchMessage(assistantId, message => ({ content: message.content + delta }))
+          },
+          onReasoning: delta => {
+            assistantDraft.reasoning += delta
+            patchMessage(assistantId, message => ({ reasoning: message.reasoning + delta }))
+          },
+          onUsage: usage => {
+            assistantDraft.usage = usage
+            patchMessage(assistantId, () => ({ usage }))
+          },
+          onFinish: () => {
+            finished = true
+            // The server still emits `done` after an `error` event; keep the error visible.
+            if (!failed) {
+              assistantDraft.status = 'done'
+              patchMessage(assistantId, () => ({ status: 'done' }))
+              persistAssistant()
+            }
+          },
+          onStreamError: streamError => {
+            failed = true
+            const message = formatChatStreamError(streamError, copy)
+            assistantDraft.status = 'error'
+            assistantDraft.error = message
+            patchMessage(assistantId, () => ({ status: 'error', error: message }))
+            persistAssistant()
+          },
+          onClose: () => {
+            if (!finished && !failed) {
+              const status = controller.signal.aborted ? 'cancelled' : 'interrupted'
+              assistantDraft.status = status
+              patchMessage(assistantId, () => ({ status }))
+              persistAssistant()
+            }
+          }
+        },
+        controller.signal
+      )
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        setStreaming(false)
+      }
     }
-  }, [
-    draft,
-    streaming,
-    modelSlug,
-    providerId,
-    messages,
-    activeConversationId,
-    userId,
-    patchMessage,
-    touchConversation
-  ])
+  }
 
   const cancel = useCallback(() => {
     abortRef.current?.abort()
@@ -375,10 +444,20 @@ export default function ChatView() {
     controller?.abort()
     setStreaming(false)
     loadTokenRef.current += 1
+    setNewChatKey(key => key + 1)
     setActiveConversationId(null)
+    setLoadingHistory(false)
+    setDraft('')
+    setFiles([])
+    if (!selectedModel) {
+      const selection = initialChatSelection(groups, chatModelsQuery.data?.default_slug ?? '')
+      setProviderId(selection?.providerId ?? '')
+      setModelSlug(selection?.modelSlug ?? '')
+    }
+    setEffort(undefined)
     setMessages([])
     setMobileSidebarOpen(false)
-  }, [])
+  }, [selectedModel, groups, chatModelsQuery.data])
 
   const openConversation = useCallback(
     (conversation: LocalChatConversation) => {
@@ -390,15 +469,24 @@ export default function ChatView() {
       setStreaming(false)
       const token = ++loadTokenRef.current
       setActiveConversationId(conversation.id)
+      setDraft('')
+      setFiles([])
       applyConversationSelection(conversation)
       setMessages([])
       if (!userId) return
+      setLoadingHistory(true)
       loadMessages(userId, conversation.id)
         .then(stored => {
           if (loadTokenRef.current !== token) return
           setMessages(stored.map(toChatMessage))
         })
-        .catch(error => console.warn('[chat] unable to load conversation', error))
+        .catch(error => {
+          if (loadTokenRef.current === token) setStorageFailed(true)
+          console.warn('[chat] unable to load conversation', error)
+        })
+        .finally(() => {
+          if (loadTokenRef.current === token) setLoadingHistory(false)
+        })
     },
     [activeConversationId, userId, applyConversationSelection]
   )
@@ -410,7 +498,7 @@ export default function ChatView() {
       if (!userId) return
       storeSafe(deleteConversation(userId, conversationId))
     },
-    [activeConversationId, userId, startNewChat]
+    [activeConversationId, userId, startNewChat, storeSafe]
   )
 
   const loading =
@@ -427,20 +515,31 @@ export default function ChatView() {
 
   const composer = (
     <ChatComposer
+      key={activeConversationId ?? newChatKey}
       value={draft}
+      capabilities={capabilities}
+      files={files}
+      onFiles={setFiles}
+      effort={activeEffort}
+      onEffort={next => changeSelection({ providerId, modelSlug }, next)}
+      validationError={validationError}
+      excludedFiles={excludedFiles}
       onChange={setDraft}
       onSend={() => void send()}
       onCancel={cancel}
       streaming={streaming}
-      disabled={loading || queryError || noModels || !modelSlug}
+      docked={messages.length > 0}
+      disabled={loading || loadingHistory || queryError || !selectedModel}
     />
   )
 
   return (
     <ConsoleSection fillViewport className="!p-0">
-      <div className="chat-shell" onKeyDown={event => {
-        if (event.key === 'Escape' && mobileSidebarOpen) closeSidebar()
-      }}>
+      <div
+        className="chat-shell chat-workspace"
+        onKeyDown={event => {
+          if (event.key === 'Escape' && mobileSidebarOpen) closeSidebar()
+        }}>
         <aside
           ref={sidebarRef}
           id="chat-conversation-sidebar"
@@ -527,7 +626,7 @@ export default function ChatView() {
               <div className="chat-model-picker">
                 <ProviderModelPicker
                   ariaLabel={copy('选择模型', 'Select model')}
-                  disabled={streaming || loading || !groups.length}
+                  disabled={streaming || loadingHistory || loading || !groups.length}
                   error={queryError}
                   errorLabel={copy('聊天模型列表暂不可用。', 'The chat model list is unavailable.')}
                   groups={groups}
@@ -536,31 +635,69 @@ export default function ChatView() {
                   noModelsLabel={copy('暂无可用模型', 'No models available')}
                   noResultsLabel={copy('没有匹配的模型', 'No matching models')}
                   placeholder={
-                    loading ? copy('加载模型中…', 'Loading models…') : copy('选择模型', 'Select model')
+                    loading
+                      ? copy('加载模型中…', 'Loading models…')
+                      : copy('选择模型', 'Select model')
                   }
-                  searchPlaceholder={copy('搜索供应商或模型', 'Search provider or model')}
                   value={{ providerId, modelSlug }}
-                  onChange={selectModel}
+                  onChange={selection =>
+                    changeSelection(
+                      selection,
+                      selection.modelSlug === modelSlug ? activeEffort : undefined
+                    )
+                  }
                 />
               </div>
+              {selectedModel && selectedGroup && selectedGroup.id !== LYRA_CHAT_GROUP && (
+                <span className="chat-selected-provider" title={selectedGroup.name}>
+                  {selectedGroup.name}
+                </span>
+              )}
             </div>
+            <button
+              type="button"
+              className="chat-mobile-new"
+              aria-label={copy('新会话', 'New chat')}
+              onClick={startNewChat}>
+              <MessageSquarePlus size={18} aria-hidden />
+            </button>
           </header>
+          {modelsReady && !noModels && !!modelSlug && !selectedModel && (
+            <div className="chat-input-note" role="status">
+              {copy(
+                '之前的模型或渠道已不可用，请重新选择。',
+                'The previous model or channel is unavailable. Choose another to continue.'
+              )}
+            </div>
+          )}
+          {storageFailed && (
+            <div className="chat-input-note" role="alert">
+              {copy(
+                '浏览器存储不可用，消息可能无法保存。',
+                'Browser storage unavailable. Messages may not be saved.'
+              )}
+            </div>
+          )}
           {queryError ? (
             <div className="px-6 pt-4">
               <div role="alert">
                 <Alert
                   theme="error"
                   message={copy('聊天模型列表暂不可用。', 'The chat model list is unavailable.')}
-                  operation={<Button
-                    size="small"
-                    appearance="subtle"
-                    onClick={() => {
-                      void chatModelsQuery.refetch()
-                      void providersQuery.refetch()
-                      void supplyModelsQuery.refetch()
-                    }}>
-                    {copy('重试', 'Retry')}
-                  </Button>}
+                  operation={
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      onClick={() => {
+                        void chatModelsQuery.refetch()
+                        if (isAdmin) {
+                          void providersQuery.refetch()
+                          void supplyModelsQuery.refetch()
+                        } else void platformModelsQuery.refetch()
+                      }}>
+                      {copy('重试', 'Retry')}
+                    </Button>
+                  }
                 />
               </div>
             </div>
@@ -571,17 +708,14 @@ export default function ChatView() {
                 <h1 className="chat-empty-title">
                   {copy('有什么可以帮你？', 'How can I help you today?')}
                 </h1>
-                <p className="chat-empty-sub">
-                  {noModels
-                    ? copy(
-                        '当前账号没有可对话的模型，请联系管理员开通。',
-                        'No chat models are authorized for your account. Contact an administrator.'
-                      )
-                    : copy(
-                        '在上方选择供应商与模型，然后输入消息开始对话。',
-                        'Pick a provider and a model above, then type a message to start.'
-                      )}
-                </p>
+                {noModels && (
+                  <p className="chat-empty-sub">
+                    {copy(
+                      '当前账号没有可对话的模型，请联系管理员开通。',
+                      'No chat models are authorized for your account. Contact an administrator.'
+                    )}
+                  </p>
+                )}
                 <div className="chat-empty-composer">{composer}</div>
               </div>
             </div>

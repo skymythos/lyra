@@ -1,4 +1,4 @@
-type ChatReasoningEffort = 'low' | 'medium' | 'high'
+import type { ChatReasoningEffort } from '@/api/endpoints/chat'
 import type { ApigoModel } from '@/content/apigoModels'
 import { presentationProtocols } from './modelProtocols'
 
@@ -22,7 +22,7 @@ export function reasoningEffortsForModelIdentity(
 
   if (
     family === 'openai' &&
-    protocols.has('chat.completions') &&
+    (protocols.has('chat.completions') || protocols.has('responses')) &&
     /^gpt-5(?:[.-]|$)/.test(slug) &&
     !slug.includes('image')
   ) {

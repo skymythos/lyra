@@ -21,7 +21,13 @@ func TestBuildChatUpstreamRequestAdaptsReasoningByProtocol(t *testing.T) {
 			name:  "openai chat",
 			model: &biz.CatalogModel{Slug: "gpt-5.1", Family: "OpenAI", Endpoints: []string{"/v1/chat/completions"}},
 			slug:  "gpt-5.1", wantPath: "/v1/chat/completions",
-			wantNested: []string{"model_extra", "reasoning", "effort"}, wantValue: "high",
+			wantNested: []string{"reasoning_effort"}, wantValue: "high",
+		},
+		{
+			name:  "openai responses",
+			model: &biz.CatalogModel{Slug: "gpt-5.1", Family: "OpenAI", Endpoints: []string{"/v1/responses"}},
+			slug:  "gpt-5.1", wantPath: "/v1/responses",
+			wantNested: []string{"reasoning", "effort"}, wantValue: "high",
 		},
 		{
 			name:  "anthropic messages",
@@ -60,8 +66,8 @@ func TestBuildChatUpstreamRequestAdaptsReasoningByProtocol(t *testing.T) {
 			if value != tt.wantValue {
 				t.Fatalf("nested value = %#v, want %#v", value, tt.wantValue)
 			}
-			if tt.model.Family != "OpenAI" && strings.Contains(string(req.Body), "model_extra") {
-				t.Fatalf("native request must not wrap provider fields in model_extra: %s", req.Body)
+			if _, exists := body["model_extra"]; exists {
+				t.Fatalf("unexpected model_extra field: %s", req.Body)
 			}
 		})
 	}
@@ -270,7 +276,7 @@ func TestBuildDualOpenAIProtocolTextRequestsKeepChatCompletions(t *testing.T) {
 }
 
 func TestBuildProviderReasoningRequestVariants(t *testing.T) {
-	legacyClaude := &biz.CatalogModel{Slug: "claude-opus-4-5-20251101", Family: "Anthropic", Endpoints: []string{"/v1/messages"}, MaxOutputTokens: 32_000}
+	legacyClaude := &biz.CatalogModel{Slug: "sonnet-5/claude-opus-4-5-20251101", Family: "Anthropic", Endpoints: []string{"/v1/messages"}, MaxOutputTokens: 32_000}
 	legacyRequest, err := buildChatUpstreamRequest(legacyClaude, legacyClaude.Slug, nil, "hello", "", "high")
 	if err != nil {
 		t.Fatalf("build legacy Claude request: %v", err)
@@ -284,7 +290,7 @@ func TestBuildProviderReasoningRequestVariants(t *testing.T) {
 		t.Fatalf("legacy Claude thinking = %#v", thinking)
 	}
 
-	adaptiveClaude := &biz.CatalogModel{Slug: "claude-opus-4-8", Family: "Anthropic", Endpoints: []string{"/v1/messages"}, MaxOutputTokens: 128_000}
+	adaptiveClaude := &biz.CatalogModel{Slug: "anthropic/claude-opus-4-8", Family: "Anthropic", Endpoints: []string{"/v1/messages"}, MaxOutputTokens: 128_000}
 	adaptiveRequest, err := buildChatUpstreamRequest(adaptiveClaude, adaptiveClaude.Slug, nil, "hello", "", "high")
 	if err != nil {
 		t.Fatalf("build adaptive Claude request: %v", err)
@@ -316,7 +322,7 @@ func TestBuildProviderReasoningRequestVariants(t *testing.T) {
 		t.Fatalf("implicit Claude output_config = %#v", implicitOutputConfig)
 	}
 
-	gemini25 := &biz.CatalogModel{Slug: "gemini-2.5-pro", Family: "Google", Endpoints: []string{"/v1beta/models/{model}:streamGenerateContent"}}
+	gemini25 := &biz.CatalogModel{Slug: "google/gemini-2.5-pro", Family: "Google", Endpoints: []string{"/v1beta/models/{model}:streamGenerateContent"}}
 	geminiRequest, err := buildChatUpstreamRequest(gemini25, gemini25.Slug, nil, "hello", "", "high")
 	if err != nil {
 		t.Fatalf("build Gemini 2.5 request: %v", err)
@@ -425,6 +431,47 @@ func TestBuildGeminiRequestRejectsUnsupportedThinkingLevel(t *testing.T) {
 	}
 }
 
+func TestBuildGeminiRequestUsesThinkingLevelForNamespacedModel(t *testing.T) {
+	tests := []struct {
+		model   string
+		effort  string
+		wantErr bool
+	}{
+		{model: "google/gemini-3-pro-preview", effort: "low"},
+		{model: "google/gemini-3-pro-preview", effort: "medium", wantErr: true},
+		{model: "google/gemini-3.1-flash-lite-image", effort: "high"},
+		{model: "google/gemini-3.1-flash-lite-image", effort: "low", wantErr: true},
+		{model: "3-pro-preview/google/Gemini-3.1-flash-lite", effort: "medium"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.model+"/"+tt.effort, func(t *testing.T) {
+			model := &biz.CatalogModel{Slug: tt.model, APIProtocols: []string{biz.APIProtocolGeminiGenerateContent}}
+			req, err := buildChatUpstreamRequest(model, model.Slug, nil, "hello", "", tt.effort)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected unsupported thinking level error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("build Gemini request: %v", err)
+			}
+			var body struct {
+				GenerationConfig struct {
+					ThinkingConfig map[string]any
+				}
+			}
+			if err := json.Unmarshal(req.Body, &body); err != nil {
+				t.Fatalf("decode Gemini request: %v", err)
+			}
+			config := body.GenerationConfig.ThinkingConfig
+			if config["thinkingLevel"] != tt.effort || config["thinkingBudget"] != nil || config["includeThoughts"] != true {
+				t.Fatalf("thinkingConfig = %#v, want thinkingLevel %q and includeThoughts", config, tt.effort)
+			}
+		})
+	}
+}
+
 func TestBuildChatUpstreamRequestWithoutReasoningStillUsesCatalogProtocol(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -432,6 +479,7 @@ func TestBuildChatUpstreamRequestWithoutReasoningStillUsesCatalogProtocol(t *tes
 		protocol chatWireProtocol
 		path     string
 	}{
+		{name: "OpenAI Chat", model: &biz.CatalogModel{Slug: "gpt-5.1", APIProtocols: []string{biz.APIProtocolOpenAIChatCompletions}}, protocol: chatProtocolOpenAI, path: "/v1/chat/completions"},
 		{name: "Anthropic", model: &biz.CatalogModel{Slug: "claude-fable-5", Family: "Anthropic", Endpoints: []string{"/v1/messages"}}, protocol: chatProtocolAnthropic, path: "/v1/messages"},
 		{name: "Gemini", model: &biz.CatalogModel{Slug: "gemini-3-pro", Family: "Google", Endpoints: []string{"/v1/models/{model}:generateContent"}}, protocol: chatProtocolGemini, path: "/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse"},
 	}
@@ -445,7 +493,7 @@ func TestBuildChatUpstreamRequestWithoutReasoningStillUsesCatalogProtocol(t *tes
 				t.Fatalf("protocol/path = %s %s, want %s %s", req.Protocol, req.Path, tt.protocol, tt.path)
 			}
 			body := string(req.Body)
-			for _, forbidden := range []string{"model_extra", "thinking", "output_config", "thinkingConfig"} {
+			for _, forbidden := range []string{"model_extra", "reasoning_effort", "thinking", "output_config", "thinkingConfig"} {
 				if strings.Contains(body, forbidden) {
 					t.Fatalf("request without reasoning unexpectedly contains %q: %s", forbidden, body)
 				}

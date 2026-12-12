@@ -85,7 +85,7 @@ export function ProviderModelPicker({
   const [query, setQuery] = useState('')
   // Maker dimension is the default view; the channel view stays one toggle away.
   const [mode, setMode] = useState<PickerMode>('manufacturer')
-  const [requestedGroupId, setRequestedGroupId] = useState(value.providerId)
+  const [requestedGroupId, setRequestedGroupId] = useState<string>()
   // Manufacturer logos come from the backend dictionary (manufacturers.yaml);
   // the built-in family map stays as fallback while it loads.
   const manufacturersQuery = useQuery({
@@ -100,7 +100,7 @@ export function ProviderModelPicker({
 
   // Manufacturer view: one group per original creator, models deduplicated
   // across providers. The chat request accepts an optional provider_id, so
-  // picking a model here resolves to its first offering provider.
+  // prefer the current provider when it offers the selected model.
   const { manufacturerGroups, firstProviderBySlug } = useMemo(() => {
     const byManufacturer = new Map<string, PickerGroup>()
     const firstProvider = new Map<string, string>()
@@ -133,6 +133,8 @@ export function ProviderModelPicker({
 
   const selectedGroup = groups.find(group => group.id === value.providerId)
   const selectedModel = selectedGroup?.models.find(model => model.slug === value.modelSlug)
+  const selectedGroupId =
+    mode === 'provider' ? value.providerId : (selectedModel?.manufacturer?.trim() ?? '')
   const normalizedQuery = query.trim().toLocaleLowerCase()
 
   const visibleGroups = useMemo<PickerGroup[]>(() => {
@@ -146,19 +148,18 @@ export function ProviderModelPicker({
       const models = groupMatch
         ? group.models
         : group.models.filter(
-            model => matchesQuery(model.slug, normalizedQuery) || matchesQuery(model.name, normalizedQuery)
+            model =>
+              matchesQuery(model.slug, normalizedQuery) || matchesQuery(model.name, normalizedQuery)
           )
       return models.length ? [{ ...group, models }] : []
     })
   }, [groups, manufacturerGroups, mode, normalizedQuery])
 
-  const availableIds = new Set(visibleGroups.map(group => group.id))
-  const activeGroupId =
-    (availableIds.has(requestedGroupId) && requestedGroupId) ||
-    (availableIds.has(value.providerId) ? value.providerId : '') ||
-    visibleGroups[0]?.id ||
-    ''
-  const activeGroup = visibleGroups.find(group => group.id === activeGroupId)
+  const activeGroup =
+    visibleGroups.find(group => group.id === requestedGroupId) ??
+    visibleGroups.find(group => group.id === selectedGroupId) ??
+    visibleGroups[0]
+  const activeGroupId = activeGroup?.id
   const triggerLabel = selectedModel?.slug || placeholder || copy('选择模型', 'Choose a model')
 
   const closePicker = () => {
@@ -182,33 +183,35 @@ export function ProviderModelPicker({
       trapFocus
       onOpenChange={(_, data) => {
         setOpen(data.open)
-        if (data.open) {
-          setQuery('')
-          setRequestedGroupId(value.providerId)
-        } else {
-          setQuery('')
-        }
+        setQuery('')
+        if (data.open) setRequestedGroupId(undefined)
       }}>
       <PopoverTrigger disableButtonEnhancement>
         <Button
+          appearance="subtle"
           aria-label={ariaLabel}
+          title={triggerLabel}
           aria-expanded={open}
           className={styles.trigger}
           disabled={disabled}
           iconPosition="after"
           icon={<ChevronDown size={16} />}>
           <span className={styles.triggerLabel}>
-            {selectedGroup ? (
-              <ModelFamilyLogo className="h-4 w-4 shrink-0" family={selectedGroup.name} />
+            {selectedModel?.manufacturer ? (
+              <ModelFamilyLogo
+                className="h-4 w-4 shrink-0"
+                family={selectedModel.manufacturer}
+                src={logoByManufacturer.get(selectedModel.manufacturer)}
+              />
             ) : null}
             <span className="min-w-0 truncate">{triggerLabel}</span>
           </span>
         </Button>
       </PopoverTrigger>
-      <PopoverSurface aria-label={ariaLabel} className={styles.surface}>
-        <div
-          className={styles.toolbar}
-          style={{ gridTemplateColumns: 'minmax(0, 1fr) auto' }}>
+      <PopoverSurface
+        aria-label={ariaLabel}
+        className={mergeClasses(styles.surface, 'chat-model-menu')}>
+        <div className={mergeClasses(styles.toolbar, 'chat-model-search')}>
           <SearchBox
             aria-label={
               searchPlaceholder ??
@@ -237,7 +240,7 @@ export function ProviderModelPicker({
             value={mode}
             onSelect={nextMode => {
               setMode(nextMode)
-              setRequestedGroupId('')
+              setRequestedGroupId(undefined)
             }}
           />
         </div>
@@ -291,7 +294,10 @@ export function ProviderModelPicker({
                         src={logoByManufacturer.get(group.logoFamily) ?? undefined}
                       />
                     ) : (
-                      <span aria-hidden className="h-4 w-4 shrink-0 rounded-full border border-dashed border-ink-200" />
+                      <span
+                        aria-hidden
+                        className="h-4 w-4 shrink-0 rounded-full border border-dashed border-ink-200"
+                      />
                     )}
                     <span className={styles.familyLabel}>
                       {group.name || copy('未识别', 'Unidentified')}
@@ -313,18 +319,22 @@ export function ProviderModelPicker({
                   <Button
                     appearance="subtle"
                     aria-selected={isSelected}
-                    className={mergeClasses(
-                      styles.modelButton,
-                      isSelected && styles.selectedModel
-                    )}
+                    className={mergeClasses(styles.modelButton, isSelected && styles.selectedModel)}
                     key={model.slug}
                     role="option"
-                    title={model.name && model.name !== model.slug ? `${model.slug} · ${model.name}` : model.slug}
+                    title={
+                      model.name && model.name !== model.slug
+                        ? `${model.slug} · ${model.name}`
+                        : model.slug
+                    }
                     onClick={() => {
                       const providerId =
-                        mode === 'manufacturer'
-                          ? (firstProviderBySlug.get(model.slug) ?? activeGroup.id)
-                          : activeGroup.id
+                        mode === 'provider'
+                          ? activeGroup.id
+                          : selectedGroup?.models.some(item => item.slug === model.slug)
+                            ? selectedGroup.id
+                            : firstProviderBySlug.get(model.slug)
+                      if (!providerId) return
                       onChange({ providerId, modelSlug: model.slug })
                       closePicker()
                     }}>

@@ -8,6 +8,14 @@ It manages administrator-provisioned accounts, users, API keys, model catalogs a
 
 The control plane supports administrator-defined Lyra composition and Auto models, member execution visibility, and normal settlement of each underlying supply call. Engine reports summarize execution and do not charge again. See the [Lyra guide](../docs/lyra.md). VOHU and request-per-minute, token-per-minute and concurrent-request limits remain outside this edition. Monetary budgets and account security protections remain.
 
+## Workspace Chat
+
+Search for a model by manufacturer or channel. The composer shows the reasoning levels available for the selected model and channel. Auto leaves the choice to the model. Lyra uses its default reasoning settings and accepts text, including UTF-8 text files.
+
+Use **+**, drag files into the composer, or paste a screenshot. You can preview text and images and download PDFs. Image and PDF input require compatible models. Each message accepts up to four files, up to 8 MiB each. The current message and included history share a 12 MiB file budget. Lyra also limits the entire serialized request to 8 MiB.
+
+The browser stores conversations, preferences and attachments in IndexedDB per user. Sending a message transmits it and recent context for processing. Changing models or channels excludes earlier attachments from the next request. Earlier text, including replies that summarize files, may still be sent. Start a new conversation to omit all prior context.
+
 ## Local development
 
 Prefer `make dev-control-plane` or `make dev` from the monorepo root; `make up` starts the complete container deployment. The legacy component Compose flow below is for isolated testing only and must not share ports with the root deployment. See the [root guide](../README.md).

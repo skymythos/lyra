@@ -275,7 +275,11 @@ func catalogModelView(model biz.SupplyModel, enabled map[int64]bool) gin.H {
 	active := false
 	var maxInputTokens, maxOutputTokens int64
 	for _, offer := range model.Offers {
-		providers = append(providers, gin.H{"id": strconv.FormatInt(offer.ProviderID, 10), "name": offer.ProviderName, "enabled": offer.Enabled && enabled[offer.ProviderID]})
+		provider := gin.H{"id": strconv.FormatInt(offer.ProviderID, 10), "name": offer.ProviderName, "enabled": offer.Enabled && enabled[offer.ProviderID]}
+		if offer.Enabled && enabled[offer.ProviderID] {
+			provider["protocols"] = append([]string{}, offer.Protocols...)
+		}
+		providers = append(providers, provider)
 		if offer.Enabled && enabled[offer.ProviderID] && offer.Weight > 0 {
 			active = true
 			protocols = appendUniqueStrings(protocols, offer.Protocols...)

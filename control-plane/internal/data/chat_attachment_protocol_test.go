@@ -22,8 +22,8 @@ func TestBuildChatUpstreamMessageRequestMapsAttachmentsAcrossProtocols(t *testin
 		wantPath string
 		markers  []string
 	}{
-		{"OpenAI Chat", &biz.CatalogModel{APIProtocols: []string{biz.APIProtocolOpenAIChatCompletions}}, "/v1/chat/completions", []string{`"type":"file"`, `"file_data":"JVBERi0xLjcK"`, "sheet value"}},
-		{"OpenAI Responses", &biz.CatalogModel{APIProtocols: []string{biz.APIProtocolOpenAIResponses}}, "/v1/responses", []string{`"type":"input_file"`, `"file_data":"JVBERi0xLjcK"`, "sheet value"}},
+		{"OpenAI Chat", &biz.CatalogModel{APIProtocols: []string{biz.APIProtocolOpenAIChatCompletions}}, "/v1/chat/completions", []string{`"type":"file"`, `"filename":"sample.pdf"`, `"file_data":"data:application/pdf;base64,JVBERi0xLjcK"`, "sheet value"}},
+		{"OpenAI Responses", &biz.CatalogModel{APIProtocols: []string{biz.APIProtocolOpenAIResponses}}, "/v1/responses", []string{`"type":"input_file"`, `"filename":"sample.pdf"`, `"file_data":"data:application/pdf;base64,JVBERi0xLjcK"`, "sheet value"}},
 		{"Anthropic", &biz.CatalogModel{APIProtocols: []string{biz.APIProtocolAnthropicMessages}, MaxOutputTokens: 4096}, "/v1/messages", []string{`"type":"document"`, `"type":"base64"`, "sheet value"}},
 		{"Gemini", &biz.CatalogModel{APIProtocols: []string{biz.APIProtocolGeminiGenerateContent}}, "/v1beta/models/test-model:streamGenerateContent?alt=sse", []string{`"inline_data"`, `"mime_type":"application/pdf"`, "sheet value"}},
 	}
@@ -40,9 +40,6 @@ func TestBuildChatUpstreamMessageRequestMapsAttachmentsAcrossProtocols(t *testin
 				if !strings.Contains(string(req.Body), marker) {
 					t.Fatalf("request missing %q: %s", marker, req.Body)
 				}
-			}
-			if strings.Contains(string(req.Body), `"file_data":"data:`) {
-				t.Fatalf("OpenAI file_data must contain raw Base64, not a data URL: %s", req.Body)
 			}
 		})
 	}

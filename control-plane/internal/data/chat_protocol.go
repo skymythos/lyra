@@ -293,9 +293,7 @@ func buildOpenAIChatRequest(catalogModel *biz.CatalogModel, model string, histor
 		"stream_options": map[string]any{"include_usage": true},
 	}
 	if reasoningEffort != "" {
-		body["model_extra"] = map[string]any{
-			"reasoning": map[string]any{"effort": reasoningEffort},
-		}
+		body["reasoning_effort"] = reasoningEffort
 	}
 	if len(options.Tools) > 0 {
 		applyOpenAIChatWebSearch(body)
@@ -396,7 +394,7 @@ func buildAnthropicChatRequest(model *biz.CatalogModel, modelSlug string, histor
 				return nil, fmt.Errorf("anthropic thinking budget %d must be lower than model max output %d", budget, maxTokens)
 			}
 			body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
-			if strings.Contains(strings.ToLower(modelSlug), "opus-4-5") {
+			if strings.Contains(chatReasoningModelName(modelSlug), "opus-4-5") {
 				body["output_config"] = map[string]any{"effort": reasoningEffort}
 			}
 		}
@@ -469,7 +467,7 @@ func openAIChatContent(message *biz.Message) any {
 		case strings.HasPrefix(attachment.MIMEType, "image/"):
 			parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURL(attachment)}})
 		default:
-			parts = append(parts, map[string]any{"type": "file", "file": map[string]any{"filename": attachment.Filename, "file_data": attachment.Data}})
+			parts = append(parts, map[string]any{"type": "file", "file": map[string]any{"filename": attachment.Filename, "file_data": dataURL(attachment)}})
 		}
 	}
 	return parts
@@ -491,7 +489,7 @@ func openAIResponsesContent(message *biz.Message) []map[string]any {
 		case strings.HasPrefix(attachment.MIMEType, "image/"):
 			parts = append(parts, map[string]any{"type": "input_image", "image_url": dataURL(attachment)})
 		default:
-			parts = append(parts, map[string]any{"type": "input_file", "filename": attachment.Filename, "file_data": attachment.Data})
+			parts = append(parts, map[string]any{"type": "input_file", "filename": attachment.Filename, "file_data": dataURL(attachment)})
 		}
 	}
 	return parts
@@ -534,8 +532,12 @@ func dataURL(attachment *biz.Attachment) string {
 	return "data:" + attachment.MIMEType + ";base64," + attachment.Data
 }
 
+func chatReasoningModelName(model string) string {
+	return strings.ToLower(model[strings.LastIndexByte(model, '/')+1:])
+}
+
 func validateGeminiReasoningEffort(model, effort string) error {
-	slug := strings.ToLower(model)
+	slug := chatReasoningModelName(model)
 	if strings.Contains(slug, "3.1-flash-lite-image") && effort != "high" {
 		return fmt.Errorf("Gemini %s supports high only in the unified reasoning controls", model)
 	}
@@ -565,7 +567,7 @@ func anthropicThinkingBudget(effort string) int {
 }
 
 func anthropicUsesImplicitAdaptiveThinking(model string) bool {
-	slug := strings.ToLower(model)
+	slug := chatReasoningModelName(model)
 	return strings.Contains(slug, "fable-5") ||
 		strings.Contains(slug, "mythos-5") ||
 		strings.Contains(slug, "mythos-preview") ||
@@ -573,7 +575,7 @@ func anthropicUsesImplicitAdaptiveThinking(model string) bool {
 }
 
 func anthropicUsesExplicitAdaptiveThinking(model string) bool {
-	slug := strings.ToLower(model)
+	slug := chatReasoningModelName(model)
 	return strings.Contains(slug, "opus-4-8") ||
 		strings.Contains(slug, "opus-4-7") ||
 		strings.Contains(slug, "opus-4-6") ||
@@ -581,7 +583,7 @@ func anthropicUsesExplicitAdaptiveThinking(model string) bool {
 }
 
 func geminiUsesThinkingLevel(model string) bool {
-	return strings.HasPrefix(strings.ToLower(model), "gemini-3")
+	return strings.HasPrefix(chatReasoningModelName(model), "gemini-3")
 }
 
 func geminiThinkingBudget(effort string) int {

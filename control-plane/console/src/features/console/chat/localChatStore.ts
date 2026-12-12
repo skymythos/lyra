@@ -1,4 +1,5 @@
 import type { ChatMessage } from './ChatMessageList'
+import type { ChatReasoningEffort } from '@/api/endpoints/chat'
 
 const DATABASE_VERSION = 1
 const CONVERSATIONS_STORE = 'conversations'
@@ -9,6 +10,7 @@ export interface LocalChatConversation {
   title: string
   modelSlug: string
   providerId: string
+  reasoningEffort?: ChatReasoningEffort
   createdAt: number
   updatedAt: number
 }
@@ -22,6 +24,7 @@ interface CreateConversationInput {
   title: string
   modelSlug: string
   providerId: string
+  reasoningEffort?: ChatReasoningEffort
 }
 
 export function createLocalChatId(prefix: 'chat' | 'msg'): string {
@@ -132,6 +135,7 @@ export async function createConversation(
     title: input.title,
     modelSlug: input.modelSlug,
     providerId: input.providerId,
+    reasoningEffort: input.reasoningEffort,
     createdAt: now,
     updatedAt: now
   }
@@ -195,7 +199,7 @@ export async function renameConversation(
 export async function updateConversationSelection(
   userId: string,
   conversationId: string,
-  selection: { providerId: string; modelSlug: string }
+  selection: { providerId: string; modelSlug: string; reasoningEffort?: ChatReasoningEffort }
 ): Promise<void> {
   const database = await openDatabase(userId)
   const transaction = database.transaction(CONVERSATIONS_STORE, 'readwrite')

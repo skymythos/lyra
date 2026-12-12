@@ -1,10 +1,12 @@
 package service
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
+	"github.com/gin-gonic/gin"
 )
 
 func TestCatalogModelViewProjectsEmployeePricesAndTokenLimits(t *testing.T) {
@@ -26,5 +28,27 @@ func TestCatalogModelViewProjectsEmployeePricesAndTokenLimits(t *testing.T) {
 		if _, ok := view[forbidden]; ok {
 			t.Fatalf("catalog projection exposed %s: %#v", forbidden, view)
 		}
+	}
+}
+
+func TestCatalogModelViewProjectsProviderProtocolsWithoutOfferDetails(t *testing.T) {
+	view := catalogModelView(biz.SupplyModel{Offers: []biz.SupplyOffer{
+		{ProviderID: 1, ProviderName: "First", Enabled: true, Weight: 1, Protocols: []string{"openai_responses"}},
+		{ProviderID: 2, ProviderName: "Second", Enabled: true, Weight: 1, Protocols: []string{"anthropic_messages"}},
+		{ProviderID: 3, ProviderName: "Disabled", Enabled: false, Protocols: []string{"secret-protocol"}},
+		{ProviderID: 4, ProviderName: "Empty", Enabled: true, Weight: 1},
+	}}, map[int64]bool{1: true, 2: true, 3: true, 4: true})
+	providers := view["providers"].([]gin.H)
+	want := []gin.H{
+		{"id": "1", "name": "First", "enabled": true, "protocols": []string{"openai_responses"}},
+		{"id": "2", "name": "Second", "enabled": true, "protocols": []string{"anthropic_messages"}},
+		{"id": "3", "name": "Disabled", "enabled": false},
+		{"id": "4", "name": "Empty", "enabled": true, "protocols": []string{}},
+	}
+	if !reflect.DeepEqual(providers, want) {
+		t.Fatalf("providers = %#v, want %#v", providers, want)
+	}
+	if !reflect.DeepEqual(view["protocols"], []string{"openai_responses", "anthropic_messages"}) {
+		t.Fatalf("model protocols = %#v", view["protocols"])
 	}
 }

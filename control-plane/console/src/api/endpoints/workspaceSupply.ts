@@ -316,7 +316,7 @@ export interface PlatformModel {
   manufacturer?: string
   /** How the manufacturer was set: prefix/rule (inferred) or manual. */
   manufacturer_source?: string
-  providers: Array<{ id: string; name: string; enabled: boolean }>
+  providers: Array<{ id: string; name: string; enabled: boolean; protocols?: string[] }>
   provider_count: number
   max_input_tokens: number
   max_output_tokens: number
