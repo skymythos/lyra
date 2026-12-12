@@ -1,0 +1,238 @@
+{
+  "id": null,
+  "uid": null,
+  "title": "Lyra · Usage delivery",
+  "description": "Gateway usage report delivery; not a ledger / 网关用量报告交付，并非账本",
+  "tags": [
+    "lyra",
+    "observability"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "DS_PROMETHEUS",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "current": {}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "Scope / 范围",
+      "options": {
+        "mode": "markdown",
+        "content": "Report outcomes indicate Gateway submission results, not accounting settlement. No exposed series here proves pending pricing, expired reservations, settlement backlog, or reconciliation. Control Plane billing-consumer metric setters are not wired in the current runtime; their initialized zeros are not used.\n\n报告结果表示网关提交结果，不能证明账务已结算。当前没有可证明待核价、过期预留、结算积压或对账状态的已暴露序列。控制面计费消费者指标的更新方法当前未接入运行时，故不使用其初始化零值。"
+      },
+      "id": 1,
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "title": "Gateway scrape status",
+      "description": "One means a successful scrape, zero means a failed scrape; no series means no discovered target. / 1 表示抓取成功，0 表示抓取失败；无序列表示未发现目标。",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"tclaw-gateway\",scrape_mode=\"pod\"}",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "id": 2,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      }
+    },
+    {
+      "title": "Gateway usage-report submissions",
+      "description": "Submission outcomes after the Gateway retry/deadline path. / 网关重试及超时流程结束后的提交结果。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(tclaw_gateway_usage_report_results_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 3,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      }
+    },
+    {
+      "title": "Usage-report calls awaiting acknowledgement",
+      "description": "Current synchronous report calls; not a settlement backlog. / 当前同步报告调用数，并非结算积压。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(tclaw_gateway_usage_reports_inflight{job=\"tclaw-gateway\",scrape_mode=\"pod\"})",
+          "legendFormat": "in flight"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 4,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      }
+    },
+    {
+      "title": "Token observation jobs",
+      "description": "Telemetry processing outcomes, not settlement outcomes. / 遥测处理结果，并非结算结果。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(tclaw_gateway_token_metric_jobs_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 5,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      }
+    },
+    {
+      "title": "Token observation queue depth",
+      "description": "Queued asynchronous telemetry observations, not usage reports awaiting settlement. / 排队的异步遥测观测数，并非待结算用量报告数。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(tclaw_gateway_token_metric_queue_depth{job=\"tclaw-gateway\",scrape_mode=\"pod\"})",
+          "legendFormat": "queued"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 6,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      }
+    }
+  ]
+}

@@ -82,6 +82,10 @@ make dev
 
 设置、授权、报告与升级见 [Lyra 指南](docs/lyra.zh-CN.md)，配置与测试见 [Engine 参考](crates/lyra-engine/README.zh-CN.md)。这些能力本身不代表真实供应商调用或部署验收已经完成。
 
+## 可观测性
+
+已有监控后端可使用 [OTLP 采集器、Prometheus 配置与六套 Grafana 面板](deploy/observability/README.md#中文)。默认部署不启动监控服务。各应用在配置文件的 `observability.otlp.traces_endpoint` 中设置追踪上报地址。
+
 ## 验证
 
 ```sh

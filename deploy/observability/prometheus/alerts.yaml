@@ -1,0 +1,35 @@
+groups:
+  - name: lyra-gateway-observability
+    rules:
+      - alert: LyraGatewayScrapeDown
+        expr: up{job="tclaw-gateway",scrape_mode="pod"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway metrics scrape failed
+          description: 'Prometheus cannot scrape gateway target {{ $labels.instance }}.'
+      - alert: LyraGatewayScrapeTargetMissing
+        expr: absent(up{job="tclaw-gateway",scrape_mode="pod"})
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway metrics targets are missing
+          description: No gateway pod scrape target is present; check discovery and configuration.
+      - alert: LyraGatewayMetricsContractMissing
+        expr: up{job="tclaw-gateway",scrape_mode="pod"} == 1 unless on (job, instance) (tclaw_gateway_user_model_metrics_info{job="tclaw-gateway",scrape_mode="pod"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway model metrics contract is missing
+          description: 'Gateway target {{ $labels.instance }} is up but does not expose the expected model metrics contract.'
+      - alert: LyraGatewayUsageReportFailures
+        expr: sum(rate(tclaw_gateway_usage_report_results_total{job="tclaw-gateway",scrape_mode="pod",result="failed"}[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway usage report failures observed
+          description: Gateway usage-report submissions have failed; investigate delivery and reconcile usage.

@@ -1,0 +1,200 @@
+{
+  "id": null,
+  "uid": null,
+  "title": "Lyra · Execution context",
+  "description": "Shared gateway context; execution-specific metrics unavailable / 共享网关上下文；缺少编排专属指标",
+  "tags": [
+    "lyra",
+    "observability"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "DS_PROMETHEUS",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "current": {}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "Scope / 范围",
+      "options": {
+        "mode": "markdown",
+        "content": "No exposed metric separates Lyra parent requests, child calls, execution concurrency, buffered bytes, retries, or degradation. The charts below are shared Gateway context only and must not be interpreted as Lyra execution totals.\n\n当前没有已暴露指标能区分 Lyra 父请求、子调用、执行并发、缓冲字节、重试或降级。下图仅提供共享网关上下文，不能解释为 Lyra 执行总量。"
+      },
+      "id": 1,
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "title": "Gateway scrape status",
+      "description": "One means a successful scrape, zero means a failed scrape; no series means no discovered target. / 1 表示抓取成功，0 表示抓取失败；无序列表示未发现目标。",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"tclaw-gateway\",scrape_mode=\"pod\"}",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "id": 2,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      }
+    },
+    {
+      "title": "Admitted calls in flight",
+      "description": "Gauge covers admissions with a valid user identifier. It can include orchestration child calls. / 此值仅覆盖用户标识有效的已准入调用，可包含编排子调用。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(tclaw_gateway_user_inflight_requests{job=\"tclaw-gateway\",scrape_mode=\"pod\"})",
+          "legendFormat": "admitted"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 3,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      }
+    },
+    {
+      "title": "Terminal deliveries",
+      "description": "Finalized gateway deliveries, including possible child calls. / 网关已终结的交付，可能包含子调用。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (delivery_status) (rate(ai_gateway_terminal_deliveries_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{delivery_status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 4,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      }
+    },
+    {
+      "title": "Shared gateway HTTP completions by path",
+      "description": "Includes external and possible internal gateway calls. / 包含外部调用及可能的网关内部调用。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (path) (rate(tclaw_gateway_requests_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{path}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 5,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      }
+    }
+  ]
+}

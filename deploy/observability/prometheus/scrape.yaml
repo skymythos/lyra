@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+rule_files:
+  - alerts.yaml
+scrape_configs:
+  - job_name: tclaw-gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['gateway:9090']
+        labels:
+          scrape_mode: pod
+  # Enable this job only after the internal listener is reachable from Prometheus.
+  # - job_name: lyra-control-plane
+  #   metrics_path: /metrics
+  #   static_configs:
+  #     - targets: ['control-plane:18889']

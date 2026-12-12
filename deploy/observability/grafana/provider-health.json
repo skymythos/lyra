@@ -1,0 +1,238 @@
+{
+  "id": null,
+  "uid": null,
+  "title": "Lyra · Provider health",
+  "description": "Provider sends and supply attempts / 上游发送及供给尝试",
+  "tags": [
+    "lyra",
+    "observability"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "DS_PROMETHEUS",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "current": {}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "Scope / 范围",
+      "options": {
+        "mode": "markdown",
+        "content": "Send results group HTTP 4xx together and carry no provider ID. Supply attempts carry provider and HTTP status, but only cover the supply route. A 429 on a direct route cannot be isolated with these series.\n\n发送结果将 HTTP 4xx 合并且没有供应商 ID。供给尝试带有供应商和 HTTP 状态，但仅覆盖供给路由；这些序列不能单独识别直连路由的 429。"
+      },
+      "id": 1,
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "title": "Gateway scrape status",
+      "description": "One means a successful scrape, zero means a failed scrape; no series means no discovered target. / 1 表示抓取成功，0 表示抓取失败；无序列表示未发现目标。",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"tclaw-gateway\",scrape_mode=\"pod\"}",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "id": 2,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      }
+    },
+    {
+      "title": "Actual provider sends by result",
+      "description": "Send attempts are not logical parent requests. / 实际发送次数不等于逻辑父请求数。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (upstream_protocol, result) (rate(ai_gateway_provider_send_attempts_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{upstream_protocol}} · {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 3,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      }
+    },
+    {
+      "title": "Supply attempts by provider and status",
+      "description": "Supply route only; retries may add attempts. / 仅供给路由；重试可能增加尝试次数。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider_id, status_code) (rate(tclaw_gateway_supply_attempts_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{provider_id}} · {{status_code}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 4,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      }
+    },
+    {
+      "title": "Supply attempt duration P95",
+      "description": "Supply-route attempts with a non-zero recorded duration. / 供给路由中记录了非零时长的尝试。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, provider_id) (rate(tclaw_gateway_supply_attempt_duration_seconds_bucket{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m])))",
+          "legendFormat": "{{provider_id}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 5,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      }
+    },
+    {
+      "title": "Terminal deliveries",
+      "description": "Finalized gateway deliveries, including possible child calls. / 网关已终结的交付，可能包含子调用。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (delivery_status) (rate(ai_gateway_terminal_deliveries_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{delivery_status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 6,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      }
+    }
+  ]
+}

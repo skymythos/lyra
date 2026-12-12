@@ -1,0 +1,276 @@
+{
+  "id": null,
+  "uid": null,
+  "title": "Lyra · Model performance",
+  "description": "Finalized model call observations / 已终结模型调用观测",
+  "tags": [
+    "lyra",
+    "observability"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "DS_PROMETHEUS",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "current": {}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "Scope / 范围",
+      "options": {
+        "mode": "markdown",
+        "content": "These charts cover finalized model calls and can include orchestration child calls; Lyra parent calls are not separately identified. The first-output histogram records the first non-empty body chunk, which may contain protocol metadata rather than useful text.\n\n这些图覆盖已终结的模型调用，可能包含编排子调用，不能单独识别 Lyra 父调用。首输出直方图记录首个非空响应体数据块，该数据块可能是协议元数据而非有效文本。"
+      },
+      "id": 1,
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "title": "Model metric contract",
+      "description": "A value of 1 reports that the instance exposes the model metrics contract. / 1 表示实例暴露模型指标契约。",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "tclaw_gateway_user_model_metrics_info{job=\"tclaw-gateway\",scrape_mode=\"pod\"}",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "id": 2,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      }
+    },
+    {
+      "title": "Finalized model calls by outcome",
+      "description": "Calls recorded by the finalizer, including possible child calls. / 由终结器记录的调用，可能包含子调用。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (model_id, outcome) (rate(tclaw_gateway_final_model_requests_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{model_id}} · {{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 3,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      }
+    },
+    {
+      "title": "Finalized model call success ratio",
+      "description": "Successful finalizer outcomes divided by all observed finalizer outcomes; not a parent-request success rate. / 成功终结数除以全部观测到的终结数，并非父请求成功率。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum by (model_id) (rate(tclaw_gateway_final_model_requests_total{job=\"tclaw-gateway\",scrape_mode=\"pod\",outcome=\"success\"}[5m])) or on (model_id) (0 * sum by (model_id) (rate(tclaw_gateway_final_model_requests_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m])))) / sum by (model_id) (rate(tclaw_gateway_final_model_requests_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{model_id}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 4,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      }
+    },
+    {
+      "title": "Model completion P99",
+      "description": "Approximate P99 from finalized model-call duration buckets. / 根据已终结模型调用时长桶估算 P99。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le, model_id) (rate(tclaw_gateway_final_model_request_duration_seconds_bucket{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m])))",
+          "legendFormat": "{{model_id}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 5,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      }
+    },
+    {
+      "title": "First non-empty body chunk P99",
+      "description": "First non-empty response body chunk, not necessarily the first meaningful output. / 首个非空响应体数据块，并不一定是首个有效输出。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le, model_id) (rate(tclaw_gateway_final_model_first_output_seconds_bucket{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m])))",
+          "legendFormat": "{{model_id}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 6,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      }
+    },
+    {
+      "title": "Observed token rate",
+      "description": "Asynchronously observed disjoint token types; missing usage and dropped observations are excluded. / 异步观测的互斥 token 类型；缺失用量和丢弃的观测不计入。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (model_id, token_type) (rate(tclaw_gateway_llm_tokens_total{job=\"tclaw-gateway\",scrape_mode=\"pod\"}[5m]))",
+          "legendFormat": "{{model_id}} · {{token_type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 7,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      }
+    }
+  ]
+}

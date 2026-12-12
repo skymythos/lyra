@@ -137,6 +137,10 @@ Fresh installations run Gateway and Lyra Engine in one Rust process (`mode: all`
 
 See the [Lyra guide](docs/lyra.md) for setup, authorization, reporting and upgrades, and the [Engine reference](crates/lyra-engine/README.md) for configuration and tests. These capabilities do not by themselves establish real-provider or deployment acceptance.
 
+## Observability
+
+Use the [OTLP collector, Prometheus configuration and six Grafana dashboards](deploy/observability/README.md#english) with an existing backend. The deployment starts no monitoring services. Configure the trace endpoint through `observability.otlp.traces_endpoint` in each application file.
+
 ## Verification
 
 ```sh

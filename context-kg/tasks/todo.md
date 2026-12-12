@@ -1,3 +1,23 @@
+## File-based startup and execution safety / 文件启动与执行可靠性
+
+### English
+
+- [x] Identify existing deployment, configuration sources and release constraints.
+- [x] Cover quota cancellation, stream termination and execution state lifetimes.
+- [x] Implement file-only startup for both services and support the three Rust modes.
+- [x] Test unit, build and deployment contracts. Defer end-to-end tests until configuration is confirmed.
+
+Review covered configuration validation for all layouts, permit cancellation, member updates, stale routing assignments, isolated database and Redis checks, plus image builds. Live traffic, dashboard import, billing reconciliation and performance comparison remain pending.
+
+### 中文
+
+- [x] 核实当前部署、配置来源及发布约束。
+- [x] 覆盖许可取消、流式终态及执行状态生命周期。
+- [x] 两端按文件启动，Rust 支持三种模式。
+- [x] 验证单元、构建与部署契约。完成配置并确认后再执行端到端验证。
+
+复核覆盖三种布局的文件校验、许可取消、成员写入、过期路由版本、隔离数据库与 Redis 测试及镜像构建。真实调用、面板导入、账务核对和性能对比仍待验收。
+
 ## OrbStack isolated MaaS deployment / OrbStack 独立 MaaS 部署 · 2026-10-30
 
 ### English
