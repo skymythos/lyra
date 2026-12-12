@@ -1,7 +1,6 @@
 #!/bin/sh
 # An explicit operator command, never an application startup migration.
 set -eu
-: "${PGDATABASE:?PGDATABASE must contain the PostgreSQL connection string}"
 mode=${1:-}
 case "$mode" in
   initialize) schema=/usr/share/ai-gateway/migrations/001_schema.sql ;;
@@ -32,4 +31,4 @@ test -f "$schema"
   fi
   if [ "$mode" = initialize ]; then printf '%s\n' 'COMMIT;'; fi
   printf '%s\n' 'SELECT pg_advisory_unlock(1296122195, 1);'
-} | psql -X --set=ON_ERROR_STOP=1 --dbname="$PGDATABASE"
+} | python3 /usr/local/bin/ai-gateway-migrate-connect.py

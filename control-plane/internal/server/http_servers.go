@@ -14,10 +14,11 @@ import (
 
 // HTTPServers bundles the HTTP listeners the platform exposes.
 type HTTPServers struct {
-	Public          *http.Server
-	Internal        *http.Server
-	publicAPI       *gin.RouterGroup
-	internalGateway *gin.RouterGroup
+	Public           *http.Server
+	Internal         *http.Server
+	publicAPI        *gin.RouterGroup
+	internalGateway  *gin.RouterGroup
+	turnstileEnabled bool
 }
 
 // NewHTTPServers constructs the public, internal, and (optional) config-sync

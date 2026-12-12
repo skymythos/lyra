@@ -9,14 +9,12 @@ import (
 	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
 
-// SystemConfigService exposes the internal admin handlers for runtime-mutable
-// integration settings, including credentials and browser security policy.
+// SystemConfigService exposes online policy and file-managed settings to administrators.
 // Gated by the internal API token filter — mounted by tclaw-admin.
 type SystemConfigService struct {
 	uc        *biz.SystemConfigUsecase
 	webSearch *biz.WebSearchRegistryUsecase
-	// bootstrap keeps a pointer to the immutable bootstrap config so Reload can
-	// use it as the fallback layer under the DB overlay.
+	// bootstrap retains file-managed settings across policy reloads.
 	bootstrap *conf.Bootstrap
 }
 
@@ -29,7 +27,9 @@ type systemConfigView struct {
 	Key       string          `json:"key"`
 	Value     json.RawMessage `json:"value"`
 	Version   int             `json:"version"`
-	UpdatedAt string          `json:"updated_at"`
+	UpdatedAt string          `json:"updated_at,omitempty"`
+	Source    string          `json:"source"`
+	ReadOnly  bool            `json:"read_only"`
 }
 
 // Set handles POST /inner/api/v1/admin/system_configs/set.
@@ -70,12 +70,7 @@ func (s *SystemConfigService) Get(ctx transporthttp.Context) error {
 	if cfg == nil {
 		return fail(ctx, apierr.New(apierr.ResourceNotFound, "system config not found"))
 	}
-	return success(ctx, systemConfigView{
-		Key:       cfg.Key,
-		Value:     cfg.Value,
-		Version:   cfg.Version,
-		UpdatedAt: cfg.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"),
-	})
+	return success(ctx, presentSystemConfig(*cfg))
 }
 
 // List handles POST /inner/api/v1/admin/system_configs/list. Returns every
@@ -87,12 +82,7 @@ func (s *SystemConfigService) List(ctx transporthttp.Context) error {
 	}
 	items := make([]systemConfigView, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, systemConfigView{
-			Key:       r.Key,
-			Value:     r.Value,
-			Version:   r.Version,
-			UpdatedAt: r.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"),
-		})
+		items = append(items, presentSystemConfig(r))
 	}
 	return success(ctx, map[string]any{"items": items})
 }
@@ -106,4 +96,12 @@ func (s *SystemConfigService) Reload(ctx transporthttp.Context) error {
 		return fail(ctx, err)
 	}
 	return success(ctx, map[string]any{"swapped": true, "generation": gen})
+}
+
+func presentSystemConfig(r biz.SystemConfig) systemConfigView {
+	view := systemConfigView{Key: r.Key, Value: r.Value, Version: r.Version, Source: r.Source, ReadOnly: r.Source == "file"}
+	if !r.UpdatedAt.IsZero() {
+		view.UpdatedAt = r.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	return view
 }

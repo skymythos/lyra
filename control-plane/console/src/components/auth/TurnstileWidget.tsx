@@ -1,8 +1,8 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, type ForwardedRef } from 'react'
 
+import { useConsoleConfig } from '@/lib/consoleConfig'
 import { loadTurnstile } from './turnstileLoader'
 
-export const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() ?? ''
 const TURNSTILE_ACTION = 'turnstile-spin-v2'
 
 export interface TurnstileWidgetHandle {
@@ -20,6 +20,8 @@ function TurnstileWidgetInner(
   { label, language, onError, onToken }: TurnstileWidgetProps,
   ref: ForwardedRef<TurnstileWidgetHandle>
 ) {
+  const config = useConsoleConfig()
+  const siteKey = config.data?.turnstile_site_key ?? ''
   const containerRef = useRef<HTMLDivElement>(null)
   const widgetIDRef = useRef<string | null>(null)
   const onErrorRef = useRef(onError)
@@ -40,12 +42,13 @@ function TurnstileWidgetInner(
   }))
 
   useEffect(() => {
+    if (!siteKey) return
     let active = true
     void loadTurnstile()
       .then(turnstile => {
         if (!active || !containerRef.current) return
         widgetIDRef.current = turnstile.render(containerRef.current, {
-          sitekey: TURNSTILE_SITE_KEY,
+          sitekey: siteKey,
           action: TURNSTILE_ACTION,
           language,
           callback: token => onTokenRef.current(token),
@@ -70,7 +73,9 @@ function TurnstileWidgetInner(
       widgetIDRef.current = null
       onTokenRef.current(null)
     }
-  }, [language])
+  }, [language, siteKey])
+
+  if (!siteKey) return null
 
   return (
     <div className="turnstile-field">
@@ -78,7 +83,7 @@ function TurnstileWidgetInner(
         ref={containerRef}
         className="cf-turnstile"
         data-action={TURNSTILE_ACTION}
-        data-sitekey={TURNSTILE_SITE_KEY}
+        data-sitekey={siteKey}
       />
       <span className="turnstile-label">{label}</span>
     </div>

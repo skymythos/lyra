@@ -23,11 +23,26 @@ const MAX_RESPONSE_BYTES: usize = 16 << 20;
 const MAX_PROVIDER_BYTES: usize = 256;
 const MAX_FAILURE_BYTES: usize = (64 << 10) + 8192;
 
-pub struct GatewayInvoker {
-    base: reqwest::Url,
-    token: String,
-    client: reqwest::Client,
+#[async_trait]
+pub trait LocalGateway: Send + Sync {
+    async fn call(
+        &self,
+        invocation: &Invocation,
+        path: &'static str,
+        body: Value,
+        stream: bool,
+    ) -> Result<reqwest::Response, EngineError>;
 }
+
+enum Transport {
+    Local(std::sync::Arc<dyn LocalGateway>),
+    Remote {
+        base: reqwest::Url,
+        token: String,
+        client: reqwest::Client,
+    },
+}
+pub struct GatewayInvoker(Transport);
 impl GatewayInvoker {
     /// The base allows only an HTTP(S) origin so path prefixes cannot alter Gateway's fixed public routes.
     pub fn new(base: &str, token: &str, client: reqwest::Client) -> Result<Self, EngineError> {
@@ -44,11 +59,15 @@ impl GatewayInvoker {
         if token.trim().is_empty() {
             return Err(output::error("gateway service token is required"));
         }
-        Ok(Self {
+        Ok(Self(Transport::Remote {
             base: url,
             token: token.into(),
             client,
-        })
+        }))
+    }
+
+    pub fn local(gateway: std::sync::Arc<dyn LocalGateway>) -> Self {
+        Self(Transport::Local(gateway))
     }
     async fn send(
         &self,
@@ -68,13 +87,27 @@ impl GatewayInvoker {
             return Err(output::error("gateway invocation identity is incomplete"));
         }
         let body = request::build(invocation)?;
-        let mut url = self.base.clone();
-        url.set_path(match request::protocol(invocation) {
+        let path = match request::protocol(invocation) {
             "openai_chat_completions" => "/v1/chat/completions",
             "openai_responses" => "/v1/responses",
             "anthropic_messages" => "/v1/messages",
             _ => return Err(output::error("unsupported provider protocol")),
-        });
+        };
+        let (mut url, token, client) = match &self.0 {
+            Transport::Local(gateway) => {
+                return bounded(
+                    ctx,
+                    gateway.call(invocation, path, body, request::requires_stream(invocation)),
+                )
+                .await;
+            }
+            Transport::Remote {
+                base,
+                token,
+                client,
+            } => (base.clone(), token, client),
+        };
+        url.set_path(path);
         #[derive(Serialize)]
         struct Context<'a> {
             version: i32,
@@ -102,10 +135,9 @@ impl GatewayInvoker {
             .replace('>', "\\u003e")
             .replace('\u{2028}', "\\u2028")
             .replace('\u{2029}', "\\u2029");
-        let mut request = self
-            .client
+        let mut request = client
             .post(url)
-            .bearer_auth(&self.token)
+            .bearer_auth(token)
             .header("X-Gateway-Delegation", &invocation.delegation)
             .header("X-Gateway-Call-Context", URL_SAFE_NO_PAD.encode(context))
             .header("X-Request-ID", &invocation.attempt_id)

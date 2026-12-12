@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Run native development processes and clean up only their process groups."""
 
+import argparse
+import hashlib
+import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
+import tempfile
 import socket
 import subprocess
 import sys
 import time
 
-from init_env import ROOT, load_env
+from init_env import DEPLOYMENT, ROOT, active_config, deployment_lock, layout_of, load_yaml
 
 
 def doctor() -> None:
@@ -30,93 +35,205 @@ def doctor() -> None:
     print("Tool checks passed. The legacy usage outbox migration tool requires libclang and a C++20 toolchain.")
 
 
-def runtime_env(values: dict[str, str]) -> dict[str, str]:
-    env = os.environ.copy()
-    env.update(values)
-    cp_port = values.get("CONTROL_PLANE_PORT", "18888")
-    inner_port = values.get("CONTROL_PLANE_INTERNAL_PORT", "18889")
-    gw_port = values.get("GATEWAY_PORT", "8080")
-    redis_addr = "127.0.0.1:" + values.get("REDIS_PORT", "16379")
-    lyra_port = values.get("LYRA_ENGINE_PORT", "8082")
-    lyra_internal_port = values.get("LYRA_INTERNAL_PORT", "8081")
-    env.update({
-        "PLATFORM_ENV": "local",
-        "PLATFORM_BOOTSTRAP_SECRET_ID": "",
-        "PLATFORM_DATA_DATABASE_PRIMARY_DSN": "postgres://controlplane:" + values["POSTGRES_PASSWORD"] + "@127.0.0.1:" + values.get("POSTGRES_PORT", "15432") + "/controlplane?sslmode=disable",
-        "PLATFORM_DATA_DATABASE_ANALYTICS_DSN": "",
-        "PLATFORM_DATA_REDIS_ADDR": redis_addr,
-        "PLATFORM_DATA_REDIS_PASSWORD": values["REDIS_PASSWORD"],
-        "PLATFORM_DATA_REDIS_DB": "0",
-        "PLATFORM_DATA_REDIS_TLS": "false",
-        "PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL": f"http://127.0.0.1:{gw_port}",
-        "PLATFORM_SERVER_PUBLIC_HTTP_ADDR": f"127.0.0.1:{cp_port}",
-        "PLATFORM_SERVER_INTERNAL_HTTP_ADDR": f"127.0.0.1:{inner_port}",
-        "PLATFORM_SERVER_STRIPE_WEBHOOK_HTTP_ADDR": "127.0.0.1:" + values.get("CONTROL_PLANE_WEBHOOK_PORT", "18890"),
-        "PLATFORM_SERVER_CORS_ALLOWED_ORIGINS": "http://localhost:" + values.get("VITE_PORT", "5173") + ",http://127.0.0.1:" + values.get("VITE_PORT", "5173"),
-        "ADDR": f"127.0.0.1:{gw_port}",
-        "METRICS_ADDR": "127.0.0.1:" + values.get("GATEWAY_METRICS_PORT", "9090"),
-        "REDIS_ADDR": redis_addr,
-        "REDIS_DB": "0",
-        "REDIS_TLS": "false",
-        "PLATFORM_GATEWAY_TOKEN": values["PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN"],
-        "PLATFORM_USAGE_REPORT_URL": f"http://127.0.0.1:{inner_port}/inner/api/v1/gateway/usage/report",
-        "PLATFORM_HYDRATE_URL": f"http://127.0.0.1:{inner_port}/inner/api/v1/apikey/hydrate",
-        "AI_GATEWAY_MODE": "gateway",
-        "LYRA_INTERNAL_ADDR": f"127.0.0.1:{lyra_internal_port}",
-        "LYRA_ENGINE_URL": f"http://127.0.0.1:{lyra_port}",
-        "GATEWAY_INTERNAL_URL": f"http://127.0.0.1:{lyra_internal_port}",
-        "PLATFORM_INTERNAL_URL": f"http://127.0.0.1:{inner_port}",
-        "LYRA_PLATFORM_TOKEN": values["PLATFORM_AUTH_INTERNAL_API_TOKEN"],
-        "LYRA_EXECUTION_REPORT_TOKEN": values["PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN"],
-        "LYRA_SESSION_REDIS_ADDR": redis_addr,
-        "LYRA_SESSION_REDIS_PASSWORD": values["REDIS_PASSWORD"],
-        "LYRA_SESSION_REDIS_DB": "0",
-        "LYRA_SESSION_REDIS_TLS": "false",
-        "LYRA_REPORT_OUTBOX_DIR": str(ROOT / ".local/lyra-report-outbox"),
-        # Prometheus backend for the console health pages; empty keeps monitoring disabled.
-        "PLATFORM_DATA_PROMETHEUS_BASE_URL": os.environ.get(
-            "PLATFORM_DATA_PROMETHEUS_BASE_URL",
-            values.get("PLATFORM_DATA_PROMETHEUS_BASE_URL", ""),
-        ),
-        "VITE_DEV_PLATFORM_PROXY_TARGET": f"http://127.0.0.1:{cp_port}",
-    })
-    return env
+def listen_port(address):
+    if not isinstance(address, str) or ":" not in address:
+        raise RuntimeError("A deployment listener must specify host and port")
+    try:
+        port = int(address.rsplit(":", 1)[1])
+    except ValueError:
+        raise RuntimeError("A deployment listener has a nonnumeric port") from None
+    if not 1 <= port <= 65535:
+        raise RuntimeError("A deployment listener port is out of range")
+    return port
 
 
-def component_env(name: str, env: dict[str, str], values: dict[str, str]) -> dict[str, str]:
-    if name != "lyra-engine":
-        return env
-    # The Engine can relay grants but must never receive the signing key.
-    allowed = {
-        "PATH", "HOME", "TMPDIR", "SSL_CERT_FILE", "GATEWAY_INTERNAL_URL",
-        "PLATFORM_INTERNAL_URL", "LYRA_GATEWAY_TOKEN", "LYRA_ENGINE_TOKEN",
-        "LYRA_PLATFORM_TOKEN", "LYRA_EXECUTION_REPORT_TOKEN",
-        "LYRA_SESSION_REDIS_ADDR", "LYRA_SESSION_REDIS_PASSWORD",
-        "LYRA_SESSION_REDIS_DB", "LYRA_SESSION_REDIS_TLS", "LYRA_REPORT_OUTBOX_DIR",
-    }
-    result = {key: value for key, value in env.items() if key in allowed}
-    result.update(AI_GATEWAY_MODE="engine", ADDR="127.0.0.1:" + values.get("LYRA_ENGINE_PORT", "8082"))
-    return result
+def credential_names(config):
+    names = []
+    for key, value in config.items():
+        if isinstance(value, dict):
+            names.extend(credential_names(value))
+        elif key.endswith("_file"):
+            path = Path(value)
+            if path.parent != Path("/run/secrets/lyra") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", path.name):
+                raise RuntimeError(f"Compose credential reference {key} must target /run/secrets/lyra/<file>")
+            names.append(path.name)
+    return sorted(set(names))
 
 
-def run(component: str) -> int:
-    values = load_env()
-    env = runtime_env(values)
+def healthcheck(service, port):
+    if service == "control-plane":
+        return ["CMD", "wget", "-q", "-O", "/dev/null", f"http://127.0.0.1:{port}/healthz"]
+    return ["CMD", "curl", "--fail", "--silent", f"http://127.0.0.1:{port}/ready"]
+
+
+def compose_files(directory, tls=False, dev_deps=False):
+    compose = directory / "compose"
+    settings = load_yaml(compose / "settings.yaml")
+    gateway_file = compose / "gateway.yaml"
+    gateway = load_yaml(gateway_file)
+    layout = layout_of(gateway)
+    control_file = compose / "control-plane.yaml"
+    control = load_yaml(control_file)
+    paths = [ROOT / "deploy" / "compose.yaml"]
+    if layout != "gateway-only":
+        paths.append(ROOT / "deploy" / f"compose.{layout}.yaml")
+    if tls:
+        paths.append(ROOT / "deploy" / "compose.tls.yaml")
+    engine_file = compose / "engine.yaml"
+    roles = {"gateway": (gateway_file, gateway, gateway["gateway"]["listen"]),
+             "control-plane": (control_file, control, control["server"]["public_http"]["addr"])}
+    secrets_mounts = [
+        f"{directory / 'secrets'}:/source:ro",
+        "control-plane-secrets:/ready/control-plane",
+        "gateway-secrets:/ready/gateway",
+    ]
+    if layout == "split":
+        engine = load_yaml(engine_file)
+        if engine.get("mode") not in ("lyra-engine", "engine"):
+            raise RuntimeError("Split layout requires engine.yaml with mode lyra-engine")
+        roles["lyra-engine"] = (engine_file, engine, engine["engine"]["listen"])
+        secrets_mounts.append("engine-secrets:/ready/engine")
+    if layout != "gateway-only":
+        secrets_mounts.append("lyra-data:/ready/reports")
+    bound = settings["bind_address"]
+    host_ports = settings["ports"]
+    options = {"services": {
+        "prepare-secrets": {"command": [layout], "volumes": secrets_mounts},
+    }}
+    for name, (path, config, address) in roles.items():
+        port = listen_port(address)
+        options["services"]["prepare-secrets"]["command"].append(",".join(credential_names(config)))
+        service = {"volumes": [f"{path}:/etc/lyra/{path.name}:ro"],
+                   "healthcheck": {"test": healthcheck(name, port)},
+                   "labels": {"lyra.ai/config-revision": hashlib.sha256(path.read_bytes()).hexdigest(),
+                              "lyra.ai/secret-revision": str(settings.get("secret_revision", "")),
+                              "lyra.ai/layout": layout}}
+        if name != "lyra-engine":
+            published_port = "GATEWAY_PORT" if name == "gateway" else "CONTROL_PLANE_PORT"
+            service["ports"] = [f"{bound}:{host_ports[published_port]}:{port}"]
+        options["services"][name] = service
+    if dev_deps:
+        for name, setting, port in (("postgres", "POSTGRES_PORT", 5432), ("redis", "REDIS_PORT", 6379)):
+            options["services"][name] = {"ports": [f"127.0.0.1:{host_ports[setting]}:{port}"]}
+    if tls:
+        caddy = compose / "Caddyfile"
+        if not caddy.is_file():
+            raise RuntimeError(f"Missing TLS configuration at {caddy}")
+        options["services"]["caddy"] = {"volumes": [f"{caddy}:/etc/caddy/Caddyfile:ro"]}
+    for name, image in settings.get("images", {}).items():
+        if name == "caddy" and not tls:
+            continue
+        options["services"].setdefault(name, {})["image"] = image
+        if name == "gateway" and layout == "split":
+            options["services"]["lyra-engine"]["image"] = image
+        if name == "redis":
+            options["services"]["prepare-secrets"]["image"] = image
+    return settings["project_name"], layout, paths, options
+
+
+def stop_previous_writer(project, layout):
+    containers = subprocess.check_output(
+        ["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={project}",
+         "--filter", "label=com.docker.compose.service"], text=True,
+    ).split()
+    if not containers:
+        return
+    labels = json.loads(subprocess.check_output(["docker", "inspect", *containers], text=True))
+    report_owner = {"all": "gateway", "split": "lyra-engine"}.get(layout)
+    for item in labels:
+        container = item["Config"]["Labels"]
+        service = container["com.docker.compose.service"]
+        old_layout = container.get("lyra.ai/layout", "split")
+        old_writer = service == {"all": "gateway", "split": "lyra-engine"}.get(old_layout)
+        if old_writer and service != report_owner:
+            subprocess.run(["docker", "stop", "--time", "60", item["Id"]], check=True)
+
+
+def compose(args):
+    parser = argparse.ArgumentParser(prog="dev.py compose")
+    parser.add_argument("--tls", action="store_true")
+    parser.add_argument("--dev-deps", action="store_true")
+    parser.add_argument("--deployment", type=Path, default=DEPLOYMENT)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    options = parser.parse_args(args)
+    if not options.command:
+        raise RuntimeError("Expected a Docker Compose command")
+
+    def execute():
+        project, layout, paths, override = compose_files(
+            active_config(options.deployment), options.tls, options.dev_deps,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            generated = Path(directory) / "deployment.json"
+            generated.write_text(json.dumps(override, indent=2))
+            command = ["docker", "compose", "--project-name", project]
+            for path in [*paths, generated]:
+                command.extend(("-f", str(path)))
+            if options.command[0] == "up" and not (
+                "postgres" in options.command[1:] or "redis" in options.command[1:]
+            ):
+                stop_previous_writer(project, layout)
+                if "--remove-orphans" not in options.command:
+                    options.command.insert(1, "--remove-orphans")
+            env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
+            env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+            return subprocess.run([*command, *options.command], cwd=ROOT, env=env).returncode
+
+    if options.command[0] == "up":
+        with deployment_lock(options.deployment):
+            return execute()
+    return execute()
+
+
+def native_specs(component, directory):
+    native = directory / "native"
+    gateway = load_yaml(native / "gateway.yaml")
+    layout = layout_of(gateway)
+    control = load_yaml(native / "control-plane.yaml")
+    engine_path = native / "engine.yaml"
+    gateway_binary = str(ROOT / "target/debug/tclaw-gateway")
+    console_file = native / "console.dev.json"
+    console = json.loads(console_file.read_text())
+    control_ports = [listen_port(control["server"][name]["addr"]) for name in ("public_http", "internal_http")]
+    gateway_ports = [listen_port(gateway["gateway"]["listen"])]
+    observability = gateway.get("observability", {})
+    if observability.get("metrics_enabled", True):
+        gateway_ports.append(listen_port(observability.get("metrics_listen", "127.0.0.1:9090")))
     specs = {
-        "control-plane": ([str(ROOT / "control-plane/bin/server"), "-conf", "configs"], ROOT / "control-plane", ["CONTROL_PLANE_PORT", "CONTROL_PLANE_INTERNAL_PORT", "CONTROL_PLANE_WEBHOOK_PORT"]),
-        "gateway": ([str(ROOT / "target/debug/tclaw-gateway")], ROOT, ["GATEWAY_PORT", "GATEWAY_METRICS_PORT", "LYRA_INTERNAL_PORT"]),
-        "lyra-engine": ([str(ROOT / "target/debug/tclaw-gateway")], ROOT, ["LYRA_ENGINE_PORT"]),
-        "console": (["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", values["VITE_PORT"], "--strictPort"], ROOT / "control-plane/console", ["VITE_PORT"]),
+        "control-plane": ([str(ROOT / "control-plane/bin/server"), "--config", str(native / "control-plane.yaml")],
+                          ROOT / "control-plane", control_ports, None),
+        "gateway": ([gateway_binary, "--config", str(native / "gateway.yaml")], ROOT, gateway_ports, None),
+        "console": (["npm", "run", "dev", "--", "--host", "127.0.0.1", "--strictPort"],
+                    ROOT / "control-plane/console", [int(console.get("port", 5173))], None),
     }
-    names = ["control-plane", "lyra-engine", "gateway", "console"] if component == "all" else [component]
-    for name in names:
-        for key in specs[name][2]:
+    if layout == "split":
+        engine = load_yaml(engine_path)
+        if engine.get("mode") not in ("lyra-engine", "engine"):
+            raise RuntimeError("Split layout requires engine.yaml with mode lyra-engine")
+        gateway_ports.append(listen_port(gateway["remote"]["callback_listen"]))
+        specs["lyra-engine"] = ([gateway_binary, "--config", str(engine_path)], ROOT,
+                                [listen_port(engine["engine"]["listen"])], None)
+    if component == "all":
+        return specs
+    if component not in specs:
+        raise RuntimeError("The selected gateway.yaml does not use a separate Engine")
+    return {component: specs[component]}
+
+
+def run(component):
+    directory = active_config()
+    specs = native_specs(component, directory)
+    reserved = set()
+    for name, (_command, _cwd, ports, _env) in specs.items():
+        for port in ports:
+            if port in reserved:
+                raise RuntimeError(f"Port {port} is configured for multiple local listeners")
+            reserved.add(port)
             with socket.socket() as sock:
                 try:
-                    sock.bind(("127.0.0.1", int(values[key])))
+                    sock.bind(("127.0.0.1", port))
                 except OSError as error:
-                    raise RuntimeError(f"Port {values[key]} is busy; stop its owner or change {key} in .env") from error
-    (ROOT / ".local").mkdir(exist_ok=True)
+                    raise RuntimeError(f"Port {port} is busy for {name}; check {directory / 'native'}") from error
     children = []
 
     def interrupted(_signum, _frame):
@@ -124,11 +241,9 @@ def run(component: str) -> int:
 
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        for name in names:
-            command, cwd, _ = specs[name]
-            children.append(subprocess.Popen(command, cwd=cwd, env=component_env(name, env, values), start_new_session=True))
-            print(f"Started {name}", flush=True)
-        print(f"Console: http://127.0.0.1:{values['VITE_PORT']} | Control plane: http://127.0.0.1:{values['CONTROL_PLANE_PORT']} | Gateway: http://127.0.0.1:{values['GATEWAY_PORT']}", flush=True)
+        for name, (command, cwd, ports, env) in specs.items():
+            children.append(subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True))
+            print(f"Started {name} on port {ports[0]}", flush=True)
         while all(child.poll() is None for child in children):
             time.sleep(0.25)
         raise RuntimeError("A development process exited; shutting down the remaining processes")
@@ -140,7 +255,7 @@ def run(component: str) -> int:
                 os.killpg(child.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 60
         for child in children:
             try:
                 child.wait(timeout=max(0.1, deadline - time.monotonic()))
@@ -154,10 +269,12 @@ if __name__ == "__main__":
         action = sys.argv[1] if len(sys.argv) > 1 else "all"
         if action == "doctor":
             doctor()
+        elif action == "compose":
+            sys.exit(compose(sys.argv[2:]))
         elif action in {"all", "control-plane", "gateway", "lyra-engine", "console"}:
             sys.exit(run(action))
         else:
-            raise RuntimeError("Expected doctor, all, control-plane, gateway, lyra-engine or console")
-    except (RuntimeError, subprocess.CalledProcessError, OSError) as error:
+            raise RuntimeError("Expected doctor, compose, all, control-plane, gateway, lyra-engine or console")
+    except (KeyError, ValueError, RuntimeError, subprocess.CalledProcessError, OSError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

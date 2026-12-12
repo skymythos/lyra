@@ -1,359 +1,795 @@
-use std::{env, time::Duration};
+use std::{
+    fs::{self, File},
+    io::Read,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use clap::Parser;
+use serde::Deserialize;
+use serde_yaml_ng::Value;
 use thiserror::Error;
+use url::Url;
 
-#[derive(Debug, Clone, Parser)]
-#[command(
-    name = "tclaw-gateway",
-    about = "Run the Lyra gateway proxy",
-    disable_version_flag = true
-)]
+mod duration;
+
+pub(crate) const DEFAULT_PATH: &str = "/etc/lyra/gateway.yaml";
+
+pub(crate) struct Startup {
+    pub role: Role,
+    pub observability: Observability,
+    pub log_level: tracing::Level,
+}
+
+pub(crate) enum Role {
+    Gateway(Config, Option<Remote>),
+    Engine(
+        lyra_engine::config::Config,
+        lyra_engine::config::ListenerConfig,
+    ),
+    All(Config, lyra_engine::config::Config),
+}
+
+pub(crate) struct Remote {
+    pub engine_url: String,
+    pub callback_listen: String,
+    pub engine_token: String,
+    pub gateway_token: String,
+}
+
+pub(crate) struct Observability {
+    pub metrics_addr: Option<String>,
+    pub otlp_endpoint: Option<Url>,
+}
+
 pub(crate) struct Config {
-    #[arg(long, env = "LYRA_ENGINE_URL", default_value = "")]
-    pub lyra_engine_url: String,
-    #[arg(long, env = "LYRA_ENGINE_TOKEN", default_value = "")]
-    pub lyra_engine_token: String,
-    #[arg(long, env = "LYRA_GATEWAY_TOKEN", default_value = "")]
-    pub lyra_gateway_token: String,
-    #[arg(long, env = "LYRA_DELEGATION_KEY", default_value = "")]
-    pub lyra_delegation_key: String,
-    #[arg(long, env = "LYRA_INTERNAL_ADDR", default_value = ":8081")]
-    pub lyra_internal_addr: String,
-    #[arg(long, env = "LYRA_MAX_EXECUTIONS", default_value_t = 64)]
-    pub lyra_max_executions: usize,
-    #[arg(long, env = "ADDR", default_value = ":8080")]
     pub addr: String,
-    #[arg(long = "metrics.addr", env = "METRICS_ADDR", default_value = ":9090")]
-    pub metrics_addr: String,
-    #[arg(long = "redis.addr", env = "REDIS_ADDR")]
-    pub redis_addr: Option<String>,
-    #[arg(long = "redis.password", env = "REDIS_PASSWORD", default_value = "")]
+    pub redis_addr: String,
     pub redis_password: String,
-    #[arg(long = "redis.db", env = "REDIS_DB", default_value_t = 0)]
     pub redis_db: i64,
-    #[arg(long = "redis.tls", env = "REDIS_TLS", default_value_t = false)]
     pub redis_tls: bool,
-    #[arg(
-        long = "platform.gateway-token",
-        env = "PLATFORM_GATEWAY_TOKEN",
-        default_value = ""
-    )]
     pub platform_gateway_token: String,
-    #[arg(long = "platform.usage-report-url", env = "PLATFORM_USAGE_REPORT_URL")]
-    pub usage_report_url: Option<String>,
-    #[arg(
-        long = "platform.hydrate-url",
-        env = "PLATFORM_HYDRATE_URL",
-        default_value = ""
-    )]
+    pub usage_report_url: String,
+    pub supply_default_report_url: String,
     pub hydrate_url: String,
-    #[arg(long = "quota.instance-id", env = "GATEWAY_INSTANCE_ID")]
-    pub quota_instance_id: Option<String>,
-    #[arg(long = "quota.sync-interval", env = "QUOTA_SYNC_INTERVAL", default_value = "20ms", value_parser = parse_duration)]
+    pub quota_instance_prefix: String,
+    pub lyra_max_executions: usize,
+    pub lyra_delegation_key: String,
     pub quota_sync_interval: Duration,
-    #[arg(long = "quota.admission-wait-timeout", env = "QUOTA_ADMISSION_WAIT_TIMEOUT", default_value = "600ms", value_parser = parse_duration)]
     pub quota_admission_wait_timeout: Duration,
-    #[arg(long = "ratelimit.window", env = "RATE_LIMIT_WINDOW", default_value = "1m", value_parser = parse_duration)]
     pub rate_limit_window: Duration,
-    #[arg(long = "stream.idle-timeout", env = "STREAM_IDLE_TIMEOUT", default_value = "10m", value_parser = parse_duration)]
     pub stream_idle_timeout: Duration,
-    #[arg(
-        long = "protocol.text-stream-conversion-enabled",
-        env = "TEXT_STREAM_CONVERSION_ENABLED",
-        default_value_t = true,
-        action = clap::ArgAction::Set,
-        num_args = 0..=1,
-        default_missing_value = "true"
-    )]
     pub text_stream_conversion_enabled: bool,
-    #[arg(
-        long = "decision.routing-enabled",
-        env = "DECISION_ROUTING_ENABLED",
-        default_value_t = true,
-        action = clap::ArgAction::Set,
-        num_args = 0..=1,
-        default_missing_value = "true"
-    )]
     pub decision_routing_enabled: bool,
-    #[arg(long = "cache.l1-ttl", env = "L1_CACHE_TTL", default_value = "30s", value_parser = parse_duration)]
     pub l1_ttl: Duration,
-    #[arg(long = "platform.hydrate-cooldown", env = "HYDRATE_COOLDOWN", default_value = "30s", value_parser = parse_duration)]
     pub hydrate_cooldown: Duration,
-    #[arg(
-        long = "proxy.trusted-xff-hops",
-        env = "TRUSTED_XFF_HOPS",
-        default_value_t = 0
-    )]
-    pub trusted_xff_hops: i32,
-    #[arg(
-        long = "token-metrics.workers",
-        env = "TOKEN_METRICS_WORKERS",
-        default_value_t = 4
-    )]
+    pub trusted_xff_hops: usize,
     pub token_metric_workers: usize,
-    #[arg(
-        long = "token-metrics.queue-size",
-        env = "TOKEN_METRICS_QUEUE_SIZE",
-        default_value_t = 4096
-    )]
     pub token_metric_queue_size: usize,
-    #[arg(
-        long = "token-metrics.max-observation-bytes",
-        env = "TOKEN_METRICS_MAX_OBSERVATION_BYTES",
-        default_value_t = 65_536
-    )]
     pub token_metric_max_observation_bytes: usize,
-    #[arg(long = "shutdown-timeout", default_value = "10s", value_parser = parse_duration)]
     pub shutdown_timeout: Duration,
-    #[arg(skip)]
-    pub runtime_secret_id: Option<String>,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
-pub(crate) enum ConfigError {
-    #[error(
-        "Lyra requires engine token, gateway token, delegation key, internal address and a positive execution limit"
-    )]
-    LyraConfigurationInvalid,
-    #[error("redis.addr / REDIS_ADDR is required")]
-    RedisAddressRequired,
-    #[error("platform.usage-report-url / PLATFORM_USAGE_REPORT_URL is required")]
-    UsageReportUrlRequired,
-    #[error("quota.instance-id / GATEWAY_INSTANCE_ID (or POD_NAME + POD_UID) is required")]
-    QuotaInstanceIdRequired,
-    #[error("proxy.trusted-xff-hops / TRUSTED_XFF_HOPS must be non-negative")]
-    TrustedXffHopsNegative,
-    #[error("stream.idle-timeout / STREAM_IDLE_TIMEOUT must be positive")]
-    StreamIdleTimeoutNotPositive,
-    #[error("quota.sync-interval / QUOTA_SYNC_INTERVAL must be positive")]
-    QuotaSyncIntervalNotPositive,
-    #[error("quota.admission-wait-timeout / QUOTA_ADMISSION_WAIT_TIMEOUT must be positive")]
-    QuotaAdmissionWaitTimeoutNotPositive,
-    #[error("token metrics workers, queue size, and max observation bytes must be positive")]
-    TokenMetricsInvalid,
+#[derive(Clone, Copy, Default, Deserialize)]
+enum Mode {
+    #[default]
+    #[serde(rename = "ai-gateway", alias = "gateway")]
+    Gateway,
+    #[serde(rename = "lyra-engine", alias = "engine")]
+    Engine,
+    #[serde(rename = "all")]
+    All,
 }
 
-impl Config {
-    pub(crate) fn from_process() -> Result<Self, ConfigError> {
-        let mut config = Self::parse();
-        config.runtime_secret_id = nonempty(env::var("GATEWAY_RUNTIME_SECRET_ID").ok());
-        if nonempty(config.quota_instance_id.clone()).is_none() {
-            config.quota_instance_id = instance_id_from_parts(
-                env::var("POD_NAME").ok().as_deref(),
-                env::var("POD_UID").ok().as_deref(),
-            );
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u32,
+    #[serde(default)]
+    mode: Mode,
+    gateway: Option<Gateway>,
+    redis: Redis,
+    control_plane: ControlPlane,
+    engine: Option<Engine>,
+    remote: Option<RemoteFields>,
+    #[serde(default)]
+    log: Log,
+    #[serde(default)]
+    observability: ObservabilityFields,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Gateway {
+    listen: String,
+    instance_prefix: String,
+    delegation_key_file: Option<PathBuf>,
+    lyra_max_executions: usize,
+    quota_sync_interval: String,
+    quota_admission_wait_timeout: String,
+    rate_limit_window: String,
+    stream_idle_timeout: String,
+    text_stream_conversion_enabled: bool,
+    decision_routing_enabled: bool,
+    l1_ttl: String,
+    hydrate_cooldown: String,
+    trusted_xff_hops: usize,
+    token_metric_workers: usize,
+    token_metric_queue_size: usize,
+    token_metric_max_observation_bytes: usize,
+    shutdown_timeout: String,
+}
+
+impl Default for Gateway {
+    fn default() -> Self {
+        Self {
+            listen: ":8080".into(),
+            instance_prefix: "gateway".into(),
+            delegation_key_file: None,
+            lyra_max_executions: 64,
+            quota_sync_interval: "20ms".into(),
+            quota_admission_wait_timeout: "600ms".into(),
+            rate_limit_window: "1m".into(),
+            stream_idle_timeout: "10m".into(),
+            text_stream_conversion_enabled: true,
+            decision_routing_enabled: true,
+            l1_ttl: "30s".into(),
+            hydrate_cooldown: "30s".into(),
+            trusted_xff_hops: 0,
+            token_metric_workers: 4,
+            token_metric_queue_size: 4096,
+            token_metric_max_observation_bytes: 65_536,
+            shutdown_timeout: "10s".into(),
         }
-        config.validate()?;
-        Ok(config)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Redis {
+    addr: String,
+    password_file: Option<PathBuf>,
+    #[serde(default)]
+    db: u8,
+    #[serde(default)]
+    tls: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlPlane {
+    base_url: String,
+    callback_token_file: Option<PathBuf>,
+    usage_report_url: Option<String>,
+    hydrate_url: Option<String>,
+    #[serde(default = "enabled")]
+    hydrate_enabled: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Engine {
+    listen: Option<String>,
+    shutdown_timeout: Option<String>,
+    version_url: Option<String>,
+    catalog_token_file: PathBuf,
+    report_token_file: PathBuf,
+    report_url: Option<String>,
+    report_dir: Option<PathBuf>,
+    session_redis: Option<Redis>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteFields {
+    engine_url: Option<String>,
+    gateway_url: Option<String>,
+    callback_listen: Option<String>,
+    engine_token_file: PathBuf,
+    gateway_token_file: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Log {
+    level: String,
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self {
+            level: "info".into(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObservabilityFields {
+    metrics_enabled: Option<bool>,
+    metrics_listen: Option<String>,
+    otlp: Option<Otlp>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Otlp {
+    traces_endpoint: String,
+}
+
+#[derive(Debug, Error)]
+#[error("{file}: {field}: {reason}")]
+pub(crate) struct ConfigError {
+    file: PathBuf,
+    field: String,
+    reason: &'static str,
+}
+
+struct Source<'a>(&'a Path);
+
+pub(crate) fn load(path: &Path) -> Result<Startup, ConfigError> {
+    let source = Source(path);
+    let input = fs::read_to_string(path)
+        .map_err(|_| source.error("configuration", "cannot read YAML file"))?;
+    let value: Value = serde_yaml_ng::from_str(&input).map_err(|error| {
+        let field = error.location().map_or_else(
+            || "configuration".into(),
+            |loc| format!("line {}, column {}", loc.line(), loc.column()),
+        );
+        source.error(field, "invalid YAML or duplicate key")
+    })?;
+    validate_values(&source, &value, "configuration")?;
+    let document: Document = serde_path_to_error::deserialize(value).map_err(|error| {
+        let reason = match error.inner().to_string() {
+            message if message.starts_with("unknown field") => "unknown field",
+            message if message.starts_with("missing field") => "missing required field",
+            message if message.starts_with("unknown variant") => "unknown value",
+            _ => "invalid field type or value",
+        };
+        source.error(error.path().to_string(), reason)
+    })?;
+    if document.version != 1 {
+        return Err(source.error("version", "unsupported configuration version"));
+    }
+    document.resolve(&source)
+}
+
+fn validate_values(source: &Source<'_>, value: &Value, field: &str) -> Result<(), ConfigError> {
+    match value {
+        Value::Null => Err(source.error(field, "empty values are not allowed")),
+        Value::Tagged(_) => Err(source.error(field, "YAML tags are not allowed")),
+        Value::String(s) if s.trim().is_empty() => {
+            Err(source.error(field, "empty values are not allowed"))
+        }
+        Value::String(s) if s.contains("${") || s.contains("$(") => {
+            Err(source.error(field, "environment placeholders are not allowed"))
+        }
+        Value::Mapping(map) => {
+            for (key, value) in map {
+                let Some(key) = key.as_str().filter(|key| {
+                    !key.is_empty()
+                        && key.len() <= 64
+                        && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                }) else {
+                    return Err(source.error(field, "invalid field name"));
+                };
+                validate_values(source, value, &format!("{field}.{key}"))?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+impl Document {
+    fn resolve(self, source: &Source<'_>) -> Result<Startup, ConfigError> {
+        let log_level = self.log.level.parse().map_err(|_| {
+            source.error("log.level", "expected trace, debug, info, warn, or error")
+        })?;
+        let gateway_enabled = !matches!(self.mode, Mode::Engine);
+        let observability = self.observability.resolve(source, gateway_enabled)?;
+        let base_url = source.url(
+            "control_plane.base_url",
+            &self.control_plane.base_url,
+            false,
+        )?;
+        let role = match self.mode {
+            Mode::Gateway => {
+                source.forbidden("engine", self.engine.is_some())?;
+                let remote = self
+                    .remote
+                    .map(|remote| remote.gateway(source))
+                    .transpose()?;
+                Role::Gateway(
+                    self.gateway.unwrap_or_default().resolve(
+                        source,
+                        &self.redis,
+                        &self.control_plane,
+                        &base_url,
+                        remote.is_some(),
+                    )?,
+                    remote,
+                )
+            }
+            Mode::Engine => {
+                source.forbidden("gateway", self.gateway.is_some())?;
+                source.forbidden(
+                    "control_plane.callback_token_file",
+                    self.control_plane.callback_token_file.is_some(),
+                )?;
+                source.forbidden(
+                    "control_plane.usage_report_url",
+                    self.control_plane.usage_report_url.is_some(),
+                )?;
+                source.forbidden(
+                    "control_plane.hydrate_url",
+                    self.control_plane.hydrate_url.is_some(),
+                )?;
+                let engine = source.required("engine", self.engine)?;
+                let listen = source.required("engine.listen", engine.listen.as_deref())?;
+                let addr = source.listen("engine.listen", listen)?;
+                let shutdown_timeout = duration::parse_go_duration(
+                    engine.shutdown_timeout.as_deref().unwrap_or("10s"),
+                )
+                .ok()
+                .filter(|duration| !duration.is_zero())
+                .ok_or_else(|| {
+                    source.error("engine.shutdown_timeout", "expected a positive duration")
+                })?;
+                let remote = source.required("remote", self.remote)?;
+                let listener = remote.engine(source, addr, shutdown_timeout)?;
+                let engine = engine.resolve(source, &self.redis, &base_url)?;
+                Role::Engine(engine, listener)
+            }
+            Mode::All => {
+                source.forbidden("remote", self.remote.is_some())?;
+                let engine = source.required("engine", self.engine)?;
+                source.forbidden("engine.listen", engine.listen.is_some())?;
+                source.forbidden("engine.shutdown_timeout", engine.shutdown_timeout.is_some())?;
+                let gateway = self.gateway.unwrap_or_default().resolve(
+                    source,
+                    &self.redis,
+                    &self.control_plane,
+                    &base_url,
+                    true,
+                )?;
+                Role::All(gateway, engine.resolve(source, &self.redis, &base_url)?)
+            }
+        };
+        Ok(Startup {
+            role,
+            observability,
+            log_level,
+        })
+    }
+}
+
+impl ObservabilityFields {
+    fn resolve(
+        &self,
+        source: &Source<'_>,
+        gateway_enabled: bool,
+    ) -> Result<Observability, ConfigError> {
+        let enabled = self.metrics_enabled.unwrap_or(gateway_enabled);
+        source.forbidden("observability.metrics_enabled", !gateway_enabled && enabled)?;
+        if !enabled && self.metrics_listen.is_some() {
+            return Err(source.error("observability.metrics_listen", "metrics are disabled"));
+        }
+        let metrics_addr = enabled
+            .then(|| {
+                source.listen(
+                    "observability.metrics_listen",
+                    self.metrics_listen.as_deref().unwrap_or(":9090"),
+                )
+            })
+            .transpose()?;
+        let otlp_endpoint = self
+            .otlp
+            .as_ref()
+            .map(|otlp| {
+                source.url(
+                    "observability.otlp.traces_endpoint",
+                    &otlp.traces_endpoint,
+                    false,
+                )
+            })
+            .transpose()?;
+        Ok(Observability {
+            metrics_addr,
+            otlp_endpoint,
+        })
+    }
+}
+
+impl Gateway {
+    fn resolve(
+        self,
+        source: &Source<'_>,
+        redis: &Redis,
+        plane: &ControlPlane,
+        base: &Url,
+        lyra: bool,
+    ) -> Result<Config, ConfigError> {
+        let addr = source.listen("gateway.listen", &self.listen)?;
+        if self.instance_prefix.len() > 128
+            || !self
+                .instance_prefix
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        {
+            return Err(source.error("gateway.instance_prefix", "expected a name of at most 128 alphanumeric, dot, hyphen, or underscore characters"));
+        }
+        for (field, value) in [
+            ("gateway.lyra_max_executions", self.lyra_max_executions),
+            ("gateway.token_metric_workers", self.token_metric_workers),
+            (
+                "gateway.token_metric_queue_size",
+                self.token_metric_queue_size,
+            ),
+            (
+                "gateway.token_metric_max_observation_bytes",
+                self.token_metric_max_observation_bytes,
+            ),
+        ] {
+            if value == 0 || value > tokio::sync::Semaphore::MAX_PERMITS {
+                return Err(source.error(field, "must be a positive supported limit"));
+            }
+        }
+        let usage_url = source.endpoint(
+            "control_plane.usage_report_url",
+            plane.usage_report_url.as_deref(),
+            base,
+            "/inner/api/v1/gateway/usage/report",
+        )?;
+        if !plane.hydrate_enabled && plane.hydrate_url.is_some() {
+            return Err(source.error("control_plane.hydrate_url", "hydration is disabled"));
+        }
+        let hydrate_url = if plane.hydrate_enabled {
+            source.endpoint(
+                "control_plane.hydrate_url",
+                plane.hydrate_url.as_deref(),
+                base,
+                "/inner/api/v1/apikey/hydrate",
+            )?
+        } else {
+            String::new()
+        };
+        let redis_addr = redis.validate(source, "redis", true)?;
+        let key_file = self.delegation_key_file.as_deref();
+        if lyra {
+            source.required("gateway.delegation_key_file", key_file)?;
+        }
+        let key = if let Some(key_file) = key_file {
+            let key = source.secret("gateway.delegation_key_file", key_file)?;
+            if key.len() < 32 {
+                return Err(source.error(
+                    "gateway.delegation_key_file",
+                    "signing key must be at least 32 bytes",
+                ));
+            }
+            key
+        } else {
+            String::new()
+        };
+        let token_file = source.required(
+            "control_plane.callback_token_file",
+            plane.callback_token_file.as_deref(),
+        )?;
+        Ok(Config {
+            addr,
+            redis_addr,
+            redis_password: redis.password(source, "redis")?,
+            redis_db: i64::from(redis.db),
+            redis_tls: redis.tls,
+            platform_gateway_token: source
+                .token("control_plane.callback_token_file", token_file)?,
+            usage_report_url: usage_url,
+            supply_default_report_url: format!(
+                "{}/inner/api/v1/gateway/usage/report",
+                base.as_str().trim_end_matches('/')
+            ),
+            hydrate_url,
+            quota_instance_prefix: self.instance_prefix,
+            lyra_max_executions: self.lyra_max_executions,
+            lyra_delegation_key: key,
+            quota_sync_interval: source
+                .duration("gateway.quota_sync_interval", &self.quota_sync_interval)?,
+            quota_admission_wait_timeout: source.duration(
+                "gateway.quota_admission_wait_timeout",
+                &self.quota_admission_wait_timeout,
+            )?,
+            rate_limit_window: source
+                .duration("gateway.rate_limit_window", &self.rate_limit_window)?,
+            stream_idle_timeout: source
+                .duration("gateway.stream_idle_timeout", &self.stream_idle_timeout)?,
+            text_stream_conversion_enabled: self.text_stream_conversion_enabled,
+            decision_routing_enabled: self.decision_routing_enabled,
+            l1_ttl: source.duration("gateway.l1_ttl", &self.l1_ttl)?,
+            hydrate_cooldown: source
+                .duration("gateway.hydrate_cooldown", &self.hydrate_cooldown)?,
+            trusted_xff_hops: self.trusted_xff_hops,
+            token_metric_workers: self.token_metric_workers,
+            token_metric_queue_size: self.token_metric_queue_size,
+            token_metric_max_observation_bytes: self.token_metric_max_observation_bytes,
+            shutdown_timeout: source
+                .duration("gateway.shutdown_timeout", &self.shutdown_timeout)?,
+        })
+    }
+}
+
+impl Engine {
+    fn resolve(
+        self,
+        source: &Source<'_>,
+        redis: &Redis,
+        base: &Url,
+    ) -> Result<lyra_engine::config::Config, ConfigError> {
+        redis.validate(source, "redis", true)?;
+        let (redis, group) = self
+            .session_redis
+            .as_ref()
+            .map_or((redis, "redis"), |redis| (redis, "engine.session_redis"));
+        let session_redis_addr = redis.validate(source, group, false)?;
+        let platform_version_url = source.endpoint(
+            "engine.version_url",
+            self.version_url.as_deref(),
+            base,
+            "/inner/api/v1/admin/lyra_modes/version/get",
+        )?;
+        let execution_report_url = source.endpoint(
+            "engine.report_url",
+            self.report_url.as_deref(),
+            base,
+            "/inner/api/v1/gateway/lyra/executions",
+        )?;
+        let report_dir = self
+            .report_dir
+            .as_deref()
+            .unwrap_or(Path::new("/var/lib/lyra-engine/lyra-report-outbox"));
+        let report_outbox_dir = source.resolve_path("engine.report_dir", report_dir)?;
+        Ok(lyra_engine::config::Config {
+            platform_version_url,
+            platform_token: source.token("engine.catalog_token_file", &self.catalog_token_file)?,
+            execution_report_url,
+            execution_report_token: source
+                .token("engine.report_token_file", &self.report_token_file)?,
+            report_outbox_dir,
+            session_redis_addr,
+            session_redis_password: redis.password(source, group)?,
+            session_redis_db: redis.db,
+            session_redis_tls: redis.tls,
+        })
+    }
+}
+
+impl RemoteFields {
+    fn gateway(self, source: &Source<'_>) -> Result<Remote, ConfigError> {
+        source.forbidden("remote.gateway_url", self.gateway_url.is_some())?;
+        let engine_url = source.required("remote.engine_url", self.engine_url.as_deref())?;
+        let listen = source.required("remote.callback_listen", self.callback_listen.as_deref())?;
+        Ok(Remote {
+            engine_url: source.url("remote.engine_url", engine_url, true)?.into(),
+            callback_listen: source.listen("remote.callback_listen", listen)?,
+            engine_token: source.token("remote.engine_token_file", &self.engine_token_file)?,
+            gateway_token: source.token("remote.gateway_token_file", &self.gateway_token_file)?,
+        })
     }
 
-    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
-        if !self.lyra_engine_url.trim().is_empty()
-            && (self.lyra_engine_token.trim().is_empty()
-                || self.lyra_gateway_token.trim().is_empty()
-                || self.lyra_delegation_key.trim().is_empty()
-                || self.lyra_internal_addr.trim().is_empty()
-                || self.lyra_max_executions == 0)
-        {
-            return Err(ConfigError::LyraConfigurationInvalid);
+    fn engine(
+        self,
+        source: &Source<'_>,
+        addr: String,
+        shutdown_timeout: Duration,
+    ) -> Result<lyra_engine::config::ListenerConfig, ConfigError> {
+        source.forbidden("remote.engine_url", self.engine_url.is_some())?;
+        source.forbidden("remote.callback_listen", self.callback_listen.is_some())?;
+        let gateway_url = source.required("remote.gateway_url", self.gateway_url.as_deref())?;
+        Ok(lyra_engine::config::ListenerConfig {
+            addr,
+            shutdown_timeout,
+            gateway_url: source.url("remote.gateway_url", gateway_url, true)?.into(),
+            engine_token: source.token("remote.engine_token_file", &self.engine_token_file)?,
+            gateway_token: source.token("remote.gateway_token_file", &self.gateway_token_file)?,
+        })
+    }
+}
+
+impl Redis {
+    fn validate(
+        &self,
+        source: &Source<'_>,
+        group: &str,
+        allow_cluster: bool,
+    ) -> Result<String, ConfigError> {
+        if self.db > 15 {
+            return Err(source.error(
+                format!("{group}.db"),
+                "expected a Redis database from 0 through 15",
+            ));
         }
-        if nonempty(self.redis_addr.clone()).is_none()
-            && nonempty(self.runtime_secret_id.clone()).is_none()
-        {
-            return Err(ConfigError::RedisAddressRequired);
+        let field = format!("{group}.addr");
+        let seeds = self.addr.split(',').map(str::trim).collect::<Vec<_>>();
+        if seeds.len() > 1 && (!allow_cluster || self.db != 0) {
+            return Err(source.error(field, "multiple Redis seeds require a gateway Redis cluster at database 0; configure a standalone engine.session_redis for sessions"));
         }
-        if nonempty(self.usage_report_url.clone()).is_none() {
-            return Err(ConfigError::UsageReportUrlRequired);
+        let addresses = seeds
+            .into_iter()
+            .map(|seed| {
+                if seed.contains("://") {
+                    return Err(source.error(
+                        &field,
+                        "use host:port without a URL scheme and set tls explicitly",
+                    ));
+                }
+                let raw = format!("redis://{seed}");
+                let valid = Url::parse(&raw).ok().filter(|url| {
+                    url.port() != Some(0)
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && matches!(url.path(), "" | "/")
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && !seed.contains(char::is_whitespace)
+                });
+                valid
+                    .and_then(|url| {
+                        Some(format!(
+                            "{}:{}",
+                            url.host_str()?,
+                            url.port().unwrap_or(6379)
+                        ))
+                    })
+                    .ok_or_else(|| {
+                        source.error(
+                            &field,
+                            "expected Redis host or host:port without credentials",
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(addresses.join(","))
+    }
+
+    fn password(&self, source: &Source<'_>, group: &str) -> Result<String, ConfigError> {
+        self.password_file
+            .as_deref()
+            .map(|file| source.secret(&format!("{group}.password_file"), file))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+}
+
+impl Source<'_> {
+    fn error(&self, field: impl Into<String>, reason: &'static str) -> ConfigError {
+        ConfigError {
+            file: self.0.to_owned(),
+            field: field.into(),
+            reason,
         }
-        if nonempty(self.quota_instance_id.clone()).is_none() {
-            return Err(ConfigError::QuotaInstanceIdRequired);
-        }
-        if self.trusted_xff_hops < 0 {
-            return Err(ConfigError::TrustedXffHopsNegative);
-        }
-        if self.stream_idle_timeout.is_zero() {
-            return Err(ConfigError::StreamIdleTimeoutNotPositive);
-        }
-        if self.quota_sync_interval.is_zero() {
-            return Err(ConfigError::QuotaSyncIntervalNotPositive);
-        }
-        if self.quota_admission_wait_timeout.is_zero() {
-            return Err(ConfigError::QuotaAdmissionWaitTimeoutNotPositive);
-        }
-        if self.token_metric_workers == 0
-            || self.token_metric_queue_size == 0
-            || self.token_metric_max_observation_bytes == 0
-        {
-            return Err(ConfigError::TokenMetricsInvalid);
+    }
+
+    fn required<T>(&self, field: &str, value: Option<T>) -> Result<T, ConfigError> {
+        value.ok_or_else(|| self.error(field, "required for this mode"))
+    }
+
+    fn forbidden(&self, field: &str, present: bool) -> Result<(), ConfigError> {
+        if present {
+            return Err(self.error(field, "not allowed in this mode"));
         }
         Ok(())
     }
-}
 
-fn nonempty(value: Option<String>) -> Option<String> {
-    value.and_then(|value| {
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    })
-}
+    fn listen(&self, field: &str, value: &str) -> Result<String, ConfigError> {
+        let normalized = if value.starts_with(':') {
+            format!("0.0.0.0{value}")
+        } else {
+            value.into()
+        };
+        normalized
+            .parse::<SocketAddr>()
+            .ok()
+            .filter(|addr| addr.port() != 0)
+            .map(|_| value.to_owned())
+            .ok_or_else(|| self.error(field, "expected a numeric listen address and nonzero port"))
+    }
 
-fn instance_id_from_parts(pod_name: Option<&str>, pod_uid: Option<&str>) -> Option<String> {
-    match (pod_name.map(str::trim), pod_uid.map(str::trim)) {
-        (Some(name), Some(uid)) if !name.is_empty() && !uid.is_empty() => {
-            Some(format!("{name}/{uid}"))
+    fn duration(&self, field: &str, value: &str) -> Result<Duration, ConfigError> {
+        humantime::parse_duration(value)
+            .ok()
+            .filter(|d| d.as_millis() > 0 && d.as_secs() <= 365 * 24 * 60 * 60)
+            .ok_or_else(|| self.error(field, "expected a duration from 1ms through 365d"))
+    }
+
+    fn url(&self, field: &str, value: &str, root: bool) -> Result<Url, ConfigError> {
+        Url::parse(value)
+            .ok()
+            .filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.host_str().is_some()
+                    && url.port() != Some(0)
+                    && !value.contains(char::is_whitespace)
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.fragment().is_none()
+                    && url.query().is_none()
+                    && (!root || url.path() == "/")
+            })
+            .ok_or_else(|| {
+                self.error(
+                    field,
+                    "expected an absolute HTTP(S) URL without credentials, query, or fragment",
+                )
+            })
+    }
+
+    fn endpoint(
+        &self,
+        field: &str,
+        configured: Option<&str>,
+        base: &Url,
+        route: &str,
+    ) -> Result<String, ConfigError> {
+        if let Some(value) = configured {
+            return self.url(field, value, false).map(Into::into);
         }
-        (Some(name), _) if !name.is_empty() => Some(name.to_owned()),
-        _ => None,
-    }
-}
-
-fn parse_duration(raw: &str) -> Result<Duration, String> {
-    humantime::parse_duration(raw).map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn valid() -> Config {
-        Config::try_parse_from([
-            "tclaw-gateway",
-            "--redis.addr",
-            "127.0.0.1:6379",
-            "--platform.usage-report-url",
-            "http://platform/usage/report",
-            "--quota.instance-id",
-            "gateway-0/uid",
-        ])
-        .expect("parse config")
+        Ok(format!("{}{route}", base.as_str().trim_end_matches('/')))
     }
 
-    #[test]
-    fn removed_runtime_flags_are_rejected() {
-        for flag in [
-            "--lyra.gateway-token",
-            "--lyra.delegation-key",
-            "--lyra.engine-url",
-            "--lyra.engine-token",
-            "--platform.attempt-report-url",
-            "--platform.lyra-execution-report-url",
-            "--platform.usage-batch-report-url",
-            "--usage.backfill-dir",
-            "--usage.outbox-dir",
-            "--usage.backfill-interval",
-            "--usage.report-workers",
-            "--usage.report-queue-size",
-            "--usage.report-batch-size",
-            "--usage.report-batch-wait",
-            "--usage.report-batch-max-bytes",
-        ] {
-            let error = Config::try_parse_from(["tclaw-gateway", flag, "unused"])
-                .expect_err("removed runtime option must not be accepted");
-            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    fn resolve_path(&self, field: &str, path: &Path) -> Result<PathBuf, ConfigError> {
+        if path.as_os_str().as_encoded_bytes().contains(&0) {
+            return Err(self.error(field, "invalid file path"));
         }
+        Ok(self.0.parent().unwrap_or(Path::new(".")).join(path))
     }
 
-    #[test]
-    fn parses_go_compatible_defaults_and_dotted_flags() {
-        let config = valid();
-        assert_eq!(config.addr, ":8080");
-        assert_eq!(config.metrics_addr, ":9090");
-        assert_eq!(config.quota_sync_interval, Duration::from_millis(20));
-        assert_eq!(
-            config.quota_admission_wait_timeout,
-            Duration::from_millis(600)
-        );
-        assert_eq!(config.rate_limit_window, Duration::from_secs(60));
-        assert_eq!(config.stream_idle_timeout, Duration::from_secs(10 * 60));
-        assert!(config.text_stream_conversion_enabled);
-        assert!(config.decision_routing_enabled);
-        assert_eq!(config.token_metric_max_observation_bytes, 65_536);
-        assert_eq!(config.validate(), Ok(()));
-    }
-
-    #[test]
-    fn decision_routing_supports_bare_and_explicit_false_flags() {
-        let enabled = Config::try_parse_from([
-            "tclaw-gateway",
-            "--redis.addr",
-            "127.0.0.1:6379",
-            "--platform.usage-report-url",
-            "http://platform/usage/report",
-            "--quota.instance-id",
-            "gateway-0/uid",
-            "--decision.routing-enabled",
-        ])
-        .expect("parse opt-in");
-        assert!(enabled.decision_routing_enabled);
-        let disabled =
-            Config::try_parse_from(["tclaw-gateway", "--decision.routing-enabled", "false"])
-                .unwrap();
-        assert!(!disabled.decision_routing_enabled);
-    }
-
-    #[test]
-    fn text_stream_conversion_supports_bare_and_explicit_false_flags() {
-        let enabled =
-            Config::try_parse_from(["tclaw-gateway", "--protocol.text-stream-conversion-enabled"])
-                .expect("parse stream conversion opt-in");
-        assert!(enabled.text_stream_conversion_enabled);
-        let disabled = Config::try_parse_from([
-            "tclaw-gateway",
-            "--protocol.text-stream-conversion-enabled=false",
-        ])
-        .unwrap();
-        assert!(!disabled.text_stream_conversion_enabled);
-    }
-
-    #[test]
-    fn feature_environment_can_explicitly_disable_defaults() {
-        const CHILD: &str = "GATEWAY_CONFIG_BOOL_TEST_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            let config = Config::try_parse_from(["tclaw-gateway"]).unwrap();
-            assert!(!config.decision_routing_enabled);
-            assert!(!config.text_stream_conversion_enabled);
-            return;
+    fn token(&self, field: &str, path: &Path) -> Result<String, ConfigError> {
+        let token = self.secret(field, path)?;
+        if !token.bytes().all(|c| c.is_ascii_graphic()) {
+            return Err(self.error(field, "token must contain visible ASCII without whitespace"));
         }
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "config::tests::feature_environment_can_explicitly_disable_defaults",
-            ])
-            .env(CHILD, "1")
-            .env("DECISION_ROUTING_ENABLED", "false")
-            .env("TEXT_STREAM_CONVERSION_ENABLED", "false")
-            .status()
-            .unwrap();
-        assert!(status.success());
+        Ok(token)
     }
 
-    #[test]
-    fn derives_instance_id_using_go_precedence() {
-        assert_eq!(
-            instance_id_from_parts(Some("gateway-0"), Some("uid")),
-            Some("gateway-0/uid".into())
-        );
-        assert_eq!(
-            instance_id_from_parts(Some("gateway-0"), None),
-            Some("gateway-0".into())
-        );
-        assert_eq!(instance_id_from_parts(None, Some("uid")), None);
-    }
-
-    #[test]
-    fn rejects_invalid_operational_values() {
-        let mut config = valid();
-        config.trusted_xff_hops = -1;
-        assert_eq!(config.validate(), Err(ConfigError::TrustedXffHopsNegative));
-        config.trusted_xff_hops = 0;
-        config.quota_admission_wait_timeout = Duration::ZERO;
-        assert_eq!(
-            config.validate(),
-            Err(ConfigError::QuotaAdmissionWaitTimeoutNotPositive)
-        );
-        config.quota_admission_wait_timeout = Duration::from_millis(600);
-        config.token_metric_workers = 0;
-        assert_eq!(config.validate(), Err(ConfigError::TokenMetricsInvalid));
+    fn secret(&self, field: &str, path: &Path) -> Result<String, ConfigError> {
+        const LIMIT: u64 = 64 * 1024;
+        let path = self.resolve_path(field, path)?;
+        let invalid = || {
+            self.error(
+                field,
+                "secret reference must be a readable, nonempty regular file",
+            )
+        };
+        let metadata = fs::metadata(&path).map_err(|_| invalid())?;
+        if !metadata.is_file() {
+            return Err(invalid());
+        }
+        let file = File::open(path).map_err(|_| invalid())?;
+        let metadata = file.metadata().map_err(|_| invalid())?;
+        if !metadata.is_file() {
+            return Err(invalid());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o137 != 0 {
+                return Err(self.error(field, "secret file permissions must restrict access to its owner and optional group read"));
+            }
+        }
+        let mut value = String::new();
+        file.take(LIMIT + 1)
+            .read_to_string(&mut value)
+            .map_err(|_| invalid())?;
+        if value.len() as u64 > LIMIT {
+            return Err(invalid());
+        }
+        let value = value.trim_end_matches(['\r', '\n']);
+        if value.trim().is_empty() || value.contains('\0') {
+            return Err(invalid());
+        }
+        Ok(value.to_owned())
     }
 }

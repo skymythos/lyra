@@ -204,6 +204,62 @@ async fn execute(State(options): State<Arc<Options>>, request: Request) -> Respo
     }
     body::logged(response, guard, log)
 }
+pub struct LocalContext(Value);
+
+impl LocalContext {
+    pub fn from_json(bytes: &[u8]) -> Option<Self> {
+        prepare::decode_context_json(bytes).ok().map(Self)
+    }
+}
+
+pub async fn execute_local(
+    options: Arc<Options>,
+    path: &str,
+    headers: axum::http::HeaderMap,
+    context: LocalContext,
+    bytes: &[u8],
+) -> Response {
+    if !matches!(
+        path,
+        "/v1/chat/completions" | "/v1/responses" | "/v1/messages"
+    ) {
+        return not_found().await;
+    }
+    let log = RequestLog::new(path, &headers);
+    let guard = match options.drain.enter(options.reporter.as_deref()) {
+        Ok(guard) => Arc::new(guard),
+        Err(code) => {
+            log.finish(StatusCode::SERVICE_UNAVAILABLE.as_u16(), 0, "completed");
+            return private_error(StatusCode::SERVICE_UNAVAILABLE, code);
+        }
+    };
+    let context = context.0;
+    log.bind(text(&context, "request_id"), text(&context, "workspace_id"));
+    let value = match (bytes.len() <= PUBLIC_BODY_BYTES)
+        .then(|| strict_json::parse(bytes).ok())
+        .flatten()
+    {
+        Some(value) => value,
+        None => {
+            log.finish(StatusCode::BAD_REQUEST.as_u16(), 0, "completed");
+            return public_error(path, StatusCode::BAD_REQUEST, "invalid_request");
+        }
+    };
+    let response = execute_public(
+        options,
+        path,
+        &headers,
+        context,
+        value,
+        (guard.clone(), log.clone()),
+    )
+    .await;
+    if header(response.headers(), "content-type") == "text/event-stream" {
+        return response;
+    }
+    body::logged(response, guard, log)
+}
+
 fn boundary_error(path: &str, public: bool, status: StatusCode, code: &str) -> Response {
     if public {
         public_error(path, status, code)

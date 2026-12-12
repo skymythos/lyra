@@ -14,15 +14,6 @@ import { createRandomUUID } from '../lib/randomUUID'
 import { toastDanger, toastSuccess } from '../features/console/components/Toast'
 import { requestErrorMessage } from './errors'
 import { resolveInitialLocale, toUserLocale } from '../i18n/locale'
-// ─── Config ────────────────────────────────────────────────────────────
-const BASE_URL: string =
-  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ?? ''
-
-export function platformApiUrl(path: string): string {
-  if (/^https?:\/\//i.test(path)) return path
-  return `${BASE_URL}${path}`
-}
-
 // ─── Auth token store ──────────────────────────────────────────────────
 const TOKEN_KEY = 'apigo.auth.token'
 const REFRESH_GENERATION_KEY = 'apigo.auth.refresh-generation'
@@ -235,7 +226,7 @@ function refreshAccessToken(notifyOnFailure = true): Promise<void> {
   refreshPromise = withCrossTabRefreshLock(async () => {
     const startedAtVersion = authVersion
     try {
-      const response = await fetch(platformApiUrl('/api/v1/auth/refresh'), {
+      const response = await fetch('/api/v1/auth/refresh', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
@@ -393,11 +384,11 @@ async function fetchWithAuthRetry(
   if (opts.auth !== false && getAccessToken()) {
     await refreshIfNeeded()
   }
-  let response = await fetch(platformApiUrl(path), withCurrentAuthorization(init, opts))
+  let response = await fetch(path, withCurrentAuthorization(init, opts))
   if (opts.auth === false || !(await isAuthenticationFailure(response))) return response
 
   await refreshAccessToken()
-  response = await fetch(platformApiUrl(path), withCurrentAuthorization(init, opts))
+  response = await fetch(path, withCurrentAuthorization(init, opts))
   if (await isAuthenticationFailure(response)) {
     clearAuthToken()
     notifySessionExpired()

@@ -5,7 +5,7 @@ use crate::{
     identity::ApiKeySnapshot,
     provider::transport::ReplayableRequest,
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{Engine as _, encoded_len, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, StreamBody};
@@ -35,15 +35,23 @@ type BoxError = Box<dyn Error + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct LyraProxy {
-    base: reqwest::Url,
-    token: Arc<str>,
+    transport: EngineTransport,
     signing_key: Arc<[u8]>,
-    client: reqwest::Client,
     executions: Arc<Semaphore>,
 }
 
+#[derive(Clone)]
+enum EngineTransport {
+    Remote {
+        base: reqwest::Url,
+        token: Arc<str>,
+        client: reqwest::Client,
+    },
+    Local(Arc<lyra_engine::server::Options>),
+}
+
 struct Prepared {
-    context: String,
+    context: Vec<u8>,
     parent_request_id: String,
     timeout: Duration,
 }
@@ -76,12 +84,26 @@ impl LyraProxy {
             .pool_max_idle_per_host(0)
             .build()?;
         Ok(Self {
-            base,
-            token: Arc::from(token),
+            transport: EngineTransport::Remote {
+                base,
+                token: Arc::from(token),
+                client,
+            },
             signing_key: Arc::from(signing_key),
-            client,
             executions: Arc::new(Semaphore::new(max_executions)),
         })
+    }
+
+    pub(crate) fn local(
+        engine: Arc<lyra_engine::server::Options>,
+        signing_key: &[u8],
+        max_executions: usize,
+    ) -> Self {
+        Self {
+            transport: EngineTransport::Local(engine),
+            signing_key: Arc::from(signing_key),
+            executions: Arc::new(Semaphore::new(max_executions)),
+        }
     }
 
     pub(crate) async fn forward(
@@ -124,18 +146,14 @@ impl LyraProxy {
                 );
             }
         };
-        let mut url = self.base.clone();
-        url.set_path(path);
-        let mut outbound = self
-            .client
-            .post(url)
-            .bearer_auth(self.token.as_ref())
-            .header("Content-Type", "application/json")
-            .header("Connection", "close")
-            .header("X-Gateway-Provider-Context", prepared.context)
-            .header("X-Request-ID", &prepared.parent_request_id)
-            .timeout(prepared.timeout)
-            .body(request.body().clone());
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert(
+            "content-type",
+            hyper::header::HeaderValue::from_static("application/json"),
+        );
+        if let Ok(value) = hyper::header::HeaderValue::from_str(&prepared.parent_request_id) {
+            headers.insert("x-request-id", value);
+        }
         // Only public protocol/session hints may cross this boundary; caller trust headers are never copied.
         for name in [
             "accept",
@@ -148,30 +166,97 @@ impl LyraProxy {
             "x-claude-code-parent-agent-id",
         ] {
             if let Some(value) = request.headers().get(name) {
-                outbound = outbound.header(name, value);
+                headers.insert(name, value.clone());
             }
         }
-        let response = match outbound.send().await {
-            Ok(response) => response,
-            Err(_) => {
-                return rejection(
-                    path,
-                    metadata,
-                    StatusCode::BAD_GATEWAY,
-                    "Lyra Engine is unavailable",
-                    "lyra_engine_unavailable",
-                );
+        let response = match &self.transport {
+            EngineTransport::Remote {
+                base,
+                token,
+                client,
+            } => {
+                let mut url = base.clone();
+                url.set_path(path);
+                client
+                    .post(url)
+                    .bearer_auth(token.as_ref())
+                    .header("connection", "close")
+                    .header(
+                        "x-gateway-provider-context",
+                        URL_SAFE_NO_PAD.encode(&prepared.context),
+                    )
+                    .headers(headers)
+                    .timeout(prepared.timeout)
+                    .body(request.body().clone())
+                    .send()
+                    .await
+                    .ok()
+                    .map(|response| {
+                        let status = response.status();
+                        let headers = response.headers().clone();
+                        let stream = response
+                            .bytes_stream()
+                            .map_ok(Frame::data)
+                            .map_err(|error| Box::new(error) as BoxError);
+                        (
+                            status,
+                            headers,
+                            StreamBody::new(Box::pin(stream)).boxed_unsync(),
+                        )
+                    })
+            }
+            EngineTransport::Local(engine) => {
+                let Some(context) = lyra_engine::server::LocalContext::from_json(&prepared.context)
+                else {
+                    return rejection(
+                        path,
+                        metadata,
+                        StatusCode::BAD_REQUEST,
+                        "Lyra model configuration is unavailable for this request",
+                        "invalid_lyra_context",
+                    );
+                };
+                tokio::time::timeout(
+                    prepared.timeout,
+                    lyra_engine::server::execute_local(
+                        engine.clone(),
+                        path,
+                        headers,
+                        context,
+                        request.body(),
+                    ),
+                )
+                .await
+                .ok()
+                .map(|response| {
+                    let (parts, body) = response.into_parts();
+                    (
+                        parts.status,
+                        parts.headers,
+                        body.map_err(|error| Box::new(error) as BoxError)
+                            .boxed_unsync(),
+                    )
+                })
             }
         };
+        let Some((status, headers, inner)) = response else {
+            return rejection(
+                path,
+                metadata,
+                StatusCode::BAD_GATEWAY,
+                "Lyra Engine is unavailable",
+                "lyra_engine_unavailable",
+            );
+        };
         let mut result = Response::new(crate::server::full_body(Bytes::new()));
-        *result.status_mut() = response.status();
+        *result.status_mut() = status;
         for name in [
             "content-type",
             "cache-control",
             "x-accel-buffering",
             "request-id",
         ] {
-            if let Some(value) = response.headers().get(name) {
+            if let Some(value) = headers.get(name) {
                 result
                     .headers_mut()
                     .insert(hyper::header::HeaderName::from_static(name), value.clone());
@@ -180,11 +265,6 @@ impl LyraProxy {
         if let Ok(value) = hyper::header::HeaderValue::from_str(&metadata.request_id) {
             result.headers_mut().insert("x-request-id", value);
         }
-        let stream = response
-            .bytes_stream()
-            .map_ok(Frame::data)
-            .map_err(|error| Box::new(error) as BoxError);
-        let inner = StreamBody::new(Box::pin(stream)).boxed_unsync();
         *result.body_mut() = ExecutionBody {
             inner,
             _permit: permit,
@@ -331,9 +411,8 @@ impl LyraProxy {
             })
             .collect();
         let context = json!({"version":1,"provider_id":PROVIDER_ID,"request_id":parent_request_id,"api_key_id":snapshot.apikey_id,"workspace_id":snapshot.config.workspace_id,"client_ip":metadata.client_ip,"authorized_models":allowed,"model_protocols":model_protocols,"model_metadata":model_metadata,"max_output_tokens":snapshot.config.max_output_tokens,"delegation":delegation,"affinity_key":URL_SAFE_NO_PAD.encode(affinity),"configuration":{"lyra_enabled":true,"lyra_enabled_present":true,"lyra_models_raw":{model:definition},"lyra_policy_raw":snapshot.config.lyra_policy_raw}});
-        let context = URL_SAFE_NO_PAD
-            .encode(serde_json::to_vec(&context).map_err(|_| "invalid_lyra_context")?);
-        if context.len() > MAX_CONTEXT_BYTES {
+        let context = serde_json::to_vec(&context).map_err(|_| "invalid_lyra_context")?;
+        if encoded_len(context.len(), false).is_none_or(|len| len > MAX_CONTEXT_BYTES) {
             return Err("lyra_context_too_large");
         }
         Ok(Prepared {
@@ -603,8 +682,7 @@ mod tests {
             let prepared = proxy
                 .prepare(&snapshot(), path, &request(path).await, &metadata)
                 .unwrap();
-            let encoded = URL_SAFE_NO_PAD.decode(prepared.context).unwrap();
-            let context: Value = serde_json::from_slice(&encoded).unwrap();
+            let context: Value = serde_json::from_slice(&prepared.context).unwrap();
             let grant = Delegation::verify(
                 context["delegation"].as_str().unwrap(),
                 &[9; 32],
@@ -616,7 +694,7 @@ mod tests {
             assert_eq!(grant.parent_request_id, metadata.request_id);
             assert!(!grant.allowed_models.contains(&"not-selected".into()));
             assert!(context["configuration"]["lyra_models_raw"]["lyra/team"].is_object());
-            let text = String::from_utf8(encoded).unwrap();
+            let text = String::from_utf8(prepared.context).unwrap();
             assert!(!text.contains("customer-secret"));
             assert!(!text.contains("engine-secret"));
             assert!(!text.contains("untrusted"));
@@ -652,8 +730,7 @@ mod tests {
         let prepared = proxy
             .prepare(&snapshot, path, &request, &metadata())
             .unwrap();
-        let context: Value =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(prepared.context).unwrap()).unwrap();
+        let context: Value = serde_json::from_slice(&prepared.context).unwrap();
         assert_eq!(context["authorized_models"], json!(["a"]));
         assert_eq!(
             context["model_metadata"],
@@ -718,7 +795,10 @@ mod tests {
             .oneshot(
                 Request::post("/v1/responses")
                     .header("authorization", "Bearer engine")
-                    .header("x-gateway-provider-context", prepared.context)
+                    .header(
+                        "x-gateway-provider-context",
+                        URL_SAFE_NO_PAD.encode(prepared.context),
+                    )
                     .header("content-type", "application/json")
                     .body(Full::new(inbound.body().clone()))
                     .unwrap(),
@@ -736,6 +816,37 @@ mod tests {
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["output"][0]["content"][0]["text"], "answer");
     }
+    #[tokio::test]
+    async fn local_forward_invokes_engine_without_http_credentials_or_listener() {
+        let runner = lyra_engine::engine::Engine::live(
+            Arc::new(Answer),
+            Arc::new(|| Ok(uuid::Uuid::now_v7().to_string())),
+            Arc::new(chrono::Utc::now),
+        );
+        let engine = Arc::new(lyra_engine::server::Options {
+            runner: Some(Arc::new(runner)),
+            ..Default::default()
+        });
+        let proxy = LyraProxy::local(engine.clone(), &[9; 32], 1);
+        let path = "/v1/responses";
+        let metadata = metadata();
+        let response = proxy
+            .forward(&snapshot(), path, request(path).await, &metadata)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-request-id"], metadata.request_id);
+        assert_eq!(proxy.executions.available_permits(), 0);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["output"][0]["content"][0]["text"], "answer");
+        assert_eq!(proxy.executions.available_permits(), 1);
+        engine.drain.detach();
+        let response = proxy
+            .forward(&snapshot(), path, request(path).await, &metadata)
+            .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
     #[test]
     fn auto_and_composition_budgets_are_independent_of_candidate_selection() {
         let auto = json!({"mode":"auto_v1","auto":{"router_models":{"openai_responses":"router"},"candidate_models":[{"model":"a","api_protocols":["openai_responses"]},{"model":"b","api_protocols":["anthropic_messages"]}]}});

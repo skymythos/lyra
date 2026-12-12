@@ -5,3 +5,4 @@ dist
 output
 .react-router
 .env*
+console.dev.json

@@ -17,7 +17,7 @@ confirming request success.
 - Managed web search for all three protocols when the requested model's Redis
   projection enables it and the referenced provider is present in the Redis
   provider registry.
-- Lyra model dispatch to a separate Engine for OpenAI Chat Completions, Responses, and Anthropic Messages. Each underlying call uses normal supply reservation and synchronous usage settlement; Engine reports do not charge again. See the [Lyra guide](../docs/lyra.md).
+- Lyra model dispatch to an embedded or separate Engine for OpenAI Chat Completions, Responses, and Anthropic Messages. Each underlying call uses normal supply reservation and synchronous usage settlement; Engine reports do not charge again. See the [Lyra guide](../docs/lyra.md).
 - Provider fallback, request metrics, OpenTelemetry integration, and Prometheus
   metrics on a separate listener.
 - Synchronous single-report delivery with bounded retries; no local outbox or
@@ -49,50 +49,30 @@ prove that upstream inference was not executed or charged.
   legacy outbox converter requires C++20 and Clang/libclang.
 - A reachable Redis instance.
 - A compatible usage-report endpoint.
-- A stable gateway instance ID.
+- An instance prefix in the configuration file. Startup appends a unique identifier.
 
 ## Build and local startup
 
-Build the gateway from the repository root:
-
-```bash
-cargo build --release --bin tclaw-gateway
+```sh
+make init
+make build-gateway
+target/debug/tclaw-gateway --config .local/deployment/current/native/gateway.yaml --check-config
 ```
 
-Start it by supplying the required runtime configuration. Replace the example
-addresses with services you operate; the usage endpoint must accept the
-gateway's usage-report contract.
-
-```bash
-export REDIS_ADDR=127.0.0.1:6379
-export PLATFORM_USAGE_REPORT_URL=http://127.0.0.1:18889/inner/api/v1/gateway/usage/report
-export GATEWAY_INSTANCE_ID=local-gateway-1
-
-cargo run --release --bin tclaw-gateway -- \
-  --addr 127.0.0.1:8080 \
-  --metrics.addr 127.0.0.1:9090
-```
-
-`REDIS_PASSWORD`, `REDIS_DB`, and `REDIS_TLS` configure Redis authentication,
-database selection, and TLS. The process requires `REDIS_ADDR` unless an
-alternate runtime-secret source is configured. It also requires
-`PLATFORM_USAGE_REPORT_URL` and `GATEWAY_INSTANCE_ID`; `POD_NAME` and `POD_UID`
-can provide the instance ID in an orchestrated environment.
+Run from the repository root. Start the native data plane with `make dev-gateway`. Use `gateway.listen` for the listener, `redis` for identity and quota storage, and `control_plane` for authenticated callbacks.
 
 Decision protocol routing is enabled by default, allowing
 `/v1/decisions` and `/v1/systemone` and advertising their capabilities in
 `GET /v1/models`. The API key snapshot must explicitly authorize the model and
 project its decision protocol, and Platform supply must be enabled for that
-snapshot. Set `DECISION_ROUTING_ENABLED=false` or pass
-`--decision.routing-enabled=false` to disable it.
+snapshot. Set `gateway.decision_routing_enabled: false` to disable it.
 
 Cross-protocol text streaming is enabled by default for Responses to Messages,
 Responses to Chat Completions, and Messages to Chat Completions when the
 model's exposed and upstream protocols require conversion. Native streaming
 does not require this setting. Messages to Chat Completions buffers the
 upstream output before delivering the converted stream. Converted streams
-do not retry another supplier. Set `TEXT_STREAM_CONVERSION_ENABLED=false` or
-pass `--protocol.text-stream-conversion-enabled=false` to disable conversion.
+do not retry another supplier. Set `gateway.text_stream_conversion_enabled: false` to disable conversion.
 
 The proxy listener exposes `/health` and `/ready`. Prometheus metrics are only
 served at `http://<metrics-address>/metrics`; they are deliberately unavailable
@@ -105,31 +85,11 @@ fixtures are not a production provisioning API.
 
 ## Build modes and storage upgrades
 
-See [gateway builds and storage](../docs/gateway-build-storage.md#english)
-for the quick profile, optional AWS build, and legacy outbox conversion maintenance.
+See [builds and storage](../docs/gateway-build-storage.md#english) for the quick profile and legacy outbox conversion.
 
 ## Container image
 
-Build a local image with the public Rust and Debian base images:
-
-```bash
-docker build -f gateway/Dockerfile -t ai-gateway:local .
-```
-
-Run it with the same required configuration:
-
-```bash
-docker run --rm \
-  -p 8080:8080 -p 9090:9090 \
-  -e REDIS_ADDR=host.docker.internal:6379 \
-  -e PLATFORM_USAGE_REPORT_URL=http://host.docker.internal:18889/inner/api/v1/gateway/usage/report \
-  -e GATEWAY_INSTANCE_ID=local-gateway-1 \
-  ai-gateway:local
-```
-
-The image runs the `tclaw-gateway` binary as an unprivileged user. For Linux
-hosts, choose addresses that are reachable from the container; the
-`host.docker.internal` example is primarily for Docker Desktop environments.
+Use `make images` and mount the YAML and read-only credentials for each process as described in the [deployment guide](../docs/deployment.md).
 
 ## Testing and checks
 

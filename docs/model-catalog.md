@@ -23,6 +23,6 @@ Text cache-write prices can use a flat rate or explicit TTL tiers. TTL pricing u
 
 Only enabled offers with positive weight and an enabled supplier with a configured credential, matching protocol URL, and positive balance contribute to discovery and token limits. Display metadata never expands the key's authorized models or tools. An empty catalog is a valid configuration state, including before the first usable supplier is configured.
 
-Decision projection is enabled by default. Only protocols explicitly listed in a model's `exposed_protocols` can be projected as decision routes; an unset list does not add decision protocols. Set `PLATFORM_SUPPLY_DECISION_PROJECTION_ENABLED=false` when starting the control plane to disable decision projection. The Gateway decision route must also be enabled for those endpoints to serve requests.
+Decision projection is enabled by default. Only protocols explicitly listed in a model's `exposed_protocols` can be projected as decision routes; an unset list does not add decision protocols. Set `data.supply_decision_projection_enabled: false` when starting the control plane to disable decision projection. The Gateway decision route must also be enabled for those endpoints to serve requests.
 
 The version is a data contract marker, not a trust signature or a guarantee that upstream inference is healthy. Consumers must still authenticate the endpoint, validate values and bounds, and verify inference separately. Future incompatible metadata semantics require a different version.

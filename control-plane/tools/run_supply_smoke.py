@@ -2,13 +2,14 @@
 """Run the supply smoke against caller-owned disposable PostgreSQL/Redis containers."""
 import os
 from pathlib import Path
-import secrets
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+
+from run_local_smoke import write_fixture_config
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -33,33 +34,25 @@ def main():
     public, inner = free_port(), free_port()
     pg_user = os.environ.get('SUPPLY_SMOKE_PG_USER', 'controlplane')
     pg_database = os.environ.get('SUPPLY_SMOKE_PG_DATABASE', 'controlplane')
-    env = {key: value for key, value in os.environ.items() if not key.startswith(('PLATFORM_', 'TURNSTILE_', 'OTEL_'))}
-    env.update({
-        'PLATFORM_ENV': 'smoke', 'PLATFORM_BOOTSTRAP_SECRET_ID': '',
-        'PLATFORM_AUTH_JWT_SECRET': secrets.token_hex(32),
-        'PLATFORM_AUTH_INTERNAL_API_TOKEN': secrets.token_hex(32),
-        'PLATFORM_CONFIG_ENCRYPT_KEY': secrets.token_hex(32),
-        'PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN': secrets.token_hex(32),
-        'PLATFORM_DATA_DATABASE_PRIMARY_DSN': f'postgres://{pg_user}@{pgaddr}/{pg_database}?sslmode=disable',
-        'PLATFORM_DATA_DATABASE_ANALYTICS_DSN': '',
-        'PLATFORM_DATA_REDIS_ADDR': redisaddr, 'PLATFORM_DATA_REDIS_PASSWORD': '',
-        'PLATFORM_DATA_REDIS_DB': '0', 'PLATFORM_DATA_REDIS_TLS': 'false',
-        'PLATFORM_SERVER_PUBLIC_HTTP_ADDR': f'127.0.0.1:{public}',
-        'PLATFORM_SERVER_INTERNAL_HTTP_ADDR': f'127.0.0.1:{inner}',
-        'PLATFORM_DATA_MODEL_CATALOG_BASE_URL': '', 'PLATFORM_DATA_MODEL_CATALOG_API_KEY': '',
+    env = {
+        **os.environ,
         'SUPPLY_SMOKE_BASE_URL': f'http://127.0.0.1:{public}',
         'SUPPLY_SMOKE_INNER_URL': f'http://127.0.0.1:{inner}',
-    })
-    env['SUPPLY_SMOKE_GATEWAY_TOKEN'] = env['PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN']
+    }
     with open(ROOT / 'migrations/001_schema.sql', 'rb') as schema:
         subprocess.run(['docker', 'exec', '-i', pg, 'psql', '-U', pg_user, '-d', pg_database, '-v', 'ON_ERROR_STOP=1'], stdin=schema, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
     local = ROOT.parent / '.local'
     local.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='supply-smoke-', dir=local) as temporary:
+        config, fixture_secrets = write_fixture_config(
+            Path(temporary), public, inner,
+            f'postgres://{pg_user}@{pgaddr}/{pg_database}?sslmode=disable', redisaddr,
+        )
+        env['SUPPLY_SMOKE_GATEWAY_TOKEN'] = fixture_secrets['callback']
         binary = str(Path(temporary) / 'server')
         subprocess.run(['go', 'build', '-o', binary, './cmd/server'], cwd=ROOT, check=True)
         with tempfile.TemporaryFile(mode='w+') as output:
-            process = subprocess.Popen([binary, '-conf', str(ROOT / 'configs')], cwd=temporary, env=env, stdout=output, stderr=output)
+            process = subprocess.Popen([binary, '--config', str(config)], cwd=temporary, env=env, stdout=output, stderr=output)
             try:
                 for _ in range(150):
                     if process.poll() is not None:
@@ -80,9 +73,8 @@ def main():
             except Exception:
                 output.seek(0)
                 log = output.read()
-                for key, value in env.items():
-                    if value and any(word in key for word in ('SECRET', 'TOKEN', 'ENCRYPT_KEY', 'DSN')):
-                        log = log.replace(value, '[redacted]')
+                for value in fixture_secrets.values():
+                    log = log.replace(value, "[redacted]")
                 print(log[-6000:], file=sys.stderr)
                 raise
             finally:

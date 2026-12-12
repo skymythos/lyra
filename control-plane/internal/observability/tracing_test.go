@@ -29,13 +29,13 @@ func preserveTracingGlobals(t *testing.T) {
 
 func TestInitWithoutEndpointPreservesProviderAndPropagatesContext(t *testing.T) {
 	preserveTracingGlobals(t)
-	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:1")
 	provider := sdktrace.NewTracerProvider()
 	defer provider.Shutdown(context.Background())
 	otel.SetTracerProvider(provider)
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
 
-	shutdown, err := Init(context.Background(), "test-disabled")
+	shutdown, err := Init(context.Background(), "test-disabled", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,11 +106,9 @@ func testTraceHTTPExport(t *testing.T, endpointPath, requestPath string) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", server.URL+endpointPath)
-	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "none")
-	t.Setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "none")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:1/wrong")
 
-	shutdown, err := Init(context.Background(), "test-control-plane")
+	shutdown, err := Init(context.Background(), "test-control-plane", server.URL+endpointPath)
 	if err != nil {
 		t.Fatal(err)
 	}

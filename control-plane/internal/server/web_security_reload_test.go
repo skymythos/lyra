@@ -38,7 +38,7 @@ func (r *webSecurityConfigRepo) Upsert(_ context.Context, key string, value json
 	return nil
 }
 
-func TestPublicServerUsesReloadedWebSecurityForLoginPreflight(t *testing.T) {
+func TestPublicServerUsesFileOwnedCORSAfterReload(t *testing.T) {
 	bootstrap := &conf.Bootstrap{Server: &conf.Server{PublicHTTP: &conf.HTTP{
 		CORSAllowedOrigins: "https://old.example",
 	}}}
@@ -76,28 +76,30 @@ func TestPublicServerUsesReloadedWebSecurityForLoginPreflight(t *testing.T) {
 		t.Fatalf("new origin before reload = %d, want %d", got, http.StatusForbidden)
 	}
 
-	repo := &webSecurityConfigRepo{}
+	repo := &webSecurityConfigRepo{row: &biz.SystemConfig{
+		Key: biz.SystemConfigKeyWebSecurity, Value: json.RawMessage(`{"allowed_origins":["https://new.example"]}`),
+	}}
 	uc := biz.NewSystemConfigUsecase(
 		repo,
 		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-		runtime, nil, nil, log.DefaultLogger,
+		runtime,
 	)
 	if err := uc.Set(context.Background(), biz.SystemConfigKeyWebSecurity,
-		json.RawMessage(`{"allowed_origins":["https://new.example"]}`), nil); err != nil {
-		t.Fatalf("Set() error = %v", err)
+		json.RawMessage(`{"allowed_origins":["https://new.example"]}`), nil); err == nil {
+		t.Fatal("Set accepted a file-managed setting")
 	}
 	if _, err := uc.Reload(context.Background(), bootstrap); err != nil {
 		t.Fatalf("Reload() error = %v", err)
 	}
 
-	res := preflight("https://new.example")
+	res := preflight("https://old.example")
 	if res.Code != http.StatusNoContent {
-		t.Fatalf("new origin after reload = %d, want %d", res.Code, http.StatusNoContent)
+		t.Fatalf("file-owned origin after reload = %d, want %d", res.Code, http.StatusNoContent)
 	}
-	if got := res.Header().Get("Access-Control-Allow-Origin"); got != "https://new.example" {
+	if got := res.Header().Get("Access-Control-Allow-Origin"); got != "https://old.example" {
 		t.Fatalf("Access-Control-Allow-Origin = %q", got)
 	}
-	if got := preflight("https://old.example").Code; got != http.StatusForbidden {
-		t.Fatalf("old origin after reload = %d, want %d", got, http.StatusForbidden)
+	if got := preflight("https://new.example").Code; got != http.StatusForbidden {
+		t.Fatalf("database origin after reload = %d, want %d", got, http.StatusForbidden)
 	}
 }

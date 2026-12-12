@@ -8,9 +8,9 @@ spec:
     matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: control-plane}
   policyTypes: [Ingress]
   ingress:
-    - ports: [{protocol: TCP, port: 18888}]
+    - ports: [{protocol: TCP, port: {{ .Values.ports.controlPlane }}}]
     - from:
         - podSelector:
             matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: gateway}
-      ports: [{protocol: TCP, port: 18889}]
+      ports: [{protocol: TCP, port: {{ .Values.ports.internal }}}]
 {{- end }}

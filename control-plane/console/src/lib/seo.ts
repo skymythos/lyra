@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
+import { useConsoleConfig } from './consoleConfig'
 
-const DEFAULT_SITE_URL = 'https://www.apigo.ai'
 const DEFAULT_SOCIAL_IMAGE_PATH = '/apigo-logo.png'
 const DEFAULT_ROBOTS =
   'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:large'
@@ -14,8 +14,8 @@ export const OPEN_SOURCE_SITE_URL = 'https://opensource.apigo.ai'
  */
 export const OPEN_SOURCE_DOCS_URL = `${OPEN_SOURCE_SITE_URL}/docs/`
 
-function getSiteUrl() {
-  return (import.meta.env.VITE_SITE_URL || DEFAULT_SITE_URL).replace(/\/+$/, '')
+function getSiteUrl(configuredSiteUrl?: string) {
+  return configuredSiteUrl || window.location.origin
 }
 
 function upsertMeta(selector: string, attributes: Record<string, string>) {
@@ -58,10 +58,12 @@ export function usePageMeta({
   type = 'website',
   robots = DEFAULT_ROBOTS
 }: PageMetaOptions) {
+  const { data: consoleConfig } = useConsoleConfig()
+  const configuredSiteUrl = consoleConfig?.site_url
   useEffect(() => {
     document.title = title
 
-    const siteUrl = getSiteUrl()
+    const siteUrl = getSiteUrl(configuredSiteUrl)
     const localizedPath = /^\/zh(?:\/|$)/.test(window.location.pathname)
       ? '/zh' + (path === '/' ? '' : path)
       : path
@@ -100,5 +102,5 @@ export function usePageMeta({
       content: socialImageUrl
     })
     upsertLink('canonical', absoluteUrl)
-  }, [description, path, robots, title, type])
+  }, [configuredSiteUrl, description, path, robots, title, type])
 }

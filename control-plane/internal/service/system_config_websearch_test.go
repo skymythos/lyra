@@ -10,7 +10,6 @@ import (
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
-	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
@@ -55,7 +54,7 @@ func TestSystemConfigSetImmediatelyProjectsWebSearchRegistry(t *testing.T) {
 	repo := &systemConfigWebSearchRepo{}
 	crypt := configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	projector := &systemConfigWebSearchProjector{}
-	systemUC := biz.NewSystemConfigUsecase(repo, crypt, live.New(nil), nil, nil, log.DefaultLogger)
+	systemUC := biz.NewSystemConfigUsecase(repo, crypt, live.New(nil))
 	registryUC := biz.NewWebSearchRegistryUsecase(repo, crypt, projector)
 	svc := NewSystemConfigService(systemUC, registryUC, nil)
 	srv := transporthttp.NewServer()

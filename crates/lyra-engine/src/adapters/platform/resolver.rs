@@ -17,19 +17,32 @@ const MAX_SNAPSHOT_BYTES: usize = 1 << 20;
 const MAX_PROMPT_BYTES: usize = 16000;
 
 pub struct Resolver {
-    base: String,
+    endpoint: reqwest::Url,
     token: String,
     client: reqwest::Client,
     cache: RwLock<HashMap<(String, i32, String), Plan>>,
 }
 impl Resolver {
     pub fn new(base: &str, token: &str, client: reqwest::Client) -> Result<Self, EngineError> {
-        let base = base.trim().trim_end_matches('/');
-        if base.is_empty() || token.trim().is_empty() {
+        Self::from_endpoint(
+            &format!("{}{VERSION_PATH}", base.trim().trim_end_matches('/')),
+            token,
+            client,
+        )
+    }
+
+    pub fn from_endpoint(
+        endpoint: &str,
+        token: &str,
+        client: reqwest::Client,
+    ) -> Result<Self, EngineError> {
+        let endpoint =
+            reqwest::Url::parse(endpoint).map_err(|_| EngineError::SnapshotUnavailable)?;
+        if endpoint.host_str().is_none() || token.trim().is_empty() {
             return Err(EngineError::SnapshotUnavailable);
         }
         Ok(Self {
-            base: base.into(),
+            endpoint,
             token: token.trim().into(),
             client,
             cache: RwLock::new(HashMap::new()),
@@ -38,7 +51,7 @@ impl Resolver {
     async fn fetch(&self, ctx: &RunContext, reference: &SnapshotRef) -> Result<Plan, EngineError> {
         let request = self
             .client
-            .post(format!("{}{VERSION_PATH}", self.base))
+            .post(self.endpoint.clone())
             .header("X-Platform-Authorization", &self.token)
             .json(
                 &serde_json::json!({"slug":reference.composition_id,"version":reference.version}),

@@ -36,9 +36,16 @@ type oidcTransaction struct {
 }
 
 func NewOIDCUsecase(c conf.Integration, repo IntegrationRepo, integration *IntegrationUsecase, auth *AuthUsecase) *OIDCUsecase {
-	return &OIDCUsecase{config: c, repo: repo, integration: integration, auth: auth, client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-		return errors.New("OIDC backchannel redirects are disabled")
-	}}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("OIDC backchannel redirects are disabled")
+		},
+	}
+	return &OIDCUsecase{config: c, repo: repo, integration: integration, auth: auth, client: client}
 }
 func (uc *OIDCUsecase) Enabled() bool { return uc != nil && uc.config.OIDCIssuer != "" }
 

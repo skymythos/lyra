@@ -8,7 +8,7 @@ Kubernetes 部署见[独立 Helm Chart 与显式迁移镜像](kubernetes.zh-CN.m
 
 ## 本地体验
 
-需要 Docker、Compose v2+、Make 和 Python 3.11+。这种方式无需在宿主机安装 Go、Rust 或 Node.js。
+需要 Docker、Compose v2+、Make、Python 3.11+ 和 PyYAML 6。容器内提供应用构建工具链。
 
 ```sh
 make up
@@ -16,27 +16,21 @@ make smoke
 make status
 ```
 
-`make up` 在 `.env` 不存在时创建它，或补充缺失的 Lyra 配置而不轮换已有值；随后构建镜像，启动 PostgreSQL 与 Redis，并等待控制面、Lyra Engine 和网关就绪。Compose 使用健康状态约束启动顺序；PostgreSQL 仅在数据卷为空时执行 `control-plane/migrations/001_schema.sql`。该初始化钩子不会自动升级已有数据库。[Compose 启动顺序](https://docs.docker.com/compose/how-tos/startup-order/)
+新装时 `make up` 准备 `.local/deployment/current/`、构建镜像并等待依赖就绪。空 PostgreSQL 卷会执行 `001_schema.sql`。已有数据库须单独审查升级步骤，旧配置在首次启动前转换。
+
+每个进程读取一份带版本的 YAML。当前目录下有 `native/`、`compose/` 两套配置及独立的 `secrets/`。控制面读取 `control-plane.yaml`。新装的 `gateway.yaml` 默认由一个 Rust 进程运行 Gateway 和 Engine（`mode: all`）。需要分离时，首次启动前执行 `python3 scripts/init_env.py --layout split`，会额外生成 `engine.yaml`。仅推理选择 `--layout gateway-only`。重复初始化会保留已有布局和凭据。修改文件后重启相关服务，应用环境变量无法覆盖文件。
 
 控制面的公开入口是 `127.0.0.1:18888`，网关入口是 `127.0.0.1:8080`。只有开发覆盖配置发布数据库端口，且仅绑定回环地址。内部 HTTP `18889` 与网关指标 `9090` 留在部署网络内。鉴权的用量回报 URL 包含完整 `/inner/api/v1/gateway/usage/report` 路径；网关通过这个后缀推导预留接口地址。
 
-PostgreSQL、Redis AOF 和 Lyra Engine 报告 outbox 使用持久命名卷。网关用量报告采用同步方式，不使用本地持久队列或送达目录。`make down` 停止容器并保留数据。备份时妥善保存 `.env`：替换加密密钥可能导致已保存的凭据无法解密。需要保留数据时不要执行 `docker compose down -v`。不同工作副本需要不同的 Compose 项目名、宿主机端口和网关实例 ID。
+PostgreSQL、Redis AOF 和 Engine 报告使用持久命名卷。网关用量同步回报，无本地持久队列。`make down` 保留卷。安全备份当前目录和密钥文件，替换加密密钥可能导致已保存的凭据无法解密。需要保留数据时禁止执行 `docker compose down -v`。不同工作副本使用不同的项目名、端口和实例 ID。
 
 ## 单机 HTTPS 部署
 
-先验证本地部署。在服务器上执行 `make init` 生成 `.env`，写入两个由你管理的域名：
-
-```dotenv
-CONSOLE_DOMAIN=console.example.com
-GATEWAY_DOMAIN=gateway.example.com
-```
-
-将 DNS 指向服务器，开放 80/443 端口。保留 `BIND_ADDR=127.0.0.1`，由 Caddy 提供公开入口，然后执行：
+将两个域名指向服务器，开放 80 和 443 端口，应用端口保持回环绑定。新装执行以下命令。已有文件配置的部署先编辑 `compose/Caddyfile` 和 `compose/control-plane.yaml` 的公开来源，再执行第二条命令。
 
 ```sh
-docker compose --env-file .env \
-  -f deploy/compose.yaml -f deploy/compose.tls.yaml \
-  up -d --build --wait --wait-timeout 180
+python3 scripts/init_env.py --console-domain console.example.com --gateway-domain gateway.example.com
+python3 scripts/dev.py compose --tls up -d --build --wait --wait-timeout 180
 ```
 
 Caddy 分别代理控制台与网关，及时刷新网关响应而不缓冲，并持久保存证书状态。自动公共 TLS 需要正确的 DNS、可访问的验证端口和持久证书存储。域名所有权与证书签发必须在目标服务器验证，本地容器冒烟不覆盖公共 ACME。[Caddy HTTPS 要求](https://caddyserver.com/docs/automatic-https)、[反向代理流式响应](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
@@ -47,16 +41,28 @@ Caddy 分别代理控制台与网关，及时刷新网关响应而不缓冲，�
 
 ## 可复现发布与升级
 
-在 CI 中使用 `make images` 从同一提交构建两个镜像，发布到你自己的镜像仓库，并将服务器 `.env` 中的 `CONTROL_PLANE_IMAGE` 和 `GATEWAY_IMAGE` 设为不可变 digest 引用。也可以固定 `POSTGRES_IMAGE`、`REDIS_IMAGE` 和 `CADDY_IMAGE`。镜像发布是独立的发布操作，本地构建不会发布镜像。
+先备份 PostgreSQL、Redis、报告卷、密钥和旧部署文件。保留 Compose 项目名和卷名。使用 `make images` 基于同一提交构建镜像，发布后在 `compose/settings.yaml` 的 `images.control-plane` 和 `images.gateway` 固定 digest。
+
+### 转换旧版安装
+
+保留原来的 `.env`、Compose 文件与镜像用于回退。将实际生效的 `llm_gateway`、`model_catalog`、`gateway_internal` 和 `web_security` 配置导出到私有文件。准备好本机构建工具后，从仓库根目录生成候选配置。
 
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.tls.yaml pull
-docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.tls.yaml \
-  up -d --no-build --wait --wait-timeout 180
+make build
+python3 scripts/upgrade_lyra.py --legacy-env .env --system-config /secure/effective-system-config.yaml
+```
+
+数据库无覆盖值时，将 `--system-config …` 替换为 `--confirm-no-system-overrides`。如有自定义 Compose 生效配置或网关参数，通过 `--legacy-compose-config` 和 `--gateway-args-file` 提供。所有导出文件须保密。检查候选内容，保持分离布局，执行 `python3 scripts/upgrade_lyra.py --activate-candidate <candidate-directory>`。两个二进制校验配置后再切换当前目录链接。新进程忽略旧环境变量。回退时成套恢复旧配置与旧镜像。
+
+已使用预构建镜像的 HTTPS 部署，审查数据库升级后执行以下命令。
+
+```sh
+python3 scripts/dev.py compose --tls pull
+python3 scripts/dev.py compose --tls up -d --no-build --wait --wait-timeout 180
 make smoke
 ```
 
-升级前备份 PostgreSQL、Redis 数据和 Lyra 报告卷并保留密钥。运行 `make init` 补充缺失的 Lyra 设置，不轮换已有值；参见 [Lyra 升级指南](lyra.zh-CN.md#升级已有安装)。独立执行经过审查的数据库升级；权威初始化 Schema 不承担增量迁移。替换旧版网关前，先用旧版本排空待上报用量或人工核对。新版不会读取旧队列，也不会自动迁移和补报其中的数据。替换实例期间保持新旧协议兼容。回滚镜像 digest 不会回滚数据库 Schema。停止或升级 TLS 部署时使用相同的 Compose 文件组合。[Compose 单机部署](https://docs.docker.com/compose/how-tos/production/)
+独立执行经过审查的数据库升级，初始化 Schema 仅适用于新库。替换旧版网关前，用旧版本排空待上报用量或人工核对。新版不会读取旧队列或自动补报。替换期间保持协议兼容。回滚镜像不会回滚数据库。停止或升级 TLS 部署时使用相同的 Compose 文件组合。[Compose 单机部署](https://docs.docker.com/compose/how-tos/production/)
 
 使用 Compose 时，备份 PostgreSQL 并启动现有数据库后，在仓库根目录运行 `make migrate-upgrade`，按顺序执行 003–012 迁移。每个迁移独立事务，遇错立即停止。其他部署方式应按相同顺序执行这些 SQL 文件。
 
@@ -67,11 +73,9 @@ make smoke
 当前网关不使用或读取 outbox。[网关构建与存储](gateway-build-storage.md#中文)
 中的独立转换工具仅用于旧版本间的历史数据转换，不属于当前版本升级流程。待上报记录排空或人工核对前，请保留旧卷和数据；不要假定新版网关会重放它们。
 
-## Kubernetes 路径
+## Kubernetes
 
-后续部署层可以复用这两个镜像。控制面使用 Deployment 与 ClusterIP Service，为 `18889` 设置独立内部 Service，通过 Ingress 或 Gateway API HTTPRoute 暴露控制台和网关。密钥由 Secret 或现有密钥控制器注入；PostgreSQL 与 Redis 使用托管服务或独立运维。
-
-Lyra Engine 作为独立内部服务运行，其报告 outbox 需要持久存储；参见 [Lyra 指南](lyra.zh-CN.md)。网关用量送达不需要每实例持久卷。配置健康和就绪探针、优雅退出及内部 API 的私有访问。报告采用进程内有界重试；进程崩溃后没有本地队列可恢复。通过受控的全新安装 Job 初始化 Schema，数据库升级由单独审查的 Job 执行。存储、入口和可用性策略依赖具体集群；本仓库交付可执行的 Compose 配置及这份 Kubernetes 设计，不包含已验证的 Helm Chart。
+使用 [Helm Chart 和显式迁移任务](kubernetes.zh-CN.md)。复用已有数据库、Redis、凭据和报告卷。替换卷的写入进程前先排空已接收请求。
 
 ## 检查覆盖范围
 

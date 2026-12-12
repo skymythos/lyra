@@ -4,7 +4,6 @@ import enUS from 'tdesign-react/es/locale/en_US'
 import zhCN from 'tdesign-react/es/locale/zh_CN'
 
 import { I18nProvider, useI18n, type Locale } from '@/i18n/I18nProvider'
-import { installDevFetchDelay } from '@/lib/devFetchDelay'
 import { AuthProvider } from '@/state/AuthContext'
 import { PlatformProvider } from '@/state/PlatformContext'
 import { QueryProvider } from '@/state/QueryProvider'
@@ -21,8 +20,6 @@ function ComponentConfig({ children }: { children: ReactNode }) {
 }
 
 export function Provider({ children, initialLocale }: ProviderProps) {
-  installDevFetchDelay()
-
   return (
     <ThemeProvider>
       <I18nProvider initialLocale={initialLocale}>

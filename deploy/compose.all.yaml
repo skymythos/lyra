@@ -1,0 +1,7 @@
+services:
+  gateway:
+    volumes:
+      - lyra-data:/var/lib/lyra-engine
+
+volumes:
+  lyra-data:

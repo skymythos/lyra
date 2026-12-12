@@ -55,11 +55,15 @@ pub(super) fn decode_context(raw: &str) -> Result<Value, &'static str> {
         return Err("size");
     }
     let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| "encoding")?;
+    decode_context_json(&bytes)
+}
+
+pub(super) fn decode_context_json(bytes: &[u8]) -> Result<Value, &'static str> {
     if bytes.is_empty() || bytes.len() > CONTEXT_BYTES {
         return Err("size");
     }
-    let mut value: Value = super::strict_json::parse(&bytes).map_err(|_| "encoding")?;
-    preserve_definition_bytes(&bytes, &mut value)?;
+    let mut value: Value = super::strict_json::parse(bytes).map_err(|_| "encoding")?;
+    preserve_definition_bytes(bytes, &mut value)?;
     if !keys(&value, CONTEXT_KEYS)
         || !keys(&value["configuration"], CONFIG_KEYS)
         || number(&value, "version") != 1

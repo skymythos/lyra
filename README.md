@@ -11,7 +11,7 @@ crates/lyra-engine/       Complete Rust Lyra orchestration engine library
 control-plane/           Go identity, configuration, supply and settlement
   console/               React console embedded in the Go server
 deploy/                  Compose deployment and local dependency overrides
-scripts/                 Environment initialization, native development and smoke checks
+scripts/                 File configuration, native development and smoke checks
 tools/mock-llm-provider/  Local protocol test upstream
 Cargo.toml               Shared Rust workspace and release profile
 Makefile                 Product-wide build, test and deployment commands
@@ -24,7 +24,7 @@ is reported as successful. Component boundaries and existing business rules rema
 
 ## Quick deployment
 
-Install Docker with Compose v2 or newer, Make, and Python 3.11 or newer. From
+Install Docker with Compose v2 or newer, Make, and Python 3.11 or newer with PyYAML 6. From
 this repository root:
 
 ```sh
@@ -32,10 +32,7 @@ make up
 make smoke
 ```
 
-The first command creates an ignored `.env` or adds missing Lyra settings without rotating existing values, builds both images, initializes
-the schema on an empty PostgreSQL volume, and waits for all five services to become
-healthy. Later runs preserve secrets and data. The first image build downloads
-toolchains and dependencies and can take several minutes.
+`make up` initializes private configuration under `.local/deployment/current/`, builds the images, initializes an empty PostgreSQL volume and waits for service readiness. Existing values are preserved. For a legacy `.env` installation, [convert the configuration](docs/deployment.md) before upgrading.
 
 - Console and management API: <http://127.0.0.1:18888>
 - Inference gateway: <http://127.0.0.1:8080>
@@ -43,7 +40,7 @@ toolchains and dependencies and can take several minutes.
 
 Ports bind to loopback by default. PostgreSQL, Redis, internal control APIs and
 metrics are not published by the deployment. `make down` preserves named volumes.
-Keep `.env`, especially its encryption keys, together with your backups.
+Keep the active configuration directory and its secrets with your protected backups.
 
 ## First use
 
@@ -125,19 +122,18 @@ The legacy outbox converter has an isolated Rust workspace and lockfile so norma
 builds do not compile RocksDB. See [gateway build and storage](docs/gateway-build-storage.md#english).
 
 `make dev` starts PostgreSQL and Redis in containers and runs the Go server,
-Rust gateway, Lyra Engine and Vite on the host. Vite serves <http://127.0.0.1:5173> and proxies
+Rust data plane and Vite on the host. Vite serves <http://127.0.0.1:5173> and proxies
 API calls to the Go server. Ctrl-C stops only the development processes; the
 dependency containers remain available. Stop the full container deployment
 before native development to free the application ports.
 
 Use `make dev-control-plane`, `make dev-gateway`, `python3 scripts/dev.py lyra-engine`, or `make dev-console` for a single
 component. Go and Rust changes require a process restart; Vite reloads frontend
-changes. Edit the generated `.env` to change ports. Separate checkouts need distinct
-Compose project names, ports and gateway instance IDs.
+changes. Set ports in `.local/deployment/current/native/` and Compose bindings in `compose/settings.yaml`. Give separate checkouts distinct project names and host ports.
 
 ## Lyra models
 
-Compose starts a separate Lyra Engine by default using the shared Rust image. Administrators can create composition and Auto models from configured supply in the console; authorized members can select them in Chat or invoke `lyra/<slug>` through OpenAI Chat Completions, Responses or Anthropic Messages. Each underlying model call uses normal Gateway reservation and usage settlement; the Engine report summarizes execution and does not charge again. `AI_GATEWAY_MODE=combined` is not exposed in this edition.
+Fresh installations run Gateway and Lyra Engine in one Rust process (`mode: all`). To run the two services separately, initialize a new installation with `python3 scripts/init_env.py --layout split`. Select `--layout gateway-only` for inference alone. Administrators can create composition and Auto models from configured supply in the console; authorized members can select them in Chat or invoke `lyra/<slug>` through OpenAI Chat Completions, Responses or Anthropic Messages. Each underlying model call uses normal Gateway reservation and usage settlement; the Engine report summarizes execution and does not charge again.
 
 See the [Lyra guide](docs/lyra.md) for setup, authorization, reporting and upgrades, and the [Engine reference](crates/lyra-engine/README.md) for configuration and tests. These capabilities do not by themselves establish real-provider or deployment acceptance.
 

@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import secrets
 import socket
 import subprocess
@@ -20,32 +21,55 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def write_fixture_config(directory, public_port, internal_port, postgres_dsn, redis_addr):
+    secrets_by_name = {
+        "jwt": secrets.token_hex(32),
+        "internal": secrets.token_hex(32),
+        "key": secrets.token_hex(32),
+        "callback": secrets.token_hex(32),
+        "dsn": postgres_dsn,
+    }
+    for name, value in secrets_by_name.items():
+        path = directory / name
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
+            file.write(value)
+    for name in ("supply_provider_templates.yaml", "manufacturers.yaml"):
+        shutil.copyfile(ROOT / "configs" / name, directory / name)
+    config_path = directory / "control-plane.yaml"
+    config_path.write_text(f"""version: 1
+environment: test
+server:
+  public_http:
+    addr: "127.0.0.1:{public_port}"
+  internal_http:
+    addr: "127.0.0.1:{internal_port}"
+auth:
+  jwt_secret_file: jwt
+  internal_api_token_file: internal
+config_encrypt_key_file: key
+data:
+  database:
+    primary_dsn_file: dsn
+  redis:
+    addr: "{redis_addr}"
+  gateway_internal:
+    callback_token_file: callback
+""", encoding="utf-8")
+    return config_path, secrets_by_name
+
+
 def main():
-    env = os.environ.copy()
     public_port, internal_port = free_port(), free_port()
-    env.update({
-        "PLATFORM_ENV": "smoke",
-        "PLATFORM_BOOTSTRAP_SECRET_ID": "",
-        "PLATFORM_AUTH_JWT_SECRET": secrets.token_hex(32),
-        "PLATFORM_AUTH_INTERNAL_API_TOKEN": secrets.token_hex(32),
-        "PLATFORM_CONFIG_ENCRYPT_KEY": secrets.token_hex(32),
-        "PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN": secrets.token_hex(32),
-        "PLATFORM_DATA_DATABASE_PRIMARY_DSN": "postgres://controlplane:controlplane@127.0.0.1:15432/controlplane?sslmode=disable",
-        "PLATFORM_DATA_DATABASE_ANALYTICS_DSN": "",
-        "PLATFORM_DATA_REDIS_ADDR": "127.0.0.1:16379",
-        "PLATFORM_DATA_REDIS_PASSWORD": "",
-        "PLATFORM_DATA_REDIS_DB": "0",
-        "PLATFORM_DATA_REDIS_TLS": "false",
-        "PLATFORM_SERVER_PUBLIC_HTTP_ADDR": f"127.0.0.1:{public_port}",
-        "PLATFORM_SERVER_INTERNAL_HTTP_ADDR": f"127.0.0.1:{internal_port}",
-        "PLATFORM_DATA_MODEL_CATALOG_BASE_URL": "",
-        "PLATFORM_DATA_MODEL_CATALOG_API_KEY": "",
-        "SMOKE_BASE_URL": f"http://127.0.0.1:{public_port}",
-    })
+    env = {**os.environ, "SMOKE_BASE_URL": f"http://127.0.0.1:{public_port}"}
     subprocess.run(["go", "build", "-o", "bin/server", "./cmd/server"], cwd=ROOT, check=True)
-    with tempfile.TemporaryFile(mode="w+") as output:
+    with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryFile(mode="w+") as output:
+        config, fixture_secrets = write_fixture_config(
+            Path(temporary), public_port, internal_port,
+            "postgres://controlplane:controlplane@127.0.0.1:15432/controlplane?sslmode=disable",
+            "127.0.0.1:16379",
+        )
         process = subprocess.Popen(
-            [str(ROOT / "bin/server"), "-conf", str(ROOT / "configs")],
+            [str(ROOT / "bin/server"), "--config", str(config)],
             cwd=ROOT, env=env, stdout=output, stderr=output,
         )
         try:
@@ -63,11 +87,9 @@ def main():
             subprocess.run([sys.executable, str(ROOT / "tools/smoke_test.py")], cwd=ROOT, env=env, check=True)
         except Exception:
             output.seek(0)
-            # Local fixture logs only; never write generated secrets to a report.
             log = output.read()
-            for key, value in env.items():
-                if value and any(word in key for word in ("SECRET", "TOKEN", "ENCRYPT_KEY", "DSN")):
-                    log = log.replace(value, "[redacted]")
+            for value in fixture_secrets.values():
+                log = log.replace(value, "[redacted]")
             print(log[-8000:], file=sys.stderr)
             raise
         finally:

@@ -102,6 +102,7 @@ func NewChatRelay(dataConf *conf.Data, catalog biz.CatalogRepo, supply biz.ChatS
 		maxStreamDuration = parseChatDuration(dataConf.GatewayInternal.MaxStreamDuration, maxStreamDuration)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
 	transport.ResponseHeaderTimeout = responseHeaderTimeout
 	relay := &chatRelay{
 		catalog:                 catalog,

@@ -8,13 +8,11 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 )
 
-// Snapshot is an immutable value-copy of every runtime-mutable sub-tree.
+// Snapshot is an immutable value-copy of policy and its deployment settings.
 // Generation increments on each Swap so dependent caches can invalidate cheaply.
 type Snapshot struct {
-	Generation int64
-	LLMGateway conf.LLMGateway
-	// GatewayInternalBaseURL is the runtime-mutable Platform -> tclaw-gateway
-	// origin. Callback credentials and stream timeouts remain bootstrap-owned.
+	Generation             int64
+	LLMGateway             conf.LLMGateway
 	GatewayInternalBaseURL string
 	ModelCatalog           conf.ModelCatalog
 	Chat                   conf.Chat
@@ -62,9 +60,7 @@ func (l *Live) Swap(next *Snapshot) int64 {
 	return next.Generation
 }
 
-// SnapshotFromBootstrap builds an initial Snapshot from bootstrap defaults
-// (values from configs/config.yaml + env). Used at process boot before the
-// DB-sourced overlay is merged in.
+// SnapshotFromBootstrap copies file-owned settings before attaching online policy.
 func SnapshotFromBootstrap(b *conf.Bootstrap) *Snapshot {
 	s := &Snapshot{Generation: 1}
 	if b == nil {

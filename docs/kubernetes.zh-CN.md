@@ -2,7 +2,13 @@
 
 [English](kubernetes.md)
 
-独立 Chart 位于 `deploy/helm/ai-gateway`，运行原生控制面/Console，以及同 Pod 的 Gateway 和 Lyra Engine。PostgreSQL 与 Redis 是运维方独立管理的外部依赖；Chart 不创建、重置或删除这两类存储。Skymythos 等客户端通过 URL 和版本化 integration API 接入，不把 Lyra 业务源码或迁移 SQL 复制进自己的 Chart。
+`deploy/helm/ai-gateway` 部署带内嵌控制台的控制面与数据面。PostgreSQL 和 Redis 由外部管理。客户端通过版本化 integration API 接入。
+
+## 配置与部署布局
+
+在 values 文件中设置 `layout`。新装默认 `all`，一个 Rust 进程内嵌 Engine。`split` 在同一 Pod 中分别运行 Gateway、Engine 两个容器，`gateway-only` 仅提供推理。旧版首次升级保持 `split`，后续升级在未指定布局时保留已记录的值。单独切换布局前排空已接收请求。
+
+每个进程从 ConfigMap 获取一份带版本的 YAML，密钥从挂载文件读取。升级前将数据库曾覆盖的部署值迁到 `controlPlane.gatewayBaseURL`、`controlPlane.corsAllowedOrigins`、`controlPlane.llmGateway` 和 `controlPlane.modelCatalog`。后两项支持 `baseURL`、`existingSecret` 和 `apiKeySecretKey`（默认 `api-key`）。凭据独立于 values 存放。检查渲染文件，保留原 Secret 对象和 values 以便回退。
 
 ## 发布制品与前置条件
 
@@ -79,7 +85,7 @@ helm upgrade maas deploy/helm/ai-gateway -n maas \
 
 迁移失败会阻止 Helm，不自动重试。检查保留的 Job 和 PostgreSQL 错误，不通过删数据或切换 initialize 解决。Schema 成功应用后，普通镜像升级可保持 `migration.enabled=false`。Helm 回滚只改变镜像，不回滚数据库结构；使用兼容现有 Schema 的应用版本，或独立审核后的恢复流程。
 
-Engine 回执 PVC 标记 `helm.sh/resource-policy: keep`；既有 claim 不由 Chart 创建或接管。复用相同 release 名称、namespace、claim、PostgreSQL、Redis 和 Secret 引用，保留用户、身份绑定、API Key、余额、历史用量和未交付 Engine 回执。更换 Gateway 前先排空工作，Deployment 为共享单写卷使用 `Recreate`；不得通过删除保留卷解决升级错误。Secret 内容不写入 manifest 哈希；协调轮换后显式重启相关 Deployment，并验证新凭据。
+Engine 报告 PVC 标记 `helm.sh/resource-policy: keep`，既有 claim 由原运维方管理。复用原 release、命名空间、卷、数据库、Redis 与 Secret 引用，保留用户、身份绑定、API Key、余额、历史用量和未交付报告。更换网关前排空请求，Deployment 对单写卷使用 `Recreate`。不要删除保留卷来处理升级故障。更新 Secret 后修改 values 中的 `secretRevision`，触发相关工作负载重启并验证凭据。
 
 ## 验证
 
@@ -88,4 +94,4 @@ python3 deploy/helm/test-chart.py
 python3 deploy/test-migrations.py
 ```
 
-第一条仅渲染模板，需要 Helm 和 PyYAML。第二条使用本机已有的 `postgres:16-alpine` Docker 镜像，只创建并删除自己拥有的隔离数据库容器，检查拒绝重复初始化、可重复执行增量迁移，以及既有管理员、个人 API Key、平台设置和探针记录保留。可将 `AI_GATEWAY_MIGRATION_TEST_IMAGE` 指向本机已构建的迁移镜像，以验证打包后的运行器，而非源码挂载脚本。两者都不能证明 Kubernetes 调度、PVC 行为、Ingress TLS、真实 SSO 租户、供应商推理或存量安装升级成功；切流前仍须在目标环境验收。
+第一条仅渲染模板，需要 Helm 和 PyYAML。第二条使用本机已有的 `postgres:16-alpine` 镜像，仅创建并删除自己的隔离数据库容器，检查重复初始化拒绝、增量迁移幂等，以及管理员、个人 API Key、平台设置和探针记录保留。默认构建迁移镜像，也可以传入 `--config tests.yaml` 并在文件中用 `migration_image` 指定已有本地镜像。两者均不验证 Kubernetes 调度、PVC、Ingress TLS、真实 SSO、推理和存量升级，切流前还须在目标环境验收。

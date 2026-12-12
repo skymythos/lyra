@@ -13,7 +13,7 @@ use crate::{
     usage::{detect_family, extract_model},
 };
 
-const MAX_INTERNAL_BODY: usize = 20 * 1024 * 1024;
+pub(super) const MAX_INTERNAL_BODY: usize = 20 * 1024 * 1024;
 // Both keys carry the API-key hash tag so cluster Redis executes this atomically.
 const CLAIM_SCRIPT: &str = r#"
 if redis.call('EXISTS', KEYS[2]) == 1 then return 1 end
@@ -36,6 +36,24 @@ pub(crate) struct InternalRuntime {
 pub(crate) struct InternalCall {
     pub grant: Delegation,
     pub context: ExecutionContext,
+}
+
+impl InternalCall {
+    pub(super) fn validate_model(
+        &self,
+        path: &str,
+        body: &[u8],
+    ) -> Result<(), (StatusCode, &'static str)> {
+        let model = extract_model(detect_family(path), path, body);
+        let canonical_model = model.to_ascii_lowercase();
+        if canonical_model.starts_with("lyra/")
+            || canonical_model.starts_with("apigo/lyra-")
+            || !self.grant.allows(&model, &self.context)
+        {
+            return Err((StatusCode::FORBIDDEN, "delegated_model_not_allowed"));
+        }
+        Ok(())
+    }
 }
 
 impl InternalRuntime {
@@ -98,14 +116,9 @@ impl InternalRuntime {
             .await
             .map_err(|_| fail(StatusCode::BAD_REQUEST, "invalid_body"))?
             .to_bytes();
-        let model = extract_model(detect_family(&path), &path, &body);
-        let canonical_model = model.to_ascii_lowercase();
-        if canonical_model.starts_with("lyra/")
-            || canonical_model.starts_with("apigo/lyra-")
-            || !grant.allows(&model, &context)
-        {
-            return Err(fail(StatusCode::FORBIDDEN, "delegated_model_not_allowed"));
-        }
+        let call = InternalCall { grant, context };
+        call.validate_model(&path, &body)
+            .map_err(|(status, code)| fail(status, code))?;
         let names: Vec<_> = parts
             .headers
             .keys()
@@ -119,13 +132,10 @@ impl InternalRuntime {
             parts.headers.remove(name);
         }
         parts.headers.remove(hyper::header::AUTHORIZATION);
-        if let Ok(id) = context.call_id.parse() {
+        if let Ok(id) = call.context.call_id.parse() {
             parts.headers.insert("x-request-id", id);
         }
-        Ok((
-            Request::from_parts(parts, Full::new(body)),
-            InternalCall { grant, context },
-        ))
+        Ok((Request::from_parts(parts, Full::new(body)), call))
     }
 
     /// Claim only after fresh identity and policy checks; a Redis failure never

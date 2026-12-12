@@ -9,9 +9,9 @@ use uuid::Uuid;
 use crate::{
     adapters::{
         RuntimeIdentityStore, platform_http::PlatformHttpClient,
-        redis_identity::RedisIdentityStore, redis_quota::RedisQuotaCoordinator, runtime_secret,
+        redis_identity::RedisIdentityStore, redis_quota::RedisQuotaCoordinator,
     },
-    config::Config,
+    config::{Config, Remote},
     drain::{DrainController, Transition},
     gateway::{GatewayEngine, GatewayEngineConfig},
     identity::{L1Ttls, Resolver, ShardedL1},
@@ -31,20 +31,25 @@ use invalidation::InvalidationSubscriber;
 use quota_sync::QuotaSyncActor;
 use usage_reporter::{PlatformUsageUploader, UsageReporter};
 
-/// Assemble all production adapters and run until a signal or listener failure.
-pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
-    let tracer_provider = crate::logging::init()?;
-    let mut config = Config::from_process()?;
-    runtime_secret::apply(&mut config).await?;
-    config.validate()?;
+pub(crate) enum Orchestration {
+    Disabled,
+    Remote(Remote),
+    Local(lyra_engine::config::Config),
+}
 
+pub(crate) async fn run(
+    config: Config,
+    orchestration: Orchestration,
+    metrics_addr: Option<String>,
+    shutdown: CancellationToken,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let platform = PlatformHttpClient::new(
         Some(&config.platform_gateway_token),
         Duration::from_secs(3),
         1 << 20,
     )?;
     let redis = RedisIdentityStore::connect(
-        config.redis_addr.as_deref().unwrap_or_default(),
+        &config.redis_addr,
         &config.redis_password,
         config.redis_db,
         config.redis_tls,
@@ -65,15 +70,7 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         config.hydrate_cooldown,
     ));
 
-    let instance_id = format!(
-        "{}/{}",
-        config
-            .quota_instance_id
-            .as_deref()
-            .unwrap_or_default()
-            .trim(),
-        Uuid::now_v7()
-    );
+    let instance_id = format!("{}/{}", config.quota_instance_prefix, Uuid::now_v7());
     let mut quota_config = ManagerConfig::new(instance_id);
     quota_config.window_ms =
         i64::try_from(config.rate_limit_window.as_millis()).unwrap_or(i64::MAX);
@@ -83,10 +80,7 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut registry = Registry::default();
     let gateway_metrics = Arc::new(GatewayMetrics::register(&mut registry));
     let reporter = UsageReporter::new_observed(
-        PlatformUsageUploader::new(
-            platform.clone(),
-            config.usage_report_url.clone().unwrap_or_default(),
-        ),
+        PlatformUsageUploader::new(platform.clone(), config.usage_report_url.clone()),
         gateway_metrics.clone(),
     );
     let token_metrics = Arc::new(TokenMetricsPool::register(
@@ -111,33 +105,67 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             stream_idle_timeout: config.stream_idle_timeout,
             text_stream_conversion_enabled: config.text_stream_conversion_enabled,
             decision_routing_enabled: config.decision_routing_enabled,
-            trusted_xff_hops: config.trusted_xff_hops as usize,
+            trusted_xff_hops: config.trusted_xff_hops,
             platform_callback_token: Arc::from(config.platform_gateway_token.clone()),
             web_search: Some(web_search),
         },
         gateway_metrics.clone(),
         token_metrics.clone(),
     )
-    .with_supply(crate::gateway::supply::SupplyClient::from_report_url(
-        platform.clone(),
-        config.usage_report_url.as_deref().unwrap_or_default(),
-    ))
+    .with_supply(
+        crate::gateway::supply::SupplyClient::from_report_url(
+            platform.clone(),
+            &config.usage_report_url,
+        )
+        .or_else(|| {
+            crate::gateway::supply::SupplyClient::from_report_url(
+                platform,
+                &config.supply_default_report_url,
+            )
+        }),
+    )
     .with_drain(drain.clone());
-    let internal_runtime = if config.lyra_engine_url.trim().is_empty() {
-        None
-    } else {
-        engine.lyra = Some(Arc::new(crate::lyra::LyraProxy::new(
-            &config.lyra_engine_url,
-            &config.lyra_engine_token,
-            config.lyra_delegation_key.as_bytes(),
-            config.lyra_max_executions,
-        )?));
-        Some(Arc::new(crate::gateway::internal::InternalRuntime {
-            service_token: Arc::from(config.lyra_gateway_token.clone()),
-            delegation_key: Arc::from(config.lyra_delegation_key.as_bytes()),
-            redis: internal_redis,
-        }))
-    };
+    let mut internal_listener = None;
+    let mut local_engine = None;
+    let engine_background = CancellationToken::new();
+    match orchestration {
+        Orchestration::Disabled => {}
+        Orchestration::Remote(remote) => {
+            engine.lyra = Some(Arc::new(crate::lyra::LyraProxy::new(
+                &remote.engine_url,
+                &remote.engine_token,
+                config.lyra_delegation_key.as_bytes(),
+                config.lyra_max_executions,
+            )?));
+            internal_listener = Some((
+                remote.callback_listen,
+                Arc::new(crate::gateway::internal::InternalRuntime {
+                    service_token: Arc::from(remote.gateway_token),
+                    delegation_key: Arc::from(config.lyra_delegation_key.as_bytes()),
+                    redis: internal_redis,
+                }),
+            ));
+        }
+        Orchestration::Local(cfg) => {
+            let invoker = crate::gateway::local_invoker::invoker(
+                Arc::new(engine.clone()),
+                Arc::new(crate::gateway::internal::InternalRuntime {
+                    service_token: Arc::from(""),
+                    delegation_key: Arc::from(config.lyra_delegation_key.as_bytes()),
+                    redis: internal_redis,
+                }),
+            );
+            let options = Arc::new(
+                lyra_engine::service::assemble(&cfg, invoker, engine_background.clone()).await?,
+            );
+            engine.lyra = Some(Arc::new(crate::lyra::LyraProxy::local(
+                options.clone(),
+                config.lyra_delegation_key.as_bytes(),
+                config.lyra_max_executions,
+            )));
+            local_engine = Some(options);
+        }
+    }
     let engine = Arc::new(engine);
     let internal_engine = engine.clone();
     let application = server::handler(move |request| {
@@ -150,17 +178,17 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         drain_handler(drain.clone(), reporter.clone()),
     );
 
-    let shutdown = CancellationToken::new();
     let invalidation = InvalidationSubscriber::new(
-        config.redis_addr.as_deref().unwrap_or_default(),
+        &config.redis_addr,
         &config.redis_password,
         config.redis_db,
         config.redis_tls,
         l1,
     )?;
+    let actors_stop = CancellationToken::new();
     let invalidation_task = tokio::spawn(supervisor::supervise_actor(
         "invalidation",
-        shutdown.clone(),
+        actors_stop.clone(),
         supervisor::DEFAULT_RESTART_DELAY,
         Some(gateway_metrics.clone()),
         move |cancel| invalidation.clone().run(cancel),
@@ -170,7 +198,7 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let quota_metrics = gateway_metrics.clone();
     let quota_task = tokio::spawn(supervisor::supervise_actor(
         "quota_sync",
-        shutdown.clone(),
+        actors_stop.clone(),
         supervisor::DEFAULT_RESTART_DELAY,
         Some(gateway_metrics.clone()),
         move |cancel| {
@@ -179,7 +207,6 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                 .run(cancel)
         },
     ));
-    let signal_task = tokio::spawn(wait_for_shutdown_signal(shutdown.clone()));
     #[derive(Clone, Copy, Debug)]
     enum ListenerKind {
         Proxy,
@@ -189,8 +216,6 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     let mut servers = JoinSet::new();
     let proxy_config = server::ServerConfig::proxy(config.addr.clone(), config.shutdown_timeout);
-    let metrics_config =
-        server::ServerConfig::metrics(config.metrics_addr.clone(), config.shutdown_timeout);
     let proxy_shutdown = shutdown.clone();
     let proxy_drain = drain.clone();
     servers.spawn(async move {
@@ -205,14 +230,13 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             .await,
         )
     });
-    if let Some(internal_runtime) = internal_runtime {
+    if let Some((internal_addr, internal_runtime)) = internal_listener {
         let internal_handler = server::handler(move |request| {
             let engine = internal_engine.clone();
             let runtime = internal_runtime.clone();
             async move { engine.handle_internal(request, runtime).await }
         });
-        let internal_config =
-            server::ServerConfig::proxy(config.lyra_internal_addr.clone(), config.shutdown_timeout);
+        let internal_config = server::ServerConfig::proxy(internal_addr, config.shutdown_timeout);
         let internal_shutdown = shutdown.clone();
         let internal_drain = drain.clone();
         let internal_routes = server::internal_routes(internal_handler, drain.clone());
@@ -229,7 +253,8 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             )
         });
     }
-    if !config.metrics_addr.trim().is_empty() {
+    if let Some(metrics_addr) = metrics_addr {
+        let metrics_config = server::ServerConfig::metrics(metrics_addr, config.shutdown_timeout);
         let metrics_shutdown = shutdown.clone();
         servers.spawn(async move {
             (
@@ -271,6 +296,15 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             _ => {}
         }
     }
+    if let Some(options) = local_engine
+        && let Err(error) =
+            lyra_engine::service::shutdown_local(&options, config.shutdown_timeout).await
+        && run_error.is_none()
+    {
+        run_error = Some(error.into());
+    }
+    engine_background.cancel();
+    actors_stop.cancel();
     for (actor, task) in [
         ("quota_sync", quota_task),
         ("invalidation", invalidation_task),
@@ -288,7 +322,6 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             }
         }
     }
-    signal_task.abort();
     // A disconnected client's upstream drain may not have reached submit yet.
     // Wait for those request-owned tasks before observing reporter quiescence.
     let usage_completed = tokio::time::timeout(config.shutdown_timeout, async {
@@ -319,15 +352,6 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     );
     token_metrics.shutdown();
     drop(gateway_metrics);
-
-    if let Some(provider) = tracer_provider
-        && provider.shutdown().is_err()
-    {
-        tracing::warn!(
-            error_kind = "exporter_shutdown_failed",
-            "OTel trace shutdown failed"
-        );
-    }
 
     match run_error {
         Some(error) => Err(error),
@@ -418,20 +442,4 @@ fn plain_response(
         .header("content-type", content_type)
         .body(server::full_body(body))
         .expect("fixed runtime response is valid")
-}
-
-async fn wait_for_shutdown_signal(shutdown: CancellationToken) {
-    #[cfg(unix)]
-    {
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                .expect("install SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = terminate.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
-    shutdown.cancel();
 }

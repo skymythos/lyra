@@ -6,7 +6,10 @@ mod usage_lifecycle;
 
 use std::{
     convert::Infallible,
+    fs,
+    io::Write,
     net::TcpListener as StdTcpListener,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -69,12 +72,17 @@ impl<'a> IdentitySeed<'a> {
     }
 }
 
-struct GatewayProcess(Child, JoinHandle<()>, Arc<AtomicUsize>);
+struct GatewayProcess {
+    child: Child,
+    platform_task: JoinHandle<()>,
+    reports: Arc<AtomicUsize>,
+    _config_dir: tempfile::TempDir,
+}
 
 impl Drop for GatewayProcess {
     fn drop(&mut self) {
-        let _ = self.0.start_kill();
-        self.1.abort();
+        let _ = self.child.start_kill();
+        self.platform_task.abort();
     }
 }
 
@@ -101,7 +109,7 @@ async fn gateway_starts_without_platform_quota_sync() {
         "quota-v4-e2e/one",
     );
 
-    wait_for_health(gateway_port, &mut gateway.0).await;
+    wait_for_health(gateway_port, &mut gateway.child).await;
 }
 
 #[tokio::test]
@@ -132,7 +140,7 @@ async fn real_http_request_is_coordinated_directly_through_redis() {
         &redis_addr,
         "quota-v4-e2e/direct-redis",
     );
-    wait_for_health(gateway_port, &mut gateway.0).await;
+    wait_for_health(gateway_port, &mut gateway.child).await;
 
     let status = post_chat(gateway_port, credential, 1).await;
     assert_eq!(
@@ -140,7 +148,7 @@ async fn real_http_request_is_coordinated_directly_through_redis() {
         "real Gateway HTTP request must reach mock provider"
     );
     assert_eq!(
-        gateway.2.load(Ordering::SeqCst),
+        gateway.reports.load(Ordering::SeqCst),
         1,
         "response must follow Platform acknowledgement"
     );
@@ -194,8 +202,8 @@ async fn two_gateways_use_input_fallback_when_total_tpm_is_tight() {
     let metrics_two = free_port();
     let mut one = spawn_gateway(port_one, metrics_one, &redis_addr, "quota-v4-e2e/one");
     let mut two = spawn_gateway(port_two, metrics_two, &redis_addr, "quota-v4-e2e/two");
-    wait_for_health(port_one, &mut one.0).await;
-    wait_for_health(port_two, &mut two.0).await;
+    wait_for_health(port_one, &mut one.child).await;
+    wait_for_health(port_two, &mut two.child).await;
 
     let content = "x".repeat(179_000);
     let (first, second) = tokio::join!(
@@ -245,8 +253,8 @@ async fn hard_tpm_exhaustion_rejects_new_requests_on_both_instances() {
     let port_two = free_port();
     let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-hard/one");
     let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-hard/two");
-    wait_for_health(port_one, &mut one.0).await;
-    wait_for_health(port_two, &mut two.0).await;
+    wait_for_health(port_one, &mut one.child).await;
+    wait_for_health(port_two, &mut two.child).await;
 
     let (first, second) = tokio::join!(
         post_chat(port_one, credential, 1),
@@ -300,8 +308,8 @@ async fn concurrency_rejection_does_not_interrupt_inflight_request() {
         &redis_addr,
         "quota-v4-concurrency/two",
     );
-    wait_for_health(port_one, &mut one.0).await;
-    wait_for_health(port_two, &mut two.0).await;
+    wait_for_health(port_one, &mut one.child).await;
+    wait_for_health(port_two, &mut two.child).await;
 
     let first_credential = credential.to_owned();
     let first = tokio::spawn(async move { post_chat_stream(port_one, &first_credential).await });
@@ -337,8 +345,8 @@ async fn rpm_is_globally_exact_across_two_instances() {
     let port_two = free_port();
     let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-rpm/one");
     let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-rpm/two");
-    wait_for_health(port_one, &mut one.0).await;
-    wait_for_health(port_two, &mut two.0).await;
+    wait_for_health(port_one, &mut one.child).await;
+    wait_for_health(port_two, &mut two.child).await;
 
     let (first, second) = tokio::join!(
         post_chat(port_one, credential, 1),
@@ -376,8 +384,8 @@ async fn api_key_limit_constrains_only_its_api_key() {
     let port_two = free_port();
     let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-user/one");
     let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-user/two");
-    wait_for_health(port_one, &mut one.0).await;
-    wait_for_health(port_two, &mut two.0).await;
+    wait_for_health(port_one, &mut one.child).await;
+    wait_for_health(port_two, &mut two.child).await;
 
     assert_eq!(post_chat(port_one, credential, 1).await, 200);
     wait_for_provider_requests(provider_port, 1).await;
@@ -414,8 +422,8 @@ async fn different_api_keys_keep_independent_rpm_ledgers_across_two_instances() 
     let port_two = free_port();
     let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-multi-key/one");
     let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-multi-key/two");
-    wait_for_health(port_one, &mut one.0).await;
-    wait_for_health(port_two, &mut two.0).await;
+    wait_for_health(port_one, &mut one.child).await;
+    wait_for_health(port_two, &mut two.child).await;
 
     let (first, second) = tokio::join!(
         post_chat(port_one, first_seed.credential, 1),
@@ -477,8 +485,8 @@ async fn different_api_keys_hold_independent_rpm_across_two_instances() {
         &redis_addr,
         "quota-v4-shared-rpm/two",
     );
-    wait_for_health(port_one, &mut one.0).await;
-    wait_for_health(port_two, &mut two.0).await;
+    wait_for_health(port_one, &mut one.child).await;
+    wait_for_health(port_two, &mut two.child).await;
 
     let (first, second) = tokio::join!(
         post_chat_response(port_one, first_seed.credential, 1),
@@ -538,8 +546,8 @@ async fn different_api_keys_hold_independent_concurrency_across_two_instances() 
         &redis_addr,
         "quota-v4-shared-user/two",
     );
-    wait_for_health(port_one, &mut one.0).await;
-    wait_for_health(port_two, &mut two.0).await;
+    wait_for_health(port_one, &mut one.child).await;
+    wait_for_health(port_two, &mut two.child).await;
 
     let first_credential = first_seed.credential.to_owned();
     let inflight = tokio::spawn(async move { post_chat_stream(port_one, &first_credential).await });
@@ -612,7 +620,7 @@ async fn financial_limits_return_precise_402_without_calling_provider() {
         &redis_addr,
         "quota-v4-finance/all",
     );
-    wait_for_health(gateway_port, &mut gateway.0).await;
+    wait_for_health(gateway_port, &mut gateway.child).await;
 
     for (seed, code, message) in &cases {
         let response = post_chat_response(gateway_port, seed.credential, 1).await;
@@ -652,8 +660,8 @@ async fn elastic_rpm_is_bounded_once_globally_not_per_instance() {
     let port_two = free_port();
     let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-elastic/one");
     let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-elastic/two");
-    wait_for_health(port_one, &mut one.0).await;
-    wait_for_health(port_two, &mut two.0).await;
+    wait_for_health(port_one, &mut one.child).await;
+    wait_for_health(port_two, &mut two.child).await;
 
     assert_eq!(post_chat(port_one, credential, 1).await, 200);
     wait_for_provider_requests(provider_port, 1).await;
@@ -684,7 +692,7 @@ async fn redis_uncertainty_is_503_and_never_calls_provider() {
 
     let gateway_port = free_port();
     let mut gateway = spawn_gateway(gateway_port, free_port(), &redis_addr, "quota-v4-fault/one");
-    wait_for_health(gateway_port, &mut gateway.0).await;
+    wait_for_health(gateway_port, &mut gateway.child).await;
     assert_eq!(post_chat(gateway_port, credential, 1).await, 200);
     wait_for_provider_requests(provider_port, 1).await;
     redis.stop().await.expect("stop Redis Testcontainer");
@@ -726,7 +734,7 @@ async fn projected_limit_change_preserves_pending_usage_without_platform_sync() 
         &redis_addr,
         "quota-v4-config/one",
     );
-    wait_for_health(gateway_port, &mut gateway.0).await;
+    wait_for_health(gateway_port, &mut gateway.child).await;
     assert_eq!(post_chat(gateway_port, credential, 1).await, 200);
     wait_for_provider_requests(provider_port, 1).await;
 
@@ -746,23 +754,80 @@ fn spawn_gateway(
     instance_id: &str,
 ) -> GatewayProcess {
     let (platform_url, platform_task, reports) = spawn_platform_ack();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tclaw-gateway"));
-    command
+    let config_dir = tempfile::tempdir().expect("create Gateway fixture config directory");
+    let config = GatewayFixtureConfig {
+        gateway_port,
+        metrics_port,
+        redis_addr,
+        instance_prefix: &instance_id.replace('/', "-"),
+        usage_report_url: &platform_url,
+        quota_sync_interval: "10ms",
+        shutdown_timeout: "10s",
+    }
+    .write(config_dir.path());
+    let child = Command::new(env!("CARGO_BIN_EXE_tclaw-gateway"))
         .kill_on_drop(true)
         .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("ADDR", format!("127.0.0.1:{gateway_port}"))
-        .env("METRICS_ADDR", format!("127.0.0.1:{metrics_port}"))
-        .env("REDIS_ADDR", redis_addr)
-        .env("PLATFORM_USAGE_REPORT_URL", platform_url)
-        .env("GATEWAY_INSTANCE_ID", instance_id)
-        .env("RUST_LOG", "error")
-        .env("QUOTA_SYNC_INTERVAL", "10ms");
-    GatewayProcess(
-        command.spawn().expect("spawn Gateway"),
+        .arg("--config")
+        .arg(config)
+        .spawn()
+        .expect("spawn Gateway");
+    GatewayProcess {
+        child,
         platform_task,
         reports,
-    )
+        _config_dir: config_dir,
+    }
+}
+
+struct GatewayFixtureConfig<'a> {
+    gateway_port: u16,
+    metrics_port: u16,
+    redis_addr: &'a str,
+    instance_prefix: &'a str,
+    usage_report_url: &'a str,
+    quota_sync_interval: &'a str,
+    shutdown_timeout: &'a str,
+}
+
+impl GatewayFixtureConfig<'_> {
+    fn write(&self, directory: &Path) -> PathBuf {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let callback_file = "callback-token";
+        options
+            .open(directory.join(callback_file))
+            .expect("create callback token file")
+            .write_all(b"quota-e2e-callback")
+            .expect("write callback token");
+        let config = serde_json::json!({
+            "version": 1,
+            "mode": "ai-gateway",
+            "gateway": {
+                "listen": format!("127.0.0.1:{}", self.gateway_port),
+                "instance_prefix": self.instance_prefix,
+                "quota_sync_interval": self.quota_sync_interval,
+                "shutdown_timeout": self.shutdown_timeout,
+            },
+            "redis": {"addr": self.redis_addr},
+            "control_plane": {
+                "base_url": self.usage_report_url.strip_suffix("/usage/report").expect("fixture usage report URL"),
+                "callback_token_file": callback_file,
+                "usage_report_url": self.usage_report_url,
+                "hydrate_enabled": false,
+            },
+            "log": {"level": "error"},
+            "observability": {"metrics_listen": format!("127.0.0.1:{}", self.metrics_port)},
+        });
+        let path = directory.join("gateway.yaml");
+        fs::write(&path, config.to_string()).expect("write Gateway fixture config");
+        path
+    }
 }
 
 // This fixture only acknowledges receipt. It does not model Platform settlement.

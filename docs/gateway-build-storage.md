@@ -9,18 +9,7 @@
 Run product commands from the repository root. `make build-gateway` keeps the
 normal debug build. `make build-gateway-quick` uses an additional `quick` profile
 with 16 codegen units and LTO disabled. Published images retain the release
-profile and default AWS runtime secret support.
-
-To omit AWS Secrets Manager from a local build, use:
-
-```sh
-cargo build --locked --profile quick -p ai-gateway --bin tclaw-gateway --no-default-features
-```
-
-A build without `aws-runtime-secret` rejects a configured runtime secret source;
-it never silently skips loading configured credentials. OpenTelemetry remains
-available. Removing RocksDB does not remove the native TLS crypto dependency,
-so a C toolchain and CMake are still required.
+profile. Credentials come from mounted files in every build. OpenTelemetry remains available. Native TLS requires a C toolchain and CMake.
 
 The Gateway image uses cargo-chef to store dependency sources and compiled
 artifacts in ordinary image layers. The shared chef layer installs the toolchain's
@@ -159,18 +148,7 @@ simulate physical power loss or prove a particular filesystem's guarantees.
 
 产品命令从仓库根目录执行。`make build-gateway` 保留普通 debug 构建；
 `make build-gateway-quick` 使用新增的 `quick` profile，设置 16 个 codegen
-unit 并关闭 LTO。正式 release profile、默认 AWS runtime secret 支持以及
-发布镜像构建方式保持原有功能。
-
-不需要 AWS Secrets Manager 的本地构建可以使用：
-
-```sh
-cargo build --locked --profile quick -p ai-gateway --bin tclaw-gateway --no-default-features
-```
-
-未启用 `aws-runtime-secret` 的构建会拒绝已配置的 runtime secret 来源，
-不会静默跳过凭据加载。OpenTelemetry 继续可用。移除 RocksDB 不会移除 TLS
-原生加密依赖，因此仍需 C 工具链和 CMake。
+unit 并关闭 LTO。发布镜像使用 release profile。各构建均通过挂载文件读取凭据，支持 OpenTelemetry。原生 TLS 需要 C 工具链和 CMake。
 
 Gateway 镜像通过 cargo-chef 将依赖源码和编译产物保存在普通镜像层中。
 共享 chef 层提前安装工具链的 Clippy 和 rustfmt 组件，避免源码变化导致 planner

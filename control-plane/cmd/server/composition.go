@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"time"
+
 	consoleweb "github.com/apigo-labs/gateway-control-plane/console"
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
@@ -15,8 +17,6 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/service"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
-	"os"
-	"time"
 )
 
 import (
@@ -101,7 +101,7 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 	providerUpstreamService := service.NewProviderUpstreamService(providerUpstreamUsecase)
 	apiKeyHydrateService := service.NewAPIKeyHydrateService(apiKeyCacheWriter)
 	systemConfigRepo := data.NewSystemConfigRepo(dataData, logger)
-	systemConfigUsecase := biz.NewSystemConfigUsecase(systemConfigRepo, manager, liveLive, apiKeyCacheWriter, modelCatalogSource, logger)
+	systemConfigUsecase := biz.NewSystemConfigUsecase(systemConfigRepo, manager, liveLive)
 	webSearchRuntimeProjector := data.NewWebSearchRuntimeProjector(dataData)
 	webSearchRegistryUsecase := biz.NewWebSearchRegistryUsecase(systemConfigRepo, manager, webSearchRuntimeProjector)
 	systemConfigService := service.NewSystemConfigService(systemConfigUsecase, webSearchRegistryUsecase, bootstrap)
@@ -134,13 +134,9 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 		cleanup()
 		return nil, nil, err
 	}
-	integrationOption, err := composeIntegration(dataData, apiKeyCacheWriter, authUsecase)
-	if err != nil {
-		cleanup()
-		return nil, nil, err
-	}
 	httpServerOptions := []server.HTTPServersOption{
-		integrationOption,
+		composeIntegration(bootstrap.Integration, dataData, apiKeyCacheWriter, authUsecase),
+		server.WithConsoleConfig(bootstrap.Console),
 		server.WithRouteRegistrar(func(public, gateway *gin.RouterGroup) {
 			service.RegisterSupplyRoutes(public, gateway, supplyService)
 			service.RegisterLyraRoutes(public, lyraService)
@@ -150,10 +146,7 @@ func buildApp(bootstrap *conf.Bootstrap, confServer *conf.Server, confData *conf
 		server.WithSPA(spaFiles),
 		server.WithSpendBudgetRoutes(spendBudgetService),
 	}
-	// CONSOLE_DEV_PROXY points unmatched browser traffic at a local Vite dev
-	// server so frontend edits hot-reload on the single public port; it is
-	// appended last so its NoRoute fallback replaces the embedded SPA one.
-	if consoleDevProxy := os.Getenv("CONSOLE_DEV_PROXY"); consoleDevProxy != "" {
+	if consoleDevProxy := bootstrap.Console.DevProxyURL; consoleDevProxy != "" {
 		httpServerOptions = append(httpServerOptions, server.WithConsoleDevProxy(consoleDevProxy))
 	}
 	httpServers := server.NewHTTPServers(confServer, liveLive, auth, confData, platformMetrics, authService, platformService, identityUsecase, apiKeyService, projectService, catalogService, billingService, usageService, llmHealthService, logsService, chatService, modelToolBindingService, routingService, auditService, auditUsecase, idempotencyGate, gatewayService, providerUpstreamService, apiKeyHydrateService, systemConfigService, logger,

@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "node scripts/verify-tdesign-focus-patch.mjs && react-router dev --host 0.0.0.0",
+    "dev": "node scripts/verify-tdesign-focus-patch.mjs && react-router dev",
     "typecheck": "node scripts/verify-tdesign-focus-patch.mjs && react-router typegen && tsc --noEmit -p tsconfig.app.json",
     "build": "npm run typecheck && react-router build",
     "lint": "oxlint --threads 2 src",

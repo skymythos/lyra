@@ -5,3 +5,4 @@
 !control-plane/migrations/*.sql
 !deploy/
 !deploy/migrate.sh
+!deploy/migrate-connect.py

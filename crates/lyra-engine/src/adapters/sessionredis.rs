@@ -75,6 +75,21 @@ impl RedisStore {
                 .map_err(|_| EngineError::SessionStoreUnavailable)?,
         })
     }
+    pub(crate) async fn check_ready(&self) -> Result<(), EngineError> {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let mut connection = self.client.get_multiplexed_async_connection().await?;
+            redis::cmd("PING")
+                .query_async::<String>(&mut connection)
+                .await
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .filter(|pong| pong == "PONG")
+        .map(|_| ())
+        .ok_or(EngineError::SessionStoreUnavailable)
+    }
+
     async fn connection(
         &self,
         ctx: &RunContext,

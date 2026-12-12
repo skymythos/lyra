@@ -4,19 +4,17 @@ from contextlib import ExitStack
 from decimal import Decimal
 from pathlib import Path
 import json
-import os
 import secrets
-import shutil
 import subprocess
 import tempfile
 import urllib.request
 import uuid
 
 from test_usage_settlement_e2e import (
-    ROOT, PLATFORM, SCHEMA, PG_IMAGE, REDIS_IMAGE, PG_USER, PG_DATABASE,
-    MODEL_SLUG, UPSTREAM_MODEL, USAGE_PATH, ManagedServer, ProviderHandler,
-    api, check, clean_process_env, container_port, docker, healthy, port,
-    process, provision, stop_process, wait_until,
+    SCHEMA, PG_IMAGE, REDIS_IMAGE, PG_USER, PG_DATABASE,
+    MODEL_SLUG, UPSTREAM_MODEL, ManagedServer, ProviderHandler,
+    api, check, container_port, docker, fixture_binaries, gateway_config, healthy, platform_config, port,
+    process, provision, stop_process, wait_until, write_config,
 )
 
 
@@ -96,10 +94,7 @@ def run_case(public, gateway, fixture, provider_url):
 
 
 def main():
-    go_binary = Path(os.environ.get("USAGE_E2E_PLATFORM_BINARY", PLATFORM / "bin/server")).resolve()
-    gateway_binary = Path(os.environ.get("USAGE_E2E_GATEWAY_BINARY", ROOT / "target/debug/tclaw-gateway")).resolve()
-    check(go_binary.is_file() and gateway_binary.is_file(),
-          "build the current Go Platform and Rust Gateway binaries before this test")
+    go_binary, gateway_binary = fixture_binaries()
     identity = uuid.uuid4().hex[:12]
     pg_name, redis_name = f"models-e2e-pg-{identity}", f"models-e2e-redis-{identity}"
     created = []
@@ -110,9 +105,6 @@ def main():
         gateway_log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         fixture_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="models-e2e-")))
         config_dir = fixture_dir / "configs"
-        config_dir.mkdir()
-        for name in ("config.yaml", "manufacturers.yaml", "supply_provider_templates.yaml"):
-            shutil.copyfile(PLATFORM / "configs" / name, config_dir / name)
         try:
             docker("run", "--rm", "-d", "--name", pg_name,
                    "-e", f"POSTGRES_USER={PG_USER}", "-e", f"POSTGRES_DB={PG_DATABASE}",
@@ -131,39 +123,17 @@ def main():
             public_port, inner_port, gateway_port = port(), port(), port()
             public, inner, gateway = (f"http://127.0.0.1:{p}" for p in (public_port, inner_port, gateway_port))
             callback_token = secrets.token_hex(32)
-            platform_env = clean_process_env()
-            platform_env.update({
-                "HOME": str(fixture_dir),
-                "PLATFORM_ENV": "smoke", "PLATFORM_BOOTSTRAP_SECRET_ID": "",
-                "PLATFORM_AUTH_JWT_SECRET": secrets.token_hex(32),
-                "PLATFORM_AUTH_INTERNAL_API_TOKEN": secrets.token_hex(32),
-                "PLATFORM_CONFIG_ENCRYPT_KEY": secrets.token_hex(32),
-                "PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN": callback_token,
-                "PLATFORM_DATA_DATABASE_PRIMARY_DSN": f"postgres://{PG_USER}@127.0.0.1:{pg_port}/{PG_DATABASE}?sslmode=disable",
-                "PLATFORM_DATA_DATABASE_ANALYTICS_DSN": "",
-                "PLATFORM_DATA_REDIS_ADDR": f"127.0.0.1:{redis_port}",
-                "PLATFORM_DATA_REDIS_PASSWORD": "", "PLATFORM_DATA_REDIS_DB": "0",
-                "PLATFORM_DATA_REDIS_TLS": "false",
-                "PLATFORM_SERVER_PUBLIC_HTTP_ADDR": f"127.0.0.1:{public_port}",
-                "PLATFORM_SERVER_INTERNAL_HTTP_ADDR": f"127.0.0.1:{inner_port}",
-                "PLATFORM_DATA_MODEL_CATALOG_BASE_URL": "",
-                "PLATFORM_DATA_MODEL_CATALOG_API_KEY": "",
-            })
-            platform_proc = process(go_binary, fixture_dir, platform_env, platform_log, config_dir)
+            platform_file = platform_config(
+                config_dir, public_port, inner_port, gateway, pg_port, redis_port, callback_token
+            )
+            platform_proc = process(go_binary, fixture_dir, platform_log, platform_file)
             processes.append(platform_proc)
             wait_until(lambda: healthy(public), "Platform")
             fixture = provision(public, upstream.url)
-            gateway_env = clean_process_env()
-            gateway_env.update({
-                "HOME": str(fixture_dir),
-                "ADDR": f"127.0.0.1:{gateway_port}", "METRICS_ADDR": "",
-                "REDIS_ADDR": f"127.0.0.1:{redis_port}", "REDIS_PASSWORD": "", "REDIS_DB": "0",
-                "PLATFORM_GATEWAY_TOKEN": callback_token,
-                "PLATFORM_USAGE_REPORT_URL": inner + USAGE_PATH,
-                "PLATFORM_HYDRATE_URL": inner + "/inner/api/v1/apikey/hydrate",
-                "GATEWAY_INSTANCE_ID": "models-e2e-" + identity,
-            })
-            gateway_proc = process(gateway_binary, fixture_dir, gateway_env, gateway_log)
+            gateway_file = write_config(config_dir, "gateway.yaml", gateway_config(
+                gateway_port, redis_port, inner, "models-e2e-" + identity
+            ))
+            gateway_proc = process(gateway_binary, fixture_dir, gateway_log, gateway_file)
             processes.append(gateway_proc)
             wait_until(lambda: urllib.request.urlopen(gateway + "/health", timeout=1).status == 200, "Gateway")
             run_case(public, gateway, fixture, upstream.url)

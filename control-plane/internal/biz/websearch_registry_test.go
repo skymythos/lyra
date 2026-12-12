@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
-	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 )
 
@@ -61,7 +60,7 @@ func webSearchRegistryFixture() WebSearchRegistry {
 
 func newSystemConfigUsecaseForWebSearchTest(repo *webSearchRegistryRepoStub) (*SystemConfigUsecase, *configcrypt.Manager) {
 	crypt := configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-	return NewSystemConfigUsecase(repo, crypt, live.New(nil), nil, nil, log.DefaultLogger), crypt
+	return NewSystemConfigUsecase(repo, crypt, live.New(nil)), crypt
 }
 
 func TestSystemConfigWebSearchEncryptsMasksAndPreservesEmptySecrets(t *testing.T) {

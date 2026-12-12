@@ -20,20 +20,20 @@ PostgreSQL 归控制面所有。网关从 Redis 读取身份与路由投影，�
 
 ## 快速部署
 
-安装 Docker、Compose v2 或更新版本、Make 和 Python 3.11 或更新版本。在仓库根目录运行：
+安装 Docker、Compose v2 或更新版本、Make、Python 3.11 或更新版本，以及 PyYAML 6。在仓库根目录运行：
 
 ```sh
 make up
 make smoke
 ```
 
-第一条命令创建被 Git 忽略的 `.env`，或为已有文件补充缺失的 Lyra 配置而不轮换原有值；随后构建两个镜像，在空 PostgreSQL 卷上初始化 Schema，并等待五个服务健康。后续运行保留密钥和数据。首次镜像构建需要下载工具链与依赖，可能耗时数分钟。
+`make up` 在 `.local/deployment/current/` 下初始化私有配置，构建镜像，在空 PostgreSQL 卷上初始化数据库，并等待服务就绪。已有配置和数据会保留。使用旧版 `.env` 的安装请先[转换配置](docs/deployment.zh-CN.md)再升级。
 
 - 控制台与管理 API：<http://127.0.0.1:18888>
 - 推理网关：<http://127.0.0.1:8080>
 - 状态、日志、停止：`make status`、`make logs`、`make down`。
 
-端口默认绑定回环地址。部署不发布 PostgreSQL、Redis、控制面内部接口和指标端口。`make down` 保留命名卷。备份数据时一并妥善保存 `.env`，尤其是其中的加密密钥。
+端口默认绑定回环地址。部署不发布 PostgreSQL、Redis、控制面内部接口和指标端口。`make down` 保留命名卷。备份数据时一并妥善保存当前配置目录和密钥文件。
 
 ## 首次使用
 
@@ -72,13 +72,13 @@ make dev
 
 `make build` 先编译控制台，再将其嵌入 `control-plane/bin/server`，并构建 `target/debug/tclaw-gateway` 及 Rust 测试工具。`make release` 构建优化后的网关。各语言保留原生锁文件；仓库包含一个 Go module、一个 npm package 和主 Rust workspace。旧 outbox 转换工具使用隔离的 Rust workspace 和锁文件，因此普通构建不编译 RocksDB。参见[网关构建与存储](docs/gateway-build-storage.md#中文)。
 
-`make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 网关、Lyra Engine 和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
+`make dev` 在容器中启动 PostgreSQL 与 Redis，在宿主机运行 Go 服务、Rust 数据面和 Vite。Vite 提供 <http://127.0.0.1:5173>，并将 API 请求代理到 Go 服务。Ctrl-C 仅停止开发进程，依赖容器继续保留。切换到本地开发前先停止完整容器部署，释放应用端口。
 
-使用 `make dev-control-plane`、`make dev-gateway`、`python3 scripts/dev.py lyra-engine` 或 `make dev-console` 单独开发组件。Go 和 Rust 改动后需要重启进程，Vite 自动刷新前端。通过生成的 `.env` 调整端口；多个独立工作副本需要使用不同的 Compose 项目名、端口和网关实例 ID。
+使用 `make dev-control-plane`、`make dev-gateway`、`python3 scripts/dev.py lyra-engine` 或 `make dev-console` 单独开发组件。Go 和 Rust 改动后需要重启进程，Vite 自动刷新前端。在 `.local/deployment/current/native/` 中设置本地端口，在 `compose/settings.yaml` 中修改 Compose 端口映射。多个工作副本使用不同的项目名和宿主机端口。
 
 ## Lyra 模型
 
-Compose 默认使用共享 Rust 镜像启动独立 Lyra Engine。管理员可在控制台基于已有供给创建组合及 Auto 模型；获授权成员可在 Chat 选择模型，或通过 OpenAI Chat Completions、Responses 和 Anthropic Messages 调用 `lyra/<slug>`。每次底层模型调用均走网关正常的预留与用量结算；Engine 报告仅汇总执行，不重复收费。本版本不开放 `AI_GATEWAY_MODE=combined`。
+新装默认由一个 Rust 进程运行 Gateway 和 Lyra Engine（`mode: all`）。需要两个服务时，在新装前执行 `python3 scripts/init_env.py --layout split`。仅推理可选 `--layout gateway-only`。管理员可在控制台基于已有供给创建组合及 Auto 模型；获授权成员可在 Chat 选择模型，或通过 OpenAI Chat Completions、Responses 和 Anthropic Messages 调用 `lyra/<slug>`。每次底层模型调用均走网关正常的预留与用量结算；Engine 报告仅汇总执行，不重复收费。
 
 设置、授权、报告与升级见 [Lyra 指南](docs/lyra.zh-CN.md)，配置与测试见 [Engine 参考](crates/lyra-engine/README.zh-CN.md)。这些能力本身不代表真实供应商调用或部署验收已经完成。
 

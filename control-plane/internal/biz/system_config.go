@@ -5,25 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/netip"
-	"net/url"
 	"reflect"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf/live"
-	"github.com/apigo-labs/gateway-control-plane/internal/log"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
-	"github.com/apigo-labs/gateway-control-plane/internal/pkg/outboundurl"
 )
 
-// Well-known config keys stored in system_configs. Any other key set via the
-// admin API is rejected — this keeps the schema-less jsonb column typed.
+// Well-known config keys exposed by the internal administration API.
 const (
 	SystemConfigKeyLLMGateway      = "llm_gateway"
 	SystemConfigKeyGatewayInternal = "gateway_internal"
@@ -47,8 +41,6 @@ var WellKnownConfigKeys = []string{
 // sensitiveFieldPaths per config key. Encrypted at set-time, masked on read.
 // Paths use dot notation matching the JSON blob.
 var sensitiveFieldPaths = map[string][]string{
-	SystemConfigKeyLLMGateway:   {"api_key"},
-	SystemConfigKeyModelCatalog: {"api_key"},
 	SystemConfigKeyWebSearch: {
 		"providers.firecrawl.api_key",
 		"providers.exa.api_key",
@@ -57,12 +49,13 @@ var sensitiveFieldPaths = map[string][]string{
 	},
 }
 
-// SystemConfig is one row from system_configs.
+// SystemConfig represents a file-managed setting or a stored policy row.
 type SystemConfig struct {
 	Key       string
 	Value     json.RawMessage
 	UpdatedAt time.Time
 	Version   int
+	Source    string
 }
 
 // SystemConfigRepo is the persistence port.
@@ -72,41 +65,66 @@ type SystemConfigRepo interface {
 	Upsert(ctx context.Context, key string, value json.RawMessage, updatedBy *int64) error
 }
 
-// APIKeyConfigHydrator is the narrow runtime refresh needed after the unified
-// upstream changes.
-type APIKeyConfigHydrator interface {
-	HydrateAll(context.Context) (int, error)
-}
-
-// SystemConfigUsecase administers system-wide integration credentials and
-// rebuilds the runtime live snapshot on demand.
+// SystemConfigUsecase manages online business policy.
 type SystemConfigUsecase struct {
-	repo              SystemConfigRepo
-	crypt             *configcrypt.Manager
-	live              *live.Live
-	cache             APIKeyConfigHydrator
-	catalog           CatalogSyncer
-	log               *log.Helper
-	reloadMu          sync.Mutex
-	llmGatewayDirty   bool
-	modelCatalogDirty bool
+	repo     SystemConfigRepo
+	crypt    *configcrypt.Manager
+	live     *live.Live
+	reloadMu sync.Mutex
 }
 
-// NewSystemConfigUsecase constructs the usecase.
-func NewSystemConfigUsecase(repo SystemConfigRepo, crypt *configcrypt.Manager, l *live.Live, cache APIKeyConfigHydrator, catalog CatalogSyncer, logger log.Logger) *SystemConfigUsecase {
-	return &SystemConfigUsecase{repo: repo, crypt: crypt, live: l, cache: cache, catalog: catalog, log: log.NewHelper(logger)}
+func NewSystemConfigUsecase(repo SystemConfigRepo, crypt *configcrypt.Manager, l *live.Live) *SystemConfigUsecase {
+	return &SystemConfigUsecase{repo: repo, crypt: crypt, live: l}
+}
+
+var fileManagedConfigKeys = []string{
+	SystemConfigKeyLLMGateway,
+	SystemConfigKeyGatewayInternal,
+	SystemConfigKeyModelCatalog,
+	SystemConfigKeyWebSecurity,
+}
+
+func isFileManagedConfig(key string) bool {
+	return slices.Contains(fileManagedConfigKeys, key)
+}
+
+func fileManagedSystemConfig(key string, snap *live.Snapshot) (*SystemConfig, error) {
+	var value any
+	switch key {
+	case SystemConfigKeyLLMGateway:
+		cfg := snap.LLMGateway
+		if cfg.APIKey != "" {
+			cfg.APIKey = configcrypt.MaskedValue
+		}
+		value = cfg
+	case SystemConfigKeyModelCatalog:
+		cfg := snap.ModelCatalog
+		if cfg.APIKey != "" {
+			cfg.APIKey = configcrypt.MaskedValue
+		}
+		value = cfg
+	case SystemConfigKeyGatewayInternal:
+		value = map[string]string{"base_url": snap.GatewayInternalBaseURL}
+	case SystemConfigKeyWebSecurity:
+		value = conf.WebSecurity{AllowedOrigins: append([]string{}, snap.WebSecurity.AllowedOrigins...)}
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return &SystemConfig{Key: key, Value: raw, Source: "file"}, nil
 }
 
 // Set validates the key, encrypts sensitive fields, and upserts. Sensitive
 // paths that are missing or empty in the input are preserved from the
-// currently-stored row — this lets an operator update non-secret fields
-// (e.g. catalog base_url) via the admin UI without re-entering credentials the
-// UI could never show back to them (GetMasked replaces sensitive values with
-// "***"). An empty first-time install has no existing row, so nothing is
-// copied — the operator must provide secrets on the first Set for that key.
+// stored row. Operators can update non-secret WebSearch fields without
+// re-entering the provider credentials.
 func (uc *SystemConfigUsecase) Set(ctx context.Context, key string, value json.RawMessage, updatedBy *int64) error {
 	if !isWellKnown(key) {
 		return apierr.New(apierr.ValidationFailed, "unknown config key: "+key)
+	}
+	if isFileManagedConfig(key) {
+		return apierr.New(apierr.ValidationFailed, "configuration is file-managed and read-only")
 	}
 	if len(value) == 0 || string(value) == "null" {
 		return apierr.New(apierr.ValidationFailed, "value is required")
@@ -152,12 +170,13 @@ func (uc *SystemConfigUsecase) Set(ctx context.Context, key string, value json.R
 	return nil
 }
 
-// GetMasked returns the current stored value with sensitive fields replaced
-// by "***". Non-sensitive fields (base_url, from_email, etc.) come back
-// plaintext so operators can eyeball config without exposing secrets.
+// GetMasked returns the effective setting with configured secrets replaced by "***".
 func (uc *SystemConfigUsecase) GetMasked(ctx context.Context, key string) (*SystemConfig, error) {
 	if !isWellKnown(key) {
 		return nil, apierr.New(apierr.ValidationFailed, "unknown config key: "+key)
+	}
+	if isFileManagedConfig(key) {
+		return fileManagedSystemConfig(key, uc.live.Snapshot())
 	}
 	row, err := uc.repo.Get(ctx, key)
 	if err != nil {
@@ -170,7 +189,7 @@ func (uc *SystemConfigUsecase) GetMasked(ctx context.Context, key string) (*Syst
 	if err != nil {
 		return nil, apierr.New(apierr.InternalError, "mask").WithCause(err)
 	}
-	return &SystemConfig{Key: row.Key, Value: masked, UpdatedAt: row.UpdatedAt, Version: row.Version}, nil
+	return &SystemConfig{Key: row.Key, Value: masked, UpdatedAt: row.UpdatedAt, Version: row.Version, Source: "database"}, nil
 }
 
 // List returns every config in masked form.
@@ -179,20 +198,29 @@ func (uc *SystemConfigUsecase) List(ctx context.Context) ([]SystemConfig, error)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]SystemConfig, 0, len(rows))
+	out := make([]SystemConfig, 0, len(rows)+len(fileManagedConfigKeys))
+	snap := uc.live.Snapshot()
+	for _, key := range fileManagedConfigKeys {
+		config, err := fileManagedSystemConfig(key, snap)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *config)
+	}
 	for i := range rows {
+		if isFileManagedConfig(rows[i].Key) {
+			continue
+		}
 		masked, err := maskValue(rows[i].Value, sensitiveFieldPaths[rows[i].Key])
 		if err != nil {
 			continue
 		}
-		out = append(out, SystemConfig{Key: rows[i].Key, Value: masked, UpdatedAt: rows[i].UpdatedAt, Version: rows[i].Version})
+		out = append(out, SystemConfig{Key: rows[i].Key, Value: masked, UpdatedAt: rows[i].UpdatedAt, Version: rows[i].Version, Source: "database"})
 	}
 	return out, nil
 }
 
-// Reload reads every well-known row, decrypts sensitive fields, and swaps the
-// live snapshot with a fresh Snapshot built from bootstrap (fallback) merged
-// with DB values. Returns the new generation number.
+// Reload refreshes online business policy while retaining file-managed configuration.
 func (uc *SystemConfigUsecase) Reload(ctx context.Context, bootstrap *conf.Bootstrap) (int64, error) {
 	uc.reloadMu.Lock()
 	defer uc.reloadMu.Unlock()
@@ -205,41 +233,10 @@ func (uc *SystemConfigUsecase) Reload(ctx context.Context, bootstrap *conf.Boots
 		return 0, err
 	}
 	current := uc.live.Snapshot()
-	sameSnapshot := sameSystemConfigSnapshot(current, snap)
-	if sameSnapshot && !uc.llmGatewayDirty && !uc.modelCatalogDirty {
+	if sameSystemConfigSnapshot(current, snap) {
 		return current.Generation, nil
 	}
-	generation := current.Generation
-	if !sameSnapshot {
-		llmGatewayChanged := current == nil || !reflect.DeepEqual(current.LLMGateway, snap.LLMGateway)
-		modelCatalogChanged := current == nil || !reflect.DeepEqual(current.ModelCatalog, snap.ModelCatalog)
-		generation = uc.live.Swap(snap)
-		if llmGatewayChanged {
-			uc.llmGatewayDirty = true
-		}
-		if modelCatalogChanged {
-			uc.modelCatalogDirty = true
-		}
-	}
-	var catalogRefreshErr error
-	if uc.modelCatalogDirty && uc.catalog != nil {
-		catalogRefreshErr = uc.catalog.Refresh(ctx)
-	}
-	if uc.llmGatewayDirty || uc.modelCatalogDirty {
-		if uc.cache != nil {
-			if _, err := uc.cache.HydrateAll(ctx); err != nil {
-				return generation, fmt.Errorf("refresh API key gateway snapshots: %w", err)
-			}
-		}
-		uc.llmGatewayDirty = false
-		if catalogRefreshErr == nil {
-			uc.modelCatalogDirty = false
-		}
-	}
-	if catalogRefreshErr != nil {
-		return generation, fmt.Errorf("refresh model catalog: %w", catalogRefreshErr)
-	}
-	return generation, nil
+	return uc.live.Swap(snap), nil
 }
 
 func sameSystemConfigSnapshot(left, right *live.Snapshot) bool {
@@ -251,12 +248,10 @@ func sameSystemConfigSnapshot(left, right *live.Snapshot) bool {
 	return reflect.DeepEqual(l, r)
 }
 
-// ApplyDBOverlay overwrites snap's sub-trees with DB rows for each well-known
-// key present in rows. Sensitive fields are decrypted via crypt. Exported so
-// the pre-composition bootstrap path in main.go can reuse the same logic.
+// ApplyDBOverlay applies only online business policy at startup and on reload.
 func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt.Manager) error {
 	for _, r := range rows {
-		if !isWellKnown(r.Key) {
+		if !isWellKnown(r.Key) || isFileManagedConfig(r.Key) {
 			continue
 		}
 		if len(r.Value) == 0 {
@@ -274,45 +269,6 @@ func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt
 			return fmt.Errorf("system_config %s: remarshal: %w", r.Key, err)
 		}
 		switch r.Key {
-		case SystemConfigKeyLLMGateway:
-			var v conf.LLMGateway
-			if err := json.Unmarshal(plain, &v); err != nil {
-				return fmt.Errorf("llm_gateway decode: %w", err)
-			}
-			if strings.TrimSpace(v.APIKey) == "" {
-				return fmt.Errorf("llm_gateway api_key is required")
-			}
-			if _, err := outboundurl.ValidateGatewayBaseURL(v.BaseURL); err != nil {
-				return fmt.Errorf("llm_gateway base_url: %w", err)
-			}
-			snap.LLMGateway = v
-		case SystemConfigKeyGatewayInternal:
-			var v struct {
-				BaseURL string `json:"base_url"`
-			}
-			if err := json.Unmarshal(plain, &v); err != nil {
-				return fmt.Errorf("gateway_internal decode: %w", err)
-			}
-			if err := validateGatewayInternalBaseURL(v.BaseURL); err != nil {
-				return fmt.Errorf("gateway_internal base_url: %w", err)
-			}
-			snap.GatewayInternalBaseURL = strings.TrimRight(strings.TrimSpace(v.BaseURL), "/")
-		case SystemConfigKeyModelCatalog:
-			assumeTextOutputWhenMissing := snap.ModelCatalog.AssumeTextOutputWhenMissing
-			var v conf.ModelCatalog
-			if err := json.Unmarshal(plain, &v); err != nil {
-				return fmt.Errorf("model_catalog decode: %w", err)
-			}
-			if strings.TrimSpace(v.APIKey) == "" {
-				return fmt.Errorf("model_catalog api_key is required")
-			}
-			if _, err := outboundurl.ValidateModelCatalogBaseURL(v.BaseURL); err != nil {
-				return fmt.Errorf("model_catalog base_url: %w", err)
-			}
-			if v.AssumeTextOutputWhenMissing == nil {
-				v.AssumeTextOutputWhenMissing = assumeTextOutputWhenMissing
-			}
-			snap.ModelCatalog = v
 		case SystemConfigKeyChat:
 			if err := validateSystemConfigMap(SystemConfigKeyChat, m); err != nil {
 				return fmt.Errorf("chat validation: %w", err)
@@ -337,15 +293,6 @@ func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt
 			}
 			v.Emails = normalized
 			snap.LoginAllowlist = v
-		case SystemConfigKeyWebSecurity:
-			if err := validateSystemConfigMap(SystemConfigKeyWebSecurity, m); err != nil {
-				return fmt.Errorf("web_security validation: %w", err)
-			}
-			origins, ok := m["allowed_origins"].([]string)
-			if !ok {
-				return fmt.Errorf("web_security allowed_origins normalization failed")
-			}
-			snap.WebSecurity = conf.WebSecurity{AllowedOrigins: append([]string(nil), origins...)}
 		case SystemConfigKeyWebSearch:
 			if err := validateSystemConfigMap(SystemConfigKeyWebSearch, m); err != nil {
 				return fmt.Errorf("web_search validation: %w", err)
@@ -356,31 +303,7 @@ func ApplyDBOverlay(snap *live.Snapshot, rows []SystemConfig, crypt *configcrypt
 }
 
 func validateSystemConfigMap(key string, m map[string]any) error {
-	required := func(path string) error {
-		v, ok := readPath(m, path)
-		if !ok || strings.TrimSpace(fmt.Sprint(v)) == "" || v == configcrypt.MaskedValue {
-			return apierr.New(apierr.ValidationFailed, path+" is required")
-		}
-		return nil
-	}
 	switch key {
-	case SystemConfigKeyModelCatalog:
-		if _, legacy := m["allowed_hosts"]; legacy {
-			return apierr.New(apierr.ValidationFailed, "allowed_hosts is no longer supported")
-		}
-		if err := required("api_key"); err != nil {
-			return err
-		}
-		if raw, exists := m["assume_text_output_when_missing"]; exists {
-			if _, ok := raw.(bool); !ok {
-				return apierr.New(apierr.ValidationFailed, "assume_text_output_when_missing must be a boolean")
-			}
-		}
-		v, _ := readPath(m, "base_url")
-		if _, err := outboundurl.ValidateModelCatalogBaseURL(fmt.Sprint(v)); err != nil {
-			return apierr.New(apierr.ValidationFailed, "base_url must use HTTPS for a hostname or HTTP(S) for a unicast IPv4 address").WithCause(err)
-		}
-		return nil
 	case SystemConfigKeyChat:
 		if len(m) != 1 {
 			return apierr.New(apierr.ValidationFailed, "chat only accepts the default_model_slug field")
@@ -394,30 +317,6 @@ func validateSystemConfigMap(key string, m map[string]any) error {
 			return apierr.New(apierr.ValidationFailed, "default_model_slug is invalid")
 		}
 		m["default_model_slug"] = strings.TrimSpace(value)
-		return nil
-	case SystemConfigKeyLLMGateway:
-		if _, legacy := m["gateway_token"]; legacy {
-			return apierr.New(apierr.ValidationFailed, "gateway_token is infrastructure-owned; use api_key for the external LLM Gateway")
-		}
-		if err := required("api_key"); err != nil {
-			return err
-		}
-		v, _ := readPath(m, "base_url")
-		if _, err := outboundurl.ValidateGatewayBaseURL(fmt.Sprint(v)); err != nil {
-			return apierr.New(apierr.ValidationFailed, "base_url must be an HTTP(S) origin with a valid hostname or unicast IPv4 address").WithCause(err)
-		}
-		return nil
-	case SystemConfigKeyGatewayInternal:
-		if len(m) != 1 {
-			return apierr.New(apierr.ValidationFailed, "gateway_internal only supports base_url")
-		}
-		v, ok := m["base_url"]
-		if !ok {
-			return apierr.New(apierr.ValidationFailed, "base_url is required")
-		}
-		if err := validateGatewayInternalBaseURL(fmt.Sprint(v)); err != nil {
-			return apierr.New(apierr.ValidationFailed, "base_url must be an HTTP(S) origin without credentials, path, query, or fragment").WithCause(err)
-		}
 		return nil
 	case SystemConfigKeyLoginAllowlist:
 		if len(m) != 1 {
@@ -444,31 +343,6 @@ func validateSystemConfigMap(key string, m map[string]any) error {
 			return apierr.New(apierr.ValidationFailed, err.Error()).WithCause(err)
 		}
 		m["emails"] = normalized
-	case SystemConfigKeyWebSecurity:
-		if len(m) != 1 {
-			return apierr.New(apierr.ValidationFailed, "web_security only accepts the allowed_origins field")
-		}
-		raw, exists := m["allowed_origins"]
-		if !exists {
-			return apierr.New(apierr.ValidationFailed, "allowed_origins is required")
-		}
-		items, ok := raw.([]any)
-		if !ok {
-			return apierr.New(apierr.ValidationFailed, "allowed_origins must be an array of strings")
-		}
-		origins := make([]string, 0, len(items))
-		for _, item := range items {
-			origin, ok := item.(string)
-			if !ok {
-				return apierr.New(apierr.ValidationFailed, "allowed_origins must contain only strings")
-			}
-			origins = append(origins, origin)
-		}
-		normalized, err := validateAndNormalizeAllowedOrigins(origins)
-		if err != nil {
-			return apierr.New(apierr.ValidationFailed, err.Error()).WithCause(err)
-		}
-		m["allowed_origins"] = normalized
 	case SystemConfigKeyWebSearch:
 		if len(m) != 2 {
 			return apierr.New(apierr.ValidationFailed, "web_search only accepts schema_version and providers")
@@ -521,108 +395,6 @@ func validateSystemConfigMap(key string, m map[string]any) error {
 		for key, value := range normalizedMap {
 			m[key] = value
 		}
-	}
-	return nil
-}
-
-func validateAndNormalizeAllowedOrigins(origins []string) ([]string, error) {
-	if len(origins) == 0 {
-		return nil, fmt.Errorf("allowed_origins must not be empty")
-	}
-	if len(origins) > 100 {
-		return nil, fmt.Errorf("allowed_origins must contain at most 100 origins")
-	}
-	normalized := make([]string, 0, len(origins))
-	seen := make(map[string]struct{}, len(origins))
-	for _, raw := range origins {
-		origin := strings.TrimSpace(raw)
-		if origin == "" || origin == "*" || strings.EqualFold(origin, "null") {
-			return nil, fmt.Errorf("allowed origin must be an exact http or https origin")
-		}
-		if len(origin) > 2048 || strings.ContainsAny(origin, "\x00\r\n") {
-			return nil, fmt.Errorf("allowed origin is invalid")
-		}
-		u, err := url.Parse(origin)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
-			u.User != nil || u.Opaque != "" || u.Path != "" || u.RawPath != "" ||
-			u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" {
-			return nil, fmt.Errorf("allowed origin must be scheme://host[:port] without credentials, path, query or fragment")
-		}
-		canonical, err := serializeASCIIOrigin(u)
-		if err != nil {
-			return nil, err
-		}
-		if _, duplicate := seen[canonical]; duplicate {
-			return nil, fmt.Errorf("allowed_origins contains duplicate origin: %s", canonical)
-		}
-		seen[canonical] = struct{}{}
-		normalized = append(normalized, canonical)
-	}
-	return normalized, nil
-}
-
-func serializeASCIIOrigin(u *url.URL) (string, error) {
-	for _, b := range []byte(u.Host) {
-		if b >= 0x80 {
-			return "", fmt.Errorf("allowed origin host must use ASCII")
-		}
-	}
-	if strings.Contains(u.Host, "%") {
-		return "", fmt.Errorf("allowed origin host must not use percent encoding")
-	}
-	hostname := strings.ToLower(u.Hostname())
-	if addr, err := netip.ParseAddr(hostname); err == nil {
-		if addr.Is4In6() {
-			return "", fmt.Errorf("allowed origin host must not use IPv4-mapped IPv6")
-		}
-		hostname = addr.String()
-	} else if isLegacyNumericIPHost(hostname) {
-		return "", fmt.Errorf("allowed origin host uses a legacy numeric IP format")
-	}
-	port := u.Port()
-	if port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return "", fmt.Errorf("allowed origin port is invalid")
-		}
-		if (u.Scheme == "http" && n == 80) || (u.Scheme == "https" && n == 443) {
-			port = ""
-		} else {
-			port = strconv.Itoa(n)
-		}
-	}
-	authority := hostname
-	if strings.Contains(hostname, ":") {
-		authority = "[" + hostname + "]"
-	}
-	if port != "" {
-		authority = net.JoinHostPort(hostname, port)
-	}
-	return u.Scheme + "://" + authority, nil
-}
-
-func isLegacyNumericIPHost(hostname string) bool {
-	if hostname == "" {
-		return false
-	}
-	for _, ch := range hostname {
-		if (ch < '0' || ch > '9') && ch != '.' {
-			return false
-		}
-	}
-	return true
-}
-
-func validateGatewayInternalBaseURL(raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("URL must be an absolute HTTP(S) origin")
-	}
-	if u.Path != "" && u.Path != "/" {
-		return fmt.Errorf("URL must not contain a path")
-	}
-	if strings.HasSuffix(u.Host, ":") {
-		return fmt.Errorf("URL must use a valid port")
 	}
 	return nil
 }

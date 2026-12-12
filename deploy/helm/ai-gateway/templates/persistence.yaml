@@ -1,4 +1,4 @@
-{{- if not .Values.persistence.existingClaim }}
+{{- if and (not .Values.persistence.existingClaim) (ne (include "ai-gateway.layout" .) "gateway-only") }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

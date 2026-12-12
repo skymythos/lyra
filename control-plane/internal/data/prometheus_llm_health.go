@@ -66,9 +66,11 @@ func NewPrometheusLLMHealthMetrics(c *conf.Data) *PrometheusLLMHealthMetrics {
 		}
 	}
 	clientTimeout := max(timeout, trendTimeout)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
 	return &PrometheusLLMHealthMetrics{
 		baseURL: baseURL, runtimeDatabase: runtimeDatabase, instanceDatabase: instanceDatabase,
-		client: &http.Client{Timeout: clientTimeout}, timeout: timeout, trendTimeout: trendTimeout,
+		client: &http.Client{Timeout: clientTimeout, Transport: transport}, timeout: timeout, trendTimeout: trendTimeout,
 		trendCache: make(map[string]trendCacheEntry),
 	}
 }

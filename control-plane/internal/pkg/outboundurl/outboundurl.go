@@ -45,6 +45,14 @@ func ValidateModelCatalogBaseURL(raw string) (*url.URL, error) {
 	return validateManagedBaseURL(raw, true, false)
 }
 
+func ValidateGatewayBaseURLSyntax(raw string) (*url.URL, error) {
+	return validateManagedBaseURLWithLookup(raw, false, true, nil)
+}
+
+func ValidateModelCatalogBaseURLSyntax(raw string) (*url.URL, error) {
+	return validateManagedBaseURLWithLookup(raw, true, false, nil)
+}
+
 func validateManagedBaseURL(raw string, allowPath, allowHTTPHostname bool) (*url.URL, error) {
 	return validateManagedBaseURLWithLookup(raw, allowPath, allowHTTPHostname, net.DefaultResolver.LookupIPAddr)
 }
@@ -76,6 +84,9 @@ func validateManagedBaseURLWithLookup(raw string, allowPath, allowHTTPHostname b
 		return u, nil
 	}
 	if scheme == "https" {
+		if lookup == nil {
+			return u, nil
+		}
 		return validatePublicHTTPS(raw, lookup)
 	}
 	if allowHTTPHostname {

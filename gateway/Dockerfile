@@ -46,9 +46,6 @@ RUN apt-get update \
 
 COPY --from=builder /out/tclaw-gateway /usr/local/bin/tclaw-gateway
 
-ENV ADDR=:8080 \
-    METRICS_ADDR=:9090
-
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 COPY LICENSE /usr/share/licenses/ai-gateway/LICENSE
 

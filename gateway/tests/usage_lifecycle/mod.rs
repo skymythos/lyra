@@ -251,16 +251,19 @@ async fn run_scenario(scenario: Scenario) {
         let directory = tempfile::tempdir().unwrap();
         let gateway_port = free_port();
         let metrics_port = free_port();
+        let config = GatewayFixtureConfig {
+            gateway_port,
+            metrics_port,
+            redis_addr: &redis_addr,
+            instance_prefix: "usage-lifecycle-fixture",
+            usage_report_url: &format!("http://127.0.0.1:{}/usage/report", reports.http.port),
+            quota_sync_interval: "20ms",
+            shutdown_timeout: if matches!(scenario, Scenario::ShutdownDeadline) { "200ms" } else { "3s" },
+        }
+        .write(directory.path());
         let mut gateway = Command::new(env!("CARGO_BIN_EXE_tclaw-gateway"));
         gateway.kill_on_drop(true).env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("ADDR", format!("127.0.0.1:{gateway_port}"))
-            .env("METRICS_ADDR", format!("127.0.0.1:{metrics_port}"))
-            .env("REDIS_ADDR", &redis_addr)
-            .env("PLATFORM_USAGE_REPORT_URL", format!("http://127.0.0.1:{}/usage/report", reports.http.port))
-            .env("GATEWAY_INSTANCE_ID", "usage-lifecycle-fixture")
-            .env("RUST_LOG", "error")
-            .args(["--shutdown-timeout", if matches!(scenario, Scenario::ShutdownDeadline) { "200ms" } else { "3s" }])
+            .arg("--config").arg(config)
             .current_dir(directory.path()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut gateway = gateway.spawn().unwrap();
         wait_for_health(gateway_port, &mut gateway).await;

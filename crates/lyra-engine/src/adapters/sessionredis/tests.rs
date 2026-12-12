@@ -19,12 +19,18 @@ fn keys_match_fixed_go_hash_tag_and_scope_isolation() {
     );
     assert_ne!(digest("a\0b", "c"), digest("a", "b\0c\0"));
 }
-/// Explicitly use a temporary Redis for this test; ignore it when unconfigured to avoid writing to an existing service.
+
+fn redis_fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/lyra-test")
+        .join(name)
+}
+
 #[tokio::test]
-#[ignore = "requires LYRA_ADAPTER_TEST_REDIS pointing to a disposable Redis"]
+#[ignore = "requires a disposable Redis URL file"]
 async fn real_redis_claim_race_parent_immutability_and_client_owner_fence() {
-    let url = std::env::var("LYRA_ADAPTER_TEST_REDIS").unwrap();
-    let store = Arc::new(RedisStore::new(&url).unwrap());
+    let url = std::fs::read_to_string(redis_fixture("redis-url")).unwrap();
+    let store = Arc::new(RedisStore::new(url.trim()).unwrap());
     let root = SessionRef {
         scope_id: "apikey:one".into(),
         session_id: format!("fixture-{}", std::process::id()),
@@ -152,12 +158,12 @@ async fn assert_client_owner_fence(store: &RedisStore, scope_id: String, session
 }
 
 #[tokio::test]
-#[ignore = "requires LYRA_ADAPTER_TEST_REDIS_TLS and LYRA_ADAPTER_TEST_REDIS_CA for a disposable TLS Redis"]
+#[ignore = "requires a disposable TLS Redis URL file and CA certificate"]
 async fn real_redis_tls_accepts_trusted_root_and_rejects_untrusted_certificate() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let url = std::env::var("LYRA_ADAPTER_TEST_REDIS_TLS").unwrap();
-    let certificate = std::fs::read(std::env::var("LYRA_ADAPTER_TEST_REDIS_CA").unwrap()).unwrap();
-    let store = RedisStore::with_root_certificate(&url, certificate).unwrap();
+    let url = std::fs::read_to_string(redis_fixture("redis-tls-url")).unwrap();
+    let certificate = std::fs::read(redis_fixture("redis-ca.pem")).unwrap();
+    let store = RedisStore::with_root_certificate(url.trim(), certificate).unwrap();
     let reference = ClientSessionRef {
         version: 1,
         scope_id: "apikey:tls".into(),
@@ -200,7 +206,7 @@ async fn real_redis_tls_accepts_trusted_root_and_rejects_untrusted_certificate()
             .model,
         "claude"
     );
-    let untrusted = RedisStore::new(&url).unwrap();
+    let untrusted = RedisStore::new(url.trim()).unwrap();
     assert_eq!(
         untrusted
             .claim_client(

@@ -3,9 +3,9 @@ package observability
 
 import (
 	"context"
+	"net/http"
 	"net/url"
-	"os"
-	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -18,9 +18,8 @@ import (
 // Init installs W3C propagation even when exporting is disabled. An empty
 // endpoint is an intentional no-op so telemetry can never become a startup
 // dependency.
-func Init(ctx context.Context, serviceName string) (func(context.Context) error, error) {
+func Init(ctx context.Context, serviceName, endpoint string) (func(context.Context) error, error) {
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
-	endpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
 	if endpoint == "" {
 		return func(context.Context) error { return nil }, nil
 	}
@@ -29,7 +28,16 @@ func Init(ctx context.Context, serviceName string) (func(context.Context) error,
 		parsed.Path = "/v1/traces"
 		endpoint = parsed.String()
 	}
-	exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint))
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	exporter, err := otlptracehttp.New(ctx,
+		otlptracehttp.WithEndpointURL(endpoint),
+		otlptracehttp.WithHTTPClient(&http.Client{
+			Transport:     transport,
+			Timeout:       10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}),
+	)
 	if err != nil {
 		return func(context.Context) error { return nil }, err
 	}

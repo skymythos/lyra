@@ -5,7 +5,7 @@ import re
 import urllib.error
 import urllib.request
 
-from init_env import load_env
+from init_env import active_config, load_yaml
 
 
 def get(url: str, expected: int = 200) -> bytes:
@@ -20,9 +20,14 @@ def get(url: str, expected: int = 200) -> bytes:
 
 
 def main() -> None:
-    env = load_env()
-    cp = "http://127.0.0.1:" + env.get("CONTROL_PLANE_PORT", "18888")
-    gw = "http://127.0.0.1:" + env.get("GATEWAY_PORT", "8080")
+    settings = load_yaml(active_config() / "compose" / "settings.yaml")
+    host = settings["bind_address"]
+    if host in ("0.0.0.0", "::", ""):
+        host = "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
+    cp = f"http://{host}:{settings['ports']['CONTROL_PLANE_PORT']}"
+    gw = f"http://{host}:{settings['ports']['GATEWAY_PORT']}"
     get(cp + "/healthz")
     get(gw + "/health")
     get(gw + "/ready")

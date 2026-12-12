@@ -1,4 +1,4 @@
-{{- range $component, $port := dict "control-plane" 18888 "internal" 18889 "gateway" 8080 }}
+{{- range $component, $port := dict "control-plane" .Values.ports.controlPlane "internal" .Values.ports.internal "gateway" .Values.ports.gateway }}
 ---
 apiVersion: v1
 kind: Service

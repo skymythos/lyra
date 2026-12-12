@@ -37,13 +37,30 @@ def render(overrides=None, upgrade=False, failure=False):
             for item in yaml.safe_load_all(result.stdout) if item}
 
 
+def pod_spec(objects, component):
+    return objects["Deployment", "maas-ai-gateway-" + component]["spec"]["template"]["spec"]
+
+
+def configuration(objects, component, filename=None):
+    data = objects["ConfigMap", "maas-ai-gateway-" + component + "-config"]["data"]
+    return yaml.safe_load(data[filename or component + ".yaml"])
+
+
+def projected_items(pod, volume):
+    data = next(item["projected"] for item in pod["volumes"] if item["name"] == volume)
+    assert data["defaultMode"] == 0o440
+    return {item["path"]: (source["secret"]["name"], item["key"]) for source in data["sources"]
+            for item in source["secret"]["items"]}
+
+
 class IndependentChartTests(unittest.TestCase):
     def test_default_has_no_sso_integration_or_migration(self):
         objects = render()
         self.assertFalse(any(kind in ("Secret", "Job", "StatefulSet") for kind, _ in objects))
-        pod = objects["Deployment", "maas-ai-gateway-control-plane"]["spec"]["template"]["spec"]
-        env = pod["containers"][0]["env"]
-        self.assertFalse(any(item["name"].startswith(("PLATFORM_OIDC_", "PLATFORM_INTEGRATION_")) for item in env))
+        config = configuration(objects, "control-plane")
+        self.assertNotIn("oidc", config)
+        self.assertNotIn("integration", config)
+        self.assertNotIn("env", pod_spec(objects, "control-plane")["containers"][0])
         self.assertEqual(objects["Service", "maas-ai-gateway-internal"]["spec"]["type"], "ClusterIP")
         policy = objects["NetworkPolicy", "maas-ai-gateway-control-plane"]["spec"]
         internal = next(rule for rule in policy["ingress"] if rule["ports"][0]["port"] == 18889)
@@ -62,12 +79,84 @@ class IndependentChartTests(unittest.TestCase):
         item = values()
         item["integration"] = {"enabled": True, "installationID": "platform-test", "issuer": "https://identity.example.test/oidc", "existingSecret": "integration"}
         item["oidc"] = {"enabled": True, "issuer": "https://identity.example.test/oidc", "clientID": "maas", "redirectURL": "https://maas.example.test/api/v1/auth/oidc/callback", "existingSecret": "oidc"}
-        pod = render(item)["Deployment", "maas-ai-gateway-control-plane"]["spec"]["template"]["spec"]
-        env = {value["name"]: value for value in pod["containers"][0]["env"]}
-        self.assertEqual(env["PLATFORM_INTEGRATION_TOKEN"]["valueFrom"]["secretKeyRef"]["name"], "integration")
-        self.assertEqual(env["PLATFORM_OIDC_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"]["name"], "oidc")
+        objects = render(item)
+        config = configuration(objects, "control-plane")
+        self.assertEqual(config["integration"]["token_file"], "/run/secrets/lyra/integration-token")
+        self.assertEqual(config["oidc"]["client_secret_file"], "/run/secrets/lyra/oidc-client-secret")
+        secrets = projected_items(pod_spec(objects, "control-plane"), "credentials")
+        self.assertEqual(secrets["integration-token"], ("integration", "integration-token"))
+        self.assertEqual(secrets["oidc-client-secret"], ("oidc", "client-secret"))
         item["oidc"]["issuer"] = "https://different.example.test/oidc"
         self.assertIn("must match", render(item, failure=True))
+        item["integration"]["enabled"] = False
+        self.assertIn("oidc.enabled requires integration.enabled", render(item, failure=True))
+
+    def test_control_plane_preserves_explicit_outbound_and_cors_settings(self):
+        item = values()
+        item["consoleOrigin"] += "/"
+        item["controlPlane"] = {
+            "corsAllowedOrigins": ["https://console.example.test/", "http://localhost:5173"],
+            "gatewayBaseURL": "http://preserved-gateway:8081",
+            "llmGateway": {"baseURL": "http://external-gateway:8080", "existingSecret": "gateway-config",
+                           "apiKeySecretKey": "gateway-api-key"},
+            "modelCatalog": {"baseURL": "http://10.2.3.4:8090/model-catalog", "existingSecret": "catalog-config",
+                             "assumeTextOutputWhenMissing": True},
+        }
+        objects = render(item)
+        config = configuration(objects, "control-plane")
+        self.assertEqual(config["console"]["site_url"], "https://maas.example.test")
+        self.assertEqual(config["server"]["public_http"]["cors_allowed_origins"],
+                         "https://console.example.test,http://localhost:5173")
+        self.assertEqual(config["data"]["gateway_internal"]["base_url"], "http://preserved-gateway:8081")
+        self.assertEqual(config["data"]["llm_gateway"], {
+            "base_url": "http://external-gateway:8080", "api_key_file": "/run/secrets/lyra/llm-gateway-api-key",
+        })
+        self.assertEqual(config["data"]["model_catalog"], {
+            "base_url": "http://10.2.3.4:8090/model-catalog",
+            "api_key_file": "/run/secrets/lyra/model-catalog-api-key",
+            "assume_text_output_when_missing": True,
+        })
+        pod = pod_spec(objects, "control-plane")
+        self.assertEqual(projected_items(pod, "credentials")["llm-gateway-api-key"], ("gateway-config", "gateway-api-key"))
+        self.assertEqual(projected_items(pod, "credentials")["model-catalog-api-key"], ("catalog-config", "api-key"))
+        mount = next(item for item in pod["containers"][0]["volumeMounts"] if item["name"] == "credentials")
+        self.assertTrue(mount["readOnly"])
+        self.assertNotIn("gateway-config", json.dumps(config))
+
+    def test_cors_uses_console_origin_by_default_and_can_be_disabled(self):
+        item = values()
+        item["consoleOrigin"] += "/"
+        config = configuration(render(item), "control-plane")
+        self.assertEqual(config["server"]["public_http"]["cors_allowed_origins"], "https://maas.example.test")
+        self.assertNotIn("llm_gateway", config["data"])
+        self.assertNotIn("model_catalog", config["data"])
+        item["controlPlane"] = {"corsAllowedOrigins": []}
+        config = configuration(render(item), "control-plane")
+        self.assertEqual(config["server"]["public_http"]["cors_allowed_origins"], "")
+
+    def test_outbound_and_cors_values_reject_invalid_shapes(self):
+        for section, values_override, expected in (
+            ("llmGateway", {"baseURL": "http://gateway"}, "existingSecret"),
+            ("llmGateway", {"existingSecret": "keys"}, "baseURL"),
+            ("llmGateway", {"baseURL": "http://gateway/path", "existingSecret": "keys"}, "baseURL"),
+            ("llmGateway", {"baseURL": "https://user:pass@gateway", "existingSecret": "keys"}, "baseURL"),
+            ("llmGateway", {"baseURL": "http://gateway:65536", "existingSecret": "keys"}, "valid port"),
+            ("llmGateway", {"baseURL": "http://gateway", "existingSecret": "keys", "apiKeySecretKey": "../key"}, "apiKeySecretKey"),
+            ("llmGateway", {"baseURL": "http://gateway", "existingSecret": "keys", "apiKey": "plaintext"}, "apiKey"),
+            ("modelCatalog", {"baseURL": "http://catalog", "existingSecret": "keys"}, "baseURL"),
+            ("modelCatalog", {"baseURL": "http://10.20.300.40:8080", "existingSecret": "keys"}, "baseURL"),
+            ("modelCatalog", {"baseURL": "https://catalog/path#fragment", "existingSecret": "keys"}, "baseURL"),
+            ("modelCatalog", {"assumeTextOutputWhenMissing": True}, "baseURL"),
+            ("corsAllowedOrigins", ["https://console.example.test/path"], "corsAllowedOrigins"),
+            ("corsAllowedOrigins", "https://console.example.test", "corsAllowedOrigins"),
+        ):
+            with self.subTest(section=section, expected=expected):
+                item = values()
+                item["controlPlane"] = {section: values_override}
+                error = render(item, failure=True)
+                self.assertIn(expected, error)
+                self.assertNotIn("user:pass", error)
+                self.assertNotIn("plaintext", error)
 
     def test_upgrade_preserves_claim_and_external_datastores(self):
         before, after = render(), render(upgrade=True)
@@ -81,6 +170,54 @@ class IndependentChartTests(unittest.TestCase):
         pod = objects["Deployment", "maas-ai-gateway-gateway"]["spec"]["template"]["spec"]
         self.assertEqual(pod["volumes"][0]["persistentVolumeClaim"]["claimName"], "prior-reports")
 
+    def test_layout_controls_configs_ports_and_secret_mounts(self):
+        for layout, upgrade, expected in (("", False, "all"), ("", True, "split"),
+                                          ("all", True, "all"), ("gateway-only", False, "gateway-only"),
+                                          ("split", False, "split")):
+            with self.subTest(layout=layout, upgrade=upgrade):
+                item = values()
+                item["layout"] = layout
+                objects = render(item, upgrade=upgrade)
+                config = configuration(objects, "gateway")
+                pod = pod_spec(objects, "gateway")
+                self.assertEqual(config["mode"], "all" if expected == "all" else "ai-gateway")
+                self.assertEqual("engine" in config, expected == "all")
+                self.assertEqual("remote" in config, expected == "split")
+                for container in pod["containers"]:
+                    self.assertNotIn("env", container)
+                gateway = pod["containers"][0]
+                mounted = {volume["name"] for volume in gateway["volumeMounts"]}
+                self.assertEqual("reports" in mounted, expected == "all")
+                self.assertEqual(gateway["ports"], [{"name": "public", "containerPort": 8080}])
+                secrets = projected_items(pod, "gateway-credentials")
+                self.assertEqual("delegation-key" in secrets, expected != "gateway-only")
+                self.assertEqual("engine-token" in secrets, expected == "split")
+                self.assertEqual("internal-api" in secrets, expected == "all")
+                self.assertEqual(len(pod["containers"]), 2 if expected == "split" else 1)
+                if expected == "split":
+                    engine = configuration(objects, "gateway", "engine.yaml")
+                    self.assertEqual(engine["mode"], "lyra-engine")
+                    self.assertEqual(engine["engine"]["listen"], "127.0.0.1:8082")
+                    self.assertEqual(config["remote"]["callback_listen"], "127.0.0.1:8081")
+                    self.assertNotIn("delegation-key", projected_items(pod, "engine-credentials"))
+                    self.assertNotIn("readinessProbe", pod["containers"][1])
+                if expected == "gateway-only":
+                    self.assertFalse(any(kind == "PersistentVolumeClaim" for kind, _ in objects))
+
+    def test_configuration_change_updates_probe_port_and_pod_checksum(self):
+        item = values()
+        before = render()
+        item["ports"] = {"internal": 28889}
+        after = render(item)
+        key = "Deployment", "maas-ai-gateway-gateway"
+        def checksum(objects):
+            return objects[key]["spec"]["template"]["metadata"]["annotations"]["checksum/configuration"]
+        self.assertNotEqual(checksum(before), checksum(after))
+        self.assertEqual(after["Service", "maas-ai-gateway-internal"]["spec"]["ports"][0]["port"], 28889)
+        self.assertTrue(configuration(after, "gateway")["control_plane"]["base_url"].endswith(":28889"))
+        item["ports"]["controlPlane"] = 28889
+        self.assertIn("must differ", render(item, failure=True))
+
     def test_migration_is_explicit_and_never_retries_failed_sql(self):
         item = values()
         item["migration"] = {"enabled": True}
@@ -89,7 +226,13 @@ class IndependentChartTests(unittest.TestCase):
             item["migration"]["mode"] = mode
             job = render(item)["Job", "maas-ai-gateway-migrate"]
             self.assertEqual(job["spec"]["backoffLimit"], 0)
-            self.assertEqual(job["spec"]["template"]["spec"]["containers"][0]["args"], [mode])
+            pod = job["spec"]["template"]["spec"]
+            container = pod["containers"][0]
+            self.assertEqual(container["args"], [mode])
+            self.assertNotIn("env", container)
+            database = next(volume["secret"] for volume in pod["volumes"] if volume["name"] == "database")
+            self.assertEqual(database["secretName"], "gateway-database")
+            self.assertEqual(database["items"], [{"key": "database-url", "path": "postgres-dsn"}])
             self.assertIn("pre-upgrade", job["metadata"]["annotations"]["helm.sh/hook"])
 
 

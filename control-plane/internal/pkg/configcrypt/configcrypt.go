@@ -1,5 +1,5 @@
 // Package configcrypt encrypts / decrypts sensitive `system_configs` values
-// with AES-256-GCM using the platform-wide `PLATFORM_CONFIG_ENCRYPT_KEY`
+// with AES-256-GCM using the platform-wide `config_encrypt_key_file`
 // (64 hex chars = 32 bytes). Ciphertext is stored with an `enc:v1:` prefix so
 // mixed plaintext / ciphertext JSON blobs can round-trip without a separate
 // schema flag.
@@ -47,7 +47,7 @@ func IsCiphertext(v string) bool {
 // the manager has no KEK.
 func (m *Manager) Encrypt(plaintext string) (string, error) {
 	if !m.Enabled() {
-		return "", errors.New("configcrypt: PLATFORM_CONFIG_ENCRYPT_KEY not set")
+		return "", errors.New("configcrypt: configuration encryption key is unavailable")
 	}
 	if plaintext == "" {
 		// Empty inputs stay empty so operators can clear a field.
@@ -73,7 +73,7 @@ func (m *Manager) Decrypt(stored string) (string, error) {
 		return stored, nil
 	}
 	if !m.Enabled() {
-		return "", errors.New("configcrypt: PLATFORM_CONFIG_ENCRYPT_KEY not set (cannot decrypt existing value)")
+		return "", errors.New("configcrypt: configuration encryption key is unavailable (cannot decrypt existing value)")
 	}
 	pt, err := crypto.Decrypt(strings.TrimPrefix(stored, EncMarker), m.keyHex)
 	if err != nil {

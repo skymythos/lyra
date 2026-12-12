@@ -16,6 +16,7 @@ mod delivery;
 mod engine;
 mod execution;
 pub(crate) mod internal;
+pub(crate) mod local_invoker;
 mod models;
 mod protocol_adapter;
 mod proxy_headers;

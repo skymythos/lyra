@@ -1,36 +1,34 @@
 //! Match units, fractions, and the i64 nanosecond limit of Go time.ParseDuration's nonnegative configuration subset.
-use super::ConfigError;
 use std::time::Duration;
 
 /// Go Duration is signed 64-bit nanoseconds; configuration subsequently rejects zero and negative values.
 const MAX_NANOS: u64 = i64::MAX as u64;
 
-pub fn parse_go_duration(input: &str) -> Result<Duration, ConfigError> {
-    let invalid = || ConfigError("invalid Go duration".into());
+pub(super) fn parse_go_duration(input: &str) -> Result<Duration, ()> {
     let mut rest = input.strip_prefix('+').unwrap_or(input);
     if rest == "0" {
         return Ok(Duration::ZERO);
     }
     if rest.is_empty() {
-        return Err(invalid());
+        return Err(());
     }
     let mut total = 0_u64;
     while !rest.is_empty() {
         let end = rest
             .find(|c: char| !c.is_ascii_digit() && c != '.')
-            .ok_or_else(invalid)?;
+            .ok_or(())?;
         let number = &rest[..end];
         rest = &rest[end..];
         let unit_end = rest
             .find(|c: char| c.is_ascii_digit() || c == '.')
             .unwrap_or(rest.len());
-        let unit = unit_nanos(&rest[..unit_end]).ok_or_else(invalid)?;
+        let unit = unit_nanos(&rest[..unit_end]).ok_or(())?;
         rest = &rest[unit_end..];
-        let component = component_nanos(number, unit).ok_or_else(invalid)?;
+        let component = component_nanos(number, unit).ok_or(())?;
         total = total
             .checked_add(component)
             .filter(|n| *n <= MAX_NANOS)
-            .ok_or_else(invalid)?;
+            .ok_or(())?;
     }
     Ok(Duration::from_nanos(total))
 }

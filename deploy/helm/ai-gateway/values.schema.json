@@ -58,8 +58,49 @@
       }
     },
     "networkPolicy": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}}},
-    "controlPlane": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}}},
-    "gateway": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}}},
-    "engine": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}}}
+    "controlPlane": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "resources": {"type": "object"},
+        "logLevel": {"type": "string", "minLength": 1},
+        "otlpTracesEndpoint": {"type": "string"},
+        "gatewayBaseURL": {"type": "string"},
+        "prometheusURL": {"type": "string"},
+        "corsAllowedOrigins": {
+          "type": ["array", "null"], "maxItems": 100, "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "llmGateway": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "baseURL": {"type": "string"},
+            "existingSecret": {"$ref": "#/definitions/optionalSecretName"},
+            "apiKeySecretKey": {"$ref": "#/definitions/secretKey"}
+          }
+        },
+        "modelCatalog": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "baseURL": {"type": "string"},
+            "existingSecret": {"$ref": "#/definitions/optionalSecretName"},
+            "apiKeySecretKey": {"$ref": "#/definitions/secretKey"},
+            "assumeTextOutputWhenMissing": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "gateway": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}, "logLevel": {"type": "string", "minLength": 1}, "otlpTracesEndpoint": {"type": "string"}, "instancePrefix": {"type": "string"}, "maxExecutions": {"type": "integer", "minimum": 1}}},
+    "engine": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}, "logLevel": {"type": "string", "minLength": 1}, "otlpTracesEndpoint": {"type": "string"}}},
+    "layout": {"enum": ["", "all", "split", "gateway-only"]},
+    "secretRevision": {"type": "string"},
+    "ports": {"type": "object", "additionalProperties": false, "properties": {"gateway": {"$ref": "#/definitions/port"}, "controlPlane": {"$ref": "#/definitions/port"}, "internal": {"$ref": "#/definitions/port"}, "metrics": {"$ref": "#/definitions/port"}}}
+  },
+  "definitions": {
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "optionalSecretName": {
+      "type": "string", "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*)?$"
+    },
+    "secretKey": {"type": "string", "maxLength": 253, "pattern": "^[-._a-zA-Z0-9]+$"}
   }
 }

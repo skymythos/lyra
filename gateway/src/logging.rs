@@ -4,11 +4,26 @@ use std::{error::Error, fmt, time::Duration};
 
 use chrono::{SecondsFormat, Utc};
 use opentelemetry::{global, propagation::TextMapCompositePropagator, trace::TracerProvider as _};
-use opentelemetry_otlp::WithExportConfig;
-use opentelemetry_sdk::{Resource, propagation::TraceContextPropagator, trace::SdkTracerProvider};
+use opentelemetry_proto::{
+    tonic::collector::trace::v1::ExportTraceServiceRequest,
+    transform::{
+        common::tonic::ResourceAttributesWithSchema,
+        trace::tonic::group_spans_by_resource_and_scope,
+    },
+};
+use opentelemetry_sdk::{
+    Resource,
+    error::{OTelSdkError, OTelSdkResult},
+    propagation::TraceContextPropagator,
+    trace::{
+        BatchConfigBuilder, BatchSpanProcessor, Sampler, SdkTracerProvider, SpanData, SpanExporter,
+        SpanLimits,
+    },
+};
+use prost::Message;
 use tracing::{Event, Subscriber, field::Visit};
 use tracing_subscriber::{
-    EnvFilter,
+    filter::LevelFilter,
     fmt::{FmtContext, FormatEvent, FormatFields, format::Writer},
     layer::SubscriberExt,
     registry::LookupSpan,
@@ -31,57 +46,60 @@ const OMIT_WHEN_EMPTY_FIELDS: [&str; 10] = [
 
 /// Installs the process-wide logger using the Go `tclaw-gateway` JSON schema
 /// and stderr stream.
-pub(crate) fn init() -> Result<Option<SdkTracerProvider>, Box<dyn Error + Send + Sync>> {
+pub(crate) fn init(
+    level: tracing::Level,
+    endpoint: Option<url::Url>,
+) -> Result<Option<SdkTracerProvider>, Box<dyn Error + Send + Sync>> {
     global::set_text_map_propagator(TextMapCompositePropagator::new(vec![Box::new(
         TraceContextPropagator::new(),
     )]));
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = LevelFilter::from_level(level);
     let fmt_layer = tracing_subscriber::fmt::layer()
         .event_format(GoGatewayJson)
         .with_writer(std::io::stderr);
-    let endpoint = std::env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    let provider = if endpoint.is_empty() {
+    let provider = if let Some(endpoint) = endpoint {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()?;
+        let exporter = TraceExporter {
+            endpoint,
+            client,
+            runtime: tokio::runtime::Handle::current(),
+            resource: ResourceAttributesWithSchema::default(),
+        };
+        let batch_config = BatchConfigBuilder::default()
+            .with_max_queue_size(2_048)
+            .with_max_export_batch_size(512)
+            .with_scheduled_delay(Duration::from_secs(5))
+            .build();
+        let processor = BatchSpanProcessor::builder(exporter)
+            .with_batch_config(batch_config)
+            .build();
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(processor)
+            .with_sampler(Sampler::ParentBased(Box::new(Sampler::AlwaysOn)))
+            .with_span_limits(SpanLimits::default())
+            .with_resource(
+                Resource::builder_empty()
+                    .with_service_name("tclaw-gateway")
+                    .build(),
+            )
+            .build();
+        let tracer = provider.tracer("ai-gateway");
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(fmt_layer)
+            .with(tracing_opentelemetry::layer().with_tracer(tracer))
+            .try_init()?;
+        Some(provider)
+    } else {
         tracing_subscriber::registry()
             .with(filter)
             .with(fmt_layer)
             .try_init()?;
         None
-    } else {
-        let exporter = opentelemetry_otlp::SpanExporter::builder()
-            .with_http()
-            .with_endpoint(endpoint)
-            .with_timeout(Duration::from_secs(3))
-            .build();
-        match exporter {
-            Ok(exporter) => {
-                let provider = SdkTracerProvider::builder()
-                    .with_batch_exporter(exporter)
-                    .with_resource(
-                        Resource::builder_empty()
-                            .with_service_name("tclaw-gateway")
-                            .build(),
-                    )
-                    .build();
-                let tracer = provider.tracer("ai-gateway");
-                tracing_subscriber::registry()
-                    .with(filter)
-                    .with(fmt_layer)
-                    .with(tracing_opentelemetry::layer().with_tracer(tracer))
-                    .try_init()?;
-                Some(provider)
-            }
-            Err(_) => {
-                tracing_subscriber::registry()
-                    .with(filter)
-                    .with(fmt_layer)
-                    .try_init()?;
-                tracing::warn!(error_kind = "exporter_init_failed", "OTel tracing disabled");
-                None
-            }
-        }
     };
     std::panic::set_hook(Box::new(|panic| {
         let (file, line) = panic
@@ -96,6 +114,49 @@ pub(crate) fn init() -> Result<Option<SdkTracerProvider>, Box<dyn Error + Send +
         );
     }));
     Ok(provider)
+}
+
+#[derive(Debug)]
+struct TraceExporter {
+    endpoint: url::Url,
+    client: reqwest::Client,
+    runtime: tokio::runtime::Handle,
+    resource: ResourceAttributesWithSchema,
+}
+
+impl SpanExporter for TraceExporter {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        let body = ExportTraceServiceRequest {
+            resource_spans: group_spans_by_resource_and_scope(batch, &self.resource),
+        }
+        .encode_to_vec();
+        let request = self
+            .client
+            .post(self.endpoint.clone())
+            .header("content-type", "application/x-protobuf")
+            .body(body);
+        let success = self
+            .runtime
+            .spawn(async move {
+                request
+                    .send()
+                    .await
+                    .is_ok_and(|response| response.status().is_success())
+            })
+            .await
+            .unwrap_or(false);
+        if success {
+            Ok(())
+        } else {
+            Err(OTelSdkError::InternalFailure(
+                "OTLP trace export failed".into(),
+            ))
+        }
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.resource = resource.into();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -238,7 +299,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use tracing_subscriber::fmt::MakeWriter;
+    use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
 
     use super::*;
 
@@ -267,6 +328,102 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn otlp_uses_explicit_endpoint_sampler_and_resource() {
+        const CHILD: &str = "LYRA_OTLP_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(assert_export());
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::tests::otlp_uses_explicit_endpoint_sampler_and_resource",
+            ])
+            .envs([
+                (CHILD, "1"),
+                ("RUST_LOG", "off"),
+                ("OTEL_TRACES_SAMPLER", "always_off"),
+                ("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "0"),
+                ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:1"),
+                ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-injected=value"),
+                ("OTEL_RESOURCE_ATTRIBUTES", "service.name=env-service"),
+                ("OTEL_BSP_MAX_QUEUE_SIZE", "0"),
+                ("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "0"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    async fn assert_export() {
+        use http_body_util::{BodyExt, Empty};
+        use hyper::{Request, Response, body::Incoming, service::service_fn};
+        use opentelemetry_proto::tonic::common::v1::any_value::Value as OtlpValue;
+        use std::convert::Infallible;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/custom/traces", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let sender = Arc::new(Mutex::new(Some(sender)));
+        let collector = tokio::spawn(async move {
+            let (connection, _) = listener.accept().await.unwrap();
+            let service = service_fn(move |request: Request<Incoming>| {
+                let sender = sender.lock().unwrap().take().unwrap();
+                async move {
+                    assert_eq!(request.uri().path(), "/custom/traces");
+                    assert_eq!(request.headers()["content-type"], "application/x-protobuf");
+                    assert!(!request.headers().contains_key("x-injected"));
+                    let body = request.into_body().collect().await.unwrap().to_bytes();
+                    sender
+                        .send(ExportTraceServiceRequest::decode(body).unwrap())
+                        .unwrap();
+                    Ok::<_, Infallible>(Response::new(Empty::<bytes::Bytes>::new()))
+                }
+            });
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(connection), service)
+                .await
+                .unwrap();
+        });
+        let provider = init(tracing::Level::INFO, Some(endpoint)).unwrap().unwrap();
+        tracing::info_span!("fixture_trace", fixture = "value").in_scope(|| {});
+        let shutdown = tokio::task::spawn_blocking(move || provider.shutdown());
+        let request = tokio::time::timeout(Duration::from_secs(5), receiver)
+            .await
+            .unwrap()
+            .unwrap();
+        shutdown.await.unwrap().unwrap();
+        collector.abort();
+        let exported = &request.resource_spans[0];
+        assert!(
+            exported
+                .resource
+                .as_ref()
+                .unwrap()
+                .attributes
+                .iter()
+                .any(|attribute| {
+                    attribute.key == "service.name"
+                        && attribute.value.as_ref().unwrap().value
+                            == Some(OtlpValue::StringValue("tclaw-gateway".into()))
+                })
+        );
+        let span = &exported.scope_spans[0].spans[0];
+        assert_eq!(span.name, "fixture_trace");
+        assert!(span.attributes.iter().any(|attr| attr.key == "fixture"));
     }
 
     #[test]

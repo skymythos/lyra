@@ -2,7 +2,36 @@
 {{- $_ := required "postgresql.existingSecret is required " .Values.postgresql.existingSecret -}}
 {{- $_ := required "redis.address is required " .Values.redis.address -}}
 {{- $_ := required "redis.existingSecret is required " .Values.redis.existingSecret -}}
-{{- if not (regexMatch "^https://[^/?#@[:space:]]+/?$" .Values.consoleOrigin) -}}{{ fail "consoleOrigin must use HTTPS and contain only an origin" }}{{- end -}}
+{{- $dnsLabel := `[a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?` -}}
+{{- $dnsName := printf `%s(\.%s)*\.?` $dnsLabel $dnsLabel -}}
+{{- $originPattern := printf `^https?://(%s|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?/?$` $dnsName -}}
+{{- if or (not (hasPrefix "https://" .Values.consoleOrigin)) (not (regexMatch $originPattern .Values.consoleOrigin)) -}}
+{{- fail "consoleOrigin must use HTTPS and contain only an origin" -}}
+{{- end -}}
+{{- include "ai-gateway.validateURLPort" (dict "value" .Values.consoleOrigin "field" "consoleOrigin") -}}
+{{- range .Values.controlPlane.corsAllowedOrigins -}}
+{{- if not (regexMatch $originPattern .) -}}{{ fail "controlPlane.corsAllowedOrigins must contain only HTTP(S) origins" }}{{- end -}}
+{{- include "ai-gateway.validateURLPort" (dict "value" . "field" "controlPlane.corsAllowedOrigins") -}}
+{{- end -}}
+{{- range $name, $upstream := dict "llmGateway" .Values.controlPlane.llmGateway "modelCatalog" .Values.controlPlane.modelCatalog -}}
+{{- with $upstream -}}
+{{- $field := printf "controlPlane.%s" $name -}}
+{{- if or .baseURL .existingSecret .assumeTextOutputWhenMissing (and .apiKeySecretKey (ne .apiKeySecretKey "api-key")) -}}
+{{- $_ := required (printf "%s.baseURL is required when this upstream is configured" $field) .baseURL -}}
+{{- $_ := required (printf "%s.existingSecret is required when baseURL is set" $field) .existingSecret -}}
+{{- $_ := required (printf "%s.apiKeySecretKey is required when baseURL is set" $field) .apiKeySecretKey -}}
+{{- $pattern := printf `^https?://%s(:[0-9]{1,5})?/?$` $dnsName -}}
+{{- if eq $name "modelCatalog" -}}
+{{- $octet := `(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])` -}}
+{{- $pattern = printf `^(https://%s|http://(%s\.){3}%s)(:[0-9]{1,5})?(/[^?#[:space:]]*)?$` $dnsName $octet $octet -}}
+{{- end -}}
+{{- if or (not (regexMatch $pattern .baseURL)) (contains "${" .baseURL) -}}
+{{- fail (printf "%s.baseURL must use a supported HTTP(S) URL without credentials, query, or fragment" $field) -}}
+{{- end -}}
+{{- include "ai-gateway.validateURLPort" (dict "value" .baseURL "field" (printf "%s.baseURL" $field)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- range $name, $image := dict "controlPlane" .Values.images.controlPlane "gateway" .Values.images.gateway -}}
 {{- if not (regexMatch "^\\S+@sha256:[a-f0-9]{64}$" $image) -}}{{ fail (printf "images.%s must be an immutable digest reference" $name) }}{{- end -}}
 {{- end -}}
@@ -12,13 +41,20 @@
 {{- if not (hasPrefix "https://" .Values.integration.issuer) -}}{{ fail "integration.issuer must use HTTPS" }}{{- end -}}
 {{- end -}}
 {{- if .Values.oidc.enabled -}}
+{{- if not .Values.integration.enabled -}}{{ fail "oidc.enabled requires integration.enabled" }}{{- end -}}
 {{- $_ := required "oidc.clientID is required " .Values.oidc.clientID -}}
 {{- $_ := required "oidc.existingSecret is required " .Values.oidc.existingSecret -}}
 {{- if .Values.oidc.allowHTTP -}}{{ fail "the Kubernetes chart does not allow insecure OIDC HTTP" }}{{- end -}}
 {{- if or (not (hasPrefix "https://" .Values.oidc.issuer)) (not (hasPrefix "https://" .Values.oidc.redirectURL)) -}}{{ fail "OIDC issuer and redirectURL must use HTTPS" }}{{- end -}}
-{{- if and .Values.integration.enabled (ne .Values.integration.issuer .Values.oidc.issuer) -}}{{ fail "integration.issuer and oidc.issuer must match" }}{{- end -}}
+{{- if ne .Values.integration.issuer .Values.oidc.issuer -}}{{ fail "integration.issuer and oidc.issuer must match" }}{{- end -}}
 {{- end -}}
 {{- if .Values.migration.enabled -}}
 {{- if not (has .Values.migration.mode (list "initialize" "upgrade")) -}}{{ fail "migration.mode must explicitly select initialize or upgrade" }}{{- end -}}
 {{- if not (regexMatch "^\\S+@sha256:[a-f0-9]{64}$" .Values.images.migrations) -}}{{ fail "images.migrations must be an immutable digest reference" }}{{- end -}}
+{{- end -}}
+{{- $layout := include "ai-gateway.layout" . -}}
+{{- if eq .Values.ports.controlPlane .Values.ports.internal -}}{{ fail "ports.controlPlane and ports.internal must differ" }}{{- end -}}
+{{- if eq .Values.ports.gateway .Values.ports.metrics -}}{{ fail "ports.gateway and ports.metrics must differ" }}{{- end -}}
+{{- if and (eq $layout "split") (or (has (int .Values.ports.gateway) (list 8081 8082)) (has (int .Values.ports.metrics) (list 8081 8082))) -}}
+{{- fail "the split layout reserves ports 8081 and 8082 for loopback traffic" -}}
 {{- end -}}

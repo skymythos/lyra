@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Exercise the explicit migration runner only against a new disposable database."""
-import os
+import argparse
+import sys
 from pathlib import Path
 import secrets
 import subprocess
+import tempfile
 import time
 import unittest
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,17 +39,34 @@ def run(command, check=True, **kwargs):
 
 
 class MigrationRunnerTests(unittest.TestCase):
+    configured_image = None
+
     @classmethod
     def setUpClass(cls):
         cls.name = "ai-gateway-migrations-" + secrets.token_hex(5)
-        cls.image = os.environ.get("AI_GATEWAY_MIGRATION_TEST_IMAGE")
-        if cls.image:
+        cls.image = cls.configured_image
+        if not cls.image:
+            cls.image = cls.name + ":test"
+            run(["docker", "build", "-f", str(ROOT / "deploy/migrations.Dockerfile"), "-t", cls.image, str(ROOT)])
+            cls.addClassCleanup(run, ["docker", "image", "rm", cls.image])
+        else:
             run(["docker", "image", "inspect", cls.image])
         cls.label = "ai-gateway.migration-test=" + cls.name
+        cls.volume = cls.name + "-dsn"
+        run(["docker", "volume", "create", "--label", cls.label, cls.volume])
+        cls.addClassCleanup(run, ["docker", "volume", "rm", cls.volume])
+        with tempfile.TemporaryDirectory() as directory:
+            dsn = Path(directory) / "postgres-dsn"
+            dsn.write_text("postgresql://postgres@127.0.0.1/review\n")
+            dsn.chmod(0o600)
+            run(["docker", "run", "--rm", "--user", "0:0",
+                 "-v", str(dsn) + ":/fixture/postgres-dsn:ro", "-v", cls.volume + ":/destination",
+                 "--entrypoint", "sh", "postgres:16-alpine", "-ec",
+                 "cp /fixture/postgres-dsn /destination/postgres-dsn; "
+                 "chgrp 70 /destination/postgres-dsn; chmod 0440 /destination/postgres-dsn"])
         run(["docker", "run", "-d", "--name", cls.name, "--label", cls.label,
              "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=review",
-             "-v", str(ROOT / "control-plane/migrations") + ":/usr/share/ai-gateway/migrations:ro",
-             "-v", str(ROOT / "deploy/migrate.sh") + ":/migration.sh:ro", "postgres:16-alpine"])
+             "postgres:16-alpine"])
         cls.addClassCleanup(cls.cleanup)
         for _ in range(120):
             if cls.sql("SELECT 1", check=False).returncode == 0:
@@ -66,11 +87,8 @@ class MigrationRunnerTests(unittest.TestCase):
                     "-v", "ON_ERROR_STOP=1", "-Atc", statement], check=check)
 
     def migrate(self, mode):
-        if self.image:
-            return run(["docker", "run", "--rm", "--network", "container:" + self.name,
-                        "-e", "PGDATABASE=postgresql://postgres@127.0.0.1/review", self.image, mode], check=False)
-        return run(["docker", "exec", "-e", "PGDATABASE=postgresql://postgres@127.0.0.1/review", self.name,
-                    "/bin/sh", "/migration.sh", mode], check=False)
+        return run(["docker", "run", "--rm", "--network", "container:" + self.name,
+                    "-v", self.volume + ":/run/secrets/lyra:ro", self.image, mode], check=False)
 
     def test_initialize_upgrade_and_data_retention(self):
         empty_upgrade = self.migrate("upgrade")
@@ -158,4 +176,18 @@ class MigrationRunnerTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path)
+    args, remaining = parser.parse_known_args()
+    if args.config is not None:
+        try:
+            options = yaml.safe_load(args.config.read_text()) or {}
+            if not isinstance(options, dict):
+                raise ValueError()
+            image = options.get("migration_image")
+            if image is not None and (not isinstance(image, str) or not image.strip() or image.startswith("-")):
+                raise ValueError()
+        except (OSError, ValueError, yaml.YAMLError):
+            parser.error("Expected a YAML mapping with an optional migration_image reference")
+        MigrationRunnerTests.configured_image = image
+    unittest.main(argv=[sys.argv[0], *remaining])

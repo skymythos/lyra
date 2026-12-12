@@ -1,4 +1,5 @@
 .DEFAULT_GOAL := build
+CONFIG ?= configs/config.yaml
 .PHONY: build build-console run test vet fmt check migrate
 
 console/node_modules/.package-lock.json: console/package.json console/package-lock.json console/patches/tdesign-react+1.18.6.patch console/scripts/verify-tdesign-focus-patch.mjs
@@ -10,7 +11,7 @@ build-console: console/node_modules/.package-lock.json
 build: build-console
 	go build -trimpath -o bin/server ./cmd/server
 run: build
-	./bin/server -conf configs
+	./bin/server --config "$(CONFIG)"
 test: build-console
 	go test ./...
 vet: build-console

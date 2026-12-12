@@ -1,28 +1,36 @@
 package conf
 
-import (
-	"encoding/hex"
-	"fmt"
-	"net"
-	"strings"
-)
-
 // Bootstrap is the root application configuration (API Spec v2).
 type Bootstrap struct {
-	Server *Server `json:"server"`
-	Data   *Data   `json:"data"`
-	Auth   *Auth   `json:"auth"`
-	Log    *Log    `json:"log"`
+	Version       int           `json:"-" yaml:"version"`
+	Environment   string        `json:"-" yaml:"environment"`
+	Console       Console       `json:"-" yaml:"console"`
+	Observability Observability `json:"-" yaml:"observability"`
+	Integration   Integration   `json:"-" yaml:"integration"`
+	OIDC          OIDC          `json:"-" yaml:"oidc"`
+	Server        *Server       `json:"server"`
+	Data          *Data         `json:"data"`
+	Auth          *Auth         `json:"auth"`
+	Log           *Log          `json:"log"`
 
-	// ConfigEncryptKey comes from config.yaml only for non-Kubernetes local
-	// development. Deployed instances replace it from Secrets Manager.
-	ConfigEncryptKey string `json:"config_encrypt_key" yaml:"config_encrypt_key"`
+	ConfigEncryptKey     string `json:"-" yaml:"-"`
+	ConfigEncryptKeyFile string `json:"-" yaml:"config_encrypt_key_file"`
 }
 
-// Server holds the public and internal API HTTP listeners.
-// The v1 gateway contract retired the config-sync port — gateway now reads
-// config directly from Redis via rl:apikey:* + apikey:invalidate Pub/Sub
-// (Discussion #36).
+type Console struct {
+	SiteURL          string `yaml:"site_url"`
+	TurnstileSiteKey string `yaml:"turnstile_site_key"`
+	DevProxyURL      string `yaml:"dev_proxy_url"`
+}
+
+type Observability struct {
+	OTLP OTLP `yaml:"otlp"`
+}
+
+type OTLP struct {
+	TracesEndpoint string `yaml:"traces_endpoint"`
+}
+
 type Server struct {
 	PublicHTTP   *HTTP `json:"public_http" yaml:"public_http"`
 	InternalHTTP *HTTP `json:"internal_http" yaml:"internal_http"`
@@ -36,7 +44,7 @@ type HTTP struct {
 	TrustedProxyCIDRs  string `json:"trusted_proxy_cidrs" yaml:"trusted_proxy_cidrs"`
 }
 
-// WebSecurity is the runtime-mutable browser security policy.
+// WebSecurity is the configured browser security policy.
 type WebSecurity struct {
 	AllowedOrigins []string `json:"allowed_origins" yaml:"allowed_origins"`
 }
@@ -45,7 +53,7 @@ type WebSecurity struct {
 type Data struct {
 	Database                        *Database        `json:"database"`
 	Redis                           *Redis           `json:"redis"`
-	LLMGateway                      *LLMGateway      `json:"llm_gateway"`
+	LLMGateway                      *LLMGateway      `json:"llm_gateway" yaml:"llm_gateway"`
 	GatewayInternal                 *GatewayInternal `json:"gateway_internal" yaml:"gateway_internal"`
 	ModelCatalog                    *ModelCatalog    `json:"model_catalog" yaml:"model_catalog"`
 	Prometheus                      *Prometheus      `json:"prometheus" yaml:"prometheus"`
@@ -63,11 +71,12 @@ type Prometheus struct {
 	TrendTimeoutMS   int    `json:"trend_timeout_ms" yaml:"trend_timeout_ms"`
 }
 
-// GatewayInternal combines the runtime-mutable Platform -> tclaw-gateway
-// base URL with deployment-owned callback credentials and stream timeouts.
+// GatewayInternal configures the control plane connection to the gateway.
 type GatewayInternal struct {
-	BaseURL                 string `json:"base_url" yaml:"base_url"`
-	CallbackToken           string `json:"callback_token" yaml:"callback_token"`
+	BaseURL string `json:"base_url" yaml:"base_url"`
+
+	CallbackToken           string `json:"callback_token" yaml:"-"`
+	CallbackTokenFile       string `json:"-" yaml:"callback_token_file"`
 	ResponseHeaderTimeout   string `json:"response_header_timeout" yaml:"response_header_timeout"`
 	StreamFirstEventTimeout string `json:"stream_first_event_timeout" yaml:"stream_first_event_timeout"`
 	StreamIdleTimeout       string `json:"stream_idle_timeout" yaml:"stream_idle_timeout"`
@@ -85,8 +94,10 @@ type LoginAllowlist struct {
 // When BaseURL or APIKey is empty Platform uses its deterministic built-in
 // local catalog.
 type ModelCatalog struct {
-	BaseURL                     string `json:"base_url" yaml:"base_url"`
-	APIKey                      string `json:"api_key" yaml:"api_key"`
+	BaseURL string `json:"base_url" yaml:"base_url"`
+
+	APIKey                      string `json:"api_key" yaml:"-"`
+	APIKeyFile                  string `json:"-" yaml:"api_key_file"`
 	TimeoutMS                   int    `json:"timeout_ms" yaml:"timeout_ms"`
 	AssumeTextOutputWhenMissing *bool  `json:"assume_text_output_when_missing" yaml:"assume_text_output_when_missing"`
 }
@@ -101,14 +112,19 @@ type Chat struct {
 // AnalyticsDSN may be empty, in which case analytics queries fall back to the
 // primary (single-instance dev/local mode).
 type Database struct {
-	PrimaryDSN   string `json:"primary_dsn" yaml:"primary_dsn"`
-	AnalyticsDSN string `json:"analytics_dsn" yaml:"analytics_dsn"`
+	PrimaryDSN     string `json:"primary_dsn" yaml:"-"`
+	PrimaryDSNFile string `json:"-" yaml:"primary_dsn_file"`
+
+	AnalyticsDSN     string `json:"analytics_dsn" yaml:"-"`
+	AnalyticsDSNFile string `json:"-" yaml:"analytics_dsn_file"`
 }
 
 type Redis struct {
-	Addr     string `json:"addr"`
-	Password string `json:"password"`
-	DB       int    `json:"db"`
+	Addr string `json:"addr"`
+
+	Password     string `json:"password" yaml:"-"`
+	PasswordFile string `json:"-" yaml:"password_file"`
+	DB           int    `json:"db"`
 	// TLS enables a go-redis TLS client (MinVersion TLS 1.2), matching
 	// tclaw-gateway REDIS_TLS for direct ElastiCache connections.
 	TLS bool `json:"tls"`
@@ -117,37 +133,36 @@ type Redis struct {
 // LLMGateway configures the unified external LLM Gateway used by
 // tclaw-gateway after it validates and removes the caller's sk-apg-*.
 type LLMGateway struct {
-	BaseURL     string `json:"base_url"`
-	APIKey      string `json:"api_key" yaml:"api_key"`
+	BaseURL string `json:"base_url" yaml:"base_url"`
+
+	APIKey      string `json:"api_key" yaml:"-"`
+	APIKeyFile  string `json:"-" yaml:"api_key_file"`
 	Environment string `json:"environment" yaml:"environment"`
 }
 
 type Auth struct {
-	JWTSecret         string `json:"jwt_secret"`
+	JWTSecret         string `json:"jwt_secret" yaml:"-"`
+	JWTSecretFile     string `json:"-" yaml:"jwt_secret_file"`
 	JWTExpireMinutes  int    `json:"jwt_expire_minutes" yaml:"jwt_expire_minutes"`
-	RefreshExpireDays int    `json:"refresh_expire_days"`
-	InternalAPIToken  string `json:"internal_api_token"`
+	RefreshExpireDays int    `json:"refresh_expire_days" yaml:"refresh_expire_days"`
+
+	InternalAPIToken     string `json:"internal_api_token" yaml:"-"`
+	InternalAPITokenFile string `json:"-" yaml:"internal_api_token_file"`
 }
 
 type Log struct {
 	Dir        string `json:"dir"`
 	Filename   string `json:"filename"`
 	Level      string `json:"level"`
-	MaxSizeMB  int    `json:"max_size_mb"`
-	MaxBackups int    `json:"max_backups"`
-	MaxAgeDays int    `json:"max_age_days"`
+	MaxSizeMB  int    `json:"max_size_mb" yaml:"max_size_mb"`
+	MaxBackups int    `json:"max_backups" yaml:"max_backups"`
+	MaxAgeDays int    `json:"max_age_days" yaml:"max_age_days"`
 	Compress   bool   `json:"compress"`
 	Stdout     bool   `json:"stdout"`
 }
 
-// weakJWTSecret is the placeholder default that must never survive into a
-// non-dev environment. Validate rejects it in pro/tst.
-const weakJWTSecret = "your-jwt-secret-key-change-in-production"
-
 // Normalize allocates nil sub-structs so downstream `!= nil` checks are safe.
-// It sets NO values: config.yaml (`${VAR:default}` and literal blocks) is the
-// single source of truth for every default. A section fully omitted from yaml
-// therefore stays at Go zero values rather than being silently back-filled.
+// The file loader provides defaults before decoding YAML.
 func (b *Bootstrap) Normalize() {
 	if b == nil {
 		return
@@ -187,94 +202,5 @@ func (b *Bootstrap) Normalize() {
 	}
 	if b.Log == nil {
 		b.Log = &Log{}
-	}
-}
-
-// Validate enforces production safety invariants after Normalize. In pro/tst it
-// fails on missing/weak secrets; in dev it only surfaces warnings (returned as
-// the second value) so local development is never blocked.
-//
-// env is the resolved PLATFORM_ENV bucket ("dev" / "pro" / ...).
-func Validate(b *Bootstrap, env string) (warnings []string, err error) {
-	if b == nil {
-		return nil, fmt.Errorf("config: bootstrap is nil")
-	}
-
-	strict := isStrictEnv(env)
-
-	var problems []string
-	report := func(msg string) {
-		if strict {
-			problems = append(problems, msg)
-		} else {
-			warnings = append(warnings, msg)
-		}
-	}
-
-	jwt := ""
-	if b.Auth != nil {
-		jwt = strings.TrimSpace(b.Auth.JWTSecret)
-	}
-	switch {
-	case jwt == "":
-		report("auth.jwt_secret is empty (bootstrap field platform-jwt-secret)")
-	case jwt == weakJWTSecret:
-		report("auth.jwt_secret is the built-in placeholder")
-	}
-
-	if b.Auth == nil || strings.TrimSpace(b.Auth.InternalAPIToken) == "" {
-		report("auth.internal_api_token is empty (bootstrap field platform-internal-token)")
-	}
-
-	if b.Data == nil || b.Data.Database == nil || strings.TrimSpace(b.Data.Database.PrimaryDSN) == "" {
-		report("data.database.primary_dsn is empty (bootstrap field postgres-dsn)")
-	}
-
-	configKey := strings.TrimSpace(b.ConfigEncryptKey)
-	if len(configKey) != 64 {
-		report("config_encrypt_key must be 64 hexadecimal characters")
-	} else if _, decodeErr := hex.DecodeString(configKey); decodeErr != nil {
-		report("config_encrypt_key must be 64 hexadecimal characters")
-	}
-
-	if b.Data == nil || b.Data.GatewayInternal == nil ||
-		strings.TrimSpace(b.Data.GatewayInternal.CallbackToken) == "" {
-		report("data.gateway_internal.callback_token is empty")
-	}
-	if b.Server != nil {
-		for name, httpConf := range map[string]*HTTP{
-			"public_http":   b.Server.PublicHTTP,
-			"internal_http": b.Server.InternalHTTP,
-		} {
-			if httpConf == nil {
-				continue
-			}
-			for _, rawCIDR := range strings.Split(httpConf.TrustedProxyCIDRs, ",") {
-				rawCIDR = strings.TrimSpace(rawCIDR)
-				if rawCIDR == "" {
-					continue
-				}
-				if _, _, parseErr := net.ParseCIDR(rawCIDR); parseErr != nil {
-					report(fmt.Sprintf("server.%s.trusted_proxy_cidrs contains invalid CIDR %q", name, rawCIDR))
-				}
-			}
-		}
-	}
-
-	if len(problems) > 0 {
-		return warnings, fmt.Errorf("config validation failed for env %q:\n  - %s",
-			env, strings.Join(problems, "\n  - "))
-	}
-	return warnings, nil
-}
-
-// isStrictEnv reports whether the environment must pass secret validation.
-// Anything that is not a recognised local/dev bucket is treated as strict.
-func isStrictEnv(env string) bool {
-	switch strings.ToLower(strings.TrimSpace(env)) {
-	case "", "dev", "development", "local", "test":
-		return false
-	default:
-		return true
 	}
 }

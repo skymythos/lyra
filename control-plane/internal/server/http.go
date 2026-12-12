@@ -1,6 +1,7 @@
 package server
 
 import (
+	stdhttp "net/http"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
@@ -10,8 +11,9 @@ import (
 	mw "github.com/apigo-labs/gateway-control-plane/internal/middleware"
 	"github.com/apigo-labs/gateway-control-plane/internal/observability"
 	"github.com/apigo-labs/gateway-control-plane/internal/service"
-	"github.com/apigo-labs/gateway-control-plane/internal/transport/http"
+	http "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 	"github.com/apigo-labs/gateway-control-plane/internal/zaplog"
+	"github.com/gin-gonic/gin"
 )
 
 // WithSpendBudgetRoutes adds administrator allocations and read-only usage
@@ -207,7 +209,7 @@ func NewInternalHTTPServer(c *conf.Server, authConf *conf.Auth, dataConf *conf.D
 	innerAdmin.POST("/provider_upstreams/set", providerUpstreamSvc.Set)
 	innerAdmin.POST("/provider_upstreams/list", providerUpstreamSvc.List)
 
-	// system_configs — runtime-mutable integration credentials.
+	// system_configs exposes online policy and file-managed settings.
 	// Sensitive fields are AES-GCM encrypted in DB; `list`/`get` return them
 	// masked. `reload` atomically swaps the in-memory live snapshot.
 	innerAdmin.POST("/system_configs/set", systemConfigSvc.Set)
@@ -287,5 +289,25 @@ func applyHTTPTransportLimits(srv *http.Server, logger log.Logger, internal bool
 		srv.Server.WriteTimeout = 30 * time.Second
 	} else {
 		srv.Server.WriteTimeout = 0
+	}
+}
+
+func WithConsoleConfig(cfg conf.Console) HTTPServersOption {
+	public := struct {
+		SiteURL          string `json:"site_url"`
+		TurnstileSiteKey string `json:"turnstile_site_key"`
+	}{
+		SiteURL:          cfg.SiteURL,
+		TurnstileSiteKey: cfg.TurnstileSiteKey,
+	}
+	return func(servers *HTTPServers) {
+		if servers == nil || servers.Public == nil {
+			return
+		}
+		servers.turnstileEnabled = cfg.TurnstileSiteKey != ""
+		servers.Public.Engine.GET("/api/v1/console/config", func(c *gin.Context) {
+			c.Header("Cache-Control", "no-store")
+			c.JSON(stdhttp.StatusOK, public)
+		})
 	}
 }

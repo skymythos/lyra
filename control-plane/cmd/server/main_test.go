@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -18,15 +17,6 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/server"
 	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
 )
-
-func TestSelectedDotEnvEnvDefaultsToDev(t *testing.T) {
-	_ = os.Unsetenv("PLATFORM_ENV")
-
-	got := selectedDotEnvEnv()
-	if got != "dev" {
-		t.Fatalf("selectedDotEnvEnv() = %q", got)
-	}
-}
 
 func TestExecuteFormatsFlagFailureAsJSON(t *testing.T) {
 	originalStdout := os.Stdout
@@ -92,140 +82,6 @@ func TestBuildLiveConfigFailsClosedWhenSystemConfigsCannotBeRead(t *testing.T) {
 	}
 	if expectationErr := mock.ExpectationsWereMet(); expectationErr != nil {
 		t.Fatal(expectationErr)
-	}
-}
-
-func TestSelectedDotEnvEnvMapsProductionToPro(t *testing.T) {
-	t.Setenv("PLATFORM_ENV", "production")
-
-	got := selectedDotEnvEnv()
-	if got != "pro" {
-		t.Fatalf("selectedDotEnvEnv() = %q", got)
-	}
-}
-
-func TestLoadDotEnvFilesUsesSelectedEnvFile(t *testing.T) {
-	const key = "PLATFORM_TEST_SELECTED_ENV_FILE"
-	tempDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tempDir, ".env-dev"), []byte(key+"=dev\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile .env-dev error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(tempDir, ".env-pro"), []byte(key+"=pro\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile .env-pro error = %v", err)
-	}
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Getwd error = %v", err)
-	}
-	t.Cleanup(func() {
-		if chdirErr := os.Chdir(cwd); chdirErr != nil {
-			t.Fatalf("Chdir cleanup error = %v", chdirErr)
-		}
-	})
-	if err := os.Chdir(tempDir); err != nil {
-		t.Fatalf("Chdir error = %v", err)
-	}
-	_ = os.Unsetenv(key)
-	t.Setenv("PLATFORM_ENV", "pro")
-
-	loadDotEnvFiles("")
-
-	if got := os.Getenv(key); got != "pro" {
-		t.Fatalf("loaded env value = %q", got)
-	}
-}
-
-func TestExpandEnvPlaceholderUsesDefaultWhenUnset(t *testing.T) {
-	got, err := expandEnvPlaceholder("PLATFORM_TEST_VALUE:fallback")
-	if err != nil {
-		t.Fatalf("expandEnvPlaceholder error = %v", err)
-	}
-	if got != "fallback" {
-		t.Fatalf("expandEnvPlaceholder = %q", got)
-	}
-}
-
-func TestExpandEnvPlaceholderUsesEnvWhenSet(t *testing.T) {
-	t.Setenv("PLATFORM_TEST_VALUE", "from-env")
-
-	got, err := expandEnvPlaceholder("PLATFORM_TEST_VALUE:fallback")
-	if err != nil {
-		t.Fatalf("expandEnvPlaceholder error = %v", err)
-	}
-	if got != "from-env" {
-		t.Fatalf("expandEnvPlaceholder = %q", got)
-	}
-}
-
-func TestLoadBootstrapConfigRendersEnvOverrides(t *testing.T) {
-	tempDir := t.TempDir()
-	configPath := filepath.Join(tempDir, "config.yaml")
-	content := []byte(`
-server:
-  public_http:
-    addr: ${PLATFORM_SERVER_PUBLIC_HTTP_ADDR:0.0.0.0:8080}
-auth:
-  jwt_secret: ${PLATFORM_AUTH_JWT_SECRET:default-jwt}
-config_encrypt_key: ${PLATFORM_CONFIG_ENCRYPT_KEY:}
-data:
-  gateway_internal:
-    base_url: ${PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL:http://127.0.0.1:18080}
-    callback_token: ${PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN:default-callback-token}
-  database:
-    primary_dsn: ${PLATFORM_DATA_DATABASE_PRIMARY_DSN:postgres://platform:platform@127.0.0.1:5432/llm_platform?sslmode=disable}
-    analytics_dsn: ${PLATFORM_DATA_DATABASE_ANALYTICS_DSN:}
-  redis:
-    db: ${PLATFORM_DATA_REDIS_DB:0}
-`)
-	if err := os.WriteFile(configPath, content, 0o644); err != nil {
-		t.Fatalf("WriteFile config error = %v", err)
-	}
-
-	t.Setenv("PLATFORM_SERVER_PUBLIC_HTTP_ADDR", "127.0.0.1:28080")
-	t.Setenv("PLATFORM_AUTH_JWT_SECRET", "jwt-from-env")
-	t.Setenv("PLATFORM_CONFIG_ENCRYPT_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-	t.Setenv("PLATFORM_DATA_DATABASE_PRIMARY_DSN", "postgres://platform:secret@10.0.0.1:5432/llm_platform?sslmode=disable")
-	t.Setenv("PLATFORM_DATA_REDIS_DB", "9")
-	t.Setenv("PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL", "http://gateway.internal:8080")
-	t.Setenv("PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN", "callback-token-from-secret")
-
-	bc, err := loadBootstrapConfig(configPath)
-	if err != nil {
-		t.Fatalf("loadBootstrapConfig error = %v", err)
-	}
-
-	if bc.Server.PublicHTTP.Addr != "127.0.0.1:28080" {
-		t.Fatalf("PublicHTTP.Addr = %q", bc.Server.PublicHTTP.Addr)
-	}
-	if bc.Auth.JWTSecret != "jwt-from-env" {
-		t.Fatalf("JWTSecret = %q", bc.Auth.JWTSecret)
-	}
-	if bc.ConfigEncryptKey != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
-		t.Fatalf("ConfigEncryptKey = %q", bc.ConfigEncryptKey)
-	}
-	if bc.Data.Database.PrimaryDSN != "postgres://platform:secret@10.0.0.1:5432/llm_platform?sslmode=disable" {
-		t.Fatalf("Database.PrimaryDSN = %q", bc.Data.Database.PrimaryDSN)
-	}
-	if bc.Data.Redis.DB != 9 {
-		t.Fatalf("Redis.DB = %d", bc.Data.Redis.DB)
-	}
-	if bc.Data.GatewayInternal.BaseURL != "http://gateway.internal:8080" || bc.Data.GatewayInternal.CallbackToken != "callback-token-from-secret" {
-		t.Fatalf("GatewayInternal = %+v", bc.Data.GatewayInternal)
-	}
-}
-
-func TestDecisionProjectionStartupFlagDefaultsOpen(t *testing.T) {
-	configPath := filepath.Join("..", "..", "configs", "config.yaml")
-	t.Setenv("PLATFORM_SUPPLY_DECISION_PROJECTION_ENABLED", "")
-	open, err := loadBootstrapConfig(configPath)
-	if err != nil || open.Data == nil || !open.Data.SupplyDecisionProjectionEnabled {
-		t.Fatalf("default decision projection is closed: data=%+v err=%v", open.Data, err)
-	}
-	t.Setenv("PLATFORM_SUPPLY_DECISION_PROJECTION_ENABLED", "false")
-	closed, err := loadBootstrapConfig(configPath)
-	if err != nil || closed.Data == nil || closed.Data.SupplyDecisionProjectionEnabled {
-		t.Fatalf("explicit false decision projection flag was ignored: data=%+v err=%v", closed.Data, err)
 	}
 }
 

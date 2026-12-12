@@ -25,35 +25,23 @@ Responses、Anthropic Messages 以及 Gemini 的上游流量。它从 Redis 解�
 - TLS 依赖需要原生 C 构建工具链和 CMake；仅独立的旧 outbox 转换工具需要 C++20 和 Clang/libclang。
 - 可访问的 Redis 实例。
 - 兼容的用量上报端点。
-- 稳定的网关实例 ID。
+- 配置文件中的实例前缀，启动时会附加唯一标识。
 
-Lyra 模型通过独立 Engine 处理 OpenAI Chat Completions、Responses 和 Anthropic Messages。每次底层调用均使用正常的供给预留及同步用量结算，Engine 报告不重复收费。详见 [Lyra 指南](../docs/lyra.zh-CN.md)。
+Lyra 模型通过进程内或独立 Engine 处理 OpenAI Chat Completions、Responses 和 Anthropic Messages。每次底层调用均使用正常的供给预留及同步用量结算，Engine 报告不重复收费。详见 [Lyra 指南](../docs/lyra.zh-CN.md)。
 
 ## 构建和本地启动
 
-在仓库根目录构建网关：
-
-```bash
-cargo build --release --bin tclaw-gateway
+```sh
+make init
+make build-gateway
+target/debug/tclaw-gateway --config .local/deployment/current/native/gateway.yaml --check-config
 ```
 
-提供必填运行配置后启动。请将示例地址替换为你运行的服务；用量端点必须接受网关的用量上报契约。
+从仓库根目录执行。`make dev-gateway` 启动本地数据面。`gateway.listen` 选择监听地址，`redis` 管理身份和配额存储，`control_plane` 提供认证回调端点。
 
-```bash
-export REDIS_ADDR=127.0.0.1:6379
-export PLATFORM_USAGE_REPORT_URL=http://127.0.0.1:18889/inner/api/v1/gateway/usage/report
-export GATEWAY_INSTANCE_ID=local-gateway-1
+决策协议路由默认启用，网关允许 `/v1/decisions` 和 `/v1/systemone`，并在 `GET /v1/models` 中展示相应能力。API Key 快照还必须明确授权该模型、投影对应决策协议，且为该快照启用 Platform 供给。设置 `gateway.decision_routing_enabled: false` 可关闭该功能。
 
-cargo run --release --bin tclaw-gateway -- \
-  --addr 127.0.0.1:8080 \
-  --metrics.addr 127.0.0.1:9090
-```
-
-`REDIS_PASSWORD`、`REDIS_DB` 和 `REDIS_TLS` 分别配置 Redis 认证、数据库和 TLS。除非配置了另一种运行时 secret 来源，否则进程需要 `REDIS_ADDR`；同时还需要 `PLATFORM_USAGE_REPORT_URL` 和 `GATEWAY_INSTANCE_ID`。在编排环境中，`POD_NAME` 和 `POD_UID` 可以提供实例 ID。
-
-决策协议路由默认启用，网关允许 `/v1/decisions` 和 `/v1/systemone`，并在 `GET /v1/models` 中展示相应能力。API Key 快照还必须明确授权该模型、投影对应决策协议，且为该快照启用 Platform 供给。设置 `DECISION_ROUTING_ENABLED=false` 或传入 `--decision.routing-enabled=false` 可关闭该功能。
-
-跨协议文本流式转换默认启用：当模型公开协议和上游协议需要转换时，支持 Responses 转 Messages、Responses 转 Chat Completions，以及 Messages 转 Chat Completions。原生流式请求不需要此设置。Messages 转 Chat Completions 会先缓冲上游输出，再交付转换后的流；转换流不会自动重试其他供应商。设置 `TEXT_STREAM_CONVERSION_ENABLED=false` 或传入 `--protocol.text-stream-conversion-enabled=false` 可关闭转换。
+跨协议文本流式转换默认启用：当模型公开协议和上游协议需要转换时，支持 Responses 转 Messages、Responses 转 Chat Completions，以及 Messages 转 Chat Completions。原生流式请求不需要此设置。Messages 转 Chat Completions 会先缓冲上游输出，再交付转换后的流；转换流不会自动重试其他供应商。设置 `gateway.text_stream_conversion_enabled: false` 可关闭转换。
 
 代理监听器提供 `/health` 和 `/ready`。Prometheus 指标仅在
 `http://<metrics-address>/metrics` 提供；代理监听器上不会暴露指标。
@@ -62,29 +50,11 @@ cargo run --release --bin tclaw-gateway -- \
 
 ## 构建模式与存储升级
 
-quick profile、可选 AWS 构建及旧版 outbox 转换维护说明见
-[网关构建与存储](../docs/gateway-build-storage.md#中文)。
+快速构建与旧版 outbox 转换见[构建与存储](../docs/gateway-build-storage.md#中文)。
 
 ## 容器镜像
 
-使用公开的 Rust 和 Debian 基础镜像构建本地镜像：
-
-```bash
-docker build -f gateway/Dockerfile -t ai-gateway:local .
-```
-
-使用相同的必填配置运行：
-
-```bash
-docker run --rm \
-  -p 8080:8080 -p 9090:9090 \
-  -e REDIS_ADDR=host.docker.internal:6379 \
-  -e PLATFORM_USAGE_REPORT_URL=http://host.docker.internal:18889/inner/api/v1/gateway/usage/report \
-  -e GATEWAY_INSTANCE_ID=local-gateway-1 \
-  ai-gateway:local
-```
-
-镜像以非 root 用户运行 `tclaw-gateway` 二进制。Linux 主机请使用容器可访问的地址；`host.docker.internal` 示例主要适用于 Docker Desktop 环境。
+用 `make images` 构建，按[部署指南](../docs/deployment.zh-CN.md)挂载 YAML 和各进程所需的只读密钥文件。
 
 ## 测试和检查
 

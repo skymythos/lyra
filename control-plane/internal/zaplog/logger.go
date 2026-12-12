@@ -46,9 +46,6 @@ type Config struct {
 }
 
 func New(cfg Config) (log.Logger, *zap.Logger, func(), error) {
-	if cfg.Dir == "" {
-		cfg.Dir = "logs"
-	}
 	if cfg.Filename == "" {
 		cfg.Filename = "platform.log"
 	}
@@ -58,15 +55,10 @@ func New(cfg Config) (log.Logger, *zap.Logger, func(), error) {
 	if cfg.MaxSizeMB <= 0 {
 		cfg.MaxSizeMB = 100
 	}
-	if cfg.MaxBackups <= 0 {
-		cfg.MaxBackups = 14
-	}
-	if cfg.MaxAgeDays <= 0 {
-		cfg.MaxAgeDays = 14
-	}
-
-	if err := os.MkdirAll(cfg.Dir, 0o755); err != nil {
-		return nil, nil, nil, err
+	if cfg.Dir != "" {
+		if err := os.MkdirAll(cfg.Dir, 0o755); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 
 	level := zap.NewAtomicLevel()
@@ -77,41 +69,29 @@ func New(cfg Config) (log.Logger, *zap.Logger, func(), error) {
 	encoderCfg := productionEncoderConfig()
 	encoder := zapcore.NewJSONEncoder(encoderCfg)
 
-	// Build per-level log file name: platform.log → platform-info.log, platform-warn.log, platform-error.log
-	ext := filepath.Ext(cfg.Filename)
-	base := strings.TrimSuffix(cfg.Filename, ext)
-
-	newRotator := func(levelName string) *lumberjack.Logger {
-		return &lumberjack.Logger{
-			Filename:   filepath.Join(cfg.Dir, base+"-"+levelName+ext),
-			MaxSize:    cfg.MaxSizeMB,
-			MaxBackups: cfg.MaxBackups,
-			MaxAge:     cfg.MaxAgeDays,
-			Compress:   cfg.Compress,
-			LocalTime:  true,
+	var cores []zapcore.Core
+	if cfg.Dir != "" {
+		ext := filepath.Ext(cfg.Filename)
+		base := strings.TrimSuffix(cfg.Filename, ext)
+		for _, sink := range []struct {
+			name   string
+			enable zapcore.LevelEnabler
+		}{
+			{"info", zap.LevelEnablerFunc(func(lvl zapcore.Level) bool { return lvl >= level.Level() && lvl < zapcore.WarnLevel })},
+			{"warn", zap.LevelEnablerFunc(func(lvl zapcore.Level) bool { return lvl >= level.Level() && lvl == zapcore.WarnLevel })},
+			{"error", zap.LevelEnablerFunc(func(lvl zapcore.Level) bool { return lvl >= level.Level() && lvl >= zapcore.ErrorLevel })},
+		} {
+			writer := &lumberjack.Logger{
+				Filename:   filepath.Join(cfg.Dir, base+"-"+sink.name+ext),
+				MaxSize:    cfg.MaxSizeMB,
+				MaxBackups: cfg.MaxBackups,
+				MaxAge:     cfg.MaxAgeDays,
+				Compress:   cfg.Compress,
+				LocalTime:  true,
+			}
+			cores = append(cores, zapcore.NewCore(encoder, zapcore.AddSync(writer), sink.enable))
 		}
 	}
-
-	// Info core: debug + info (everything below warn)
-	infoCore := zapcore.NewCore(encoder, zapcore.AddSync(newRotator("info")),
-		zap.LevelEnablerFunc(func(lvl zapcore.Level) bool {
-			return lvl >= level.Level() && lvl < zapcore.WarnLevel
-		}),
-	)
-	// Warn core: warn only
-	warnCore := zapcore.NewCore(encoder, zapcore.AddSync(newRotator("warn")),
-		zap.LevelEnablerFunc(func(lvl zapcore.Level) bool {
-			return lvl >= zapcore.WarnLevel && lvl < zapcore.ErrorLevel
-		}),
-	)
-	// Error core: error + fatal
-	errorCore := zapcore.NewCore(encoder, zapcore.AddSync(newRotator("error")),
-		zap.LevelEnablerFunc(func(lvl zapcore.Level) bool {
-			return lvl >= zapcore.ErrorLevel
-		}),
-	)
-
-	cores := []zapcore.Core{infoCore, warnCore, errorCore}
 	if cfg.Stdout {
 		cores = append(cores, zapcore.NewCore(
 			zapcore.NewJSONEncoder(encoderCfg),

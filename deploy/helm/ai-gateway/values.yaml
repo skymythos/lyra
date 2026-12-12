@@ -8,6 +8,13 @@ images:
 # This Secret is retained outside the Helm release. See the deployment guide.
 existingSecret: ""
 consoleOrigin: ""
+layout: ""
+secretRevision: ""
+ports:
+  gateway: 8080
+  controlPlane: 18888
+  internal: 18889
+  metrics: 9090
 postgresql:
   existingSecret: ""
   dsnKey: database-url
@@ -43,14 +50,34 @@ persistence:
 networkPolicy:
   enabled: true
 controlPlane:
+  corsAllowedOrigins: null
+  gatewayBaseURL: ""
+  llmGateway:
+    baseURL: ""
+    existingSecret: ""
+    apiKeySecretKey: api-key
+  modelCatalog:
+    baseURL: ""
+    existingSecret: ""
+    apiKeySecretKey: api-key
+    assumeTextOutputWhenMissing: false
+  prometheusURL: ""
+  logLevel: info
+  otlpTracesEndpoint: ""
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {cpu: "2", memory: 2Gi}
 gateway:
+  instancePrefix: ""
+  maxExecutions: 64
+  logLevel: info
+  otlpTracesEndpoint: ""
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "2", memory: 1Gi}
 engine:
+  logLevel: info
+  otlpTracesEndpoint: ""
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {cpu: "2", memory: 2Gi}

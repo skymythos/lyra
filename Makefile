@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 PYTHON ?= python3
-COMPOSE = docker compose --env-file .env -f deploy/compose.yaml
+COMPOSE = $(PYTHON) scripts/dev.py compose
 
 .PHONY: help doctor init build build-gateway build-gateway-quick build-control-plane build-console release verify verify-gateway verify-usage-settlement verify-outbox-migration verify-control-plane check images up up-prebuilt down logs status smoke deps dev dev-control-plane dev-gateway dev-console
 
@@ -113,7 +113,7 @@ smoke:
 	$(PYTHON) scripts/smoke.py
 
 deps: init
-	$(COMPOSE) -f deploy/compose.dev.yaml up -d --wait postgres redis
+	$(COMPOSE) --dev-deps up -d --wait postgres redis
 
 dev: deps build
 	$(PYTHON) scripts/dev.py all

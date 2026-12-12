@@ -83,7 +83,7 @@ func WithSPA(files fs.FS) HTTPServersOption {
 			}
 			if name == "index.html" {
 				c.Header("Cache-Control", "no-cache")
-				c.Header("Content-Security-Policy", spaContentSecurityPolicy(content))
+				c.Header("Content-Security-Policy", spaContentSecurityPolicy(content, servers.turnstileEnabled))
 			} else {
 				c.Header("Cache-Control", "public, max-age=31536000, immutable")
 			}
@@ -112,7 +112,10 @@ func WithConsoleDevProxy(target string) HTTPServersOption {
 		if err != nil || upstream.Host == "" {
 			return
 		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
 		proxy := &httputil.ReverseProxy{
+			Transport: transport,
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(upstream)
 				pr.Out.Host = upstream.Host
@@ -145,7 +148,7 @@ func WithConsoleDevProxy(target string) HTTPServersOption {
 }
 
 // spaContentSecurityPolicy permits the framework scripts shipped in the immutable build.
-func spaContentSecurityPolicy(content []byte) string {
+func spaContentSecurityPolicy(content []byte, turnstileEnabled bool) string {
 	scripts := []string{"'self'"}
 	tokenizer := html.NewTokenizer(bytes.NewReader(content))
 	inline := false
@@ -170,5 +173,11 @@ func spaContentSecurityPolicy(content []byte) string {
 			inline = false
 		}
 	}
-	return "default-src 'self'; script-src " + strings.Join(scripts, " ") + "; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+	challenges := ""
+	if turnstileEnabled {
+		challenges = " https://challenges.cloudflare.com"
+	}
+	return "default-src 'self'; script-src " + strings.Join(scripts, " ") + challenges +
+		"; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'" + challenges +
+		"; frame-src 'self'" + challenges + "; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
 }

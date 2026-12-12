@@ -2,11 +2,13 @@
 
 [简体中文](kubernetes.zh-CN.md)
 
-The independent chart is `deploy/helm/ai-gateway`. It runs the native control
-plane/console and a Gateway + Lyra Engine pod. PostgreSQL and Redis are external,
-operator-owned dependencies. This chart does not create, reset, or delete them.
-Clients such as Skymythos configure URLs and the versioned integration API;
-they do not copy Lyra source or migration SQL into their own chart.
+The chart in `deploy/helm/ai-gateway` runs a control plane with an embedded console and a data plane. Supply an externally managed PostgreSQL and Redis. Clients use the versioned integration API.
+
+## Configuration and layout
+
+Set `layout` in the values file. A new release defaults to `all`, one Rust process with an embedded Engine. Select `split` for separate Gateway and Engine containers in the same Pod, or `gateway-only` to omit orchestration. Keep `split` for the first upgrade of a legacy release. Later upgrades preserve the recorded layout unless explicitly changed. Drain accepted work before a separate layout change.
+
+Each process receives a versioned YAML file from a ConfigMap. Secret keys are read from mounted files. Before upgrading, move any deployment settings previously supplied by database overrides into `controlPlane.gatewayBaseURL`, `controlPlane.corsAllowedOrigins`, `controlPlane.llmGateway` and `controlPlane.modelCatalog`. Both upstream sections accept `baseURL`, `existingSecret` and `apiKeySecretKey` (default `api-key`). Keep credentials outside values. Review the rendered files and preserve the original Secret objects and values for rollback.
 
 ## Release artifacts and prerequisites
 
@@ -124,8 +126,7 @@ claim, PostgreSQL, Redis and Secret references. Preserve users, identity links,
 API keys, balances, usage history and outstanding Engine reports. Drain existing
 work before Gateway replacement; the Deployment uses `Recreate` for the shared
 single-writer volume. Never delete retained volumes to resolve an upgrade error.
-Secret contents are not hashed into manifests; after a coordinated rotation,
-explicitly restart the relevant deployments and verify the new credentials.
+After updating a referenced Secret, change `secretRevision` in the values file to trigger a coordinated rollout. Verify the credentials after restart.
 
 ## Verification
 
@@ -138,9 +139,7 @@ The first command renders templates only (Helm and PyYAML required). The second
 uses an already available `postgres:16-alpine` Docker image and creates/removes
 only its own disposable database container. It checks initialization refusal,
 repeatable incremental migration and retention of an existing administrator,
-personal API key, platform settings and a stored probe row. Set
-`AI_GATEWAY_MIGRATION_TEST_IMAGE` to an already built migration image to exercise
-the packaged runner instead of the source-mounted script. Neither
+personal API key, platform settings and a stored probe row. The test builds a migration image by default. Pass `--config tests.yaml` with `migration_image` to reuse a local image. Neither
 check proves Kubernetes scheduling, PVC behavior, ingress TLS, real SSO tenant
 access, provider inference or an existing installation's successful upgrade.
 Verify those on the intended environment before switching traffic.

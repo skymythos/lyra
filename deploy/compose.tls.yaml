@@ -1,20 +1,12 @@
 services:
-  control-plane:
-    environment:
-      PLATFORM_SERVER_CORS_ALLOWED_ORIGINS: https://${CONSOLE_DOMAIN:?Set CONSOLE_DOMAIN in .env}
-
   caddy:
-    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    image: caddy:2-alpine
     restart: unless-stopped
-    environment:
-      CONSOLE_DOMAIN: ${CONSOLE_DOMAIN:?Set CONSOLE_DOMAIN in .env}
-      GATEWAY_DOMAIN: ${GATEWAY_DOMAIN:?Set GATEWAY_DOMAIN in .env}
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on:

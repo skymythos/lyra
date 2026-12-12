@@ -2,30 +2,37 @@
 use crate::{
     adapters::{
         gateway::GatewayInvoker,
-        memory::MemoryJournal,
         platform::{Reporter, Resolver},
         sessionredis::RedisStore,
     },
-    config::Config,
-    engine::{Engine, EngineError},
+    config::{Config, ListenerConfig},
+    engine::{Engine, EngineError, ModelInvoker},
     server::{DrainState, Options},
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 mod http;
 
-pub async fn run(cfg: Config, stop: CancellationToken) -> Result<(), String> {
+pub async fn run(
+    cfg: Config,
+    listener: ListenerConfig,
+    stop: CancellationToken,
+) -> Result<(), String> {
+    let socket = http::bind(&listener.addr)
+        .await
+        .map_err(|error| error.to_string())?;
+    let client = client().map_err(|error| error.to_string())?;
+    let invoker = GatewayInvoker::new(&listener.gateway_url, &listener.gateway_token, client)
+        .map_err(|error| error.to_string())?;
     let background = CancellationToken::new();
-    let options = assemble(&cfg, background.clone())
+    let mut options = assemble(&cfg, Arc::new(invoker), background.clone())
         .await
         .map_err(|error| error.to_string())?;
+    options.service_token = listener.engine_token;
     let reporter = options.reporter.clone();
-    let listener = http::bind(&cfg.addr)
-        .await
-        .map_err(|error| error.to_string())?;
-    tracing::info!(service = "lyra-engine", addr = %cfg.addr, "lyra-engine listening");
-    let result = http::serve(listener, options, stop, cfg.shutdown_timeout).await;
+    tracing::info!(service = "lyra-engine", addr = %listener.addr, "lyra-engine listening");
+    let result = http::serve(socket, options, stop, listener.shutdown_timeout).await;
     if let Some(reporter) = reporter {
         reporter.close().await;
     }
@@ -33,56 +40,63 @@ pub async fn run(cfg: Config, stop: CancellationToken) -> Result<(), String> {
     result
 }
 
-async fn assemble(cfg: &Config, background: CancellationToken) -> Result<Options, EngineError> {
-    let mut options = Options {
-        runner: None,
-        service_token: String::new(),
-        reporter: None,
-        drain: Arc::new(DrainState::default()),
-    };
-    if !cfg.integration_enabled() {
-        return Ok(options);
-    }
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .map_err(|_| EngineError::Internal("initialize callback HTTP transport".into()))?;
-    let invoker = GatewayInvoker::new(
-        &cfg.gateway_internal_url,
-        &cfg.gateway_token,
+pub async fn assemble(
+    cfg: &Config,
+    invoker: Arc<dyn ModelInvoker>,
+    background: CancellationToken,
+) -> Result<Options, EngineError> {
+    let client = client()?;
+    let resolver = Resolver::from_endpoint(
+        &cfg.platform_version_url,
+        &cfg.platform_token,
         client.clone(),
     )?;
-    let resolver = Resolver::new(
-        &cfg.platform_internal_url,
-        &cfg.platform_token,
-        reqwest::Client::new(),
-    )?;
-    let mut engine = Engine::new(
-        Arc::new(invoker),
-        Arc::new(MemoryJournal::new()),
+    let store = Arc::new(RedisStore::new(&redis_url(cfg)?)?);
+    store.check_ready().await?;
+    let engine = Engine::live(
+        invoker,
         Arc::new(crate::idgen::new),
         Arc::new(chrono::Utc::now),
     )
-    .with_snapshot_resolver(Arc::new(resolver));
-    if !cfg.session_redis_addr.is_empty() {
-        let store = Arc::new(RedisStore::new(&redis_url(cfg)?)?);
-        engine = engine
-            .with_session_store(store.clone())
-            .with_client_session_store(store);
+    .with_snapshot_resolver(Arc::new(resolver))
+    .with_session_store(store.clone())
+    .with_client_session_store(store);
+    let reporter = Reporter::new(
+        background,
+        &cfg.execution_report_url,
+        &cfg.execution_report_token,
+        cfg.report_outbox_dir.clone(),
+        client,
+    )
+    .await?;
+    Ok(Options {
+        runner: Some(Arc::new(engine)),
+        service_token: String::new(),
+        reporter: Some(reporter),
+        drain: Arc::new(DrainState::default()),
+    })
+}
+
+pub async fn shutdown_local(options: &Options, timeout: Duration) -> Result<(), String> {
+    options.drain.detach();
+    let result = http::wait_executions(
+        &options.drain,
+        options.reporter.as_deref(),
+        tokio::time::Instant::now() + timeout,
+    )
+    .await;
+    if let Some(reporter) = &options.reporter {
+        reporter.close().await;
     }
-    options.reporter = Some(
-        Reporter::new(
-            background,
-            &cfg.execution_report_url,
-            &cfg.execution_report_token,
-            PathBuf::from(&cfg.report_outbox_dir),
-            client,
-        )
-        .await?,
-    );
-    options.runner = Some(Arc::new(engine));
-    options.service_token = cfg.engine_token.clone();
-    Ok(options)
+    result
+}
+
+fn client() -> Result<reqwest::Client, EngineError> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| EngineError::Internal("initialize Engine HTTP transport".into()))
 }
 
 fn redis_url(cfg: &Config) -> Result<String, EngineError> {

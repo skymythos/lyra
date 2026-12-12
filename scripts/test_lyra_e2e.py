@@ -7,14 +7,12 @@ from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler
+import argparse
 import http.client
 import json
-import os
 from pathlib import Path
 import secrets
 import re
-import shutil
-import subprocess
 import tempfile
 import threading
 import urllib.request
@@ -23,7 +21,6 @@ import uuid
 import test_usage_settlement_e2e as fixture
 from upgrade_lyra import migration_sql, TABLES
 
-ROOT = fixture.ROOT
 PROTOCOLS = ["openai_chat_completions", "openai_responses", "anthropic_messages"]
 PATHS = ["/v1/chat/completions", "/v1/responses", "/v1/messages"]
 SECOND_MODEL = "lyra-e2e-second"
@@ -384,7 +381,48 @@ def run_cases(public, inner, gateway, pg, data, callback_token):
     print("PASS: configuration authorization, execution pagination/isolation, report replay/conflict, no duplicate billing, model/supply invalidation, overrun protection", flush=True)
 
 
-def main():
+def orchestration_configs(config_dir, layout, gateway, inner, callback_url,
+                          internal_port, engine_port):
+    gateway["gateway"]["delegation_key_file"] = fixture.write_secret(
+        config_dir, "delegation", secrets.token_hex(32)
+    )
+    engine = {
+        "catalog_token_file": "secrets/internal-api",
+        "report_token_file": "secrets/gateway-callback",
+        "report_url": callback_url + "/inner/api/v1/gateway/lyra/executions",
+        "report_dir": "reports",
+    }
+    engine_file = None
+    if layout == "all":
+        gateway.update(mode="all", engine=engine)
+    else:
+        tokens = {
+            "engine_token_file": fixture.write_secret(config_dir, "engine-token", secrets.token_hex(32)),
+            "gateway_token_file": fixture.write_secret(config_dir, "gateway-token", secrets.token_hex(32)),
+        }
+        internal_address = f"127.0.0.1:{internal_port}"
+        engine_address = f"127.0.0.1:{engine_port}"
+        gateway["remote"] = {
+            **tokens,
+            "engine_url": f"http://{engine_address}",
+            "callback_listen": internal_address,
+        }
+        engine["listen"] = engine_address
+        engine_file = fixture.write_config(config_dir, "engine.yaml", {
+            "version": 1,
+            "mode": "lyra-engine",
+            "redis": gateway["redis"],
+            "control_plane": {"base_url": inner},
+            "engine": engine,
+            "remote": {**tokens, "gateway_url": f"http://{internal_address}"},
+        })
+    return fixture.write_config(config_dir, "gateway.yaml", gateway), engine_file
+
+
+def run_layout(layout):
+    go_binary, gateway_binary = fixture.fixture_binaries()
+    Supplier.calls.clear()
+    Callback.summaries.clear()
     identity = uuid.uuid4().hex[:12]
     pg, redis = "lyra-e2e-pg-" + identity, "lyra-e2e-redis-" + identity
     containers, processes, servers, logs = [], [], [], []
@@ -392,9 +430,6 @@ def main():
     with ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lyra-e2e-")))
         config = directory / "configs"
-        config.mkdir()
-        for name in ["config.yaml", "manufacturers.yaml", "supply_provider_templates.yaml"]:
-            shutil.copyfile(fixture.PLATFORM / "configs" / name, config / name)
         try:
             fixture.docker("run", "--rm", "-d", "--name", pg, "-e", "POSTGRES_USER=" + fixture.PG_USER, "-e", "POSTGRES_DB=" + fixture.PG_DATABASE, "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", "127.0.0.1::5432", fixture.PG_IMAGE)
             containers.append(pg)
@@ -415,18 +450,21 @@ def main():
                 fixture.docker("exec", "-i", pg, "psql", "-U", fixture.PG_USER, "-d", fixture.PG_DATABASE, "-v", "ON_ERROR_STOP=1", input_bytes=migration_sql().encode())
             fixture.check(fixture.sql(pg, "SELECT value->>'keep' FROM system_configs WHERE config_key='lyra-upgrade-fixture'") == "true", "Lyra upgrade changed existing configuration")
             print("PASS: additive upgrade of legacy schema twice preserves existing configuration", flush=True)
-            public_port, inner_port, gateway_port, internal_port, engine_port = [fixture.port() for _ in range(5)]
-            public, inner, gateway, internal, engine = ["http://127.0.0.1:" + str(p) for p in [public_port, inner_port, gateway_port, internal_port, engine_port]]
-            callback, inner_token, engine_token, gateway_token = [secrets.token_hex(32) for _ in range(4)]
-            env = fixture.clean_process_env()
-            env.update({"HOME": str(directory), "PLATFORM_ENV": "smoke", "PLATFORM_BOOTSTRAP_SECRET_ID": "", "PLATFORM_AUTH_JWT_SECRET": secrets.token_hex(32), "PLATFORM_AUTH_INTERNAL_API_TOKEN": inner_token, "PLATFORM_CONFIG_ENCRYPT_KEY": secrets.token_hex(32), "PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN": callback,
-                        "PLATFORM_DATA_DATABASE_PRIMARY_DSN": f"postgres://{fixture.PG_USER}@127.0.0.1:{pg_port}/{fixture.PG_DATABASE}?sslmode=disable", "PLATFORM_DATA_DATABASE_ANALYTICS_DSN": "", "PLATFORM_DATA_REDIS_ADDR": f"127.0.0.1:{redis_port}", "PLATFORM_DATA_REDIS_PASSWORD": "", "PLATFORM_DATA_REDIS_DB": "0", "PLATFORM_DATA_REDIS_TLS": "false", "PLATFORM_SERVER_PUBLIC_HTTP_ADDR": f"127.0.0.1:{public_port}", "PLATFORM_SERVER_INTERNAL_HTTP_ADDR": f"127.0.0.1:{inner_port}", "PLATFORM_DATA_MODEL_CATALOG_BASE_URL": "", "PLATFORM_DATA_MODEL_CATALOG_API_KEY": "", "PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL": gateway})
-            def start(name, binary, environment, cfg=None):
+            public_port, inner_port, gateway_port = [fixture.port() for _ in range(3)]
+            internal_port, engine_port = (fixture.port(), fixture.port()) if layout == "split" else (None, None)
+            public, inner, gateway = [f"http://127.0.0.1:{port}" for port in
+                                      (public_port, inner_port, gateway_port)]
+            callback = secrets.token_hex(32)
+            platform_file = fixture.platform_config(
+                config, public_port, inner_port, gateway, pg_port, redis_port, callback
+            )
+
+            def start(name, binary, cfg):
                 log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
                 logs.append((name, log))
-                proc = fixture.process(binary, directory, environment, log, cfg)
-                processes.append(proc)
-            start("platform", fixture.PLATFORM / "bin/server", env, config)
+                processes.append(fixture.process(binary, directory, log, cfg))
+
+            start("platform", go_binary, platform_file)
             fixture.wait_until(lambda: fixture.healthy(public), "Platform")
             upstream = fixture.ManagedServer(Supplier)
             servers.append(upstream)
@@ -434,13 +472,18 @@ def main():
             Callback.target_port = inner_port
             callback_proxy = fixture.ManagedServer(Callback)
             servers.append(callback_proxy)
-            gateway_env = fixture.clean_process_env()
-            gateway_env.update({"HOME": str(directory), "ADDR": f"127.0.0.1:{gateway_port}", "METRICS_ADDR": "", "REDIS_ADDR": f"127.0.0.1:{redis_port}", "REDIS_PASSWORD": "", "REDIS_DB": "0", "PLATFORM_GATEWAY_TOKEN": callback, "PLATFORM_USAGE_REPORT_URL": callback_proxy.url + fixture.USAGE_PATH, "PLATFORM_HYDRATE_URL": inner + "/inner/api/v1/apikey/hydrate", "GATEWAY_INSTANCE_ID": "lyra-e2e-" + identity, "LYRA_ENGINE_URL": engine, "LYRA_INTERNAL_ADDR": f"127.0.0.1:{internal_port}", "LYRA_ENGINE_TOKEN": engine_token, "LYRA_GATEWAY_TOKEN": gateway_token, "LYRA_DELEGATION_KEY": secrets.token_hex(32)})
-            start("gateway", ROOT / "target/debug/tclaw-gateway", gateway_env)
-            engine_env = fixture.clean_process_env()
-            engine_env.update({"AI_GATEWAY_MODE": "engine", "ADDR": f"127.0.0.1:{engine_port}", "GATEWAY_INTERNAL_URL": internal, "LYRA_GATEWAY_TOKEN": gateway_token, "LYRA_ENGINE_TOKEN": engine_token, "PLATFORM_INTERNAL_URL": inner, "LYRA_PLATFORM_TOKEN": inner_token, "LYRA_EXECUTION_REPORT_TOKEN": callback, "LYRA_EXECUTION_REPORT_URL": callback_proxy.url + "/inner/api/v1/gateway/lyra/executions", "LYRA_REPORT_OUTBOX_DIR": str(directory / "reports"), "LYRA_SESSION_REDIS_ADDR": f"127.0.0.1:{redis_port}"})
-            start("engine", ROOT / "target/debug/tclaw-gateway", engine_env)
-            fixture.wait_until(lambda: urllib.request.urlopen(engine + "/ready", timeout=1).status == 200, "Engine")
+            gateway_settings = fixture.gateway_config(
+                gateway_port, redis_port, inner, "lyra-e2e-" + identity,
+                callback_proxy.url + fixture.USAGE_PATH,
+            )
+            gateway_file, engine_file = orchestration_configs(
+                config, layout, gateway_settings, inner, callback_proxy.url, internal_port, engine_port
+            )
+            start("gateway", gateway_binary, gateway_file)
+            if engine_file is not None:
+                start("engine", gateway_binary, engine_file)
+                engine = f"http://127.0.0.1:{engine_port}"
+                fixture.wait_until(lambda: urllib.request.urlopen(engine + "/ready", timeout=1).status == 200, "Engine")
             fixture.wait_until(lambda: urllib.request.urlopen(gateway + "/ready", timeout=1).status == 200, "Gateway")
             run_cases(public, inner, gateway, pg, data, callback)
             failed = False
@@ -462,7 +505,15 @@ def main():
                     print(f"{name} diagnostic tail:")
                     for line in lines:
                         print(line)
-    print("PASS: complete Lyra product fixture; no real supplier calls or existing data used")
+    print(f"PASS: complete Lyra product fixture ({layout}); no real supplier calls or existing data used")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--layout", choices=("all", "split", "both"), default="both")
+    layout = parser.parse_args().layout
+    for selected in ("all", "split") if layout == "both" else (layout,):
+        run_layout(selected)
 
 
 if __name__ == "__main__":

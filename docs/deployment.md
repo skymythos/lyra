@@ -9,8 +9,7 @@ For Kubernetes, see the [independent Helm chart and explicit migration image](ku
 
 ## Local evaluation
 
-Requirements: Docker with Compose v2+, Make, and Python 3.11+. Native Go, Rust
-and Node.js are unnecessary for this path.
+Docker with Compose v2+, Make, Python 3.11+ and PyYAML 6 are required. The container workflow supplies the application toolchains.
 
 ```sh
 make up
@@ -18,11 +17,9 @@ make smoke
 make status
 ```
 
-`make up` creates `.env` if absent or adds missing Lyra settings without rotating existing values, builds the images, starts PostgreSQL and
-Redis, then waits for the control plane, Lyra Engine and gateway. Compose uses health-based
-dependencies; PostgreSQL initializes `control-plane/migrations/001_schema.sql`
-only when its data volume is empty. Existing databases are never automatically
-upgraded by this initialization hook. [Compose startup order](https://docs.docker.com/compose/how-tos/startup-order/)
+For new installations `make up` prepares `.local/deployment/current/`, builds the images and waits for healthy dependencies. The empty PostgreSQL volume receives `001_schema.sql`. Review upgrades separately for an existing database. Convert legacy settings before the first start.
+
+Each process reads one versioned YAML file. The active directory contains `native/` and `compose/` configurations and separate `secrets/`. The control plane reads `control-plane.yaml`. A new `gateway.yaml` runs Gateway and Engine in the same Rust process (`mode: all`). For separate processes run `python3 scripts/init_env.py --layout split` before the first start. This also creates `engine.yaml`. Use `--layout gateway-only` to omit orchestration. Repeating initialization preserves the selected layout and credentials. Change files and restart the affected services. Application environment variables cannot override files.
 
 The control plane listens publicly on `127.0.0.1:18888`, the gateway on
 `127.0.0.1:8080`. Only the development override publishes datastore ports, and
@@ -34,28 +31,17 @@ URL from that suffix.
 The deployment persists PostgreSQL, Redis AOF and the Lyra Engine report outbox in named volumes. Gateway usage
 reports are synchronous and have no local persistent queue or delivery directory.
 `make down` stops containers without deleting data.
-Keep `.env` with your backups: replacing encryption keys can make stored
-credentials unreadable. Do not run `docker compose down -v` against data you
+Back up the active directory and its secret files securely. Replacing encryption keys can make stored credentials unreadable. Do not run `docker compose down -v` against data you
 intend to retain. Different checkouts require distinct Compose project names,
 host ports and gateway instance IDs.
 
 ## One server with HTTPS
 
-First verify the local deployment. On your server, generate `.env` with `make init`
-and set two domain names you control:
-
-```dotenv
-CONSOLE_DOMAIN=console.example.com
-GATEWAY_DOMAIN=gateway.example.com
-```
-
-Point their DNS records to the server and make ports 80/443 reachable. Keep
-`BIND_ADDR=127.0.0.1`; Caddy is the public entry point. Then run:
+Point both DNS names at your host, allow ports 80 and 443, and keep the application ports on loopback. For a fresh installation run the following commands. For an existing file deployment, edit `compose/Caddyfile` and the public origins in `compose/control-plane.yaml` before running the second command.
 
 ```sh
-docker compose --env-file .env \
-  -f deploy/compose.yaml -f deploy/compose.tls.yaml \
-  up -d --build --wait --wait-timeout 180
+python3 scripts/init_env.py --console-domain console.example.com --gateway-domain gateway.example.com
+python3 scripts/dev.py compose --tls up -d --build --wait --wait-timeout 180
 ```
 
 Caddy proxies the console and gateway separately, flushes gateway responses
@@ -80,20 +66,28 @@ is created. See [control-plane integration boundaries](../control-plane/README.m
 
 ## Repeatable releases and upgrades
 
-Build the two images from the same commit in CI with `make images`, publish
-them to your own registry, and set `CONTROL_PLANE_IMAGE` and `GATEWAY_IMAGE` in
-the server's `.env` to immutable digest references. `POSTGRES_IMAGE`,
-`REDIS_IMAGE` and `CADDY_IMAGE` can also be pinned. Image publication is a
-separate release operation; local builds do not publish anything.
+Back up PostgreSQL, Redis, the report volume, secrets and the previous deployment files. Preserve your Compose project name and the existing volume names. Build images from the same commit with `make images`. Pin the published digests under `images.control-plane` and `images.gateway` in `compose/settings.yaml`.
+
+### Convert a legacy installation
+
+Keep the original `.env`, Compose files and images for rollback. Export the effective `llm_gateway`, `model_catalog`, `gateway_internal` and `web_security` settings to a private file. With local build tools installed, prepare a candidate from the repository root.
 
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.tls.yaml pull
-docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.tls.yaml \
-  up -d --no-build --wait --wait-timeout 180
+make build
+python3 scripts/upgrade_lyra.py --legacy-env .env --system-config /secure/effective-system-config.yaml
+```
+
+When there are no database overrides, replace `--system-config …` with `--confirm-no-system-overrides`. Supply `--legacy-compose-config` and `--gateway-args-file` for custom resolved Compose settings and gateway arguments. Treat all exports as sensitive. Review the generated candidate, preserve the split layout, then run `python3 scripts/upgrade_lyra.py --activate-candidate <candidate-directory>`. Both binaries validate files before the active link changes. The new binaries ignore legacy variables. Restore old files and images together to roll back.
+
+For an existing HTTPS deployment using prebuilt images, run the following after reviewing the database upgrade.
+
+```sh
+python3 scripts/dev.py compose --tls pull
+python3 scripts/dev.py compose --tls up -d --no-build --wait --wait-timeout 180
 make smoke
 ```
 
-Back up PostgreSQL, Redis data and the Lyra report volume and preserve secrets before upgrading. Run `make init` to add missing Lyra settings without rotating existing values; see the [Lyra upgrade guide](lyra.md#upgrading-an-existing-installation). Apply any reviewed
+Apply any reviewed
 database upgrade separately; the canonical initial schema is not an incremental
 migration runner. Before replacing an older Gateway, drain or manually reconcile
 its pending usage reports using the old version. The new version does not read
@@ -122,21 +116,9 @@ part of a current-version upgrade. Preserve old volumes and data until pending
 reports have been drained or manually reconciled. Do not assume the new Gateway
 will replay them.
 
-## Kubernetes path
+## Kubernetes
 
-The next deployment layer can reuse these images. Use a Deployment and ClusterIP
-Service for the control plane, a separate internal Service for `18889`, and an
-Ingress or Gateway API HTTPRoute for the public console and gateway. Inject
-secrets with a Secret or your existing secret controller. Use managed or
-separately operated PostgreSQL and Redis.
-
-Run Lyra Engine as a separate internal service with durable storage for its report outbox; see the [Lyra guide](lyra.md). The gateway needs no per-instance persistent volume for usage delivery. Configure
-health/readiness probes, graceful termination and private access to internal
-APIs. Reports use bounded in-process retries; process crashes do not leave a local
-queue for recovery. Run schema initialization as a controlled fresh-install Job
-and database upgrades as separate reviewed jobs. Cluster storage, ingress and
-availability choices are environment-specific; this repository provides
-executable Compose files and this Kubernetes design, not a validated Helm chart.
+Use the [Helm chart and explicit migration jobs](kubernetes.md). Reuse your existing database, Redis, credentials and report volume. Drain accepted calls before replacing the writer for that volume.
 
 ## What the checks establish
 

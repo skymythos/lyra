@@ -14,6 +14,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       restartPolicy: Never
+      securityContext: {fsGroup: 70}
       {{- with .Values.images.pullSecrets }}
       imagePullSecrets: {{ toJson . }}
       {{- end }}
@@ -22,8 +23,6 @@ spec:
           image: {{ .Values.images.migrations | quote }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           args: [{{ .Values.migration.mode | quote }}]
-          env:
-            {{- include "ai-gateway.secretEnv" (dict "name" "PGDATABASE" "key" .Values.postgresql.dsnKey "secret" .Values.postgresql.existingSecret) | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: ["ALL"]}
@@ -34,6 +33,14 @@ spec:
           resources:
             requests: {cpu: 50m, memory: 64Mi}
             limits: {cpu: "1", memory: 512Mi}
-          volumeMounts: [{name: tmp, mountPath: /tmp}]
-      volumes: [{name: tmp, emptyDir: {}}]
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: database, mountPath: /run/secrets/lyra, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - name: database
+          secret:
+            secretName: {{ .Values.postgresql.existingSecret | quote }}
+            defaultMode: 0440
+            items: [{key: {{ .Values.postgresql.dsnKey | quote }}, path: postgres-dsn}]
 {{- end }}

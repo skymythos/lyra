@@ -9,13 +9,9 @@ import (
 )
 
 // composeIntegration is optional and performs no provisioning during startup.
-func composeIntegration(d *data.Data, cache *data.APIKeyCacheWriter, auth *biz.AuthUsecase) (server.HTTPServersOption, error) {
-	config, err := conf.LoadIntegration()
-	if err != nil {
-		return nil, err
-	}
+func composeIntegration(config conf.Integration, d *data.Data, cache *data.APIKeyCacheWriter, auth *biz.AuthUsecase) server.HTTPServersOption {
 	repo := data.NewIntegrationRepo(d, cache)
 	uc := biz.NewIntegrationUsecase(repo, config)
 	oidc := biz.NewOIDCUsecase(config, repo, uc, auth)
-	return server.WithIntegration(service.NewIntegrationService(uc, oidc, config)), nil
+	return server.WithIntegration(service.NewIntegrationService(uc, oidc, config))
 }

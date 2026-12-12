@@ -4,9 +4,9 @@
 
 Lyra 可以接入配置的 OpenID Connect 身份提供方，并使用独立、受限的后台集成 Token。两边不共享身份提供方源码、数据库表、JWT 签名 Secret 或浏览器 Cookie。供应商、模型、成员、项目与 Key 仍在原生控制台管理。机器可读合同见 [integration.openapi.yaml](integration.openapi.yaml)。
 
-配置 `PLATFORM_INTEGRATION_INSTALLATION_ID`、`PLATFORM_INTEGRATION_ISSUER` 和 `PLATFORM_INTEGRATION_TOKEN_FILE`（或 `PLATFORM_INTEGRATION_TOKEN`）。Token 至少 32 字节，同时提供文件和值会报错。它只授权该 installation 和 issuer 的五种集成操作，不授权内部管理端点或模型推理。模型请求仍须使用个人或项目 API Key。不提供配置即关闭自动分配；启动本身不创建账号或 Key。
+在 `control-plane.yaml` 中配置 `integration.installation_id`、`integration.issuer` 和 `integration.token_file`。Token 至少 32 字节。它只授权该 installation 和 issuer 的五种集成操作，不授权内部管理端点或模型推理。模型请求仍须使用个人或项目 API Key。不提供配置即关闭自动分配；启动本身不创建账号或 Key。
 
-使用原生统一登录还需配置与集成 issuer 相同的 `PLATFORM_OIDC_ISSUER`、`PLATFORM_OIDC_CLIENT_ID`、`PLATFORM_OIDC_CLIENT_SECRET_FILE`（或 `PLATFORM_OIDC_CLIENT_SECRET`，至少 32 字节）以及 `PLATFORM_OIDC_REDIRECT_URL`。在身份提供方注册该精确回调 URL，路径以 `/api/v1/auth/oidc/callback` 结尾。注册授权码流程、`openid profile email` scope、client-secret Basic 认证、PKCE S256、RS256 和 `platform_role`（`admin` 或 `member`）claim。Workspace 角色不能提升为平台管理员。默认要求 HTTPS；`PLATFORM_OIDC_ALLOW_HTTP=true` 仅为显式本地测试允许 loopback HTTP。发现文档中的授权、Token 和 JWKS 端点不能降级为任意 HTTP，后台通道也拒绝重定向。
+使用原生统一登录还需配置与集成 issuer 相同的 `oidc.issuer`、`oidc.client_id`、`oidc.client_secret_file`（至少 32 字节）以及 `oidc.redirect_url`。在身份提供方注册该精确回调 URL，路径以 `/api/v1/auth/oidc/callback` 结尾。注册授权码流程、`openid profile email` scope、client-secret Basic 认证、PKCE S256、RS256 和 `platform_role`（`admin` 或 `member`）claim。Workspace 角色不能提升为平台管理员。默认要求 HTTPS；本地环境中的 `oidc.allow_http: true` 仅为显式本地测试允许 loopback HTTP。发现文档中的授权、Token 和 JWKS 端点不能降级为任意 HTTP，后台通道也拒绝重定向。
 
 原生登录页提供“使用平台账号登录”。授权码交换验证 state、绑定浏览器的 HttpOnly Cookie、issuer、audience、签名、过期时间、authorized party 与 nonce。PKCE verifier 和 nonce 存入 Redis 中有效五分钟的一次性事务。回调成功后建立既有原生服务端会话并跳转控制台，access token 和 refresh token 均不进入 URL。如果身份提供方本身使用飞书等外部登录，上游登录由其自身会话和授权恢复流程负责，本集成无需了解该外部身份提供方。
 

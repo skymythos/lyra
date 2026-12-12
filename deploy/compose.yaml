@@ -1,5 +1,3 @@
-name: ${COMPOSE_PROJECT_NAME:-ai-gateway}
-
 x-logging: &logging
   driver: json-file
   options:
@@ -7,16 +5,31 @@ x-logging: &logging
     max-file: "3"
 
 services:
+  prepare-secrets:
+    image: redis:7-alpine
+    user: "0:0"
+    read_only: true
+    entrypoint: ["/bin/sh", "/usr/local/bin/prepare-secrets"]
+    volumes:
+      - ./prepare-secrets.sh:/usr/local/bin/prepare-secrets:ro
+      - postgres-secrets:/ready/postgres
+      - redis-secrets:/ready/redis
+    logging: *logging
+
   postgres:
-    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    image: postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: controlplane
       POSTGRES_DB: controlplane
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run make init first}
+      POSTGRES_PASSWORD_FILE: /run/secrets/lyra/postgres-password
     volumes:
+      - postgres-secrets:/run/secrets/lyra:ro
       - postgres-data:/var/lib/postgresql/data
       - ../control-plane/migrations/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    depends_on:
+      prepare-secrets:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "controlplane", "-d", "controlplane"]
       interval: 2s
@@ -25,42 +38,33 @@ services:
     logging: *logging
 
   redis:
-    image: ${REDIS_IMAGE:-redis:7-alpine}
+    image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Run make init first}"]
-    environment:
-      REDISCLI_AUTH: ${REDIS_PASSWORD:?Run make init first}
+    command: ["redis-server", "/run/secrets/lyra/redis.conf"]
     volumes:
+      - redis-secrets:/run/secrets/lyra:ro
       - redis-data:/data
+    depends_on:
+      prepare-secrets:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/lyra/redis-password) redis-cli ping | grep -qx PONG"]
       interval: 2s
       timeout: 3s
       retries: 30
     logging: *logging
 
   control-plane:
-    image: ${CONTROL_PLANE_IMAGE:-ai-gateway/control-plane:local}
+    image: ai-gateway/control-plane:local
     build:
       context: ../control-plane
+    command: ["--config", "/etc/lyra/control-plane.yaml"]
     restart: unless-stopped
-    environment:
-      PLATFORM_ENV: production
-      PLATFORM_AUTH_JWT_SECRET: ${PLATFORM_AUTH_JWT_SECRET:?Run make init first}
-      PLATFORM_AUTH_INTERNAL_API_TOKEN: ${PLATFORM_AUTH_INTERNAL_API_TOKEN:?Run make init first}
-      PLATFORM_CONFIG_ENCRYPT_KEY: ${PLATFORM_CONFIG_ENCRYPT_KEY:?Run make init first}
-      PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN: ${PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN:?Run make init first}
-      PLATFORM_DATA_DATABASE_PRIMARY_DSN: postgres://controlplane:${POSTGRES_PASSWORD}@postgres:5432/controlplane?sslmode=disable
-      PLATFORM_DATA_REDIS_ADDR: redis:6379
-      PLATFORM_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
-      PLATFORM_DATA_GATEWAY_INTERNAL_BASE_URL: http://gateway:8080
-      PLATFORM_DATA_PROMETHEUS_BASE_URL: ${PLATFORM_DATA_PROMETHEUS_BASE_URL:-}
-      PLATFORM_SERVER_PUBLIC_HTTP_ADDR: 0.0.0.0:18888
-      PLATFORM_SERVER_INTERNAL_HTTP_ADDR: 0.0.0.0:18889
-      PLATFORM_SERVER_CORS_ALLOWED_ORIGINS: ${CONSOLE_ORIGIN:-http://localhost:18888}
-    ports:
-      - "${BIND_ADDR:-127.0.0.1}:${CONTROL_PLANE_PORT:-18888}:18888"
+    volumes:
+      - control-plane-secrets:/run/secrets/lyra:ro
     depends_on:
+      prepare-secrets:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -71,37 +75,24 @@ services:
       timeout: 3s
       retries: 30
       start_period: 10s
-    stop_grace_period: 30s
+    stop_grace_period: 40s
     logging: *logging
 
   gateway:
-    image: ${GATEWAY_IMAGE:-ai-gateway/gateway:local}
+    image: ai-gateway/gateway:local
     build:
       context: ..
       dockerfile: gateway/Dockerfile
+    command: ["--config", "/etc/lyra/gateway.yaml"]
     restart: unless-stopped
-    environment:
-      ADDR: :8080
-      METRICS_ADDR: :9090
-      REDIS_ADDR: redis:6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
-      PLATFORM_GATEWAY_TOKEN: ${PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN}
-      PLATFORM_USAGE_REPORT_URL: http://control-plane:18889/inner/api/v1/gateway/usage/report
-      PLATFORM_HYDRATE_URL: http://control-plane:18889/inner/api/v1/apikey/hydrate
-      LYRA_ENGINE_URL: http://lyra-engine:8082
-      LYRA_INTERNAL_ADDR: :8081
-      LYRA_ENGINE_TOKEN: ${LYRA_ENGINE_TOKEN:?Run make init first}
-      LYRA_GATEWAY_TOKEN: ${LYRA_GATEWAY_TOKEN:?Run make init first}
-      LYRA_DELEGATION_KEY: ${LYRA_DELEGATION_KEY:?Run make init first}
-      GATEWAY_INSTANCE_ID: ${GATEWAY_INSTANCE_ID:-compose-gateway-1}
-    ports:
-      - "${BIND_ADDR:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
+    volumes:
+      - gateway-secrets:/run/secrets/lyra:ro
     depends_on:
+      prepare-secrets:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       control-plane:
-        condition: service_healthy
-      lyra-engine:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/ready"]
@@ -109,44 +100,13 @@ services:
       timeout: 3s
       retries: 30
       start_period: 10s
-    stop_grace_period: 45s
-    logging: *logging
-
-  lyra-engine:
-    image: ${GATEWAY_IMAGE:-ai-gateway/gateway:local}
-    build:
-      context: ..
-      dockerfile: gateway/Dockerfile
-    restart: unless-stopped
-    environment:
-      AI_GATEWAY_MODE: engine
-      ADDR: :8082
-      GATEWAY_INTERNAL_URL: http://gateway:8081
-      LYRA_GATEWAY_TOKEN: ${LYRA_GATEWAY_TOKEN:?Run make init first}
-      LYRA_ENGINE_TOKEN: ${LYRA_ENGINE_TOKEN:?Run make init first}
-      PLATFORM_INTERNAL_URL: http://control-plane:18889
-      LYRA_PLATFORM_TOKEN: ${PLATFORM_AUTH_INTERNAL_API_TOKEN}
-      LYRA_EXECUTION_REPORT_TOKEN: ${PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN}
-      LYRA_REPORT_OUTBOX_DIR: /var/lib/lyra-engine/reports
-      LYRA_SESSION_REDIS_ADDR: redis:6379
-      LYRA_SESSION_REDIS_PASSWORD: ${REDIS_PASSWORD}
-    volumes:
-      - lyra-data:/var/lib/lyra-engine
-    depends_on:
-      redis:
-        condition: service_healthy
-      control-plane:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8082/ready"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
-      start_period: 10s
-    stop_grace_period: 45s
+    stop_grace_period: 60s
     logging: *logging
 
 volumes:
   postgres-data:
   redis-data:
-  lyra-data:
+  postgres-secrets:
+  redis-secrets:
+  control-plane-secrets:
+  gateway-secrets:
