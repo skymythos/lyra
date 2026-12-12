@@ -2,7 +2,7 @@
 
 [简体中文](platform-integration.zh-CN.md)
 
-AI Gateway can use a configured OpenID Connect provider and a separate, narrowly scoped backend integration token. No identity-provider source code, database tables, JWT signing secrets, or browser cookies are shared. The native console remains the place to manage suppliers, models, members, projects and keys. The machine-readable contract is [integration.openapi.yaml](integration.openapi.yaml).
+Lyra can use a configured OpenID Connect provider and a separate, narrowly scoped backend integration token. No identity-provider source code, database tables, JWT signing secrets, or browser cookies are shared. The native console remains the place to manage suppliers, models, members, projects and keys. The machine-readable contract is [integration.openapi.yaml](integration.openapi.yaml).
 
 Configure `PLATFORM_INTEGRATION_INSTALLATION_ID`, `PLATFORM_INTEGRATION_ISSUER` and `PLATFORM_INTEGRATION_TOKEN_FILE` (or `PLATFORM_INTEGRATION_TOKEN`). The token must contain at least 32 bytes; supplying both sources is an error. It grants only the five advertised integration operations for that installation and issuer. It does not authenticate internal administrative endpoints or model inference. Model requests still require an individual or project API key. Omit the configuration to disable provisioning; startup does not create accounts or keys.
 

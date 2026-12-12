@@ -42,7 +42,7 @@ This is internal team infrastructure rather than a customer-facing MaaS storefro
 
 ### Brand Commitments
 
-The repository and published product documentation use **AI Gateway**. Current console page titles and sign-in copy use **Mars Console** / **Mars**. Their intended long-term naming relationship remains an open decision; initialization does not authorize renaming either. Existing logos and assets are evidence of the incumbent implementation, not a newly approved brand direction.
+The product and its published documentation use **Lyra**. The console is named **Lyra Console** in English and **Lyra 控制台** in Chinese; onboarding refers to **Lyra**. Existing console logos and image assets remain unchanged in this naming update.
 
 ### Evidence on Hand
 
@@ -64,7 +64,7 @@ The repository and published product documentation use **AI Gateway**. Current c
 
 ### Open Decisions
 
-The formal relationship between AI Gateway and Mars Console, a product-specific accessibility conformance target, and any comparative positioning claims are unconfirmed. Do not turn these into established requirements or marketing facts without further evidence or a user decision.
+A product-specific accessibility conformance target and comparative positioning claims are unconfirmed. Do not turn these into established requirements or marketing facts without further evidence or a user decision.
 
 ## 中文
 
@@ -102,7 +102,7 @@ The formal relationship between AI Gateway and Mars Console, a product-specific 
 
 ### 品牌约束
 
-仓库和对外产品文档使用 **AI Gateway**；当前控制台页面标题及登录文案使用 **Mars Console** / **Mars**。两者长期命名关系仍待确认，初始化不授权重命名。已有标志和素材仅作为当前实现的证据，不代表本次批准了新的品牌方向。
+产品及对外文档使用 **Lyra**。控制台英文名称为 **Lyra Console**，中文名称为 **Lyra 控制台**；首次使用文案使用 **Lyra**。本次名称更新保留现有控制台标志及图片素材。
 
 ### 已有证据
 
@@ -124,4 +124,4 @@ The formal relationship between AI Gateway and Mars Console, a product-specific 
 
 ### 待确认事项
 
-AI Gateway 与 Mars Console 的正式命名关系、产品专属的无障碍合规目标及竞品对比定位均未确认。未经进一步证据或用户决定，不得将其变成已确立的需求或宣传事实。
+产品专属的无障碍合规目标及竞品对比定位均未确认。未经进一步证据或用户决定，不得将其变成已确立的需求或宣传事实。

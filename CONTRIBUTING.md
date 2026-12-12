@@ -4,7 +4,7 @@
 
 ## English
 
-Thank you for contributing to AI Gateway. Before opening a pull request, read
+Thank you for contributing to Lyra. Before opening a pull request, read
 `AGENTS.md` and keep each change focused on one reviewable concern.
 
 ### Project Git configuration
@@ -58,7 +58,7 @@ Character checks supplement manual English and translation review.
 
 ## 中文
 
-感谢你为 AI Gateway 贡献代码。提交 Pull Request 前，请阅读 `AGENTS.md`，并让每项改动集中在一个可审查的问题上。
+感谢你为 Lyra 贡献代码。提交 Pull Request 前，请阅读 `AGENTS.md`，并让每项改动集中在一个可审查的问题上。
 
 ### 项目 Git 配置
 

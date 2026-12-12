@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-为 [AI Gateway](https://github.com/apigo-labs/ai-gateway) 提供可自托管的 Go 控制面，采用 **AGPL-3.0-only** 许可。
+为 [Lyra](../README.zh-CN.md) 提供可自托管的 Go 控制面，采用 **AGPL-3.0-only** 许可。
 
 管理由管理员开通的账号、用户、API Key、模型目录与访问权限、路由策略、金额预算、用量、结算、以及显式选择模型的普通 Chat 请求。PostgreSQL 保存权威状态；Redis 保存面向网关的 API Key 配置与失效通知。
 

@@ -1,6 +1,6 @@
 openapi: 3.0.3
 info:
-  title: AI Gateway platform integration API
+  title: Lyra platform integration API
   version: v1
   description: Installation-scoped identity provisioning and recoverable credential delivery. OIDC authenticates people; this API token never authorizes inference.
 paths:

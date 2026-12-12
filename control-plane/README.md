@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-A self-hosted Go control plane for [AI Gateway](https://github.com/apigo-labs/ai-gateway), licensed under **AGPL-3.0-only**.
+A self-hosted Go control plane for [Lyra](../README.md), licensed under **AGPL-3.0-only**.
 
 It manages administrator-provisioned accounts, users, API keys, model catalogs and access, routing policies, monetary budgets, usage, settlement, and ordinary Chat requests with an explicitly selected model. PostgreSQL stores authoritative state; Redis holds gateway-facing API-key configuration and invalidation messages.
 

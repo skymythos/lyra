@@ -43,7 +43,7 @@ function view(element: ReactElement, admin = false) {
 }
 export default function ConsolePage() {
   const { copy } = useI18n()
-  usePageMeta({ title: copy('Mars 控制台', 'Mars Console'), description: copy('管理成员、API 密钥、供应商、模型与调用观测。', 'Manage members, API keys, providers, models and request observations.'), path: '/workspace', robots: 'noindex, nofollow' })
+  usePageMeta({ title: copy('Lyra 控制台', 'Lyra Console'), description: copy('管理成员、API 密钥、供应商、模型与调用观测。', 'Manage members, API keys, providers, models and request observations.'), path: '/workspace', robots: 'noindex, nofollow' })
   return <><ToastHost /><Routes><Route element={<ConsoleLayout />}>
     <Route index element={<Navigate replace to="api-keys" />} />
     <Route path="api-keys" element={view(<KeyRoute />)} />

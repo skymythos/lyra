@@ -2,7 +2,7 @@
 
 [English](kubernetes.md)
 
-独立 Chart 位于 `deploy/helm/ai-gateway`，运行原生控制面/Console，以及同 Pod 的 Gateway 和 Lyra Engine。PostgreSQL 与 Redis 是运维方独立管理的外部依赖；Chart 不创建、重置或删除这两类存储。Skymythos 等客户端通过 URL 和版本化 integration API 接入，不把 AI Gateway 业务源码或迁移 SQL 复制进自己的 Chart。
+独立 Chart 位于 `deploy/helm/ai-gateway`，运行原生控制面/Console，以及同 Pod 的 Gateway 和 Lyra Engine。PostgreSQL 与 Redis 是运维方独立管理的外部依赖；Chart 不创建、重置或删除这两类存储。Skymythos 等客户端通过 URL 和版本化 integration API 接入，不把 Lyra 业务源码或迁移 SQL 复制进自己的 Chart。
 
 ## 发布制品与前置条件
 

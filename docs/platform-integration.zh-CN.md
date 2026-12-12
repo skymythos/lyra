@@ -2,7 +2,7 @@
 
 [English](platform-integration.md)
 
-AI Gateway 可以接入配置的 OpenID Connect 身份提供方，并使用独立、受限的后台集成 Token。两边不共享身份提供方源码、数据库表、JWT 签名 Secret 或浏览器 Cookie。供应商、模型、成员、项目与 Key 仍在原生控制台管理。机器可读合同见 [integration.openapi.yaml](integration.openapi.yaml)。
+Lyra 可以接入配置的 OpenID Connect 身份提供方，并使用独立、受限的后台集成 Token。两边不共享身份提供方源码、数据库表、JWT 签名 Secret 或浏览器 Cookie。供应商、模型、成员、项目与 Key 仍在原生控制台管理。机器可读合同见 [integration.openapi.yaml](integration.openapi.yaml)。
 
 配置 `PLATFORM_INTEGRATION_INSTALLATION_ID`、`PLATFORM_INTEGRATION_ISSUER` 和 `PLATFORM_INTEGRATION_TOKEN_FILE`（或 `PLATFORM_INTEGRATION_TOKEN`）。Token 至少 32 字节，同时提供文件和值会报错。它只授权该 installation 和 issuer 的五种集成操作，不授权内部管理端点或模型推理。模型请求仍须使用个人或项目 API Key。不提供配置即关闭自动分配；启动本身不创建账号或 Key。
 

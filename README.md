@@ -1,8 +1,8 @@
-# AI Gateway
+# Lyra
 
 [简体中文](README.zh-CN.md)
 
-AI Gateway combines a Rust inference gateway and a Go control plane with an
+Lyra combines a Rust inference gateway and a Go control plane with an
 embedded React console in one repository. It is licensed under **AGPL-3.0-only**.
 
 ```text

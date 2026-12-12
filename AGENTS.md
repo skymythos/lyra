@@ -1,4 +1,4 @@
-# AI Gateway contribution rules
+# Lyra contribution rules
 
 [English](#english) · [中文](#中文)
 

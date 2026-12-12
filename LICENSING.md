@@ -4,7 +4,7 @@
 
 ## English
 
-AI Gateway and the bundled mock provider use **AGPL-3.0-only**. The authoritative
+Lyra and the bundled mock provider use **AGPL-3.0-only**. The authoritative
 license is the unmodified English [LICENSE](LICENSE), reproduced from the
 [GNU official text](https://www.gnu.org/licenses/agpl-3.0.html). This bilingual
 explanation does not amend its terms. Third-party dependencies retain their own licenses.
@@ -33,7 +33,7 @@ a license label or a link to an unrelated upstream revision is insufficient.
 
 ## 中文
 
-AI Gateway 与内置 mock provider 采用 **AGPL-3.0-only**。权威许可正文是从
+Lyra 与内置 mock provider 采用 **AGPL-3.0-only**。权威许可正文是从
 [GNU 官方文本](https://www.gnu.org/licenses/agpl-3.0.html) 复制的、未修改的英文
 [LICENSE](LICENSE)。本双语说明不修改其条款；第三方依赖保留各自许可证。
 

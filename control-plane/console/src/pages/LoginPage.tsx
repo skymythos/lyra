@@ -19,6 +19,7 @@ import { normalizeSafeRedirect } from '@/lib/safeRedirect'
 import { useAuth } from '@/state/AuthContext'
 
 export default function LoginPage() {
+  const { copy } = useI18n()
   const required = useBootstrapRequired()
   const [initialized, setInitialized] = useState(false)
   return (
@@ -28,7 +29,7 @@ export default function LoginPage() {
         <SphereBackground />
       </aside>
       <main className="auth-shell">
-        <header className="auth-identity">Mars Console</header>
+        <header className="auth-identity">{copy('Lyra 控制台', 'Lyra Console')}</header>
         <OIDCSignIn />
         {required ? (
           <SetupCard onInitialized={() => setInitialized(true)} />
@@ -154,7 +155,7 @@ function SetupCard({ onInitialized }: { onInitialized: () => void }) {
       <ErrorDialog error={opError} onClose={() => setOpError(null)} />
       <section className="auth-card" aria-label={copy('初始化账号密码', 'Initialize account password')}>
       <h1>{copy('初始化账号密码', 'Initialize account password')}</h1>
-      <p>{copy('欢迎使用 Mars。创建首个管理员账户后，即可登录并配置平台。', 'Welcome to Mars. Create the first administrator account, then sign in to configure the platform.')}</p>
+      <p>{copy('欢迎使用 Lyra。创建首个管理员账户后，即可登录并配置平台。', 'Welcome to Lyra. Create the first administrator account, then sign in to configure the platform.')}</p>
       <form onSubmit={submit} className="auth-form" noValidate>
         <Field label={copy('管理员姓名', 'Administrator name')}>
           <Input autoComplete="name" maxLength={64} value={name} disabled={submitting} onChange={event => setName(event.target.value)} type="text" />

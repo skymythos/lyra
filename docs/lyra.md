@@ -2,7 +2,7 @@
 
 [简体中文](lyra.zh-CN.md)
 
-Lyra combines existing supply models or selects among available models with Auto. The product runs Engine as a separate service using the same `tclaw-gateway` binary and image as Gateway. Compose starts it by default; `AI_GATEWAY_MODE=combined` is not available in this edition. The Engine, its internal Gateway listener, the control plane's internal API and Redis must remain private.
+Lyra models combine existing supply models or select among available models with Auto. Lyra runs the Engine as a separate service using the same `tclaw-gateway` binary and image as Gateway. Compose starts it by default; `AI_GATEWAY_MODE=combined` is not available in this edition. The Engine, its internal Gateway listener, the control plane's internal API and Redis must remain private.
 
 ## Set up and use
 

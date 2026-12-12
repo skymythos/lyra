@@ -1,6 +1,6 @@
 apiVersion: v2
 name: ai-gateway
-description: Independently deployed AI Gateway control plane and data plane
+description: Independently deployed Lyra control plane and data plane
 type: application
 version: 0.1.0
 appVersion: "1"

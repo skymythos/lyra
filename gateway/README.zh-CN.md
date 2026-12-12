@@ -1,8 +1,8 @@
-# AI Gateway
+# Lyra Gateway
 
 [English](README.md)
 
-AI Gateway 是一个 Rust HTTP 网关，处理兼容 OpenAI Chat Completions 和
+Lyra Gateway 是一个 Rust HTTP 网关，处理兼容 OpenAI Chat Completions 和
 Responses、Anthropic Messages 以及 Gemini 的上游流量。它从 Redis 解析 API Key
 身份和路由数据，将请求转发给已配置的 Provider，并在确认请求成功前同步向配置的端点回报用量。
 

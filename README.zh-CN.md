@@ -1,8 +1,8 @@
-# AI Gateway
+# Lyra
 
 [English](README.md)
 
-AI Gateway 将 Rust 推理网关、Go 控制面和内嵌 React 控制台放在同一个仓库中，采用 **AGPL-3.0-only** 许可。
+Lyra 将 Rust 推理网关、Go 控制面和内嵌 React 控制台放在同一个仓库中，采用 **AGPL-3.0-only** 许可。
 
 ```text
 gateway/                 Rust traffic handling, protocols and synchronous usage reporting

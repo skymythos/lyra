@@ -2,7 +2,7 @@
 
 [English](lyra.md)
 
-Lyra 可组合现有供给模型，也可使用 Auto 从可用模型中选择。产品使用与 Gateway 相同的 `tclaw-gateway` 二进制和镜像，作为独立 Engine 服务运行。Compose 默认启动该服务；本版本不开放 `AI_GATEWAY_MODE=combined`。Engine、Gateway 内部监听器、控制面内部 API 和 Redis 均须保持私有访问。
+Lyra 模型可组合现有供给模型，也可使用 Auto 从可用模型中选择。Lyra 使用与 Gateway 相同的 `tclaw-gateway` 二进制和镜像，将 Engine 作为独立服务运行。Compose 默认启动该服务；本版本不开放 `AI_GATEWAY_MODE=combined`。Engine、Gateway 内部监听器、控制面内部 API 和 Redis 均须保持私有访问。
 
 ## 配置与使用
 

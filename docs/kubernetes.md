@@ -6,7 +6,7 @@ The independent chart is `deploy/helm/ai-gateway`. It runs the native control
 plane/console and a Gateway + Lyra Engine pod. PostgreSQL and Redis are external,
 operator-owned dependencies. This chart does not create, reset, or delete them.
 Clients such as Skymythos configure URLs and the versioned integration API;
-they do not copy AI Gateway source or migration SQL into their own chart.
+they do not copy Lyra source or migration SQL into their own chart.
 
 ## Release artifacts and prerequisites
 

@@ -6,7 +6,7 @@ use thiserror::Error;
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "tclaw-gateway",
-    about = "Run the TClaw AI gateway proxy",
+    about = "Run the Lyra gateway proxy",
     disable_version_flag = true
 )]
 pub(crate) struct Config {
