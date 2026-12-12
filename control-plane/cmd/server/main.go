@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
@@ -190,7 +191,7 @@ func buildLiveConfig(ctx context.Context, bc *conf.Bootstrap, crypt *configcrypt
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
+	if err := pingSystemConfigDB(ctx, db); err != nil {
 		return nil, fmt.Errorf("preload system_configs: ping: %w", err)
 	}
 
@@ -208,6 +209,43 @@ func buildLiveConfig(ctx context.Context, bc *conf.Bootstrap, crypt *configcrypt
 	}
 
 	return live.New(snap), nil
+}
+
+func pingSystemConfigDB(ctx context.Context, db *sql.DB) error {
+	for delay := 100 * time.Millisecond; ; delay = min(2*delay, time.Second) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := db.PingContext(ctx)
+		if !retryableSystemConfigPing(err) {
+			return err
+		}
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(ctx.Err(), err)
+		case <-timer.C:
+		}
+	}
+}
+
+func retryableSystemConfigPing(err error) bool {
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes := wrapped.Unwrap()
+		for _, cause := range causes {
+			if !retryableSystemConfigPing(cause) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	case interface{ Unwrap() error }:
+		return retryableSystemConfigPing(wrapped.Unwrap())
+	default:
+		return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET)
+	}
 }
 
 func querySystemConfigRecords(ctx context.Context, db *sql.DB, query string, args ...any) ([]biz.SystemConfig, error) {

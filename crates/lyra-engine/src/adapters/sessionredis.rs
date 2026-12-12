@@ -54,6 +54,27 @@ redis.call('SET',KEYS[1],ARGV[2],'EX',ARGV[3])
 return 1
 "#;
 
+// Retry only the startup probe. Commands that change a session must never be replayed here.
+async fn probe_session_store(
+    mut ping: impl AsyncFnMut() -> redis::RedisResult<String>,
+) -> Result<(), EngineError> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for delay_ms in [0, 100, 200, 400, 800, 1000] {
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            match ping().await {
+                Ok(reply) if reply == "PONG" => return Ok(()),
+                Err(err) if err.is_connection_dropped() || err.is_timeout() => continue,
+                _ => break,
+            }
+        }
+        Err(EngineError::SessionStoreUnavailable)
+    })
+    .await
+    .unwrap_or(Err(EngineError::SessionStoreUnavailable))
+}
+
 pub struct RedisStore {
     client: redis::Client,
 }
@@ -76,18 +97,13 @@ impl RedisStore {
         })
     }
     pub(crate) async fn check_ready(&self) -> Result<(), EngineError> {
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        probe_session_store(async || {
             let mut connection = self.client.get_multiplexed_async_connection().await?;
             redis::cmd("PING")
                 .query_async::<String>(&mut connection)
                 .await
         })
         .await
-        .ok()
-        .and_then(Result::ok)
-        .filter(|pong| pong == "PONG")
-        .map(|_| ())
-        .ok_or(EngineError::SessionStoreUnavailable)
     }
 
     async fn connection(

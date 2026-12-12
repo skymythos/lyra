@@ -6,9 +6,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
@@ -16,6 +20,7 @@ import (
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/configcrypt"
 	"github.com/apigo-labs/gateway-control-plane/internal/server"
 	transporthttp "github.com/apigo-labs/gateway-control-plane/internal/transport/http"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestExecuteFormatsFlagFailureAsJSON(t *testing.T) {
@@ -55,6 +60,107 @@ func TestExecuteFormatsFlagFailureAsJSON(t *testing.T) {
 }
 
 func TestBuildLiveConfigFailsClosedWhenSystemConfigsCannotBeRead(t *testing.T) {
+	mock := mockSystemConfigDB(t)
+
+	mock.ExpectPing()
+	mock.ExpectQuery(`SELECT config_key, value, updated_at, version FROM system_configs`).
+		WillReturnError(errors.New("system config store unavailable"))
+
+	bootstrap := &conf.Bootstrap{Data: &conf.Data{Database: &conf.Database{
+		PrimaryDSN: "postgres://configured",
+	}}}
+	_, err := buildLiveConfig(context.Background(), bootstrap,
+		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+		log.DefaultLogger)
+	if err == nil {
+		t.Fatal("buildLiveConfig() error = nil, want startup failure instead of public fail-open")
+	}
+}
+
+func TestBuildLiveConfigRetriesTransientPingAndLoadsOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mock := mockSystemConfigDB(t)
+		mock.ExpectPing().WillReturnError(fmt.Errorf("dial: %w", syscall.ECONNREFUSED))
+		mock.ExpectPing().WillReturnError(errors.Join(syscall.ECONNREFUSED, fmt.Errorf("read: %w", syscall.ECONNRESET)))
+		mock.ExpectPing()
+		mock.ExpectQuery(`SELECT config_key, value, updated_at, version FROM system_configs`).
+			WillReturnRows(sqlmock.NewRows([]string{"config_key", "value", "updated_at", "version"}).
+				AddRow("login_allowlist", `{"emails":["admin@example.test"]}`, time.Now(), 1))
+
+		bootstrap := &conf.Bootstrap{Data: &conf.Data{Database: &conf.Database{PrimaryDSN: "postgres://configured"}}}
+		liveConfig, err := buildLiveConfig(context.Background(), bootstrap, &configcrypt.Manager{}, log.DefaultLogger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		emails := liveConfig.Snapshot().LoginAllowlist.Emails
+		if len(emails) != 1 || emails[0] != "admin@example.test" {
+			t.Fatalf("expected stored allowlist, got %v", emails)
+		}
+	})
+}
+
+func TestBuildLiveConfigRejectsNonTransientPing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"authentication", &pgconn.PgError{Code: "28P01", Message: "invalid password"}},
+		{"database", &pgconn.PgError{Code: "3D000", Message: "unknown database"}},
+		{"mixed hosts", errors.Join(syscall.ECONNREFUSED, &pgconn.PgError{Code: "28P01", Message: "invalid password"})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := mockSystemConfigDB(t)
+			mock.ExpectPing().WillReturnError(tc.err)
+
+			bootstrap := &conf.Bootstrap{Data: &conf.Data{Database: &conf.Database{PrimaryDSN: "postgres://configured"}}}
+			liveConfig, err := buildLiveConfig(context.Background(), bootstrap, &configcrypt.Manager{}, log.DefaultLogger)
+			if liveConfig != nil || !errors.Is(err, tc.err) {
+				t.Fatalf("expected original PostgreSQL error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestBuildLiveConfigStopsRetryingOnCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mock := mockSystemConfigDB(t)
+		mock.ExpectPing().WillReturnError(syscall.ECONNREFUSED)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			cancel()
+		}()
+
+		bootstrap := &conf.Bootstrap{Data: &conf.Data{Database: &conf.Database{PrimaryDSN: "postgres://configured"}}}
+		liveConfig, err := buildLiveConfig(ctx, bootstrap, &configcrypt.Manager{}, log.DefaultLogger)
+		if liveConfig != nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancellation during backoff, got %v", err)
+		}
+	})
+}
+
+func TestBuildLiveConfigStopsRetryingAtStartupDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mock := mockSystemConfigDB(t)
+		for range 8 {
+			mock.ExpectPing().WillReturnError(syscall.ECONNREFUSED)
+		}
+
+		bootstrap := &conf.Bootstrap{Data: &conf.Data{Database: &conf.Database{PrimaryDSN: "postgres://configured"}}}
+		start := time.Now()
+		liveConfig, err := buildLiveConfig(context.Background(), bootstrap, &configcrypt.Manager{}, log.DefaultLogger)
+		if liveConfig != nil || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("expected deadline and connection error, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != 5*time.Second {
+			t.Fatalf("startup ended after %v, want 5s", elapsed)
+		}
+	})
+}
+
+func mockSystemConfigDB(t *testing.T) sqlmock.Sqlmock {
+	t.Helper()
 	db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
 	if err != nil {
 		t.Fatal(err)
@@ -67,22 +173,12 @@ func TestBuildLiveConfigFailsClosedWhenSystemConfigsCannotBeRead(t *testing.T) {
 	}
 	t.Cleanup(func() { openSystemConfigDB = originalOpen })
 
-	mock.ExpectPing()
-	mock.ExpectQuery(`SELECT config_key, value, updated_at, version FROM system_configs`).
-		WillReturnError(errors.New("system config store unavailable"))
-
-	bootstrap := &conf.Bootstrap{Data: &conf.Data{Database: &conf.Database{
-		PrimaryDSN: "postgres://configured",
-	}}}
-	_, err = buildLiveConfig(context.Background(), bootstrap,
-		configcrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-		log.DefaultLogger)
-	if err == nil {
-		t.Fatal("buildLiveConfig() error = nil, want startup failure instead of public fail-open")
-	}
-	if expectationErr := mock.ExpectationsWereMet(); expectationErr != nil {
-		t.Fatal(expectationErr)
-	}
+	t.Cleanup(func() {
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+	})
+	return mock
 }
 
 func TestNormalizeAllocatesNilSubstructsWithoutSettingValues(t *testing.T) {
