@@ -25,9 +25,9 @@ use tokio::time::{Instant as TokioInstant, sleep};
 use super::{
     GatewayBody, RequestMetadata,
     delivery::{
-        ConvertedStreamBody, ConvertedStreamOwner, DELIVERY_COMPLETED, DELIVERY_INTERRUPTED,
-        DELIVERY_UNKNOWN, Finalizer, Observability, ObservedBody, PanicPermitGuard, RequestStarted,
-        bounded_usage_facts, reported_error_response, usage_report_error_response,
+        AdmissionPermit, ConvertedStreamBody, ConvertedStreamOwner, DELIVERY_COMPLETED,
+        DELIVERY_INTERRUPTED, DELIVERY_UNKNOWN, Finalizer, Observability, ObservedBody,
+        RequestStarted, bounded_usage_facts, reported_error_response, usage_report_error_response,
     },
     protocol_error,
     proxy_headers::{
@@ -73,7 +73,7 @@ use crate::{
         SharedTransport, SsePrereadError, classify_fallback, explicit_supply_rejection,
         inspect_first_sse_data, inspect_supply_rejection,
     },
-    quota::{Manager, Permit},
+    quota::Manager,
     runtime::usage_reporter::UsageReporter,
     usage::{Family, ParseResult, ToolExecution, ToolFacts, parse_body},
     web_search::{SearchBackend, SearchRequest, SearchResponse},
@@ -103,7 +103,7 @@ pub(super) struct AdmittedRequest {
     pub(super) fallbacks: Vec<String>,
     pub(super) managed_search: bool,
     pub(super) started: RequestStarted,
-    pub(super) permit: Permit,
+    pub(super) permit_guard: AdmissionPermit,
     pub(super) admission_metrics: Option<Arc<QuotaAdmissionGuard>>,
 }
 
@@ -182,7 +182,7 @@ struct AdmittedExecution {
     fallbacks: Vec<String>,
     managed_search: bool,
     started: RequestStarted,
-    permit_guard: PanicPermitGuard,
+    permit_guard: AdmissionPermit,
     admission_metrics: Option<Arc<QuotaAdmissionGuard>>,
     prior_usage: Map<String, Value>,
     tool_facts: Option<ToolFacts>,
@@ -190,7 +190,6 @@ struct AdmittedExecution {
 
 impl AdmittedExecution {
     fn new(runtime: ExecutionRuntime, request: AdmittedRequest) -> Self {
-        let permit_guard = PanicPermitGuard::new(runtime.quota.clone(), request.permit);
         Self {
             runtime,
             snapshot: request.snapshot,
@@ -204,7 +203,7 @@ impl AdmittedExecution {
             fallbacks: request.fallbacks,
             managed_search: request.managed_search,
             started: request.started,
-            permit_guard,
+            permit_guard: request.permit_guard,
             admission_metrics: request.admission_metrics,
             prior_usage: Map::new(),
             tool_facts: None,

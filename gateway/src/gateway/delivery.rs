@@ -200,34 +200,31 @@ fn sum_managed_usage(destination: &mut Map<String, Value>, prior: &Map<String, V
     }
 }
 
-/// Rolls back an admitted request if unwinding happens before a response
-/// finalizer takes ownership of its quota settlement.
-pub(super) struct PanicPermitGuard {
+pub(super) struct AdmissionPermit {
     quota: Arc<Manager>,
-    permit: Permit,
-    transferred: bool,
+    permit: Option<Permit>,
 }
 
-impl PanicPermitGuard {
+impl AdmissionPermit {
     pub(super) fn new(quota: Arc<Manager>, permit: Permit) -> Self {
         Self {
             quota,
-            permit,
-            transferred: false,
+            permit: Some(permit),
         }
     }
 
     pub(super) fn transfer(&mut self) -> Permit {
-        self.transferred = true;
-        self.permit.clone()
+        self.permit
+            .take()
+            .expect("admitted permit transferred once")
     }
 }
 
-impl Drop for PanicPermitGuard {
+impl Drop for AdmissionPermit {
     fn drop(&mut self) {
-        if !self.transferred {
-            self.quota.rollback(&self.permit);
-            self.quota.release(&self.permit);
+        if let Some(permit) = &self.permit {
+            self.quota.rollback(permit);
+            self.quota.release(permit);
         }
     }
 }

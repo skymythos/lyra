@@ -146,7 +146,7 @@ where
         }
     }
 
-    async fn handle_with_internal<B>(
+    pub(super) async fn handle_with_internal<B>(
         &self,
         request: Request<B>,
         internal: Option<(
@@ -548,9 +548,6 @@ where
 
         let protocol_name = request_protocol(&path);
         let protocol = ProviderProtocol::classify(protocol_name, &path);
-        let fallbacks = snapshot
-            .config
-            .fallback_candidates(&requested_model, protocol_name);
         let layers = quota_layers(&snapshot);
         let admission = Admission {
             estimated_input_tokens: estimated_input,
@@ -559,6 +556,7 @@ where
         };
         let quota_started = Instant::now();
         let (permit, decision, wait_outcome) = self.quota.admit_with_wait(admission).await;
+        let permit_guard = delivery::AdmissionPermit::new(self.quota.clone(), permit);
         let quota_duration = quota_started.elapsed();
         if let Some(outcome) = wait_outcome {
             self.observability
@@ -569,6 +567,7 @@ where
             .metrics
             .observe_local_quota_decision(decision_mode(&decision), decision_reason(&decision));
         if decision.rejected() {
+            drop(permit_guard);
             log_rejection(
                 RejectionLogContext {
                     request_kind: "public_llm",
@@ -593,7 +592,6 @@ where
                     &requested_model,
                     stream,
                     started,
-                    permit,
                     &decision,
                     layers.as_slice(),
                     estimated_input,
@@ -676,8 +674,7 @@ where
                 ))
             };
             if let Some(error) = error {
-                self.quota.rollback(&permit);
-                self.quota.release(&permit);
+                drop(permit_guard);
                 let finalizer = Finalizer::new(
                     snapshot.clone(),
                     metadata.clone(),
@@ -733,7 +730,9 @@ where
         let fallbacks = if snapshot.config.supply_enabled {
             Vec::new()
         } else {
-            fallbacks
+            snapshot
+                .config
+                .fallback_candidates(&requested_model, protocol_name)
         };
         execution::execute(
             execution::ExecutionRuntime {
@@ -757,7 +756,7 @@ where
                 fallbacks,
                 managed_search,
                 started,
-                permit,
+                permit_guard,
                 admission_metrics,
             },
         )
@@ -805,14 +804,11 @@ where
         requested_model: &str,
         stream: bool,
         started: RequestStarted,
-        permit: Permit,
         decision: &Decision,
         layers: &[Layer],
         estimated_input: i64,
         suppress_usage: bool,
     ) -> Response<GatewayBody> {
-        self.quota.rollback(&permit);
-        self.quota.release(&permit);
         let authoritative = decision.usage.is_some();
         let status = if authoritative {
             StatusCode::TOO_MANY_REQUESTS

@@ -1807,7 +1807,6 @@ async fn local_quota_429_report_preserves_parsed_model_and_request_type() {
             "gpt-quota-limited",
             true,
             RequestStarted::now(),
-            Permit::default(),
             &decision,
             &layers,
             17,

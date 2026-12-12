@@ -584,3 +584,12 @@ async fn provider_error_with_native_usage_and_real_id_is_reported_for_settlement
     assert_eq!(supplier.requests.lock().unwrap().len(), 1);
     assert_eq!(callback.requests.lock().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn cancelling_pending_decision_reservation_returns_concurrency() {
+    let supplier = http_fixture(|_, _| panic!("unexpected provider call")).await;
+    let (harness, _platform) =
+        decision_harness("openai_decisions", "openai_decisions", &supplier, true).await;
+    let (path, body) = decision_request("openai_decisions");
+    cancel_pending_reservation(harness, &path, body).await;
+}

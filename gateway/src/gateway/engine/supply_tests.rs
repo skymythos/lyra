@@ -663,3 +663,41 @@ async fn preflight_candidates_never_change_native_dispatch_or_usage() {
         assert_eq!(callback.requests.lock().unwrap().len(), 2);
     }
 }
+
+async fn cancel_pending_reservation(mut harness: ManagedSearchHarness, path: &str, body: Value) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    harness.engine.supply = crate::gateway::supply::SupplyClient::from_report_url(
+        crate::adapters::platform_http::PlatformHttpClient::new(
+            None,
+            Duration::from_secs(10),
+            4096,
+        )
+        .unwrap(),
+        &format!("http://{endpoint}/inner/api/v1/gateway/usage/report"),
+    );
+    let request = managed_search_request(path, "11111111-1111-4111-8111-111111111111", body);
+    let pending = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0; b"POST /inner/api/v1/supply/reserve-v2 ".len()];
+        tokio::io::AsyncReadExt::read_exact(&mut stream, &mut buf)
+            .await
+            .unwrap();
+        assert_eq!(&buf, b"POST /inner/api/v1/supply/reserve-v2 ");
+        stream
+    };
+    let inflight = || harness.engine.quota.prepare_sync_request().unwrap().entries[0].inflight;
+    let _connection = tokio::select! {
+        response = harness.engine.handle(request) => panic!("unexpected status {}", response.status()),
+        result = time::timeout(Duration::from_secs(3), pending) => result.expect("reservation was not started"),
+    };
+    assert_eq!(inflight(), 0);
+    harness.reporter.shutdown(Duration::from_secs(1)).await;
+    assert!(harness.uploader.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_pending_reservation_returns_concurrency() {
+    let (harness, _platform) = supply_harness(vec![]).await;
+    cancel_pending_reservation(harness, "/v1/chat/completions", request(false)).await;
+}
