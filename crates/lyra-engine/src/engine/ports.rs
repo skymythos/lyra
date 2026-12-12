@@ -112,7 +112,7 @@ pub trait ClientSessionStore: Send + Sync {
 #[derive(Clone)]
 pub struct Engine {
     pub(crate) invoker: Arc<dyn ModelInvoker>,
-    pub(crate) journal: Arc<dyn Journal>,
+    pub(crate) journal: Option<Arc<dyn Journal>>,
     pub(crate) ids: IDGenerator,
     pub(crate) clock: Clock,
     pub(crate) sessions: Option<Arc<dyn SessionStore>>,
@@ -127,8 +127,14 @@ impl Engine {
         clock: Clock,
     ) -> Self {
         Self {
+            journal: Some(journal),
+            ..Self::live(invoker, ids, clock)
+        }
+    }
+    pub fn live(invoker: Arc<dyn ModelInvoker>, ids: IDGenerator, clock: Clock) -> Self {
+        Self {
             invoker,
-            journal,
+            journal: None,
             ids,
             clock,
             sessions: None,

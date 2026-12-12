@@ -429,9 +429,11 @@ impl Engine {
         execution: &Execution,
         event: Event,
     ) -> Result<(), EngineError> {
-        self.journal
-            .record(ctx.detached(), execution.clone(), event.clone())
-            .await?;
+        if let Some(journal) = &self.journal {
+            journal
+                .record(ctx.detached(), execution.clone(), event.clone())
+                .await?;
+        }
         // Go EventObserver has no error return: disconnect only cancels execution and must not reclassify committed facts
         // as Journal failures, or late usage from cancelled attempts would be overwritten by incorrect attribution.
         // The output retains its own error; the core records attempt/execution terminal states and finishes under cancellation.

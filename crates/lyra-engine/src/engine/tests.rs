@@ -1104,3 +1104,43 @@ async fn disconnected_observer_keeps_cancelled_terminal_and_late_usage() {
         9_007_199_254_740_993_u64
     );
 }
+
+#[tokio::test]
+async fn live_engine_keeps_execution_facts_only_for_the_current_run() {
+    let engine = Engine::live(
+        Arc::new(Script(Arc::new(|_, _| async { response("ok") }.boxed()))),
+        Arc::new(crate::idgen::new),
+        Arc::new(chrono::Utc::now),
+    );
+    for index in 0..20_000 {
+        let mut request = composition(0);
+        request.execution_id = format!("execution-{index}");
+        let expected = request.execution_id.clone();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let observer = seen.clone();
+        let ctx = RunContext {
+            observer: Some(Arc::new(move |snapshot, event| {
+                assert_eq!(snapshot.id, expected);
+                assert_eq!(
+                    event.sequence as usize,
+                    observer.fetch_add(1, Ordering::Relaxed) + 1
+                );
+                Ok(())
+            })),
+            ..Default::default()
+        };
+        if index % 5 == 0 {
+            ctx.cancel.cancel();
+        }
+        let result = engine.run(ctx, request).await;
+        if index % 5 != 0 {
+            assert_eq!(result.error, None);
+            assert_eq!(result.result.execution.attempts.len(), 1);
+            assert!(seen.load(Ordering::Relaxed) > 0);
+        } else {
+            assert!(result.error.is_some());
+        }
+        assert_eq!(Arc::strong_count(&seen), 1);
+    }
+    assert!(engine.journal.is_none());
+}
