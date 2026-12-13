@@ -5,14 +5,8 @@ const DEFAULT_SOCIAL_IMAGE_PATH = '/apigo-logo.png'
 const DEFAULT_ROBOTS =
   'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:large'
 
-/** Open-source project website linked from the console header and drawer. */
-export const OPEN_SOURCE_SITE_URL = 'https://opensource.apigo.ai'
-
-/**
- * Docs are published on the project domain as a single tree today; switch to a
- * locale-aware path here once a separate Chinese docs tree exists.
- */
-export const OPEN_SOURCE_DOCS_URL = `${OPEN_SOURCE_SITE_URL}/docs/`
+export const OPEN_SOURCE_SITE_URL = 'https://skymythos.ai/zh/ai-gateway/'
+export const OPEN_SOURCE_DOCS_URL = 'https://skymythos.ai/zh/docs/lyra/'
 
 function getSiteUrl(configuredSiteUrl?: string) {
   return configuredSiteUrl || window.location.origin
