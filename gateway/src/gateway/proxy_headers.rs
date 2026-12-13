@@ -1,35 +1,27 @@
 use hyper::{HeaderMap, header::HeaderValue};
 
 pub(super) fn upstream_request_id(headers: &HeaderMap, gateway_id: &str) -> String {
-    for name in [
-        "x-apigo-request-id",
-        "x-backend-request-id",
-        "x-upstream-request-id",
-    ] {
-        if let Some(value) = headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return value.to_owned();
-        }
-    }
-    let openai_id = headers
-        .get("x-request-id")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && *value != gateway_id)
-        .map(str::to_owned);
-    openai_id.unwrap_or_else(|| {
-        headers
-            .get("request-id")
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && *value != gateway_id)
-            .unwrap_or_default()
-            .to_owned()
-    })
+    crate::provider::transport::PROVIDER_REQUEST_ID_HEADERS
+        .into_iter()
+        .find_map(|name| provider_id_header(headers, name, gateway_id))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+pub(super) fn provider_id_header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+    gateway_id: &str,
+) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    (values.next().is_none()
+        && !value.is_empty()
+        && value.len() <= 512
+        && value.trim() == value
+        && !value.eq_ignore_ascii_case(gateway_id)
+        && !value.chars().any(char::is_control))
+    .then_some(value)
 }
 
 pub(super) fn resolve_client_ip(
@@ -176,6 +168,25 @@ pub(super) fn sanitize_transformed_response_headers(headers: &mut HeaderMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_echoes_and_ambiguous_ids_on_all_header_names() {
+        for name in crate::provider::transport::PROVIDER_REQUEST_ID_HEADERS {
+            let mut headers = HeaderMap::new();
+            for id in ["gateway-id", "GATEWAY-ID", "x\ty", " x", &"x".repeat(513)] {
+                headers.insert(name, HeaderValue::from_str(id).unwrap());
+                assert!(upstream_request_id(&headers, "gateway-id").is_empty());
+            }
+            headers.insert(name, HeaderValue::from_static("provider"));
+            assert_eq!(upstream_request_id(&headers, "gateway-id"), "provider");
+            headers.append(name, HeaderValue::from_static("ambiguous"));
+            assert!(upstream_request_id(&headers, "gateway-id").is_empty());
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("x-apigo-request-id", HeaderValue::from_static("gateway-id"));
+        headers.insert("x-request-id", HeaderValue::from_static("provider"));
+        assert_eq!(upstream_request_id(&headers, "gateway-id"), "provider");
+    }
 
     #[test]
     fn anthropic_request_id_is_available_to_attempt_and_usage_paths() {

@@ -115,6 +115,19 @@ async fn supply_harness_for_routes(
     claim_allowed: bool,
     protocol: &'static str,
 ) -> (ManagedSearchHarness, HttpFixture) {
+    supply_harness_for_claim_response(
+        targets,
+        (!claim_allowed).then_some(StatusCode::CONFLICT),
+        protocol,
+    )
+    .await
+}
+
+async fn supply_harness_for_claim_response(
+    targets: Vec<(String, &'static str)>,
+    claim_error: Option<StatusCode>,
+    protocol: &'static str,
+) -> (ManagedSearchHarness, HttpFixture) {
     let mut harness = managed_search_harness("logical-model", vec![]).await;
     let mut snapshot = valid_snapshot(1, "12", 1, 0);
     snapshot.config.api_key_id = "key-supply-1".into();
@@ -132,8 +145,8 @@ async fn supply_harness_for_routes(
     let initial_bounds = Mutex::new(None);
     let callback = http_fixture(move |_, body| {
         if body["_fixture_path"].as_str().unwrap().ends_with("/claim") {
-            if !claim_allowed {
-                return (StatusCode::CONFLICT, "application/json", json_bytes(json!({"code":409})));
+            if let Some(status) = claim_error {
+                return (status, "application/json", json_bytes(json!({"details":{"reason":"model_protocol_unsupported"}})));
             }
             return (StatusCode::OK, "application/json", json_bytes(json!({"code":0,"data":{"claimed":true}})));
         }
@@ -170,7 +183,7 @@ async fn supply_harness_for_routes(
                     "contract_version":2, "entry_protocol":protocol, "upstream_protocol":upstream, "conversion_contract":body["conversion_contract"], "stream":body["stream"], "replayed":false,
                     "reservation_id":reservation_id(index + 1),
                     "provider_id":format!("{}", index + 1), "offer_id":format!("{}", index + 10),
-                    "attempt":index + 1, "affinity_version":index + 1, "protocol":if *upstream == "anthropic_messages" { "anthropic" } else { "openai" }, "base_url":target,
+                    "attempt":index + 1, "affinity_version":index + 1, "protocol":match *upstream { "anthropic_messages" => "anthropic", "gemini_generate_content" => "gemini", _ => "openai" }, "base_url":target,
                     "api_key":format!("provider-key-{}", index + 1),
                     "upstream_model":format!("upstream-model-{}", index + 1),
                     "max_input_tokens":body["input_bound"],"max_output_tokens":body["max_output_tokens"].as_i64().unwrap_or(4096)
@@ -220,6 +233,450 @@ fn request(stream: bool) -> Value {
 }
 
 #[tokio::test]
+async fn native_supply_success_retains_delivery_with_missing_or_explicit_zero_usage() {
+    for stream in [false, true] {
+        for (usage, expected) in [
+            (
+                json!({"prompt_tokens":0,"completion_tokens":0}),
+                "completed",
+            ),
+            (json!({"prompt_tokens":7}), "unknown"),
+            (json!(null), "unknown"),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-request-id",
+                HeaderValue::from_static("supplier-generated"),
+            );
+            let reply = json!({"model":"upstream-model-1","choices":[{"message":{"content":"ok","usage":{"prompt_tokens":99,"completion_tokens":99}},"finish_reason":"stop"}],"usage":usage});
+            let bytes = if stream {
+                Bytes::from(format!("data: {reply}\n\ndata: [DONE]\n\n"))
+            } else {
+                json_bytes(reply)
+            };
+            let supplier = http_fixture_with_headers(headers, move |_, _| {
+                (
+                    StatusCode::OK,
+                    if stream {
+                        "text/event-stream"
+                    } else {
+                        "application/json"
+                    },
+                    bytes.clone(),
+                )
+            })
+            .await;
+            let (harness, _callback) = supply_harness(vec![supplier.url.clone()]).await;
+            let (status, bytes, reports) = run_request(&harness, request(stream)).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{}",
+                String::from_utf8_lossy(&bytes)
+            );
+            assert!(!bytes.is_empty());
+            assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0].status, "success");
+            assert_eq!(reports[0].delivery_status, expected, "stream={stream}");
+            assert_eq!(reports[0].upstream_request_id, "supplier-generated");
+            assert_eq!(reports[0].response_model, "upstream-model-1");
+            assert_ne!(
+                reports[0].token_detail.usage.get("prompt_tokens"),
+                Some(&json!(99))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_supply_messages_responses_and_gemini_final_usage_contract() {
+    let cases = [
+        (
+            "/v1/messages",
+            "anthropic_messages",
+            json!({"model":"logical-model","messages":[{"role":"user","content":"hi"}],"max_tokens":16,"stream":true}),
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"upstream-model-1\",\"usage\":{\"input_tokens\":8,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":0}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            "completed",
+            Some(("output_tokens", 0)),
+        ),
+        (
+            "/v1/messages",
+            "anthropic_messages",
+            json!({"model":"logical-model","messages":[{"role":"user","content":"hi"}],"max_tokens":16,"stream":true}),
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"upstream-model-1\",\"usage\":{\"input_tokens\":8,\"output_tokens\":1}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            "unknown",
+            Some(("output_tokens", 1)),
+        ),
+        (
+            "/v1/responses",
+            "openai_responses",
+            json!({"model":"logical-model","input":"hi","max_output_tokens":16,"stream":true}),
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"upstream-model-1\",\"usage\":{\"input_tokens\":8,\"output_tokens\":0}}}\n\n",
+            "completed",
+            Some(("output_tokens", 0)),
+        ),
+        (
+            "/v1/responses",
+            "openai_responses",
+            json!({"model":"logical-model","input":"hi","max_output_tokens":16,"stream":true}),
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"upstream-model-1\",\"output\":[{\"usage\":{\"input_tokens\":99,\"output_tokens\":99}}]}}\n\n",
+            "unknown",
+            None,
+        ),
+        (
+            "/v1beta/models/logical-model:streamGenerateContent",
+            "gemini_generate_content",
+            json!({"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}),
+            "data: {\"modelVersion\":\"upstream-model-1\",\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":8,\"totalTokenCount\":8}}\n\n",
+            "completed",
+            Some(("promptTokenCount", 8)),
+        ),
+        (
+            "/v1beta/models/logical-model:streamGenerateContent",
+            "gemini_generate_content",
+            json!({"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}),
+            "data: {\"modelVersion\":\"upstream-model-1\",\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":8,\"totalTokenCount\":9}}\n\n",
+            "unknown",
+            Some(("promptTokenCount", 8)),
+        ),
+    ];
+    for (path, protocol, input, wire, expected, fact) in cases {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-request-id",
+            HeaderValue::from_static("supplier-generated"),
+        );
+        let supplier = http_fixture_with_headers(headers, move |_, _| {
+            (
+                StatusCode::OK,
+                "text/event-stream",
+                Bytes::from_static(wire.as_bytes()),
+            )
+        })
+        .await;
+        let (harness, _callback) =
+            supply_harness_for_protocol(vec![supplier.url.clone()], true, protocol).await;
+        let response = harness
+            .engine
+            .handle(managed_search_request(
+                path,
+                "11111111-1111-4111-8111-111111111111",
+                input,
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert!(
+            !response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .is_empty()
+        );
+        harness.reporter.shutdown(Duration::from_secs(1)).await;
+        let reports = harness.uploader.0.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].status, "success", "{path}");
+        assert_eq!(reports[0].delivery_status, expected, "{path}");
+        assert_eq!(reports[0].upstream_request_id, "supplier-generated");
+        if let Some((key, value)) = fact {
+            assert_eq!(reports[0].token_detail.usage[key], value, "{path}");
+        } else {
+            assert!(reports[0].token_detail.usage.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_supply_failed_responses_need_terminal_owned_usage() {
+    for (tail, expected, input) in [
+        (
+            "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"usage\":{}}}\n\n",
+            "unknown",
+            8,
+        ),
+        (
+            "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"usage\":{\"input_tokens\":4}}}\n\n",
+            "unknown",
+            8,
+        ),
+        (
+            "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n",
+            "completed",
+            4,
+        ),
+    ] {
+        let wire = format!(
+            "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"model\":\"upstream-model-1\",\"usage\":{{\"input_tokens\":8,\"output_tokens\":3}}}}}}\n\n{tail}"
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-request-id",
+            HeaderValue::from_static("supplier-generated"),
+        );
+        let supplier = http_fixture_with_headers(headers, move |_, _| {
+            (
+                StatusCode::OK,
+                "text/event-stream",
+                Bytes::from(wire.clone()),
+            )
+        })
+        .await;
+        let (harness, _callback) =
+            supply_harness_for_protocol(vec![supplier.url.clone()], true, "openai_responses").await;
+        let response = harness
+            .engine
+            .handle(managed_search_request(
+                "/v1/responses",
+                "11111111-1111-4111-8111-111111111111",
+                json!({"model":"logical-model","input":"hi","max_output_tokens":16,"stream":true}),
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        response.into_body().collect().await.unwrap();
+        harness.reporter.shutdown(Duration::from_secs(1)).await;
+        let reports = harness.uploader.0.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].status, "upstream_error");
+        assert_eq!(reports[0].delivery_status, expected);
+        assert_eq!(reports[0].token_detail.usage["input_tokens"], input);
+    }
+}
+
+#[tokio::test]
+async fn native_supply_sse_missing_terminal_retains_partial_facts_and_cache_failure() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-request-id",
+        HeaderValue::from_static("supplier-generated"),
+    );
+    headers.insert("x-cache", HeaderValue::from_static("hit"));
+    let supplier = http_fixture_with_headers(headers, |_, _| (
+        StatusCode::OK, "text/event-stream",
+        Bytes::from_static(b"data: {\"model\":\"upstream-model-1\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}],\"usage\":{\"prompt_tokens\":7}}\n\n"),
+    )).await;
+    let (harness, _callback) = supply_harness(vec![supplier.url.clone()]).await;
+    let response = harness
+        .engine
+        .handle(managed_search_request(
+            "/v1/chat/completions",
+            "11111111-1111-4111-8111-111111111111",
+            request(true),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK, "{response:?}");
+    assert!(response.into_body().collect().await.is_err());
+    harness.reporter.shutdown(Duration::from_secs(1)).await;
+    let reports = harness.uploader.0.lock().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].status, "stream_interrupted");
+    assert_eq!(reports[0].delivery_status, "unknown");
+    assert_eq!(reports[0].upstream_request_id, "supplier-generated");
+    assert_eq!(reports[0].response_model, "upstream-model-1");
+    assert_eq!(reports[0].token_detail.usage["prompt_tokens"], 7);
+    assert!(reports[0].first_token_latency_ms.is_some());
+}
+
+async fn truncated_native_supply(
+    content_type: &'static str,
+    body: &'static [u8],
+) -> (String, JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 4096];
+        let _ = socket.read(&mut request).await.unwrap();
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nx-request-id: supplier-generated\r\n\r\n",
+            body.len() + 100
+        );
+        socket.write_all(headers.as_bytes()).await.unwrap();
+        socket.write_all(body).await.unwrap();
+    });
+    (url, task)
+}
+
+#[tokio::test]
+async fn native_supply_truncated_json_and_preread_failure_keep_unknown_and_upstream_id() {
+    for case in ["json", "sse-preread", "sse-body"] {
+        let stream = case != "json";
+        let body = match case {
+            "json" => br#"{"model":"upstream-model-1","usage":{"prompt_tokens":7,"completion_tokens":2}}"#.as_slice(),
+            "sse-body" => b"data: {\"model\":\"upstream-model-1\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}],\"usage\":{\"prompt_tokens\":7}}\n\n".as_slice(),
+            _ => b"".as_slice(),
+        };
+        let (url, server) = truncated_native_supply(
+            if stream {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+            body,
+        )
+        .await;
+        let (harness, _callback) = supply_harness(vec![url]).await;
+        let response = harness
+            .engine
+            .handle(managed_search_request(
+                "/v1/chat/completions",
+                "11111111-1111-4111-8111-111111111111",
+                request(stream),
+            ))
+            .await;
+        assert_eq!(
+            response.status(),
+            if case == "sse-body" {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            },
+            "{response:?}"
+        );
+        let body_result = response.into_body().collect().await;
+        if case == "sse-body" {
+            assert!(body_result.is_err());
+        }
+        server.await.unwrap();
+        harness.reporter.shutdown(Duration::from_secs(1)).await;
+        let reports = harness.uploader.0.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].status, "transport_error");
+        assert_eq!(reports[0].delivery_status, "unknown");
+        assert_eq!(reports[0].upstream_request_id, "supplier-generated");
+        if case != "sse-preread" {
+            assert_eq!(reports[0].token_detail.usage["prompt_tokens"], 7);
+            assert_eq!(reports[0].response_model, "upstream-model-1");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_supply_cancelled_stream_requires_terminal_usage_after_drain() {
+    for complete in [false, true] {
+        let uploader = CaptureUploader::default();
+        let reporter = UsageReporter::new(uploader.clone());
+        let mut registry = Registry::default();
+        let drain = DrainController::new();
+        let mut snapshot = valid_snapshot(1, "12", 1, 0);
+        snapshot.config.supply_reservation_id = reservation_id(1);
+        let mut finalizer = Finalizer::new(
+            snapshot,
+            RequestMetadata {
+                request_id: "11111111-1111-4111-8111-111111111111".into(),
+                trace_id: None,
+                client_ip: String::new(),
+                lyra_execution_id: String::new(),
+                lyra_parent_request_id: String::new(),
+            },
+            "/v1/chat/completions".into(),
+            "logical-model".into(),
+            "logical-model".into(),
+            true,
+            RequestStarted::now(),
+            StatusCode::OK,
+            reporter.clone(),
+            Arc::new(Manager::new(ManagerConfig::new("cancelled-supply"))),
+            Permit::default(),
+            Observability {
+                metrics: Arc::new(GatewayMetrics::register(&mut registry)),
+                token_metrics: Arc::new(TokenMetricsPool::register(
+                    &mut registry,
+                    TokenMetricsConfig::default(),
+                )),
+                drain: Some(drain.clone()),
+            },
+            None,
+        );
+        finalizer.upstream_request_id = "supplier-generated".into();
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let mut body =
+            ObservedBody::stream(ChannelBody(receiver), finalizer, Duration::from_secs(1));
+        sender.send(Bytes::from_static(b"data: {\"model\":\"upstream-model-1\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}],\"usage\":{\"prompt_tokens\":7}}\n\n")).unwrap();
+        assert!(
+            std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        drop(body);
+        tokio::task::yield_now().await;
+        if complete {
+            sender.send(Bytes::from_static(b"data: {\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n")).unwrap();
+            drop(sender);
+        } else {
+            time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            drop(sender);
+        }
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+            if drain.status(reporter.pending()).upstream_body_drains == 0 {
+                break;
+            }
+        }
+        reporter.shutdown(Duration::from_secs(1)).await;
+        let reports = uploader.0.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(
+            reports[0].delivery_status,
+            if complete {
+                "cancelled_by_client"
+            } else {
+                "unknown"
+            }
+        );
+        assert_eq!(
+            reports[0].status,
+            if complete { "success" } else { "idle_timeout" }
+        );
+        assert_eq!(reports[0].token_detail.usage["prompt_tokens"], 7);
+        assert_eq!(reports[0].upstream_request_id, "supplier-generated");
+    }
+}
+
+#[tokio::test]
+async fn projected_protocol_rejection_precedes_reservation_and_conversion() {
+    for stream in [false, true] {
+        for protocols in [vec![], vec!["openai_responses".to_owned()]] {
+            let (mut harness, callback) = supply_harness(vec![]).await;
+            let mut snapshot = valid_snapshot(1, "12", 1, 0);
+            snapshot.config.authorized_models_present = true;
+            snapshot.config.authorized_models = vec!["logical-model".into()];
+            snapshot.config.supply_enabled = true;
+            snapshot
+                .config
+                .model_protocols
+                .insert("LOGICAL-MODEL".into(), protocols);
+            let cache = Arc::new(ShardedL1::new(L1Ttls::uniform(Duration::from_secs(60))));
+            assert!(cache.set_snapshot(snapshot));
+            harness.engine.resolver = Arc::new(Resolver::new(
+                Arc::new(FixedIdentityStore),
+                cache,
+                Duration::from_secs(1),
+            ));
+            let mut payload = request(stream);
+            payload["max_tokens"] = json!(128);
+            let response = harness
+                .engine
+                .handle(managed_search_request(
+                    "/v1/messages",
+                    "11111111-1111-4111-8111-111111111111",
+                    payload,
+                ))
+                .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            assert!(String::from_utf8_lossy(&bytes).contains("model_protocol_unsupported"));
+            assert!(callback.requests.lock().unwrap().is_empty());
+            harness.reporter.shutdown(Duration::from_secs(1)).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn rejected_dispatch_claim_never_calls_supplier_and_finalizes_once() {
     let supplier =
         http_fixture(|_, _| (StatusCode::OK, "application/json", json_bytes(json!({})))).await;
@@ -238,6 +695,30 @@ async fn rejected_dispatch_claim_never_calls_supplier_and_finalizes_once() {
 }
 
 #[tokio::test]
+async fn protocol_disabled_at_supply_claim_is_returned_once_without_provider_call() {
+    for stream in [false, true] {
+        let supplier =
+            http_fixture(|_, _| (StatusCode::OK, "application/json", json_bytes(json!({})))).await;
+        let (harness, callback) = supply_harness_for_claim_response(
+            vec![(supplier.url.clone(), "openai_chat_completions")],
+            Some(StatusCode::FORBIDDEN),
+            "openai_chat_completions",
+        )
+        .await;
+        let (status, body, reports) = run_request(&harness, request(stream)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], "model_protocol_unsupported");
+        assert!(supplier.requests.lock().unwrap().is_empty());
+        assert_eq!(callback.requests.lock().unwrap().len(), 2);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].supply_reservation_id, reservation_id(1));
+        assert_eq!(reports[0].status, "transport_error");
+        assert_eq!(reports[0].delivery_status, "completed");
+    }
+}
+
+#[tokio::test]
 async fn explicit_rejections_switch_supplier_without_changing_logical_request_or_price_identity() {
     for status in [
         StatusCode::TOO_MANY_REQUESTS,
@@ -252,7 +733,12 @@ async fn explicit_rejections_switch_supplier_without_changing_logical_request_or
                 )
             })
             .await;
-            let success = http_fixture(move |_, body| {
+            let mut response_headers = HeaderMap::new();
+            response_headers.insert(
+                "x-request-id",
+                HeaderValue::from_static("supplier-generated"),
+            );
+            let success = http_fixture_with_headers(response_headers, move |_, body| {
                 assert_eq!(body["model"], "upstream-model-2");
                 let value = json!({"model":"upstream-model-2","choices":[{"message":{"content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11}});
                 if stream {
@@ -281,7 +767,14 @@ async fn explicit_rejections_switch_supplier_without_changing_logical_request_or
                 success.requests.lock().unwrap()[0].0[AUTHORIZATION],
                 "Bearer provider-key-2"
             );
+            for fixture in [&rejected, &success] {
+                let requests = fixture.requests.lock().unwrap();
+                for name in crate::provider::transport::PROVIDER_REQUEST_ID_HEADERS {
+                    assert!(!requests[0].0.contains_key(name), "unexpected {name}");
+                }
+            }
             assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0].upstream_request_id, "supplier-generated");
             assert_eq!(reports[0].model, "logical-model");
             assert_eq!(reports[0].supply_reservation_id, reservation_id(2));
             assert_eq!(reports[0].token_detail.usage["prompt_tokens"], 8);

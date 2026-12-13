@@ -170,9 +170,7 @@ test('catalog import uses the implemented route and binds each row to a logical 
   assert.match(viewSource, /input_price: draft\.input_price \|\| '0'/)
 })
 
-test('offer upsert and catalog import accept an optional protocol narrowing', () => {
-  // Both inputs carry an optional protocols field: a non-empty list narrows
-  // the URL-derived full set server-side, empty keeps every protocol.
+test('import views retain discovered capabilities and manual offers can narrow their protocols', () => {
   const upsertInput = source
     .split('export function workspaceSupplyUpsertOffer(input: {')[1]
     .split('}) {')[0]
@@ -181,24 +179,19 @@ test('offer upsert and catalog import accept an optional protocol narrowing', ()
     .split('export interface ProviderCatalogImportModel {')[1]
     .split('\n}')[0]
   assert.match(importModel, /protocols\?: string\[\]/)
+  assert.match(importModel, /from_catalog\?: boolean/)
+  assert.match(importModel, /unverified_protocols\?: string\[\]/)
   assert.doesNotMatch(viewSource, /DEFAULT_OFFER_PROTOCOLS/)
-  // Import drafts prefill with the provider-derived set (including the
-  // embedding narrowing the backend applies), the wizard can narrow it per
-  // model, and the payload carries the explicit selection.
   assert.match(viewSource, /function derivedOfferProtocols\(/)
   assert.match(viewSource, /\/embedding\/i\.test\(upstreamModel\)/)
-  assert.match(viewSource, /derivedOfferProtocols\(providerBaseURLs\(provider\), model\.id\)/)
-  assert.match(viewSource, /protocols: draft\.protocols,/)
+  assert.match(viewSource, /catalogProtocolSelection\(pending\.catalogModel, pending\.offer\.protocols \?\? \[\]\)/)
+  assert.match(viewSource, /catalogProtocolSelection\(model, draft\.protocols\)/)
+  assert.equal((viewSource.match(/protocols: model\.protocols,/g) ?? []).length, 2)
   assert.match(viewSource, /filter\(model => !boundUpstream\.has\(model\.id\)\)/)
   assert.match(viewSource, /input_price: model\.input_price \?\? '0'/)
   // The mock import narrows with the same intersection as the mock upsert.
   assert.match(mockSource, /item\.protocols && item\.protocols\.length > 0/)
-  // The wizard never derives from upstream capability declarations; only the
-  // provider's base URLs define the default selection.
-  assert.doesNotMatch(
-    viewSource,
-    /model\.protocols\.length \? model\.protocols : provider\.protocols/
-  )
+  assert.match(viewSource, /model\.protocol_evidence\?\.\[protocol\] !== false/)
 })
 
 test('staged offers render as an editable table and flag assumed prices until edited', () => {
@@ -233,9 +226,8 @@ test('offer dialog exposes endpoint-shape checkboxes narrowed to the provider fa
   // The last checked shape stays locked so the operator cannot submit an
   // empty explicit list, which would silently mean "auto" again.
   assert.match(viewSource, /disabled=\{checked && selectedProtocols\.length === 1\}/)
-  // Staged drafts keep an explicitly narrowed set; otherwise the table
-  // falls back to the provider-derived display set.
-  assert.match(viewSource, /pending\.offer\.protocols && pending\.offer\.protocols\.length > 0/)
+  // Staged rows render their selected protocols.
+  assert.match(viewSource, /protocols: pending\.offer\.protocols \?\? \[\]/)
   // The Base URL family labels still tag the provider endpoint fields.
   assert.match(viewSource, /const PROTOCOL_FAMILY_LABEL: Record<realSupply\.ProviderProtocolFamily, string>/)
   // The offer table keeps its protocols column, rendered from the stored set.
@@ -348,6 +340,34 @@ test('decision bulk import retains explicit protocols, zero write price and ceil
     assert.deepEqual(model.protocols,['openai_decisions'])
     assert.equal(model.cache_write_price,'0')
     assert.equal(model.max_billable_input_tokens,200)
+  } finally { globalThis.fetch = originalFetch }
+})
+
+test('catalog import sends confirmed and manually selected protocols to the control plane', async () => {
+  const { workspaceSupplyImportProviderCatalog } = await import('./workspaceSupply')
+  const originalFetch = globalThis.fetch
+  let payload: { models?: unknown[] } = {}
+  globalThis.fetch = async (_input, init) => {
+    payload = JSON.parse(String(init?.body)) as typeof payload
+    return Response.json({ code: 0, data: { items: [] } })
+  }
+  try {
+    const offer = {
+      model_slug: 'mixed-model',
+      upstream_model: 'mixed-model',
+      from_catalog: true,
+      protocols: ['anthropic_messages', 'openai_responses'],
+      unverified_protocols: ['openai_responses'],
+      input_price: '1',
+      output_price: '2',
+      cached_input_price: '0',
+      weight: 1,
+      max_input_tokens: 1000,
+      max_output_tokens: 100,
+      enabled: true
+    }
+    await workspaceSupplyImportProviderCatalog({ provider_id: 'p', models: [offer] }, false)
+    assert.deepEqual(payload.models, [offer])
   } finally { globalThis.fetch = originalFetch }
 })
 

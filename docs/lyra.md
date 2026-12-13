@@ -21,7 +21,15 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 A listed model does not guarantee its upstream provider, balance or credentials remain available. Errors should be resolved at the relevant supply, authorization or service boundary.
 
-All three creation endpoints support text generation in JSON and SSE. Responses Composition rejects function tools. Lyra Responses uses caller-supplied conversation history; it does not support `previous_response_id` or retrieving a response by ID. The Lyra creation APIs accept text input. A request carrying `lyra.hard_cost_cap_usd` is rejected before any model call. Use the existing member or API key spending limits for budget controls.
+All three creation endpoints support text generation in JSON and SSE. For client tools with a Composition model, configure a synthesizer that supports the requested API natively. Candidate models provide advisory text. The synthesizer receives the native conversation and tool declarations. The client executes tool calls and sends their results back. Responses supports client function tools, including tools in namespaces. Tools hosted by the upstream API, such as the native Responses `web_search` tool, are unsupported.
+
+In Composition mode, non-search candidates give brief advice on the first native client tool turn. The default `engine.composition_tool_candidate_max_output_tokens` limit is 2048 tokens per candidate. In Helm, set `engine.compositionToolCandidateMaxOutputTokens`. Set it to `0` to disable this additional cap. The caller’s limit and known model and key limits still apply. If the model limit is unknown and the caller sets no limit, supply defaults remain in effect. The synthesizer and tool continuations keep their original budgets. Empty or truncated advice does not count toward quorum. Its actual usage is still recorded.
+
+Use `/v1/messages` for Claude Code and `/v1/responses` for Codex. Keep the client session header on every request (`X-Claude-Code-Session-ID` for Claude Code and `Session-ID` for Codex). Direct API clients can use `X-Lyra-Session-ID`. Send the full conversation, including the original tool call IDs, with each continuation. Lyra checks the session binding and sends tool continuations to the same synthesizer. `previous_response_id` and retrieval by response ID are unsupported.
+
+For strict Responses JSON schemas in Composition mode, Lyra separates untrusted candidate notes from the original conversation and preserves the caller’s schema and instructions. For an object with a single string field and no tools, Lyra can remind the synthesizer to fill that field directly. Strings that contain JSON remain strings. Validate application-specific values before using them. See the [model catalog](model-catalog.md) for cross-protocol options.
+
+A request carrying `lyra.hard_cost_cap_usd` is rejected before any model call. Use the existing member or API key spending limits for budget controls.
 
 Use `make dev` for the complete development stack. Only the split layout uses `python3 scripts/dev.py lyra-engine` to start the Engine separately.
 
@@ -30,6 +38,8 @@ Use `make dev` for the complete development stack. Only the split layout uses `p
 Each underlying model attempt goes through Gateway's normal supply reservation and synchronous usage reporting, including its existing settlement and failure semantics. Multiple attempts can incur multiple charges. The Engine's execution report summarizes the execution; it does not create a second charge. Execution cost reflects associated settled usage; a displayed zero can also mean settlement has not yet occurred.
 
 Engine writes execution reports to `engine.report_dir` before delivery and replays its durable backlog after delivery failures. Compose mounts `lyra-data` for this directory. Preserve this volume through restarts and upgrades until reports are delivered or reconciled. This outbox carries execution reports only: it does not replace Gateway's synchronous usage reports or recover Gateway usage lost in a process crash. Do not delete the volume as a routine restart.
+
+For native text requests dispatched to a supplier, an interrupted read, missing protocol completion or incomplete usage evidence can leave charges pending review. Receiving a valid answer and confirming charges are separate outcomes. Usage fields inside tool arguments cannot establish billable usage.
 
 ## Upgrading an existing installation
 

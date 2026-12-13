@@ -90,7 +90,7 @@
       }
     },
     "gateway": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}, "logLevel": {"type": "string", "minLength": 1}, "otlpTracesEndpoint": {"type": "string"}, "instancePrefix": {"type": "string"}, "maxExecutions": {"type": "integer", "minimum": 1}}},
-    "engine": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}, "logLevel": {"type": "string", "minLength": 1}, "otlpTracesEndpoint": {"type": "string"}}},
+    "engine": {"type": "object", "additionalProperties": false, "properties": {"compositionToolCandidateMaxOutputTokens": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "resources": {"type": "object"}, "logLevel": {"type": "string", "minLength": 1}, "otlpTracesEndpoint": {"type": "string"}}},
     "layout": {"enum": ["", "all", "split", "gateway-only"]},
     "secretRevision": {"type": "string"},
     "ports": {"type": "object", "additionalProperties": false, "properties": {"gateway": {"$ref": "#/definitions/port"}, "controlPlane": {"$ref": "#/definitions/port"}, "internal": {"$ref": "#/definitions/port"}, "metrics": {"$ref": "#/definitions/port"}}}

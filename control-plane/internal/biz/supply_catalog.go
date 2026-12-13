@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,6 +80,7 @@ type SupplyCatalogModel struct {
 	ID               string          `json:"id"`
 	Name             string          `json:"name"`
 	Protocols        []string        `json:"protocols"`
+	ProtocolEvidence map[string]bool `json:"protocol_evidence,omitempty"`
 	ContextWindow    *int64          `json:"context_window"`
 	InputPrice       *string         `json:"input_price"`
 	OutputPrice      *string         `json:"output_price"`
@@ -101,6 +103,9 @@ type SupplyCatalogRepo interface {
 // creates it with employee prices defaulting to the procurement prices.
 type SupplyImportEntry struct {
 	SupplyOffer
+	FromCatalog                                                  bool
+	UnverifiedProtocols                                          []string
+	CatalogRevision                                              string
 	ModelSlug                                                    string
 	ModelDisplayName                                             string
 	ModelModalities                                              []string
@@ -134,6 +139,9 @@ func (uc *SupplyUsecase) ProviderCatalog(ctx context.Context, userID, providerID
 	if err != nil {
 		return nil, err
 	}
+	if provider == nil {
+		return nil, apierr.New(apierr.ResourceNotFound, "provider not found")
+	}
 	return uc.fetchFamilyModelCatalog(ctx, provider.BaseURLs, provider.APIKey)
 }
 
@@ -148,13 +156,9 @@ func (uc *SupplyUsecase) ProviderCatalogPreview(ctx context.Context, userID int6
 
 // fetchFamilyModelCatalog fetches the upstream model list through every
 // configured protocol family, using each family's native auth and response
-// contract, and merges the result by model id (first family's metadata wins
-// on conflicts: OpenAI has the richest pricing payload, then Anthropic, then
-// Gemini). Families that fail — unreachable, rejected key, unknown envelope —
-// are skipped; the first error surfaces only when every configured family
-// fails. Mounts on one provider can expose different sets (Zhipu's /api/v1
-// lists three coding models while its /api/anthropic mount lists eleven), so
-// the union is the honest catalog.
+// contract, and merges the result by model ID. Protocol evidence applies to
+// routes on the same base URL. The first result supplies display and pricing
+// fields. A failed family contributes no evidence.
 func (uc *SupplyUsecase) fetchFamilyModelCatalog(ctx context.Context, baseURLs map[string]string, apiKey string) ([]SupplyCatalogModel, error) {
 	candidates := []struct {
 		family string
@@ -164,11 +168,16 @@ func (uc *SupplyUsecase) fetchFamilyModelCatalog(ctx context.Context, baseURLs m
 		{"anthropic", uc.fetchAnthropicModelCatalog},
 		{"gemini", uc.fetchGeminiModelCatalog},
 	}
+	protocolsByBaseURL := make(map[string][]string, len(baseURLs))
+	for family, baseURL := range baseURLs {
+		base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+		protocolsByBaseURL[base] = append(protocolsByBaseURL[base], SupplyProtocolsForBaseURLs(map[string]string{family: base})...)
+	}
 	var merged []SupplyCatalogModel
-	seen := map[string]bool{}
+	modelIndex := map[string]int{}
 	var firstErr error
 	for _, candidate := range candidates {
-		base := strings.TrimSpace(baseURLs[candidate.family])
+		base := strings.TrimRight(strings.TrimSpace(baseURLs[candidate.family]), "/")
 		if base == "" {
 			continue
 		}
@@ -179,21 +188,77 @@ func (uc *SupplyUsecase) fetchFamilyModelCatalog(ctx context.Context, baseURLs m
 			}
 			continue
 		}
+		if merged == nil {
+			merged = make([]SupplyCatalogModel, 0, len(models))
+		}
 		for _, model := range models {
-			if seen[model.ID] {
-				continue
+			index, exists := modelIndex[model.ID]
+			if !exists {
+				index = len(merged)
+				modelIndex[model.ID] = index
+				first := model
+				first.ProtocolEvidence = nil
+				merged = append(merged, first)
 			}
-			seen[model.ID] = true
-			merged = append(merged, model)
+			item := &merged[index]
+			for _, protocol := range protocolsByBaseURL[base] {
+				supported, known := model.ProtocolEvidence[protocol]
+				if !known {
+					continue
+				}
+				if item.ProtocolEvidence == nil {
+					item.ProtocolEvidence = make(map[string]bool)
+				}
+				previous, known := item.ProtocolEvidence[protocol]
+				item.ProtocolEvidence[protocol] = supported && (!known || previous)
+			}
 		}
 	}
 	if merged != nil {
+		for i := range merged {
+			merged[i].Protocols = confirmedSupplyCatalogProtocols(merged[i].ProtocolEvidence, SupplyProtocols)
+		}
 		return merged, nil
 	}
 	if firstErr != nil {
 		return nil, firstErr
 	}
 	return nil, apierr.New(apierr.ValidationFailed, "configure at least one base URL to fetch the model catalog")
+}
+
+func confirmedSupplyCatalogProtocols(evidence map[string]bool, possible []string) []string {
+	protocols := make([]string, 0, len(evidence))
+	for _, protocol := range possible {
+		if evidence[protocol] {
+			protocols = append(protocols, protocol)
+		}
+	}
+	return protocols
+}
+
+func readSupplyCatalogProtocolEvidence(raw map[string]json.RawMessage, possible []string) map[string]bool {
+	capabilities := map[string]string{
+		"openai_chat_completions": "chat_completions",
+		"openai_responses":        "responses",
+		"openai_embeddings":       "embeddings",
+		"anthropic_messages":      "anthropic_messages",
+		"gemini_generate_content": "gemini_generate_content",
+	}
+	var evidence map[string]bool
+	for _, protocol := range possible {
+		capability, recognized := capabilities[protocol]
+		if !recognized {
+			continue
+		}
+		switch supported := string(raw[capability]); supported {
+		case "true", "false":
+			if evidence == nil {
+				evidence = make(map[string]bool)
+			}
+			evidence[protocol] = supported == "true"
+		}
+	}
+	return evidence
 }
 
 // parseCatalogOrExplain parses a 200 catalog body and, when parsing fails,
@@ -251,7 +316,7 @@ func (uc *SupplyUsecase) fetchOpenAIModelCatalog(ctx context.Context, baseURL, a
 		return nil, err
 	}
 	models, err := parseCatalogOrExplain(raw, func(body []byte) ([]SupplyCatalogModel, error) {
-		strict, strictErr := ParseSupplyCatalog(body, []string{"openai_chat_completions", "openai_responses", "openai_embeddings"})
+		strict, strictErr := ParseSupplyCatalog(body, SupplyProtocols)
 		if strictErr == nil {
 			return strict, nil
 		}
@@ -287,7 +352,12 @@ func (uc *SupplyUsecase) fetchAnthropicModelCatalog(ctx context.Context, baseURL
 	if err != nil {
 		return nil, err
 	}
-	models, err := parseCatalogOrExplain(raw, parseAnthropicModelCatalog)
+	models, err := parseCatalogOrExplain(raw, func(body []byte) ([]SupplyCatalogModel, error) {
+		if models, err := ParseSupplyCatalog(body, SupplyProtocols); err == nil {
+			return models, nil
+		}
+		return parseAnthropicModelCatalog(body)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -302,8 +372,10 @@ func (uc *SupplyUsecase) fetchAnthropicModelCatalog(ctx context.Context, baseURL
 func parseAnthropicModelCatalog(raw []byte) ([]SupplyCatalogModel, error) {
 	var envelope struct {
 		Data []struct {
-			ID          string `json:"id"`
-			DisplayName string `json:"display_name"`
+			ID           string                     `json:"id"`
+			Type         string                     `json:"type"`
+			DisplayName  string                     `json:"display_name"`
+			Capabilities map[string]json.RawMessage `json:"capabilities"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Data == nil {
@@ -315,15 +387,24 @@ func parseAnthropicModelCatalog(raw []byte) ([]SupplyCatalogModel, error) {
 	out := make([]SupplyCatalogModel, 0, len(envelope.Data))
 	seen := map[string]bool{}
 	for _, m := range envelope.Data {
-		if strings.TrimSpace(m.ID) == "" || len(m.ID) > 200 || seen[m.ID] {
+		id := strings.TrimSpace(m.ID)
+		if id == "" || len(id) > 200 || seen[id] {
 			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate catalog model id")
 		}
-		seen[m.ID] = true
+		seen[id] = true
 		name := strings.TrimSpace(m.DisplayName)
-		if name == "" {
-			name = m.ID
+		const protocol = "anthropic_messages"
+		evidence := readSupplyCatalogProtocolEvidence(m.Capabilities, SupplyProtocols)
+		if _, known := evidence[protocol]; !known && (m.Type == "model" || name != "") {
+			if evidence == nil {
+				evidence = make(map[string]bool)
+			}
+			evidence[protocol] = true
 		}
-		out = append(out, SupplyCatalogModel{ID: m.ID, Name: name, Protocols: []string{"anthropic_messages"}})
+		if name == "" {
+			name = id
+		}
+		out = append(out, SupplyCatalogModel{ID: id, Name: name, ProtocolEvidence: evidence, Protocols: confirmedSupplyCatalogProtocols(evidence, SupplyProtocols)})
 	}
 	return out, nil
 }
@@ -360,8 +441,9 @@ func (uc *SupplyUsecase) fetchGeminiModelCatalog(ctx context.Context, baseURL, a
 func parseGeminiModelCatalog(raw []byte) ([]SupplyCatalogModel, error) {
 	var envelope struct {
 		Models []struct {
-			Name        string `json:"name"`
-			DisplayName string `json:"displayName"`
+			Name                       string   `json:"name"`
+			DisplayName                string   `json:"displayName"`
+			SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Models == nil {
@@ -382,7 +464,16 @@ func parseGeminiModelCatalog(raw []byte) ([]SupplyCatalogModel, error) {
 		if name == "" {
 			name = id
 		}
-		out = append(out, SupplyCatalogModel{ID: id, Name: name, Protocols: []string{"gemini_generate_content"}})
+		item := SupplyCatalogModel{ID: id, Name: name, Protocols: []string{}}
+		if m.SupportedGenerationMethods != nil {
+			const protocol = "gemini_generate_content"
+			supported := slices.Contains(m.SupportedGenerationMethods, "generateContent")
+			item.ProtocolEvidence = map[string]bool{protocol: supported}
+			if supported {
+				item.Protocols = []string{protocol}
+			}
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }
@@ -391,17 +482,17 @@ func parseGeminiModelCatalog(raw []byte) ([]SupplyCatalogModel, error) {
 // strict OpenAI contract: a {data: [...]} envelope without the object marker
 // (OpenRouter, whose entries carry per-token USD pricing that is scaled to
 // per-1M here) and a {models: [...]} envelope keyed by slug (Zhipu's coding
-// endpoint). Protocols stay empty so callers derive them from the provider's
-// configured families.
+// endpoint).
 func parseOpenAIModelsLenient(raw []byte) ([]SupplyCatalogModel, error) {
 	type entry struct {
-		ID               string `json:"id"`
-		Slug             string `json:"slug"`
-		Name             string `json:"name"`
-		DisplayName      string `json:"display_name"`
-		DisplayNameCamel string `json:"displayName"`
-		ContextWindow    *int64 `json:"context_window"`
-		MaxContextWindow *int64 `json:"max_context_window"`
+		ID               string                     `json:"id"`
+		Slug             string                     `json:"slug"`
+		Name             string                     `json:"name"`
+		DisplayName      string                     `json:"display_name"`
+		DisplayNameCamel string                     `json:"displayName"`
+		ContextWindow    *int64                     `json:"context_window"`
+		MaxContextWindow *int64                     `json:"max_context_window"`
+		Capabilities     map[string]json.RawMessage `json:"capabilities"`
 		Pricing          *struct {
 			Prompt         string `json:"prompt"`
 			Completion     string `json:"completion"`
@@ -457,7 +548,8 @@ func parseOpenAIModelsLenient(raw []byte) ([]SupplyCatalogModel, error) {
 		if name == "" {
 			name = id
 		}
-		item := SupplyCatalogModel{ID: id, Name: name, Protocols: []string{}}
+		evidence := readSupplyCatalogProtocolEvidence(m.Capabilities, SupplyProtocols)
+		item := SupplyCatalogModel{ID: id, Name: name, ProtocolEvidence: evidence, Protocols: confirmedSupplyCatalogProtocols(evidence, SupplyProtocols)}
 		if m.ContextWindow != nil {
 			item.ContextWindow = m.ContextWindow
 		} else if m.MaxContextWindow != nil {
@@ -534,7 +626,7 @@ func ParseSupplyCatalog(raw []byte, providerProtocols []string) ([]SupplyCatalog
 		Data   []struct {
 			ID              string                     `json:"id"`
 			Name            string                     `json:"name"`
-			Capabilities    map[string]bool            `json:"capabilities"`
+			Capabilities    map[string]json.RawMessage `json:"capabilities"`
 			ContextWindow   *int64                     `json:"context_window"`
 			PricingHeadline map[string]json.RawMessage `json:"pricing_headline"`
 			PriceItems      json.RawMessage            `json:"price_items"`
@@ -547,26 +639,19 @@ func ParseSupplyCatalog(raw []byte, providerProtocols []string) ([]SupplyCatalog
 	if len(envelope.Data) > maxSupplyCatalogModels {
 		return nil, apierr.New(apierr.ValidationFailed, "too many catalog models")
 	}
-	mapping := map[string]string{"chat_completions": "openai_chat_completions", "responses": "openai_responses", "embeddings": "openai_embeddings", "anthropic_messages": "anthropic_messages", "gemini_generate_content": "gemini_generate_content"}
 	out := make([]SupplyCatalogModel, 0, len(envelope.Data))
 	seen := map[string]bool{}
 	for _, m := range envelope.Data {
-		if strings.TrimSpace(m.ID) == "" || len(m.ID) > 200 || seen[m.ID] {
+		id := strings.TrimSpace(m.ID)
+		if id == "" || len(id) > 200 || seen[id] {
 			return nil, apierr.New(apierr.ValidationFailed, "invalid or duplicate catalog model id")
 		}
-		seen[m.ID] = true
-		item := SupplyCatalogModel{ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow, Protocols: []string{}}
+		seen[id] = true
+		evidence := readSupplyCatalogProtocolEvidence(m.Capabilities, providerProtocols)
+		item := SupplyCatalogModel{ID: id, Name: m.Name, ContextWindow: m.ContextWindow, ProtocolEvidence: evidence, Protocols: confirmedSupplyCatalogProtocols(evidence, providerProtocols)}
 		if item.Name == "" {
 			item.Name = item.ID
 		}
-		for _, protocol := range providerProtocols {
-			for capability, p := range mapping {
-				if p == protocol && m.Capabilities[capability] {
-					item.Protocols = append(item.Protocols, protocol)
-				}
-			}
-		}
-		item.Protocols = narrowEmbeddingProtocols(item.Protocols, item.Name)
 		item.RawPricing, _ = json.Marshal(map[string]any{"pricing_headline": m.PricingHeadline, "price_items": m.PriceItems, "time_range_prices": m.TimeRangePrices})
 		item.InputPrice, item.OutputPrice, item.CachedInputPrice = resolveMaxCatalogPrices(m.PricingHeadline, m.PriceItems, m.TimeRangePrices)
 		out = append(out, item)
@@ -689,16 +774,23 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 	if !ok {
 		return nil, fmt.Errorf("supply import repository unavailable")
 	}
-	// The provider's base URLs define the full protocol set the upstream can
-	// serve; an operator-supplied list narrows an entry to the subset that
-	// model actually speaks. An empty list keeps the full derived set so the
-	// import matches the manual offer path exactly.
 	provider, err := repo.ProviderCredentials(ctx, providerID)
 	if err != nil {
 		return nil, err
 	}
 	if provider == nil {
 		return nil, apierr.New(apierr.ResourceNotFound, "provider not found")
+	}
+	var catalog map[string]SupplyCatalogModel
+	if slices.ContainsFunc(entries, func(entry SupplyImportEntry) bool { return entry.FromCatalog }) {
+		models, err := uc.fetchFamilyModelCatalog(ctx, provider.BaseURLs, provider.APIKey)
+		if err != nil {
+			return nil, err
+		}
+		catalog = make(map[string]SupplyCatalogModel, len(models))
+		for _, model := range models {
+			catalog[model.ID] = model
+		}
 	}
 	seen := map[string]bool{}
 	for i := range entries {
@@ -737,15 +829,27 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 		}
 		seen[key] = true
 		entry.Manufacturer, entry.ManufacturerSource = uc.InferManufacturer(entry.ModelSlug, o.UpstreamModel)
-		selected := o.Protocols
-		o.Protocols = deriveSelectableOfferProtocols(provider.BaseURLs, o.UpstreamModel, selected)
-		if len(o.Protocols) == 0 {
-			return nil, apierr.New(apierr.ValidationFailed, "provider does not configure any upstream base URL")
-		}
-		if len(selected) > 0 {
-			o.Protocols = intersectSupplyProtocols(o.Protocols, selected)
+		if entry.FromCatalog {
+			model, exists := catalog[o.UpstreamModel]
+			if !exists {
+				return nil, apierr.New(apierr.ValidationFailed, fmt.Sprintf("model %q was not found in the provider catalog", o.UpstreamModel))
+			}
+			o.Protocols, err = catalogImportProtocols(provider.BaseURLs, model, o.Protocols, entry.UnverifiedProtocols)
+			if err != nil {
+				return nil, err
+			}
+			entry.CatalogRevision = provider.CatalogRevision
+		} else {
+			selected := o.Protocols
+			o.Protocols = deriveSelectableOfferProtocols(provider.BaseURLs, o.UpstreamModel, selected)
 			if len(o.Protocols) == 0 {
-				return nil, apierr.New(apierr.ValidationFailed, "selected protocols are not served by the provider's configured base URLs")
+				return nil, apierr.New(apierr.ValidationFailed, "provider does not configure any upstream base URL")
+			}
+			if len(selected) > 0 {
+				o.Protocols = intersectSupplyProtocols(o.Protocols, selected)
+				if len(o.Protocols) == 0 {
+					return nil, apierr.New(apierr.ValidationFailed, "selected protocols are not served by the provider's configured base URLs")
+				}
 			}
 		}
 		if err := validateSupplyOffer(o); err != nil {
@@ -760,6 +864,41 @@ func (uc *SupplyUsecase) ImportModels(ctx context.Context, userID, providerID in
 		err = uc.refresher.RefreshPlatform(ctx)
 	}
 	return models, err
+}
+
+func catalogImportProtocols(baseURLs map[string]string, model SupplyCatalogModel, selected, unverified []string) ([]string, error) {
+	if selected == nil {
+		selected = model.Protocols
+	}
+	if len(selected) == 0 {
+		return nil, apierr.New(apierr.ValidationFailed, fmt.Sprintf("select at least one protocol for catalog model %q", model.ID))
+	}
+	if err := validateSupplyProtocols(selected); err != nil {
+		return nil, err
+	}
+	if err := validateSupplyProtocols(unverified); err != nil {
+		return nil, err
+	}
+	for _, protocol := range unverified {
+		if !slices.Contains(selected, protocol) {
+			return nil, apierr.New(apierr.ValidationFailed, "unverified protocols must also be selected")
+		}
+	}
+	configured := deriveSelectableOfferProtocols(baseURLs, model.ID, selected)
+	protocols := intersectSupplyProtocols(configured, selected)
+	if len(protocols) != len(selected) {
+		return nil, apierr.New(apierr.ValidationFailed, "selected protocols are not served by the provider's configured base URLs")
+	}
+	for _, protocol := range protocols {
+		supported, known := model.ProtocolEvidence[protocol]
+		if known && !supported {
+			return nil, apierr.New(apierr.ValidationFailed, fmt.Sprintf("provider catalog reports that model %q does not support protocol %s", model.ID, protocol))
+		}
+		if !known && !slices.Contains(unverified, protocol) {
+			return nil, apierr.New(apierr.ValidationFailed, fmt.Sprintf("provider catalog does not confirm protocol %s for model %q", protocol, model.ID))
+		}
+	}
+	return protocols, nil
 }
 
 type SupplyKeyModel struct {

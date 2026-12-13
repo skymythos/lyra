@@ -118,9 +118,6 @@ fn validate_v9(r: &RunRequest) -> Result<(), EngineError> {
         return Err(EngineError::InvalidRequest);
     }
     let state = validate_native_tool_request(&r.public_protocol, &r.native_request)?;
-    if r.plan.composition_mode && r.public_protocol == "openai_responses" && state.tools {
-        return Err(EngineError::InvalidRequest);
-    }
     if state.has_tool_history && r.client_session.is_none() && r.affinity.is_none() {
         return Err(EngineError::SessionParentUnavailable);
     }

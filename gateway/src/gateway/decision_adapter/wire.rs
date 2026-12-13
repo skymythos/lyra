@@ -108,16 +108,7 @@ pub fn provider_request_id<'a>(
     } else {
         "request-id"
     };
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|id| {
-            !id.is_empty()
-                && id.len() <= 512
-                && *id != gateway_request_id
-                && !id.chars().any(char::is_control)
-        })
+    crate::gateway::proxy_headers::provider_id_header(headers, name, gateway_request_id)
 }
 
 pub fn finish_for_dispatch(
@@ -310,6 +301,10 @@ mod tests {
         assert_eq!(missing_id.reason, Error("missing provider request ID"));
         assert_eq!(missing_id.native_usage, Some(response["usage"].clone()));
         assert!(missing_id.upstream_request_id.is_none());
+        headers.insert("x-request-id", HeaderValue::from_static("irrelevant"));
+        assert!(provider_request_id(&prepared, &headers, "TYPESAFE-ACTUAL-1").is_none());
+        headers.append("request-id", HeaderValue::from_static("other"));
+        assert!(provider_request_id(&prepared, &headers, "gateway-id").is_none());
     }
 
     #[test]

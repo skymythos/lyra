@@ -13,6 +13,8 @@ const FINAL_ANSWER_INSTRUCTION: &str = "Use the web search tool results above on
 
 #[derive(Debug, Error, Eq, PartialEq)]
 pub(crate) enum ManagedWebSearchError {
+    #[error("invalid JSON request body")]
+    MalformedRequestBody,
     #[error("invalid managed web search request")]
     InvalidRequest,
     #[error("invalid model web search tool call")]
@@ -85,9 +87,9 @@ impl WebSearchProtocol {
 
 pub(crate) fn detect(path: &str, body: &[u8]) -> Result<bool, ManagedWebSearchError> {
     let value: Value =
-        serde_json::from_slice(body).map_err(|_| ManagedWebSearchError::InvalidRequest)?;
+        serde_json::from_slice(body).map_err(|_| ManagedWebSearchError::MalformedRequestBody)?;
     let Some(object) = value.as_object() else {
-        return Err(ManagedWebSearchError::InvalidRequest);
+        return Err(ManagedWebSearchError::MalformedRequestBody);
     };
     if object.contains_key("web_search_options") || object.contains_key("enable_search") {
         return Err(ManagedWebSearchError::InvalidRequest);
@@ -1024,6 +1026,29 @@ fn encode(value: &Value) -> Result<Bytes, ManagedWebSearchError> {
 mod tests {
     use super::*;
     use crate::web_search::{ProviderKind, SearchResult, SearchScene};
+
+    #[test]
+    fn invalid_json_is_distinct_from_invalid_search_definitions() {
+        assert_eq!(
+            detect("/v1/responses", br#"{"tools":[{"#),
+            Err(ManagedWebSearchError::MalformedRequestBody)
+        );
+        assert_eq!(
+            detect("/v1/responses", b"[]"),
+            Err(ManagedWebSearchError::MalformedRequestBody)
+        );
+        assert_eq!(
+            detect(
+                "/v1/responses",
+                br#"{"tools":[{"type":"web_search_preview"}]}"#
+            ),
+            Err(ManagedWebSearchError::InvalidRequest)
+        );
+        assert_eq!(
+            detect("/v1/responses", br#"{"model":"model-1","input":"hello"}"#),
+            Ok(false)
+        );
+    }
 
     #[test]
     fn detects_the_three_exact_protocol_tools() {

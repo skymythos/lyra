@@ -358,6 +358,7 @@ export interface ProviderCatalogModel {
   id: string
   name: string
   protocols: string[]
+  protocol_evidence?: Record<string, boolean>
   context_window?: number | null
   input_price?: string | null
   output_price?: string | null
@@ -378,10 +379,7 @@ export function workspaceSupplyProviderCatalog(provider_id: string) {
   )
 }
 
-// Catalog preview for the create-provider drawer: the provider does not exist
-// yet, so the backend probes the first filled base-URL family directly with
-// that family's native contract (api_key is optional; when blank the probe
-// goes out without Authorization).
+// The create-provider drawer previews the catalog with the draft connection.
 export function workspaceSupplyCatalogPreview(baseUrls: Record<string, string>, apiKey: string) {
   return apiPost<{ models: ProviderCatalogModel[] }>(
     '/api/v1/supply/providers/catalog-preview',
@@ -410,10 +408,11 @@ export interface ProviderCatalogImportModel {
   employee_cache_write_30m_price?: string | null
   employee_cache_write_12h_price?: string | null
   upstream_model: string
+  from_catalog?: boolean
+  unverified_protocols?: string[]
   /**
-   * Optional operator-narrowed protocol subset for this offer. The backend
-   * intersects it with the set derived from the provider's configured base
-   * URLs; omit or send empty to serve every protocol the endpoints support.
+   * Catalog imports default to protocols confirmed by the upstream. Manual
+   * entries can omit the selection to use the provider's configured protocols.
    */
   protocols?: string[]
   input_price: string

@@ -113,6 +113,127 @@ pub struct ParseResult {
     pub response_model: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NativeTextProtocol {
+    Chat,
+    Responses,
+    Messages,
+    Gemini,
+}
+
+pub(crate) fn native_text_protocol(path: &str) -> Option<NativeTextProtocol> {
+    match path {
+        "/v1/chat/completions" => Some(NativeTextProtocol::Chat),
+        "/v1/responses" => Some(NativeTextProtocol::Responses),
+        "/v1/messages" => Some(NativeTextProtocol::Messages),
+        _ if path.contains("/models/")
+            && (path.ends_with(":generateContent") || path.ends_with(":streamGenerateContent")) =>
+        {
+            Some(NativeTextProtocol::Gemini)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_native_text_body(protocol: NativeTextProtocol, body: &[u8]) -> ParseResult {
+    let family = match protocol {
+        NativeTextProtocol::Chat | NativeTextProtocol::Responses => Family::OpenAi,
+        NativeTextProtocol::Messages => Family::Anthropic,
+        NativeTextProtocol::Gemini => Family::Gemini,
+    };
+    let mut result = ParseResult {
+        family,
+        ..ParseResult::default()
+    };
+    if let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(body) {
+        result.response_model = ["model", "modelVersion", "model_version"]
+            .iter()
+            .find_map(|key| object.get(*key).and_then(Value::as_str))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        merge_usage_from_object(&object, family, &mut result.usage);
+    }
+    result
+}
+
+fn native_text_count(usage: &Map<String, Value>, keys: &[&str]) -> Result<Option<u64>, ()> {
+    let mut count = None;
+    for key in keys {
+        if let Some(value) = usage.get(*key) {
+            let value = value
+                .as_u64()
+                .filter(|value| i64::try_from(*value).is_ok())
+                .ok_or(())?;
+            if count.is_some_and(|previous| previous != value) {
+                return Err(());
+            }
+            count = Some(value);
+        }
+    }
+    Ok(count)
+}
+
+pub(crate) fn native_text_usage_complete(
+    protocol: NativeTextProtocol,
+    usage: &Map<String, Value>,
+) -> bool {
+    let count = |keys: &[&str]| native_text_count(usage, keys);
+    match protocol {
+        NativeTextProtocol::Chat => {
+            matches!(count(&["prompt_tokens"]), Ok(Some(_)))
+                && matches!(count(&["completion_tokens"]), Ok(Some(_)))
+                && count(&["prompt_tokens", "input_tokens"]).is_ok()
+                && count(&["completion_tokens", "output_tokens"]).is_ok()
+        }
+        NativeTextProtocol::Responses => {
+            matches!(count(&["input_tokens"]), Ok(Some(_)))
+                && matches!(count(&["output_tokens"]), Ok(Some(_)))
+                && count(&["prompt_tokens", "input_tokens"]).is_ok()
+                && count(&["completion_tokens", "output_tokens"]).is_ok()
+        }
+        NativeTextProtocol::Messages => {
+            matches!(count(&["input_tokens"]), Ok(Some(_)))
+                && matches!(count(&["output_tokens"]), Ok(Some(_)))
+        }
+        NativeTextProtocol::Gemini => {
+            let Ok(Some(prompt)) = count(&["promptTokenCount", "prompt_token_count"]) else {
+                return false;
+            };
+            let Ok(candidates) = count(&["candidatesTokenCount", "candidates_token_count"]) else {
+                return false;
+            };
+            let Ok(total) = count(&["totalTokenCount", "total_token_count"]) else {
+                return false;
+            };
+            let Ok(tool) = count(&["toolUsePromptTokenCount", "tool_use_prompt_token_count"])
+            else {
+                return false;
+            };
+            let Ok(thoughts) = count(&["thoughtsTokenCount", "thoughts_token_count"]) else {
+                return false;
+            };
+            let Ok(cached) = count(&["cachedContentTokenCount", "cached_content_token_count"])
+            else {
+                return false;
+            };
+            if cached.is_some_and(|cached| cached > prompt) {
+                return false;
+            }
+            let known = prompt
+                .checked_add(candidates.unwrap_or(0))
+                .and_then(|sum| sum.checked_add(tool.unwrap_or(0)))
+                .and_then(|sum| sum.checked_add(thoughts.unwrap_or(0)))
+                .filter(|sum| i64::try_from(*sum).is_ok());
+            match (total, known) {
+                (Some(total), Some(known)) => total == known,
+                (None, Some(_)) => candidates.is_some(),
+                _ => false,
+            }
+        }
+    }
+}
+
 /// Maps a gateway-facing request path to the corresponding provider dialect.
 #[must_use]
 pub fn detect_family(path: &str) -> Family {
@@ -281,6 +402,9 @@ pub fn parse_sse_data(family: Family, payload: &[u8], result: &mut ParseResult) 
     }
     if let Ok(value) = serde_json::from_slice(payload) {
         walk_usage(&value, family, result);
+        if family == Family::Anthropic {
+            crate::provider::apply_message_input_correction(&value, &mut result.usage);
+        }
     }
 }
 
@@ -493,6 +617,7 @@ fn trim_ascii(bytes: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn usage_report_wire_matches_go_omission_rules() {
@@ -520,6 +645,99 @@ mod tests {
         assert!(value.get("first_token_latency_ms").is_none());
         assert_eq!(value["token_detail"]["family"], "openai");
         assert!(value.get("tool_facts").is_none());
+    }
+
+    #[test]
+    fn native_supply_text_usage_requires_protocol_counters_and_trusted_location() {
+        for (protocol, valid, missing) in [
+            (
+                NativeTextProtocol::Chat,
+                json!({"prompt_tokens":0,"completion_tokens":0}),
+                json!({"prompt_tokens":4}),
+            ),
+            (
+                NativeTextProtocol::Responses,
+                json!({"input_tokens":0,"output_tokens":0}),
+                json!({"input_tokens":4}),
+            ),
+            (
+                NativeTextProtocol::Messages,
+                json!({"input_tokens":0,"output_tokens":0}),
+                json!({"input_tokens":4}),
+            ),
+        ] {
+            assert!(native_text_usage_complete(
+                protocol,
+                valid.as_object().unwrap()
+            ));
+            assert!(!native_text_usage_complete(
+                protocol,
+                missing.as_object().unwrap()
+            ));
+            let parsed = parse_native_text_body(protocol, br#"{"model":"m","output":{"usage":{"input_tokens":10,"output_tokens":9,"prompt_tokens":10,"completion_tokens":9}}}"#);
+            assert!(parsed.usage.is_empty());
+            assert_eq!(parsed.response_model, "m");
+        }
+        for (usage, expected) in [
+            (
+                json!({"promptTokenCount":12,"candidatesTokenCount":3,"totalTokenCount":17,"thoughtsTokenCount":2}),
+                true,
+            ),
+            (
+                json!({"promptTokenCount":12,"totalTokenCount":14,"thoughtsTokenCount":2}),
+                true,
+            ),
+            (json!({"promptTokenCount":0,"candidatesTokenCount":0}), true),
+            (
+                json!({"prompt_token_count":12,"candidates_token_count":3}),
+                true,
+            ),
+            (
+                json!({"promptTokenCount":12,"totalTokenCount":15,"thoughtsTokenCount":2}),
+                false,
+            ),
+            (json!({"totalTokenCount":12}), false),
+            (
+                json!({"promptTokenCount":12,"candidatesTokenCount":null}),
+                false,
+            ),
+            (
+                json!({"promptTokenCount":12,"prompt_token_count":13,"candidatesTokenCount":3}),
+                false,
+            ),
+            (
+                json!({"promptTokenCount":-1,"candidatesTokenCount":0}),
+                false,
+            ),
+            (
+                json!({"promptTokenCount":9223372036854775807_i64,"candidatesTokenCount":1}),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                native_text_usage_complete(NativeTextProtocol::Gemini, usage.as_object().unwrap()),
+                expected,
+                "{usage}"
+            );
+        }
+        assert!(!native_text_usage_complete(
+            NativeTextProtocol::Responses,
+            json!({"input_tokens":8,"output_tokens":2,"prompt_tokens":9})
+                .as_object()
+                .unwrap()
+        ));
+        assert!(!native_text_usage_complete(
+            NativeTextProtocol::Responses,
+            json!({"input_tokens":8,"output_tokens":2,"completion_tokens":null})
+                .as_object()
+                .unwrap()
+        ));
+        assert!(native_text_usage_complete(
+            NativeTextProtocol::Responses,
+            json!({"input_tokens":8,"output_tokens":2,"prompt_tokens":8,"completion_tokens":2})
+                .as_object()
+                .unwrap()
+        ));
     }
 
     #[test]
@@ -670,6 +888,12 @@ mod tests {
             &mut anthropic,
         );
         assert_eq!(anthropic.usage["input_tokens"], 10);
+        parse_sse_data(
+            Family::Anthropic,
+            br#"{"type":"message_delta","usage":{"input_tokens":0,"output_tokens":7}}"#,
+            &mut anthropic,
+        );
+        assert_eq!(anthropic.usage["input_tokens"], 0);
         assert_eq!(
             anthropic.usage["cache_creation"]["ephemeral_5m_input_tokens"],
             2

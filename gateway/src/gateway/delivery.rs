@@ -32,7 +32,8 @@ use crate::{
     runtime::usage_reporter::UsageReporter,
     usage::{
         Family, ParseResult, QuotaDetail, RouteTrace, RouteTraceStep, TokenDetail, ToolFacts,
-        UsageReport, detect_family, parse_body,
+        UsageReport, detect_family, native_text_protocol, native_text_usage_complete, parse_body,
+        parse_native_text_body,
     },
 };
 
@@ -325,7 +326,15 @@ impl Finalizer {
         if !self.prior_usage.is_empty() {
             sum_managed_usage(&mut result.usage, &self.prior_usage);
         }
-        let outcome = if self.cache_hit { "cache_hit" } else { outcome };
+        let outcome = if self.cache_hit
+            && (self.snapshot.config.supply_reservation_id.is_empty()
+                || delivery_status != DELIVERY_UNKNOWN
+                || outcome == "success")
+        {
+            "cache_hit"
+        } else {
+            outcome
+        };
         let cache_hit = outcome == "cache_hit";
         let failed_without_usage = (self.status.is_client_error() || self.status.is_server_error())
             && result.usage.is_empty();
@@ -649,6 +658,22 @@ impl RequestLogContext {
     }
 }
 
+fn body_is_end_stream<B: Body>(body: &B, metrics: &GatewayMetrics, request_id: &str) -> bool {
+    match catch_unwind(AssertUnwindSafe(|| body.is_end_stream())) {
+        Ok(ended) => ended,
+        Err(_) => {
+            metrics.observe_recovered_panic("response_body");
+            tracing::error!(
+                target: "gateway.runtime.panic",
+                request_id,
+                panic_boundary = "response_body",
+                "response body end-of-stream check panic recovered"
+            );
+            false
+        }
+    }
+}
+
 pub(super) struct RequestMetricsBody<B> {
     inner: Pin<Box<B>>,
     metrics: Arc<GatewayMetrics>,
@@ -676,8 +701,12 @@ impl<B> RequestMetricsBody<B> {
         request_bytes: u64,
         started: Instant,
         request_log: RequestLogContext,
-    ) -> Self {
-        Self {
+    ) -> Self
+    where
+        B: Body<Data = Bytes>,
+    {
+        let already_complete = body_is_end_stream(&inner, &metrics, &request_log.request_id);
+        let mut body = Self {
             inner: Box::pin(inner),
             metrics,
             method,
@@ -688,7 +717,11 @@ impl<B> RequestMetricsBody<B> {
             started,
             request_log,
             finished: false,
+        };
+        if already_complete {
+            body.finish("completed");
         }
+        body
     }
 
     fn finish(&mut self, outcome: &'static str) {
@@ -726,6 +759,13 @@ where
                     this.response_bytes = this
                         .response_bytes
                         .saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
+                }
+                if body_is_end_stream(
+                    this.inner.as_ref().get_ref(),
+                    &this.metrics,
+                    &this.request_log.request_id,
+                ) {
+                    this.finish("completed");
                 }
                 Poll::Ready(Some(Ok(frame)))
             }
@@ -801,6 +841,15 @@ impl Body for PanicShieldBody {
             }
         }
     }
+
+    fn is_end_stream(&self) -> bool {
+        self.terminated
+            || body_is_end_stream(
+                self.inner.as_ref().get_ref(),
+                &self.metrics,
+                &self.request_id,
+            )
+    }
 }
 
 pub(super) struct ObservedBody<B>
@@ -856,10 +905,15 @@ where
     pub(super) fn stream(inner: B, finalizer: Finalizer, timeout: Duration) -> Self {
         let drain = finalizer.observability.drain.clone();
         let stream_activity = drain.as_ref().map(DrainController::track_stream);
+        let protocol = (!finalizer.snapshot.config.supply_reservation_id.is_empty())
+            .then(|| native_text_protocol(&finalizer.usage_path))
+            .flatten();
         Self {
             inner: Some(Box::pin(inner)),
             finalizer: Some(finalizer),
-            observer: Some(ProtocolObserver::new()),
+            observer: Some(
+                protocol.map_or_else(ProtocolObserver::new, ProtocolObserver::new_native_text),
+            ),
             collected: Vec::new(),
             idle: Some(Box::pin(sleep(timeout))),
             idle_timeout: timeout,
@@ -876,7 +930,7 @@ where
         }
     }
     fn begin_finalize(&mut self, outcome: &str) {
-        let Some(finalizer) = self.finalizer.take() else {
+        let Some(mut finalizer) = self.finalizer.take() else {
             return;
         };
         let first_token = self.first_chunk.map(|instant| {
@@ -887,17 +941,46 @@ where
             )
             .unwrap_or(i64::MAX)
         });
+        let protocol = (!finalizer.snapshot.config.supply_reservation_id.is_empty())
+            .then(|| native_text_protocol(&finalizer.usage_path))
+            .flatten();
         let result = if let Some(observer) = &self.observer {
             ParseResult {
                 family: detect_family(&finalizer.path),
                 usage: observer.usage().usage.clone(),
                 response_model: observer.usage().response_model.clone().unwrap_or_default(),
             }
+        } else if let Some(protocol) = protocol {
+            parse_native_text_body(protocol, &self.collected)
         } else {
             parse_body(detect_family(&finalizer.path), &self.collected)
         };
         let outcome = outcome.to_owned();
-        let delivery_status = self.delivery_status;
+        let mut delivery_status = self.delivery_status;
+        if !finalizer.snapshot.config.supply_reservation_id.is_empty()
+            && (matches!(
+                outcome.as_str(),
+                "transport_error" | "idle_timeout" | "stream_interrupted"
+            ) || (outcome == "success"
+                && protocol.is_some_and(|protocol| {
+                    !native_text_usage_complete(protocol, &result.usage)
+                        || self
+                            .observer
+                            .as_ref()
+                            .is_some_and(|observer| !observer.native_usage_ready())
+                }))
+                || (outcome == "upstream_error"
+                    && protocol.is_some()
+                    && !result.usage.is_empty()
+                    && (finalizer.upstream_request_id.is_empty()
+                        || self
+                            .observer
+                            .as_ref()
+                            .is_some_and(|observer| !observer.native_failure_usage_ready()))))
+        {
+            finalizer = finalizer.without_usage_reconciliation();
+            delivery_status = DELIVERY_UNKNOWN;
+        }
         self.completion = Some(Box::pin(async move {
             finalizer
                 .finish(&outcome, result, first_token, delivery_status)
@@ -1264,6 +1347,8 @@ where
         let result = std::mem::take(&mut self.result);
         let delivery = if !valid {
             DELIVERY_UNKNOWN
+        } else if self.error.is_some() {
+            DELIVERY_INTERRUPTED
         } else if self.cancelled {
             DELIVERY_CANCELLED_BY_CLIENT
         } else {
@@ -1485,6 +1570,13 @@ where
                         None,
                         None,
                     ),
+                    Err(error)
+                        if this.terminal && error.schema_mismatch && error.usage_verified =>
+                    {
+                        this.held = None;
+                        this.error = Some(Box::new(error));
+                        this.begin_finalize(true);
+                    }
                     Err(error) => {
                         let usage = error.native_usage.clone();
                         let raw = error.observed_usage_raw.clone();
@@ -1609,6 +1701,15 @@ mod request_lifecycle_tests {
 
     struct FailedBody;
 
+    struct QueuedTestBody(VecDeque<Result<Frame<Bytes>, io::Error>>);
+
+    struct PanickingEndBody(bool);
+
+    struct HttpStreamBody {
+        chunks: VecDeque<Bytes>,
+        remain_open: bool,
+    }
+
     impl Body for FailedBody {
         type Data = Bytes;
         type Error = io::Error;
@@ -1618,6 +1719,366 @@ mod request_lifecycle_tests {
             _context: &mut Context<'_>,
         ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
             Poll::Ready(Some(Err(io::Error::other("body failed"))))
+        }
+    }
+
+    impl Body for QueuedTestBody {
+        type Data = Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(self.0.pop_front())
+        }
+
+        fn is_end_stream(&self) -> bool {
+            self.0.is_empty()
+        }
+
+        fn size_hint(&self) -> hyper::body::SizeHint {
+            let remaining = self
+                .0
+                .iter()
+                .filter_map(|frame| frame.as_ref().ok()?.data_ref())
+                .map(|bytes| bytes.len() as u64)
+                .sum();
+            hyper::body::SizeHint::with_exact(remaining)
+        }
+    }
+
+    impl Body for PanickingEndBody {
+        type Data = Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            if self.0 {
+                Poll::Ready(Some(Err(io::Error::other("body failed"))))
+            } else {
+                self.0 = true;
+                Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"data")))))
+            }
+        }
+
+        fn is_end_stream(&self) -> bool {
+            panic!("injected end-of-stream panic")
+        }
+    }
+
+    impl Body for HttpStreamBody {
+        type Data = Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            match self.chunks.pop_front() {
+                Some(bytes) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+                None if self.remain_open => Poll::Pending,
+                None => Poll::Ready(None),
+            }
+        }
+    }
+
+    fn logged_events(capture: &Capture) -> Vec<Value> {
+        String::from_utf8(capture.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn test_body<B: Body<Data = Bytes>>(
+        inner: B,
+        metrics: Arc<GatewayMetrics>,
+    ) -> RequestMetricsBody<B> {
+        RequestMetricsBody::new(
+            inner,
+            metrics,
+            "POST".into(),
+            "/v1/chat/completions".into(),
+            StatusCode::OK,
+            0,
+            Instant::now(),
+            RequestLogContext::new(
+                "request-lifecycle-test".into(),
+                String::new(),
+                StatusCode::OK,
+                Instant::now(),
+            ),
+        )
+    }
+
+    fn assert_one_request(registry: &Registry) {
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, registry).unwrap();
+        assert!(text.contains("tclaw_gateway_requests_total{method=\"POST\",path=\"/v1/chat/completions\",code=\"200\"} 1"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn last_fixed_length_frame_and_empty_body_complete_once() {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(capture.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let mut registry = Registry::default();
+        let metrics = Arc::new(GatewayMetrics::register(&mut registry));
+        let inner = Full::new(Bytes::from_static(b"ok"))
+            .map_err(|never: std::convert::Infallible| -> BoxError { match never {} })
+            .boxed_unsync();
+        let shield = PanicShieldBody::new(inner, metrics.clone(), "request-test".into());
+        let mut body = test_body(shield, metrics);
+        let frame = body.frame().await.unwrap().unwrap();
+        assert_eq!(frame.into_data().unwrap(), Bytes::from_static(b"ok"));
+        drop(body);
+        let events = logged_events(&capture);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["fields"]["body_outcome"], "completed");
+        assert_eq!(events[0]["fields"]["response_bytes"], 2);
+        assert_one_request(&registry);
+
+        let mut empty_registry = Registry::default();
+        let empty_metrics = Arc::new(GatewayMetrics::register(&mut empty_registry));
+        let inner = Full::new(Bytes::new())
+            .map_err(|never: std::convert::Infallible| -> BoxError { match never {} })
+            .boxed_unsync();
+        let shield = PanicShieldBody::new(inner, empty_metrics.clone(), "request-empty".into());
+        drop(test_body(shield, empty_metrics));
+        let events = logged_events(&capture);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1]["fields"]["body_outcome"], "completed");
+        assert_eq!(events[1]["fields"]["response_bytes"], 0);
+        assert_one_request(&empty_registry);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn zero_remaining_bytes_do_not_hide_a_pending_error() {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(capture.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let mut failed_registry = Registry::default();
+        let failed_metrics = Arc::new(GatewayMetrics::register(&mut failed_registry));
+        let inner = QueuedTestBody(VecDeque::from([
+            Ok(Frame::data(Bytes::from_static(b"first"))),
+            Err(io::Error::other("body failed after data")),
+        ]));
+        let mut body = test_body(inner, failed_metrics);
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            "first"
+        );
+        assert_eq!(body.inner.size_hint().exact(), Some(0));
+        assert!(logged_events(&capture).is_empty());
+        assert!(body.frame().await.unwrap().is_err());
+        drop(body);
+        let events = logged_events(&capture);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["fields"]["body_outcome"], "failed");
+        assert_eq!(events[0]["fields"]["response_bytes"], 5);
+        assert_one_request(&failed_registry);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn panicking_end_stream_probe_does_not_hide_a_body_failure() {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(capture.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let mut registry = Registry::default();
+        let metrics = Arc::new(GatewayMetrics::register(&mut registry));
+        let inner = PanickingEndBody(false)
+            .map_err(|error| -> BoxError { Box::new(error) })
+            .boxed_unsync();
+        let shield = PanicShieldBody::new(inner, metrics.clone(), "request-panic".into());
+        let mut body = test_body(shield, metrics);
+        assert!(body.frame().await.unwrap().is_ok());
+        assert_eq!(logged_events(&capture).len(), 2);
+        assert!(body.frame().await.unwrap().is_err());
+        drop(body);
+        let events = logged_events(&capture);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["target"], "gateway.runtime.panic");
+        assert_eq!(events[1]["target"], "gateway.runtime.panic");
+        assert_eq!(events[2]["fields"]["body_outcome"], "failed");
+        assert_one_request(&registry);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn trailers_must_be_consumed_before_completion() {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(capture.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        for complete in [false, true] {
+            let mut registry = Registry::default();
+            let metrics = Arc::new(GatewayMetrics::register(&mut registry));
+            let mut trailers = hyper::HeaderMap::new();
+            trailers.insert("x-test-trailer", "done".parse().unwrap());
+            let inner = QueuedTestBody(VecDeque::from([
+                Ok(Frame::data(Bytes::from_static(b"data"))),
+                Ok(Frame::trailers(trailers)),
+            ]));
+            let mut body = test_body(inner, metrics);
+            assert!(body.frame().await.unwrap().unwrap().is_data());
+            assert_eq!(logged_events(&capture).len(), usize::from(complete));
+            if complete {
+                assert!(body.frame().await.unwrap().unwrap().is_trailers());
+            }
+            drop(body);
+            let events = logged_events(&capture);
+            let event = events.last().unwrap();
+            assert_eq!(
+                event["fields"]["body_outcome"],
+                if complete { "completed" } else { "cancelled" }
+            );
+            assert_eq!(event["fields"]["response_bytes"], 4);
+            assert_one_request(&registry);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_fixed_chunked_empty_and_client_disconnect_lifecycles() {
+        use std::convert::Infallible;
+
+        use hyper::{Request, header::CONTENT_LENGTH, server::conn::http1, service::service_fn};
+        use hyper_util::rt::TokioIo;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        for case in ["fixed", "chunked", "empty", "disconnect"] {
+            let capture = Capture::default();
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_writer(capture.clone())
+                .finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+            let mut registry = Registry::default();
+            let metrics = Arc::new(GatewayMetrics::register(&mut registry));
+            let inner: GatewayBody = match case {
+                "fixed" => Full::new(Bytes::from_static(b"ok"))
+                    .map_err(|never: Infallible| -> BoxError { match never {} })
+                    .boxed_unsync(),
+                "empty" => Full::new(Bytes::new())
+                    .map_err(|never: Infallible| -> BoxError { match never {} })
+                    .boxed_unsync(),
+                _ => HttpStreamBody {
+                    chunks: if case == "disconnect" {
+                        VecDeque::from([Bytes::from_static(b"first")])
+                    } else {
+                        VecDeque::from([
+                            Bytes::from_static(b"first"),
+                            Bytes::from_static(b"second"),
+                        ])
+                    },
+                    remain_open: case == "disconnect",
+                }
+                .map_err(|error| -> BoxError { Box::new(error) })
+                .boxed_unsync(),
+            };
+            let shield = PanicShieldBody::new(inner, metrics.clone(), "request-http".into());
+            let body = test_body(shield, metrics).boxed_unsync();
+            let body = Arc::new(Mutex::new(Some(body)));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let service = service_fn(move |_request: Request<hyper::body::Incoming>| {
+                    let body = body.lock().unwrap().take().unwrap();
+                    let mut builder = Response::builder().status(StatusCode::OK);
+                    if case == "fixed" {
+                        builder = builder.header(CONTENT_LENGTH, "2");
+                    } else if case == "empty" {
+                        builder = builder.header(CONTENT_LENGTH, "0");
+                    }
+                    async move { Ok::<_, Infallible>(builder.body(body).unwrap()) }
+                });
+                http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await
+            });
+            let mut client = TcpStream::connect(address).await.unwrap();
+            client
+                .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut wire = Vec::new();
+            if case == "disconnect" {
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while !wire.windows(5).any(|window| window == b"first") {
+                        let mut buf = [0; 1024];
+                        let count = client.read(&mut buf).await.unwrap();
+                        assert_ne!(count, 0);
+                        wire.extend_from_slice(&buf[..count]);
+                    }
+                })
+                .await
+                .expect("first response chunk");
+                drop(client);
+            } else {
+                tokio::time::timeout(Duration::from_secs(2), client.read_to_end(&mut wire))
+                    .await
+                    .expect("response completes")
+                    .unwrap();
+            }
+            let result = tokio::time::timeout(Duration::from_secs(2), server)
+                .await
+                .expect("server completes")
+                .unwrap();
+            if case != "disconnect" {
+                result.unwrap();
+            }
+            let wire = String::from_utf8(wire).unwrap();
+            assert!(wire.starts_with("HTTP/1.1 200"), "{case}: {wire}");
+            match case {
+                "fixed" => assert!(wire.ends_with("\r\n\r\nok")),
+                "empty" => assert!(wire.ends_with("\r\n\r\n")),
+                "chunked" => {
+                    assert!(
+                        wire.to_ascii_lowercase()
+                            .contains("transfer-encoding: chunked")
+                    );
+                    assert!(wire.contains("first"));
+                    assert!(wire.contains("second"));
+                    assert!(wire.ends_with("0\r\n\r\n"));
+                }
+                _ => assert!(wire.contains("first")),
+            }
+            let events = logged_events(&capture);
+            assert_eq!(events.len(), 1, "{case}: {events:?}");
+            let expected = if case == "disconnect" {
+                "cancelled"
+            } else {
+                "completed"
+            };
+            assert_eq!(events[0]["fields"]["body_outcome"], expected, "{case}");
+            let expected_bytes = match case {
+                "fixed" => 2,
+                "empty" => 0,
+                "disconnect" => 5,
+                _ => 11,
+            };
+            assert_eq!(
+                events[0]["fields"]["response_bytes"], expected_bytes,
+                "{case}"
+            );
+            assert_one_request(&registry);
         }
     }
 

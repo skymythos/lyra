@@ -410,8 +410,8 @@ func TestSupplyOfferUpsertIsLastWriteWins(t *testing.T) {
 
 // TestSupplyOfferUpsertDerivesProtocols proves the stored set is the provider's
 // URL-derived full set, optionally narrowed by a client-supplied subset;
-// embedding-named models keep their embeddings-only narrowing and selections
-// the provider cannot serve are rejected.
+// embedding-named models default to embeddings only and selections the
+// provider cannot serve are rejected.
 func TestSupplyOfferUpsertDerivesProtocols(t *testing.T) {
 	price := func(v string) money.Decimal {
 		d, _ := money.ParseDecimal(v)
@@ -460,6 +460,12 @@ func TestSupplyOfferUpsertDerivesProtocols(t *testing.T) {
 	if len(repo.offer.Protocols) != 1 || repo.offer.Protocols[0] != "openai_embeddings" {
 		t.Fatalf("embedding derived=%v", repo.offer.Protocols)
 	}
+	if _, err := uc.UpsertOffer(context.Background(), 1, offer("Text-Embedding-3-Large", "openai_chat_completions", "openai_embeddings")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(repo.offer.Protocols, ",") != "openai_chat_completions,openai_embeddings" {
+		t.Fatalf("explicit capabilities changed during offer edit: %v", repo.offer.Protocols)
+	}
 
 	// A provider without any base URL cannot produce a valid protocol set.
 	repo = &supplyRepoProbe{credentials: &SupplyProvider{}}
@@ -489,9 +495,7 @@ func TestSupplyKeyModelsScope(t *testing.T) {
 	}
 }
 
-// TestSupplyImportDerivesProtocols proves the catalog import path stores the
-// provider's URL-derived full set by default and honors an operator-supplied
-// subset, matching the manual offer save semantics exactly.
+// TestSupplyImportDerivesProtocols exercises the legacy manual batch import.
 func TestSupplyImportDerivesProtocols(t *testing.T) {
 	repo := &supplyRepoProbe{credentials: &SupplyProvider{BaseURLs: map[string]string{"openai": "https://1.1.1.1"}}}
 	uc := &SupplyUsecase{repo: repo, identities: NewIdentityUsecase(routingIdentityRepo{RoleAdmin})}

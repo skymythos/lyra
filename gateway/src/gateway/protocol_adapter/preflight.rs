@@ -75,6 +75,9 @@ impl RequestProfile {
             (Some("anthropic_messages"), "openai_chat_completions") => {
                 Some(AdapterKind::MessagesToChat)
             }
+            (Some("anthropic_messages"), "openai_responses") => {
+                Some(AdapterKind::MessagesToResponses)
+            }
             _ => None,
         }
     }
@@ -109,7 +112,10 @@ pub(in crate::gateway) fn preflight_with_stream(
             AdapterKind::ResponsesToMessages,
             AdapterKind::ResponsesToChat,
         ],
-        "anthropic_messages" => &[AdapterKind::MessagesToChat],
+        "anthropic_messages" => &[
+            AdapterKind::MessagesToResponses,
+            AdapterKind::MessagesToChat,
+        ],
         _ => return profile,
     };
     if raw.len() > MAX_PREFLIGHT_BYTES {
@@ -139,11 +145,21 @@ pub(in crate::gateway) fn preflight_with_stream(
         return profile;
     }
     object.entry(limit).or_insert_with(|| json!(i64::MAX));
+    let effort_tools = object
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty())
+        && object
+            .get("output_config")
+            .is_some_and(|c| c.get("effort").is_some());
     let Ok(probe) = serde_json::to_vec(&probe) else {
         return profile;
     };
     profile.max_body_bytes = profile.max_body_bytes.max(probe.len());
     for &kind in adapters {
+        if kind == AdapterKind::MessagesToResponses && !effort_tools {
+            continue;
+        }
         if let Ok(converted) = convert_request(kind, &probe)
             && converted.body.len() <= MAX_PREFLIGHT_BYTES
         {
@@ -206,7 +222,7 @@ mod tests {
             json!({"store":true}),
             json!({"tools":[{"type":"web_search"}]}),
             json!({"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/a.png"}]}]}),
-            json!({"reasoning":{"effort":"high"}}),
+            json!({"reasoning":{"effort":"high","summary":"auto"}}),
             json!({"future_field":true}),
             json!({"stream":true}),
             json!({"max_output_tokens":u64::MAX}),

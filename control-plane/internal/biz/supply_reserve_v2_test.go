@@ -96,6 +96,16 @@ func TestReserveV2ValidatesCandidateContract(t *testing.T) {
 			v.CandidateProtocols = []string{"anthropic_messages", "openai_chat_completions"}
 			v.ConversionContract, v.Stream = SupplyConversionTextV1, true
 		}, true},
+		{"prechecked messages responses and chat", func(v *SupplyReserveInput) {
+			v.Protocol = "anthropic_messages"
+			v.CandidateProtocols = []string{"anthropic_messages", "openai_responses", "openai_chat_completions"}
+			v.ConversionContract = SupplyConversionTextV1
+		}, true},
+		{"prechecked streaming messages responses and chat", func(v *SupplyReserveInput) {
+			v.Protocol = "anthropic_messages"
+			v.CandidateProtocols = []string{"anthropic_messages", "openai_responses", "openai_chat_completions"}
+			v.ConversionContract, v.Stream = SupplyConversionTextV1, true
+		}, true},
 		{"native streaming messages", func(v *SupplyReserveInput) {
 			v.Protocol = "anthropic_messages"
 			v.CandidateProtocols = []string{"anthropic_messages"}
@@ -151,7 +161,7 @@ func TestSupplyTextConversionAllowedStreamingEdges(t *testing.T) {
 		for _, upstream := range SupplyProtocols {
 			for _, stream := range []bool{false, true} {
 				want := entry == "openai_responses" && (upstream == "anthropic_messages" || upstream == "openai_chat_completions") ||
-					entry == "anthropic_messages" && upstream == "openai_chat_completions"
+					entry == "anthropic_messages" && (upstream == "openai_chat_completions" || upstream == "openai_responses")
 				if got := SupplyTextConversionAllowed(entry, upstream, stream); got != want {
 					t.Fatalf("entry=%s upstream=%s stream=%t: got %t want %t", entry, upstream, stream, got, want)
 				}

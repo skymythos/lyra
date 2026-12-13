@@ -25,6 +25,8 @@ func TestReservedSuccessWithoutTrustedUpstreamIDRetainsAndConfirmsPostgres(t *te
 		schema           int
 	}{
 		{"missing", "", 3},
+		{"echo", "", 3},
+		{"cache hit", "", 3},
 		{"oversized", strings.Repeat("untrusted-provider-secret", 24), 3},
 		{"control character", "provider\x00secret", 3},
 		{"legacy zero", "", 0},
@@ -42,6 +44,9 @@ func TestReservedSuccessWithoutTrustedUpstreamIDRetainsAndConfirmsPostgres(t *te
 				}
 			}
 			requestID := uuid.NewString()
+			if tc.name == "echo" {
+				tc.upstreamID = requestID
+			}
 			reservation := reserveGatewaySupplyUsage(t, context.Background(), supply, 12, requestID)
 			uc := reviewUsecase(db)
 			start := reviewFinancialState(t, db, reservation.ReservationID)
@@ -51,6 +56,9 @@ func TestReservedSuccessWithoutTrustedUpstreamIDRetainsAndConfirmsPostgres(t *te
 			}
 			raw := reviewRawReport(t, reservation.ReservationID, requestID, `{"input_tokens":100,"output_tokens":10,"secret":"not-for-audit"}`)
 			raw.SchemaVersion = tc.schema
+			if tc.name == "cache hit" {
+				raw.Status = "cache_hit"
+			}
 			raw.UpstreamRequestID = tc.upstreamID
 			for range 2 {
 				result, err := uc.ProcessUsage(context.Background(), raw)
@@ -62,7 +70,7 @@ func TestReservedSuccessWithoutTrustedUpstreamIDRetainsAndConfirmsPostgres(t *te
 			if err := db.Where("request_id=?", requestID).Take(&pending).Error; err != nil {
 				t.Fatal(err)
 			}
-			if pending.Settled || !pending.OK || pending.ResourceStatus == nil || *pending.ResourceStatus != "success" || pending.DeliveryStatus == nil || *pending.DeliveryStatus != "unknown" || pending.UpstreamRequestID != nil || pending.ErrorCode == nil || *pending.ErrorCode != biz.SupplyUpstreamRequestIDUntrusted || pending.BillingFailureReason == nil || *pending.BillingFailureReason != "supply_outcome_unconfirmed" {
+			if pending.Settled || !pending.OK || pending.ResourceStatus == nil || *pending.ResourceStatus != raw.Status || pending.DeliveryStatus == nil || *pending.DeliveryStatus != "unknown" || pending.UpstreamRequestID != nil || pending.ErrorCode == nil || *pending.ErrorCode != biz.SupplyUpstreamRequestIDUntrusted || pending.BillingFailureReason == nil || *pending.BillingFailureReason != "supply_outcome_unconfirmed" {
 				t.Fatalf("review lost success or fabricated provider ID: %+v", pending)
 			}
 			var facts []supplyUsageReviewFact
@@ -70,7 +78,7 @@ func TestReservedSuccessWithoutTrustedUpstreamIDRetainsAndConfirmsPostgres(t *te
 				t.Fatalf("duplicate review facts=%d err=%v", len(facts), err)
 			}
 			var metadata reviewReportFacts
-			if err := json.Unmarshal(facts[0].ReportFacts, &metadata); err != nil || metadata.ResourceStatus != "success" || facts[0].Reason != biz.SupplyUpstreamRequestIDUntrusted {
+			if err := json.Unmarshal(facts[0].ReportFacts, &metadata); err != nil || metadata.ResourceStatus != raw.Status || facts[0].Reason != biz.SupplyUpstreamRequestIDUntrusted {
 				t.Fatalf("review metadata=%+v err=%v", metadata, err)
 			}
 			wantHash := ""
@@ -91,6 +99,12 @@ func TestReservedSuccessWithoutTrustedUpstreamIDRetainsAndConfirmsPostgres(t *te
 
 			confirmed := reviewRawReport(t, reservation.ReservationID, requestID, `{"input_tokens":100,"output_tokens":10}`)
 			confirmed.SchemaVersion = tc.schema
+			if raw.Status == "cache_hit" {
+				if _, err := uc.ProcessUsage(context.Background(), confirmed); err == nil {
+					t.Fatal("ordinary success replaced a cache hit")
+				}
+				confirmed.Status = raw.Status
+			}
 			confirmed.Ts = raw.Ts.Add(time.Minute)
 			failed := confirmed
 			failed.Status, failed.Usage, failed.ProviderUsage = "upstream_error", nil, nil

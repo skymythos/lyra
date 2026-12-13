@@ -9,7 +9,11 @@ const MAX_NATIVE_USAGE_BYTES: usize = 16 << 10;
 /// Only the top-level provider usage object can establish this attempt's bill.
 /// Generated tool arguments may themselves contain a field called `usage`.
 pub(in crate::gateway) fn parse_native_usage(kind: AdapterKind, raw: &[u8]) -> Option<ParseResult> {
-    let source: Value = serde_json::from_slice(raw).ok()?;
+    let source: Value = if kind == AdapterKind::MessagesToResponses {
+        super::strict_json(raw).ok()?
+    } else {
+        serde_json::from_slice(raw).ok()?
+    };
     let usage = source.get("usage")?.as_object()?;
     validate_settlement_usage(kind, usage).ok()?;
     Some(ParseResult {
@@ -57,6 +61,50 @@ pub(super) fn validate_settlement_usage(
                         "cache creation detail disagrees with total",
                     ));
                 }
+            }
+        }
+        AdapterKind::MessagesToResponses => {
+            if [
+                "prompt_tokens",
+                "completion_tokens",
+                "prompt_tokens_details",
+                "completion_tokens_details",
+                "input_token_details",
+                "output_token_details",
+            ]
+            .iter()
+            .any(|key| usage.contains_key(*key))
+            {
+                return Err(error("$.usage", "ambiguous native usage dialect"));
+            }
+            let input = required_count(usage, "input_tokens")?;
+            let output = required_count(usage, "output_tokens")?;
+            if checked_total(&[input, output])? != required_count(usage, "total_tokens")? {
+                return Err(error(
+                    "$.usage.total_tokens",
+                    "token total disagrees with input and output",
+                ));
+            }
+            if let Some(d) = details(usage, "input_tokens_details")?
+                && (checked_total(&[count(d, "cached_tokens")?, count(d, "cache_write_tokens")?])?
+                    > input
+                    || count(d, "audio_tokens")? != 0
+                    || count(d, "image_tokens")? != 0)
+            {
+                return Err(error(
+                    "$.usage.input_tokens_details",
+                    "invalid text or cache token details",
+                ));
+            }
+            if let Some(d) = details(usage, "output_tokens_details")?
+                && (count(d, "reasoning_tokens")? > output
+                    || count(d, "audio_tokens")? != 0
+                    || count(d, "image_tokens")? != 0)
+            {
+                return Err(error(
+                    "$.usage.output_tokens_details",
+                    "invalid output token details",
+                ));
             }
         }
         AdapterKind::ResponsesToChat | AdapterKind::MessagesToChat => {

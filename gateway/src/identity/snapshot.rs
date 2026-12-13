@@ -212,19 +212,22 @@ impl ApiKeyConfig {
                 .any(|model| model.trim().eq_ignore_ascii_case(requested))
     }
 
-    /// Protocol metadata is fail-closed for fallback candidates.
-    pub(crate) fn supports_protocol(&self, model: &str, protocol: &str) -> bool {
+    pub(crate) fn projected_protocol_support(&self, model: &str, protocol: &str) -> Option<bool> {
         let model = model.trim();
         let protocol = protocol.trim();
-        if model.is_empty() || protocol.is_empty() {
-            return false;
-        }
-        self.model_protocols.iter().any(|(candidate, protocols)| {
-            candidate.trim().eq_ignore_ascii_case(model)
-                && protocols
-                    .iter()
-                    .any(|candidate| candidate.trim().eq_ignore_ascii_case(protocol))
-        })
+        let protocols = self.model_protocols.get(model).or_else(|| {
+            self.model_protocols
+                .iter()
+                .find(|(candidate, _)| candidate.eq_ignore_ascii_case(model))
+                .map(|(_, protocols)| protocols)
+        })?;
+        Some(!protocol.is_empty() && protocols.iter().any(|p| p.eq_ignore_ascii_case(protocol)))
+    }
+
+    /// Protocol metadata is fail-closed for fallback candidates.
+    pub(crate) fn supports_protocol(&self, model: &str, protocol: &str) -> bool {
+        self.projected_protocol_support(model, protocol)
+            .unwrap_or(false)
     }
 
     /// Model-level managed-tool authorization is projected by Platform. An

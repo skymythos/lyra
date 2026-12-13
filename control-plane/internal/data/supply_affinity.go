@@ -141,7 +141,7 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 				if existing.APIKeyID != in.APIKeyID || existing.ModelSlug != in.Model || !reservationMatches(&existing, in, false) {
 					return apierr.New(apierr.Conflict, "request_id belongs to a different reservation")
 				}
-				return r.supplyReservationView(tx, &existing, true, &out)
+				return r.supplyReservationView(tx, &existing, exposed, &out)
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
@@ -167,7 +167,7 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 				if !reservationMatches(&child, in, false) {
 					return apierr.New(apierr.Conflict, "retry request differs from reservation")
 				}
-				return r.supplyReservationView(tx, &child, true, &out)
+				return r.supplyReservationView(tx, &child, exposed, &out)
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
@@ -280,7 +280,7 @@ func (r *supplyRepo) Reserve(ctx context.Context, in biz.SupplyReserveInput) (*b
 				c.ProviderProtocol, c.BaseURL, c.BaseURLs, c.APIKeyEncrypted = lockedProvider.Protocol, lockedProvider.BaseURL, lockedProvider.BaseURLs, lockedProvider.APIKeyEncrypted
 			}
 			upstreamProtocol, selectedURL := supplyCandidateRoute(c, in)
-			if selectedURL == "" {
+			if selectedURL == "" || (exposed == nil && upstreamProtocol != in.Protocol) {
 				continue
 			}
 			if in.ContractVersion != 2 && c.CacheWritePricingContract == "ttl_split_v1" {
@@ -535,7 +535,23 @@ func selectSupplyCandidates(tx *gorm.DB, in biz.SupplyReserveInput, modelID int6
 	return rows, err
 }
 
-func (r *supplyRepo) supplyReservationView(tx *gorm.DB, row *SupplyReservation, replayed bool, out *biz.SupplyReservation) error {
+func validateSupplyEntryExposure(row *SupplyReservation, exposed []string) error {
+	if row.EntryProtocol == nil {
+		if exposed != nil {
+			return apierr.New(apierr.ModelProtocolUnsupported, "legacy reservation protocol cannot be verified")
+		}
+	} else if exposed == nil && row.UpstreamProtocol != nil && *row.EntryProtocol != *row.UpstreamProtocol {
+		return apierr.New(apierr.ModelProtocolUnsupported, "converted protocol is no longer exposed")
+	} else if !supplyPublicProtocolAllowed(exposed, *row.EntryProtocol) && !supplyDecisionEntryAllowed(exposed, biz.SupplyReserveInput{ContractVersion: row.ContractVersion, Protocol: *row.EntryProtocol, BudgetMode: decisionBudgetMode(row.RequestContract)}) {
+		return apierr.New(apierr.ModelProtocolUnsupported, "model protocol is not exposed")
+	}
+	return nil
+}
+
+func (r *supplyRepo) supplyReservationView(tx *gorm.DB, row *SupplyReservation, exposed []string, out *biz.SupplyReservation) error {
+	if err := validateSupplyEntryExposure(row, exposed); err != nil {
+		return err
+	}
 	var p SupplyProvider
 	providerQuery := tx
 	if row.ContractVersion == 2 {
@@ -556,7 +572,7 @@ func (r *supplyRepo) supplyReservationView(tx *gorm.DB, row *SupplyReservation, 
 	if err != nil {
 		return err
 	}
-	*out = biz.SupplyReservation{ContractVersion: row.ContractVersion, ReservationID: row.ID, ProviderID: row.ProviderID, OfferID: row.OfferID, Protocol: row.Protocol, BaseURL: supplyBaseURLForProtocol(p, row.Protocol), APIKey: plain, UpstreamModel: row.UpstreamModel, MaxInputTokens: row.MaxInputTokens, MaxOutputTokens: row.MaxOutputTokens, Attempt: row.Attempt, AffinityVersion: row.AffinityVersion, Replayed: replayed}
+	*out = biz.SupplyReservation{ContractVersion: row.ContractVersion, ReservationID: row.ID, ProviderID: row.ProviderID, OfferID: row.OfferID, Protocol: row.Protocol, BaseURL: supplyBaseURLForProtocol(p, row.Protocol), APIKey: plain, UpstreamModel: row.UpstreamModel, MaxInputTokens: row.MaxInputTokens, MaxOutputTokens: row.MaxOutputTokens, Attempt: row.Attempt, AffinityVersion: row.AffinityVersion, Replayed: true}
 	if row.ContractVersion == 2 {
 		out.EntryProtocol, out.UpstreamProtocol, out.BaseURL = *row.EntryProtocol, *row.UpstreamProtocol, *row.TargetBaseURL
 		out.Stream, out.ConversionContract, out.BudgetMode = contract.Stream, contract.Conversion, contract.BudgetMode
@@ -601,12 +617,8 @@ func (r *supplyRepo) Claim(ctx context.Context, in biz.SupplyClaimInput) error {
 		if err != nil {
 			return err
 		}
-		if row.EntryProtocol == nil {
-			if exposed != nil {
-				return apierr.New(apierr.ModelProtocolUnsupported, "legacy reservation protocol cannot be verified")
-			}
-		} else if !supplyPublicProtocolAllowed(exposed, *row.EntryProtocol) && !supplyDecisionEntryAllowed(exposed, biz.SupplyReserveInput{ContractVersion: row.ContractVersion, Protocol: *row.EntryProtocol, BudgetMode: decisionBudgetMode(row.RequestContract)}) {
-			return apierr.New(apierr.ModelProtocolUnsupported, "model protocol is not exposed")
+		if err := validateSupplyEntryExposure(&row, exposed); err != nil {
+			return err
 		}
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", fmt.Sprintf("%d:%d", in.APIKeyID, model.ID)).Error; err != nil {
 			return err

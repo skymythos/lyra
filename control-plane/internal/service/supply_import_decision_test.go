@@ -2,7 +2,12 @@ package service
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
+	"github.com/gin-gonic/gin"
 )
 
 func TestParseSupplyImportEntriesPreservesDecisionFields(t *testing.T) {
@@ -28,6 +33,27 @@ func TestParseSupplyImportEntriesPreservesDecisionFields(t *testing.T) {
 	if !free.CacheWritePriceSet || free.CacheWritePrice == nil || free.CacheWritePrice.String() != "0" ||
 		free.MaxBillableInputTokens == nil || *free.MaxBillableInputTokens != 100 {
 		t.Fatal("explicit zero write price or positive ceiling was lost")
+	}
+}
+
+func TestParseSupplyImportEntriesPreservesCatalogProtocolSelection(t *testing.T) {
+	var models []supplyImportModelRequest
+	if err := json.Unmarshal([]byte(`[
+		{"model_slug":"auto","upstream_model":"auto","input_price":"0","output_price":"0","cached_input_price":"0","from_catalog":true},
+		{"model_slug":"empty","upstream_model":"empty","input_price":"0","output_price":"0","cached_input_price":"0","from_catalog":true,"protocols":[]},
+		{"model_slug":"unknown","upstream_model":"unknown","input_price":"0","output_price":"0","cached_input_price":"0","from_catalog":true,"protocols":["openai_responses"],"unverified_protocols":["openai_responses"],"catalog_revision":"ignored"},
+		{"model_slug":"manual","upstream_model":"manual","input_price":"0","output_price":"0","cached_input_price":"0"}
+	]`), &models); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := parseSupplyImportEntries(models)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entries[0].FromCatalog || entries[0].Protocols != nil || !entries[1].FromCatalog || entries[1].Protocols == nil ||
+		len(entries[2].UnverifiedProtocols) != 1 || entries[2].UnverifiedProtocols[0] != "openai_responses" ||
+		entries[2].CatalogRevision != "" || entries[3].FromCatalog {
+		t.Fatalf("catalog fields changed during parse: %+v", entries)
 	}
 }
 
@@ -78,5 +104,18 @@ func TestParseSupplyImportEntriesPreservesManualModelFields(t *testing.T) {
 		if _, err := parseSupplyImportEntries(invalid); err == nil {
 			t.Fatalf("%s null accepted", field)
 		}
+	}
+}
+
+func TestSupplyInnerFailPreservesProtocolRejection(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	supplyInnerFail(c, apierr.New(apierr.ModelProtocolUnsupported, "model protocol is not exposed"))
+	var body struct {
+		Code    apierr.Code
+		Details struct{ Reason string }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusForbidden || body.Code != apierr.ModelProtocolUnsupported || body.Details.Reason != "model_protocol_unsupported" {
+		t.Fatalf("unexpected protocol rejection: %d %s", w.Code, w.Body)
 	}
 }

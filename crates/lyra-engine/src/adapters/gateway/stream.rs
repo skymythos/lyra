@@ -1,4 +1,4 @@
-use super::{MAX_RESPONSE_BYTES, output, usage};
+use super::{MAX_RESPONSE_BYTES, output, output_limit_reached, usage};
 use crate::{
     adapters::bounded,
     engine::{
@@ -17,6 +17,7 @@ struct Parser {
     content: String,
     reasoning: String,
     ended: bool,
+    output_limit_reached: bool,
     responses_incomplete_details: Option<Value>,
     guard: output::TextGuard,
     output_error: Option<EngineError>,
@@ -63,6 +64,7 @@ pub(super) async fn consume(
     let mut result = ModelResponse {
         output: parser.content.clone(),
         reasoning: parser.reasoning.clone(),
+        output_limit_reached: parser.output_limit_reached,
         responses_incomplete_details: parser.responses_incomplete_details.take(),
         ..Default::default()
     };
@@ -143,6 +145,7 @@ impl Parser {
         if !value["error"].is_null() || value["type"] == "error" {
             return Err(output::error("provider stream error"));
         }
+        self.output_limit_reached |= output_limit_reached(&value, &invocation.protocol);
         if responses
             && value.is_object()
             && value["type"].is_null()

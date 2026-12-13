@@ -28,6 +28,21 @@ async fn decision_harness(
     supplier: &HttpFixture,
     claim_allowed: bool,
 ) -> (ManagedSearchHarness, HttpFixture) {
+    decision_harness_with_claim_error(
+        entry,
+        upstream,
+        supplier,
+        (!claim_allowed).then_some(StatusCode::CONFLICT),
+    )
+    .await
+}
+
+async fn decision_harness_with_claim_error(
+    entry: &'static str,
+    upstream: &'static str,
+    supplier: &HttpFixture,
+    claim_error: Option<StatusCode>,
+) -> (ManagedSearchHarness, HttpFixture) {
     let mut harness = managed_search_harness("logical-model", vec![]).await;
     let mut snapshot = valid_snapshot(1, "12", 1, 0);
     snapshot.config.api_key_id = "key-decision-1".into();
@@ -50,17 +65,17 @@ async fn decision_harness(
     let target = supplier.url.clone();
     let callback = http_fixture(move |_, body| {
         if body["_fixture_path"].as_str().unwrap().ends_with("/claim") {
-            return if claim_allowed {
+            return if let Some(status) = claim_error {
+                (
+                    status,
+                    "application/json",
+                    json_bytes(json!({"details":{"reason":"model_protocol_unsupported"}})),
+                )
+            } else {
                 (
                     StatusCode::OK,
                     "application/json",
                     json_bytes(json!({"code":0,"data":{"claimed":true}})),
-                )
-            } else {
-                (
-                    StatusCode::CONFLICT,
-                    "application/json",
-                    json_bytes(json!({"code":409})),
                 )
             };
         }
@@ -231,6 +246,31 @@ async fn decision_claim_rejection_never_sends_provider_request() {
     let metrics = metrics_text(&harness);
     assert!(!metrics.contains("ai_gateway_provider_send_attempts_total{"));
     assert!(!metrics.contains("tclaw_gateway_supply_attempts_total{"));
+}
+
+#[tokio::test]
+async fn protocol_disabled_at_decision_claim_is_returned_once_without_provider_call() {
+    for entry in ["openai_decisions", "typesafe_systemone"] {
+        let supplier = http_fixture(move |_, _| {
+            (
+                StatusCode::OK,
+                "application/json",
+                json_bytes(decision_response(entry)),
+            )
+        })
+        .await;
+        let (harness, callback) =
+            decision_harness_with_claim_error(entry, entry, &supplier, Some(StatusCode::FORBIDDEN))
+                .await;
+        let (status, body, report) = run_decision(&harness, entry).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "model_protocol_unsupported");
+        assert_eq!(report.supply_reservation_id, reservation_id(1));
+        assert_eq!(report.status, "transport_error");
+        assert_eq!(report.delivery_status, "completed");
+        assert!(supplier.requests.lock().unwrap().is_empty());
+        assert_eq!(callback.requests.lock().unwrap().len(), 2);
+    }
 }
 
 #[tokio::test]

@@ -118,6 +118,7 @@ pub struct Engine {
     pub(crate) sessions: Option<Arc<dyn SessionStore>>,
     pub(crate) client_sessions: Option<Arc<dyn ClientSessionStore>>,
     pub(crate) snapshots: Option<Arc<dyn SnapshotResolver>>,
+    pub(crate) composition_tool_candidate_max_output_tokens: u32,
 }
 impl Engine {
     pub fn new(
@@ -140,6 +141,8 @@ impl Engine {
             sessions: None,
             client_sessions: None,
             snapshots: None,
+            composition_tool_candidate_max_output_tokens:
+                crate::config::DEFAULT_COMPOSITION_TOOL_CANDIDATE_MAX_OUTPUT_TOKENS,
         }
     }
     pub fn with_session_store(mut self, store: Arc<dyn SessionStore>) -> Self {
@@ -152,6 +155,10 @@ impl Engine {
     }
     pub fn with_snapshot_resolver(mut self, resolver: Arc<dyn SnapshotResolver>) -> Self {
         self.snapshots = Some(resolver);
+        self
+    }
+    pub(crate) fn with_composition_tool_candidate_max_output_tokens(mut self, limit: u32) -> Self {
+        self.composition_tool_candidate_max_output_tokens = limit;
         self
     }
 }

@@ -75,7 +75,10 @@ use crate::{
     },
     quota::Manager,
     runtime::usage_reporter::UsageReporter,
-    usage::{Family, ParseResult, ToolExecution, ToolFacts, parse_body},
+    usage::{
+        Family, ParseResult, ToolExecution, ToolFacts, native_text_protocol,
+        native_text_usage_complete, parse_body, parse_native_text_body,
+    },
     web_search::{SearchBackend, SearchRequest, SearchResponse},
 };
 
@@ -652,6 +655,22 @@ impl AdmittedExecution {
         Ok(searches)
     }
 
+    async fn claim_supply(&mut self, budget: Duration) -> Result<(), super::supply::SupplyError> {
+        let unavailable = || {
+            super::supply::SupplyError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "supply_dispatch_unavailable",
+            )
+        };
+        let supply = self.runtime.supply.as_ref().ok_or_else(unavailable)?;
+        tokio::time::timeout(
+            budget,
+            supply.claim(&self.snapshot, &self.metadata.request_id),
+        )
+        .await
+        .map_err(|_| unavailable())?
+    }
+
     async fn forward_supply(&mut self) -> Response<GatewayBody> {
         const MAX_ATTEMPTS: usize = 3;
         const ATTEMPT_BUDGET: Duration = Duration::from_secs(60);
@@ -672,23 +691,11 @@ impl AdmittedExecution {
                     .await;
             };
             let remaining = ATTEMPT_BUDGET.saturating_sub(self.started.elapsed());
-            let claimed = if let Some(supply) = self.runtime.supply.as_ref() {
-                matches!(
-                    tokio::time::timeout(
-                        remaining,
-                        supply.claim(&self.snapshot, &self.metadata.request_id)
-                    )
-                    .await,
-                    Ok(Ok(()))
-                )
-            } else {
-                false
-            };
-            if !claimed {
+            if let Err(error) = self.claim_supply(remaining).await {
                 // No provider send has occurred. This is a definite failed
                 // attempt even if the dispatch acknowledgement was lost.
                 if self
-                    .finalizer(&model, self.stream, StatusCode::SERVICE_UNAVAILABLE)
+                    .finalizer(&model, self.stream, error.0)
                     .finish(
                         "transport_error",
                         ParseResult::default(),
@@ -703,9 +710,9 @@ impl AdmittedExecution {
                 return with_request_id(
                     protocol_error(
                         &self.path,
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Supplier dispatch could not be confirmed; no inference was sent",
-                        "supply_dispatch_unavailable",
+                        error.0,
+                        error.message(),
+                        error.1,
                         &self.metadata.request_id,
                     ),
                     &self.metadata.request_id,
@@ -843,25 +850,13 @@ impl AdmittedExecution {
             .expect("decision dispatch is present");
         let decision = decision.clone();
         let model = self.requested_model.clone();
-        let claimed = if let Some(supply) = self.runtime.supply.as_ref() {
-            matches!(
-                tokio::time::timeout(
-                    Duration::from_secs(60),
-                    supply.claim(&self.snapshot, &self.metadata.request_id)
-                )
-                .await,
-                Ok(Ok(()))
-            )
-        } else {
-            false
-        };
-        if !claimed {
+        if let Err(error) = self.claim_supply(Duration::from_secs(60)).await {
             return self
                 .decision_failure(
                     &model,
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "supplier dispatch could not be confirmed",
-                    "supply_dispatch_unavailable",
+                    error.0,
+                    error.message(),
+                    error.1,
                     "transport_error",
                     DELIVERY_COMPLETED,
                     ParseResult::default(),
@@ -1303,6 +1298,7 @@ impl AdmittedExecution {
                             "stream conversion unavailable",
                             "protocol_conversion_failed",
                             "upstream_error",
+                            &upstream_id,
                         )
                         .await,
                     );
@@ -1338,6 +1334,7 @@ impl AdmittedExecution {
                         "upstream stream failed",
                         "upstream_stream_failed",
                         "transport_error",
+                        &upstream_id,
                     )
                     .await,
                 );
@@ -1351,6 +1348,7 @@ impl AdmittedExecution {
                         "upstream stream idle timeout",
                         "stream_idle_timeout",
                         "idle_timeout",
+                        &upstream_id,
                     )
                     .await,
                 );
@@ -1418,7 +1416,9 @@ impl AdmittedExecution {
                     .supply_dispatch
                     .as_ref()
                     .and_then(|dispatch| dispatch.conversion.as_ref());
-                if conversion.is_some() {
+                let uncertain =
+                    conversion.is_some() || !self.snapshot.config.supply_reservation_id.is_empty();
+                if uncertain {
                     finalizer = finalizer.without_usage_reconciliation();
                 }
                 let parsed = if let Some(conversion) = conversion {
@@ -1426,13 +1426,19 @@ impl AdmittedExecution {
                         .unwrap_or_else(|| {
                             unverified_conversion_facts(conversion.kind, &partial.bytes).0
                         })
+                } else if let Some(protocol) =
+                    (!self.snapshot.config.supply_reservation_id.is_empty())
+                        .then(|| native_text_protocol(&self.path))
+                        .flatten()
+                {
+                    parse_native_text_body(protocol, &partial.bytes)
                 } else {
                     parse_body(crate::usage::detect_family(&self.path), &partial.bytes)
                 };
                 let first_token = partial
                     .first_chunk
                     .map(|first| latency_ms(self.started.monotonic, first));
-                let delivery = if conversion.is_some() {
+                let delivery = if uncertain {
                     DELIVERY_UNKNOWN
                 } else {
                     DELIVERY_INTERRUPTED
@@ -1505,13 +1511,31 @@ impl AdmittedExecution {
         let mut finalizer = self.finalizer(model, self.stream, status);
         finalizer.upstream_request_id = upstream_id;
         finalizer.cache_hit = cache_hit;
-        let parsed = parse_body(crate::usage::detect_family(&self.path), &bytes);
+        let native_protocol = (!self.snapshot.config.supply_reservation_id.is_empty())
+            .then(|| native_text_protocol(&self.path))
+            .flatten();
+        let parsed = native_protocol.map_or_else(
+            || parse_body(crate::usage::detect_family(&self.path), &bytes),
+            |protocol| parse_native_text_body(protocol, &bytes),
+        );
+        let incomplete_usage = native_protocol
+            .is_some_and(|protocol| !native_text_usage_complete(protocol, &parsed.usage));
+        let uncertain_failure_usage = native_protocol.is_some()
+            && !status.is_success()
+            && !parsed.usage.is_empty()
+            && (incomplete_usage || finalizer.upstream_request_id.is_empty());
+        let delivery = if (status.is_success() && incomplete_usage) || uncertain_failure_usage {
+            finalizer = finalizer.without_usage_reconciliation();
+            DELIVERY_UNKNOWN
+        } else {
+            DELIVERY_COMPLETED
+        };
         if finalizer
             .finish(
                 &super::delivery::status_label(status),
                 parsed,
                 first_token,
-                DELIVERY_COMPLETED,
+                delivery,
             )
             .await
             .is_err()
@@ -1557,6 +1581,11 @@ impl AdmittedExecution {
                 "cache_read_input_tokens",
                 "cache_creation_input_tokens",
             ],
+            Family::OpenAi
+                if conversion.kind == super::protocol_adapter::AdapterKind::MessagesToResponses =>
+            {
+                &["input_tokens", "output_tokens"]
+            }
             Family::OpenAi => &["prompt_tokens", "completion_tokens"],
             _ => &[],
         };
@@ -1751,22 +1780,10 @@ impl AdmittedExecution {
     }
 
     fn response_request_id(&self, headers: &hyper::HeaderMap) -> String {
-        if self
-            .supply_dispatch
-            .as_ref()
-            .is_some_and(|dispatch| dispatch.conversion.is_some())
-        {
-            let id = upstream_request_id(headers, &self.metadata.request_id);
-            if id == self.metadata.request_id || id.chars().count() > 512 || id.contains('\0') {
-                String::new()
-            } else {
-                id
-            }
-        } else {
-            upstream_request_id(headers, &self.metadata.request_id)
-        }
+        upstream_request_id(headers, &self.metadata.request_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn finish_stream_error(
         &mut self,
         model: &str,
@@ -1775,9 +1792,11 @@ impl AdmittedExecution {
         message: &'static str,
         code: &'static str,
         outcome: &'static str,
+        upstream_id: &str,
     ) -> Response<GatewayBody> {
-        if self
-            .finalizer(model, true, upstream_status)
+        let mut finalizer = self.finalizer(model, true, upstream_status);
+        finalizer.upstream_request_id = upstream_id.to_owned();
+        if finalizer
             .finish(outcome, ParseResult::default(), None, DELIVERY_UNKNOWN)
             .await
             .is_err()
@@ -1838,7 +1857,7 @@ impl AdmittedExecution {
             credential: self.snapshot.config.upstream_api_key.as_str(),
             user_id: &self.snapshot.config.user_id,
             protocol: self.protocol,
-            request_id: &self.metadata.request_id,
+            request_id: Some(&self.metadata.request_id),
         }
     }
 }

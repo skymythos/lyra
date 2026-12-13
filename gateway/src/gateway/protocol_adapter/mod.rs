@@ -7,8 +7,13 @@ use bytes::Bytes;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
+mod options;
 mod preflight;
+mod responses;
 pub(super) use preflight::{RequestProfile, preflight_with_stream};
+use responses::responses_as_messages;
+mod strict_json;
+use strict_json::strict_json;
 mod settlement;
 pub(super) use settlement::parse_native_usage;
 pub(super) const MAX_CONVERTED_REQUEST_BYTES: usize = preflight::MAX_PREFLIGHT_BYTES;
@@ -24,12 +29,14 @@ pub(super) enum AdapterKind {
     ResponsesToMessages,
     ResponsesToChat,
     MessagesToChat,
+    MessagesToResponses,
 }
 
 impl AdapterKind {
     pub(super) const fn upstream_path(self) -> &'static str {
         match self {
             Self::ResponsesToMessages => "/v1/messages",
+            Self::MessagesToResponses => "/v1/responses",
             Self::ResponsesToChat | Self::MessagesToChat => "/v1/chat/completions",
         }
     }
@@ -37,6 +44,7 @@ impl AdapterKind {
     pub(super) const fn upstream_protocol(self) -> &'static str {
         match self {
             Self::ResponsesToMessages => "anthropic_messages",
+            Self::MessagesToResponses => "openai_responses",
             Self::ResponsesToChat | Self::MessagesToChat => "openai_chat_completions",
         }
     }
@@ -47,6 +55,7 @@ impl AdapterKind {
 pub(super) struct ConversionError {
     pub(super) path: String,
     pub(super) reason: &'static str,
+    pub(super) schema_mismatch: bool,
     /// Last bounded cumulative usage snapshot, which may be incomplete on error.
     pub(super) native_usage: Option<Map<String, Value>>,
     /// Last raw usage field seen before failure, even if it has not been validated.
@@ -67,12 +76,19 @@ pub(super) struct ConvertedResponse {
 pub(super) struct ResponseContext {
     model: String,
     instructions: Option<String>,
+    reasoning: Option<Value>,
+    text: Option<Value>,
+    messages_schema: Option<Value>,
+    tool_policy: Option<options::ToolPolicy>,
+    adaptive_thinking: bool,
+    messages_options: bool,
     max_output_tokens: Option<u64>,
     temperature: Option<Value>,
     top_p: Option<Value>,
     tools: Vec<Value>,
     tool_choice: Value,
     parallel_tool_calls: bool,
+    aliases: Vec<(String, String, String)>,
 }
 
 #[derive(Debug)]
@@ -89,13 +105,24 @@ pub(super) fn convert_request(
     let output = match kind {
         AdapterKind::ResponsesToMessages => responses_request(&source, true)?,
         AdapterKind::ResponsesToChat => responses_request(&source, false)?,
-        AdapterKind::MessagesToChat => messages_request(&source)?,
+        AdapterKind::MessagesToChat | AdapterKind::MessagesToResponses => {
+            messages_request(&source)?
+        }
     };
     let response_context = match kind {
-        AdapterKind::MessagesToChat => None,
-        AdapterKind::ResponsesToMessages | AdapterKind::ResponsesToChat => {
-            Some(ResponseContext::from_request(&source)?)
+        AdapterKind::MessagesToChat
+            if source.get("output_config").is_none()
+                && source.get("tool_choice").is_none()
+                && source.get("tools").is_none() =>
+        {
+            None
         }
+        _ => Some(ResponseContext::from_request(&source, &output)?),
+    };
+    let output = if kind == AdapterKind::MessagesToResponses {
+        responses::tool_request(&output)?
+    } else {
+        output
     };
     Ok(ConvertedRequest {
         body: encode(&output)?,
@@ -108,7 +135,11 @@ pub(super) fn convert_response(
     raw: &[u8],
     context: Option<&ResponseContext>,
 ) -> Result<ConvertedResponse, ConversionError> {
-    let source: Value = serde_json::from_slice(raw).map_err(|_| error("$", "invalid JSON"))?;
+    let source = if kind == AdapterKind::MessagesToResponses {
+        strict_json(raw)?
+    } else {
+        serde_json::from_slice(raw).map_err(|_| error("$", "invalid JSON"))?
+    };
     let observed_usage_raw = source.get("usage").cloned();
     let native_usage = required_object(field(&source, "usage", "$")?, "$.usage")
         .map_err(|mut failure| {
@@ -121,6 +152,7 @@ pub(super) fn convert_response(
         .and_then(|()| match kind {
             AdapterKind::ResponsesToMessages => messages_response(&source, true, context),
             AdapterKind::MessagesToChat => chat_response(&source, true, context),
+            AdapterKind::MessagesToResponses => responses_as_messages(&source, context),
             AdapterKind::ResponsesToChat => chat_response(&source, false, context),
         })
         .map_err(|mut failure| {
@@ -141,7 +173,7 @@ pub(super) fn convert_response(
 }
 
 impl ResponseContext {
-    fn from_request(source: &Value) -> Result<Self, ConversionError> {
+    fn from_request(source: &Value, target: &Value) -> Result<Self, ConversionError> {
         let fields = required_object(source, "$")?;
         let model = required_string(field(source, "model", "$")?, "$.model")?.to_owned();
         let instructions = optional_string(fields, "instructions", "$")?.map(str::to_owned);
@@ -167,12 +199,19 @@ impl ResponseContext {
         Ok(Self {
             model,
             instructions,
+            reasoning: fields.get("reasoning").cloned(),
+            text: fields.get("text").cloned(),
+            messages_schema: source.pointer("/output_config/format/schema").cloned(),
+            tool_policy: options::ToolPolicy::from_target(target)?,
+            adaptive_thinking: target["thinking"]["type"] == "adaptive",
+            messages_options: fields.contains_key("messages"),
             max_output_tokens,
             temperature: fields.get("temperature").cloned(),
             top_p: fields.get("top_p").cloned(),
             tools,
             tool_choice,
             parallel_tool_calls,
+            aliases: namespace_aliases(fields.get("tools"))?,
         })
     }
 }
@@ -192,13 +231,58 @@ fn responses_request(source: &Value, anthropic: bool) -> Result<Value, Conversio
             "tool_choice",
             "parallel_tool_calls",
             "stream",
+            "store",
+            "include",
+            "text",
+            "prompt_cache_key",
+            "client_metadata",
+            "reasoning",
         ],
     )?;
+    if object.get("store").is_some_and(|v| v != &json!(false)) {
+        return Err(error("$.store", "only store:false is portable"));
+    }
+    let empty_reasoning = object.get("reasoning") == Some(&json!({}));
+    let effort_only_tools = anthropic
+        && source.pointer("/reasoning/effort").is_some()
+        && source["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty());
+    if object.get("include").is_some_and(|v| {
+        v != &json!([])
+            && !((empty_reasoning || effort_only_tools)
+                && v == &json!(["reasoning.encrypted_content"]))
+    }) {
+        return Err(error("$.include", "unsupported additional output"));
+    }
+    if let Some(key) = object.get("prompt_cache_key") {
+        required_string(key, "$.prompt_cache_key")?;
+    }
+    if let Some(metadata) = object.get("client_metadata") {
+        let metadata = checked_object(
+            metadata,
+            "$.client_metadata",
+            &[
+                "x-codex-window-id",
+                "root_turn_id",
+                "turn_id",
+                "x-codex-turn-metadata",
+                "x-codex-installation-id",
+                "thread_id",
+                "session_id",
+            ],
+        )?;
+        for (key, value) in metadata {
+            required_string(value, &format!("$.client_metadata.{key}"))?;
+        }
+    }
     let stream = stream_requested(object)?;
     let parallel_tool_calls = parallel_tool_calls_requested(object)?;
     let model = required_string(field(source, "model", "$")?, "$.model")?;
     let input = field(source, "input", "$")?;
     let mut messages = Vec::new();
+    let mut prefix = Vec::new();
+    let aliases = namespace_aliases(object.get("tools"))?;
     match input {
         Value::String(text) => messages.push(json!({"role":"user","content":text})),
         Value::Array(items) => {
@@ -206,7 +290,30 @@ fn responses_request(source: &Value, anthropic: bool) -> Result<Value, Conversio
             let mut previous_was_call = false;
             for (index, item) in items.iter().enumerate() {
                 let path = format!("$.input[{index}]");
-                let converted = response_input_item(item, &path, anthropic)?;
+                if matches!(
+                    item.get("role").and_then(Value::as_str),
+                    Some("system" | "developer")
+                ) {
+                    if !messages.is_empty() || !outstanding_calls.is_empty() {
+                        return Err(error(
+                            &path,
+                            "system and developer messages must precede conversation",
+                        ));
+                    }
+                    let fields =
+                        checked_object(item, &path, &["type", "role", "content", "id", "status"])?;
+                    if fields.get("type").is_some_and(|v| v != "message") {
+                        return Err(error(format!("{path}.type"), "expected message"));
+                    }
+                    check_replay_item_metadata(fields, &path)?;
+                    let content = response_input_content(
+                        field(item, "content", &path)?,
+                        &format!("{path}.content"),
+                    )?;
+                    prefix.push(content);
+                    continue;
+                }
+                let converted = response_input_item(item, &path, anthropic, &aliases)?;
                 let item_type = item
                     .get("type")
                     .and_then(Value::as_str)
@@ -280,6 +387,7 @@ fn responses_request(source: &Value, anthropic: bool) -> Result<Value, Conversio
     }
     let instructions = optional_string(object, "instructions", "$")?;
     let mut output = Map::new();
+    options::responses(object, anthropic, &mut output)?;
     output.insert("model".into(), json!(model));
     if anthropic {
         let limit = positive_u64(
@@ -287,12 +395,29 @@ fn responses_request(source: &Value, anthropic: bool) -> Result<Value, Conversio
             "$.max_output_tokens",
         )?;
         output.insert("max_tokens".into(), json!(limit));
-        if let Some(instructions) = instructions {
+        if !prefix.is_empty() {
+            let mut blocks = Vec::new();
+            if let Some(instructions) = instructions {
+                blocks.push(json!({"type":"text","text":instructions}));
+            }
+            blocks.extend(prefix.iter().map(|text| json!({"type":"text","text":text})));
+            output.insert("system".into(), json!(blocks));
+        } else if let Some(instructions) = instructions {
             output.insert("system".into(), json!(instructions));
         }
     } else {
-        if let Some(instructions) = instructions {
-            messages.insert(0, json!({"role":"system","content":instructions}));
+        if instructions.is_some() || !prefix.is_empty() {
+            let mut history = Vec::with_capacity(1 + prefix.len() + messages.len());
+            if let Some(instructions) = instructions {
+                history.push(json!({"role":"system","content":instructions}));
+            }
+            history.extend(
+                prefix
+                    .into_iter()
+                    .map(|text| json!({"role":"system","content":text})),
+            );
+            history.append(&mut messages);
+            messages = history;
         }
         if let Some(limit) = object.get("max_output_tokens") {
             output.insert(
@@ -310,11 +435,16 @@ fn responses_request(source: &Value, anthropic: bool) -> Result<Value, Conversio
     if let Some(choice) = object.get("tool_choice") {
         output.insert(
             "tool_choice".into(),
-            convert_responses_tool_choice(choice, anthropic)?,
+            convert_responses_tool_choice(choice, object.get("tools"), anthropic)?,
         );
     }
     if anthropic {
-        if !parallel_tool_calls {
+        if !parallel_tool_calls
+            && object
+                .get("tools")
+                .and_then(Value::as_array)
+                .is_some_and(|tools| !tools.is_empty())
+        {
             let choice = output
                 .entry("tool_choice")
                 .or_insert_with(|| json!({"type":"auto"}));
@@ -336,6 +466,7 @@ fn response_input_item(
     item: &Value,
     path: &str,
     anthropic: bool,
+    aliases: &[(String, String, String)],
 ) -> Result<Value, ConversionError> {
     let object = required_object(item, path)?;
     match object
@@ -358,12 +489,36 @@ fn response_input_item(
             checked_keys(
                 object,
                 path,
-                &["type", "call_id", "name", "arguments", "id", "status"],
+                &[
+                    "type",
+                    "call_id",
+                    "name",
+                    "namespace",
+                    "arguments",
+                    "id",
+                    "status",
+                ],
             )?;
             check_replay_item_metadata(object, path)?;
             let call_id =
                 required_string(field(item, "call_id", path)?, &format!("{path}.call_id"))?;
             let name = required_string(field(item, "name", path)?, &format!("{path}.name"))?;
+            let name = if let Some(namespace) = object.get("namespace") {
+                let namespace = required_string(namespace, &format!("{path}.namespace"))?;
+                aliases
+                    .iter()
+                    .find(|(_, ns, function)| ns == namespace && function == name)
+                    .map(|(alias, _, _)| alias.as_str())
+                    .ok_or_else(|| error(format!("{path}.namespace"), "unknown namespace tool"))?
+            } else {
+                if aliases.iter().any(|(alias, _, _)| alias == name) {
+                    return Err(error(
+                        format!("{path}.name"),
+                        "namespace is required for aliased tool",
+                    ));
+                }
+                name
+            };
             let arguments = required_string(
                 field(item, "arguments", path)?,
                 &format!("{path}.arguments"),
@@ -391,7 +546,10 @@ fn response_input_item(
             }
         }
         "function_call_output" => {
-            checked_keys(object, path, &["type", "call_id", "output"])?;
+            checked_keys(object, path, &["type", "call_id", "output", "id"])?;
+            if let Some(id) = object.get("id") {
+                required_string(id, &format!("{path}.id"))?;
+            }
             let call_id =
                 required_string(field(item, "call_id", path)?, &format!("{path}.call_id"))?;
             let text = required_string(field(item, "output", path)?, &format!("{path}.output"))?;
@@ -419,12 +577,6 @@ fn response_input_content(value: &Value, path: &str) -> Result<String, Conversio
         .ok_or_else(|| error(path, "expected text or text parts"))?;
     if items.is_empty() {
         return Err(error(path, "content must not be empty"));
-    }
-    if items.len() != 1 {
-        return Err(error(
-            path,
-            "multiple text parts cannot preserve block boundaries",
-        ));
     }
     let mut text = String::new();
     for (index, item) in items.iter().enumerate() {
@@ -480,6 +632,94 @@ fn check_replay_item_metadata(
     Ok(())
 }
 
+fn namespace_aliases(
+    value: Option<&Value>,
+) -> Result<Vec<(String, String, String)>, ConversionError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let tools = value
+        .as_array()
+        .ok_or_else(|| error("$.tools", "expected tools array"))?;
+    let mut names = HashSet::new();
+    let mut aliases = Vec::new();
+    let mut expanded_count = 0usize;
+    let mut description_bytes = 0usize;
+    for (index, tool) in tools.iter().enumerate() {
+        let path = format!("$.tools[{index}]");
+        if tool.get("type").and_then(Value::as_str) == Some("namespace") {
+            let fields = checked_object(tool, &path, &["type", "name", "description", "tools"])?;
+            let namespace = required_string(field(tool, "name", &path)?, &format!("{path}.name"))?;
+            let description = optional_string(fields, "description", &path)?;
+            let children = field(tool, "tools", &path)?
+                .as_array()
+                .ok_or_else(|| error(format!("{path}.tools"), "expected tools array"))?;
+            if children.is_empty() {
+                return Err(error(
+                    format!("{path}.tools"),
+                    "namespace must contain functions",
+                ));
+            }
+            expanded_count = expanded_count.saturating_add(children.len());
+            description_bytes = description_bytes.saturating_add(
+                description
+                    .map_or(0, str::len)
+                    .saturating_mul(children.len()),
+            );
+            if expanded_count > 1024 || description_bytes > preflight::MAX_PREFLIGHT_BYTES {
+                return Err(error(&path, "expanded namespace tools exceed size limit"));
+            }
+            for (child_index, child) in children.iter().enumerate() {
+                let child_path = format!("{path}.tools[{child_index}]");
+                if child.get("type").and_then(Value::as_str) != Some("function") {
+                    return Err(error(
+                        format!("{child_path}.type"),
+                        "only namespace functions are supported",
+                    ));
+                }
+                let function = required_string(
+                    field(child, "name", &child_path)?,
+                    &format!("{child_path}.name"),
+                )?;
+                if namespace
+                    .len()
+                    .saturating_add(function.len())
+                    .saturating_add(2)
+                    > 64
+                {
+                    return Err(error(
+                        &child_path,
+                        "namespace tool alias is invalid or conflicts",
+                    ));
+                }
+                let alias = format!("{namespace}__{function}");
+                if alias.len() > 64
+                    || !alias
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    || !names.insert(alias.clone())
+                {
+                    return Err(error(
+                        &child_path,
+                        "namespace tool alias is invalid or conflicts",
+                    ));
+                }
+                aliases.push((alias, namespace.to_owned(), function.to_owned()));
+            }
+        } else if tool.get("type").and_then(Value::as_str) == Some("function") {
+            expanded_count = expanded_count.saturating_add(1);
+            if expanded_count > 1024 {
+                return Err(error(&path, "expanded namespace tools exceed size limit"));
+            }
+            let name = required_string(field(tool, "name", &path)?, &format!("{path}.name"))?;
+            if !names.insert(name.to_owned()) {
+                return Err(error(format!("{path}.name"), "duplicate tool name"));
+            }
+        }
+    }
+    Ok(aliases)
+}
+
 fn convert_responses_tools(value: &Value, anthropic: bool) -> Result<Value, ConversionError> {
     let tools = value
         .as_array()
@@ -487,6 +727,29 @@ fn convert_responses_tools(value: &Value, anthropic: bool) -> Result<Value, Conv
     let mut output = Vec::new();
     for (index, tool) in tools.iter().enumerate() {
         let path = format!("$.tools[{index}]");
+        if tool.get("type").and_then(Value::as_str) == Some("namespace") {
+            let fields = checked_object(tool, &path, &["type", "name", "description", "tools"])?;
+            let namespace = required_string(field(tool, "name", &path)?, &format!("{path}.name"))?;
+            let description = optional_string(fields, "description", &path)?;
+            let children = field(tool, "tools", &path)?
+                .as_array()
+                .ok_or_else(|| error(format!("{path}.tools"), "expected tools array"))?;
+            for child in children {
+                let mut child = child.clone();
+                let name = required_string(field(&child, "name", &path)?, &format!("{path}.name"))?
+                    .to_owned();
+                child["name"] = json!(format!("{namespace}__{name}"));
+                if let Some(description) = description {
+                    let own =
+                        optional_string(required_object(&child, &path)?, "description", &path)?
+                            .unwrap_or("");
+                    child["description"] = json!(format!("{description}\n\n{own}"));
+                }
+                let converted = convert_responses_tools(&json!([child]), anthropic)?;
+                output.extend(converted.as_array().unwrap().iter().cloned());
+            }
+            continue;
+        }
         let object = checked_object(
             tool,
             &path,
@@ -530,10 +793,42 @@ fn convert_responses_tools(value: &Value, anthropic: bool) -> Result<Value, Conv
     Ok(Value::Array(output))
 }
 
-fn convert_responses_tool_choice(value: &Value, anthropic: bool) -> Result<Value, ConversionError> {
+fn response_function_item(context: &ResponseContext, mut item: Value, name: &str) -> Value {
+    if let Some((_, namespace, function)) =
+        context.aliases.iter().find(|(alias, _, _)| alias == name)
+    {
+        item["name"] = json!(function);
+        item["namespace"] = json!(namespace);
+    }
+    item
+}
+
+fn convert_responses_tool_choice(
+    value: &Value,
+    tools: Option<&Value>,
+    anthropic: bool,
+) -> Result<Value, ConversionError> {
+    if value.is_object() {
+        checked_object(value, "$.tool_choice", &["type", "name"])?;
+        if value["type"] != "function" {
+            return Err(error("$.tool_choice.type", "expected function"));
+        }
+        let name = required_string(field(value, "name", "$.tool_choice")?, "$.tool_choice.name")?;
+        if !tools.and_then(Value::as_array).is_some_and(|list| {
+            list.iter()
+                .any(|tool| tool["type"] == "function" && tool["name"] == name)
+        }) {
+            return Err(error("$.tool_choice.name", "expected a declared function"));
+        }
+        return Ok(if anthropic {
+            json!({"type":"tool","name":name})
+        } else {
+            json!({"type":"function","function":{"name":name}})
+        });
+    }
     let choice = value
         .as_str()
-        .ok_or_else(|| error("$.tool_choice", "only string tool_choice is supported"))?;
+        .ok_or_else(|| error("$.tool_choice", "expected string or named function"))?;
     match (choice, anthropic) {
         ("auto", true) => Ok(json!({"type":"auto"})),
         ("required", true) => Ok(json!({"type":"any"})),
@@ -558,11 +853,20 @@ fn messages_request(source: &Value) -> Result<Value, ConversionError> {
             "temperature",
             "top_p",
             "stop_sequences",
+            "thinking",
+            "output_config",
+            "metadata",
             "tools",
             "tool_choice",
             "stream",
         ],
     )?;
+    if let Some(metadata) = object.get("metadata") {
+        let metadata = checked_object(metadata, "$.metadata", &["user_id"])?;
+        if let Some(user_id) = metadata.get("user_id") {
+            required_string(user_id, "$.metadata.user_id")?;
+        }
+    }
     let stream = stream_requested(object)?;
     let model = required_string(field(source, "model", "$")?, "$.model")?;
     let max_tokens = positive_u64(field(source, "max_tokens", "$")?, "$.max_tokens")?;
@@ -573,8 +877,19 @@ fn messages_request(source: &Value) -> Result<Value, ConversionError> {
         return Err(error("$.messages", "messages must not be empty"));
     }
     let mut messages = Vec::new();
-    if let Some(system) = optional_string(object, "system", "$")? {
-        messages.push(json!({"role":"system","content":system}));
+    if let Some(system) = object.get("system") {
+        if let Some(text) = system.as_str() {
+            messages.push(json!({"role":"system","content":text}));
+        } else {
+            let blocks = system
+                .as_array()
+                .ok_or_else(|| error("$.system", "expected text or text blocks"))?;
+            for (index, block) in blocks.iter().enumerate() {
+                let path = format!("$.system[{index}]");
+                let text = anthropic_text_block(block, &path)?;
+                messages.push(json!({"role":"system","content":text}));
+            }
+        }
     }
     for (index, item) in items.iter().enumerate() {
         messages.extend(anthropic_input_message(
@@ -583,6 +898,7 @@ fn messages_request(source: &Value) -> Result<Value, ConversionError> {
         )?);
     }
     let mut output = Map::new();
+    options::messages(object, &mut output)?;
     output.insert("model".into(), json!(model));
     output.insert("messages".into(), Value::Array(messages));
     output.insert("max_completion_tokens".into(), json!(max_tokens));
@@ -613,7 +929,27 @@ fn messages_request(source: &Value) -> Result<Value, ConversionError> {
         let mut mapped = Vec::new();
         for (index, tool) in tools.iter().enumerate() {
             let path = format!("$.tools[{index}]");
-            let fields = checked_object(tool, &path, &["name", "description", "input_schema"])?;
+            let fields = checked_object(
+                tool,
+                &path,
+                &[
+                    "name",
+                    "description",
+                    "input_schema",
+                    "cache_control",
+                    "eager_input_streaming",
+                ],
+            )?;
+            check_cache_control(fields, &path)?;
+            if fields
+                .get("eager_input_streaming")
+                .is_some_and(|v| !v.is_boolean())
+            {
+                return Err(error(
+                    format!("{path}.eager_input_streaming"),
+                    "expected boolean",
+                ));
+            }
             let name = required_string(field(tool, "name", &path)?, &format!("{path}.name"))?;
             let schema = field(tool, "input_schema", &path)?;
             if !schema.is_object() {
@@ -631,7 +967,11 @@ fn messages_request(source: &Value) -> Result<Value, ConversionError> {
         output.insert("tools".into(), Value::Array(mapped));
     }
     if let Some(choice) = object.get("tool_choice") {
-        let fields = checked_object(choice, "$.tool_choice", &["type", "name"])?;
+        let fields = checked_object(
+            choice,
+            "$.tool_choice",
+            &["type", "name", "disable_parallel_tool_use"],
+        )?;
         let kind = required_string(
             field(choice, "type", "$.tool_choice")?,
             "$.tool_choice.type",
@@ -655,9 +995,44 @@ fn messages_request(source: &Value) -> Result<Value, ConversionError> {
                 "name is only valid for tool choice",
             ));
         }
+        if let Some(disabled) = fields.get("disable_parallel_tool_use") {
+            let disabled = disabled
+                .as_bool()
+                .filter(|_| kind != "none")
+                .ok_or_else(|| {
+                    error(
+                        "$.tool_choice.disable_parallel_tool_use",
+                        "expected boolean on an active tool choice",
+                    )
+                })?;
+            output.insert("parallel_tool_calls".into(), json!(!disabled));
+        }
         output.insert("tool_choice".into(), mapped);
     }
     Ok(Value::Object(output))
+}
+
+fn check_cache_control(fields: &Map<String, Value>, path: &str) -> Result<(), ConversionError> {
+    if let Some(cache) = fields.get("cache_control") {
+        let cache_path = format!("{path}.cache_control");
+        let cache = checked_object(cache, &cache_path, &["type"])?;
+        if cache.get("type") != Some(&json!("ephemeral")) {
+            return Err(error(cache_path, "only ephemeral cache hints are portable"));
+        }
+    }
+    Ok(())
+}
+
+fn anthropic_text_block<'a>(value: &'a Value, path: &str) -> Result<&'a str, ConversionError> {
+    let fields = checked_object(value, path, &["type", "text", "cache_control"])?;
+    if fields.get("type") != Some(&json!("text")) {
+        return Err(error(
+            format!("{path}.type"),
+            "only text blocks are portable",
+        ));
+    }
+    check_cache_control(fields, path)?;
+    required_string(field(value, "text", path)?, &format!("{path}.text"))
 }
 
 fn anthropic_input_message(value: &Value, path: &str) -> Result<Vec<Value>, ConversionError> {
@@ -687,26 +1062,22 @@ fn anthropic_input_message(value: &Value, path: &str) -> Result<Vec<Value>, Conv
         let fields = required_object(block, &block_path)?;
         match fields.get("type").and_then(Value::as_str) {
             Some("text") => {
-                checked_keys(fields, &block_path, &["type", "text"])?;
-                if !tools.is_empty() || !results.is_empty() {
+                let part = anthropic_text_block(block, &block_path)?;
+                if !tools.is_empty() {
                     return Err(error(
                         format!("{block_path}.type"),
                         "text after a tool block cannot preserve order",
                     ));
                 }
-                if !text.is_empty() {
-                    return Err(error(
-                        format!("{block_path}.type"),
-                        "multiple text blocks cannot preserve boundaries",
-                    ));
-                }
-                text.push_str(required_string(
-                    field(block, "text", &block_path)?,
-                    &format!("{block_path}.text"),
-                )?);
+                text.push_str(part);
             }
             Some("tool_use") if role == "assistant" => {
-                checked_keys(fields, &block_path, &["type", "id", "name", "input"])?;
+                checked_keys(
+                    fields,
+                    &block_path,
+                    &["type", "id", "name", "input", "cache_control"],
+                )?;
+                check_cache_control(fields, &block_path)?;
                 let id = required_string(
                     field(block, "id", &block_path)?,
                     &format!("{block_path}.id"),
@@ -731,15 +1102,48 @@ fn anthropic_input_message(value: &Value, path: &str) -> Result<Vec<Value>, Conv
                         "mixed text and tool results cannot preserve order",
                     ));
                 }
-                checked_keys(fields, &block_path, &["type", "tool_use_id", "content"])?;
+                checked_keys(
+                    fields,
+                    &block_path,
+                    &[
+                        "type",
+                        "tool_use_id",
+                        "content",
+                        "cache_control",
+                        "is_error",
+                    ],
+                )?;
+                check_cache_control(fields, &block_path)?;
+                if fields
+                    .get("is_error")
+                    .is_some_and(|value| value != &Value::Bool(false))
+                {
+                    return Err(error(
+                        format!("{block_path}.is_error"),
+                        "only successful tool results are portable",
+                    ));
+                }
                 let id = required_string(
                     field(block, "tool_use_id", &block_path)?,
                     &format!("{block_path}.tool_use_id"),
                 )?;
-                let result = required_string(
-                    field(block, "content", &block_path)?,
-                    &format!("{block_path}.content"),
-                )?;
+                let result_value = field(block, "content", &block_path)?;
+                let result_path = format!("{block_path}.content");
+                let result = if let Some(text) = result_value.as_str() {
+                    text.to_owned()
+                } else {
+                    let blocks = result_value
+                        .as_array()
+                        .ok_or_else(|| error(&result_path, "expected text or text blocks"))?;
+                    let mut text = String::new();
+                    for (index, block) in blocks.iter().enumerate() {
+                        text.push_str(anthropic_text_block(
+                            block,
+                            &format!("{result_path}[{index}]"),
+                        )?);
+                    }
+                    text
+                };
                 results.push(json!({"role":"tool","tool_call_id":id,"content":result}));
             }
             _ => {
@@ -750,7 +1154,7 @@ fn anthropic_input_message(value: &Value, path: &str) -> Result<Vec<Value>, Conv
             }
         }
     }
-    let mut output = Vec::new();
+    let mut output = results;
     if !text.is_empty() || !tools.is_empty() {
         let mut message =
             json!({"role":role,"content":if text.is_empty() { Value::Null } else { json!(text) }});
@@ -759,7 +1163,6 @@ fn anthropic_input_message(value: &Value, path: &str) -> Result<Vec<Value>, Conv
         }
         output.push(message);
     }
-    output.extend(results);
     if output.is_empty() {
         return Err(error(
             format!("{path}.content"),
@@ -822,10 +1225,15 @@ fn messages_response(
         .ok_or_else(|| error("$.content", "expected content blocks"))?;
     let mut text = String::new();
     let mut calls = Vec::new();
+    let mut call_ids = HashSet::new();
+    let thinking = responses && context.is_some_and(ResponseContext::allows_private_thinking);
     for (index, block) in blocks.iter().enumerate() {
         let path = format!("$.content[{index}]");
         let fields = required_object(block, &path)?;
         match fields.get("type").and_then(Value::as_str) {
+            Some("thinking" | "redacted_thinking") if thinking && text.is_empty() => {
+                options::private_block_size(block, &path)?;
+            }
             Some("text") => {
                 checked_keys(fields, &path, &["type", "text", "citations"])?;
                 check_null_metadata(fields, &path, &["citations"])?;
@@ -857,6 +1265,9 @@ fn messages_response(
                         "tool input must be an object",
                     ));
                 }
+                if let Some(context) = context {
+                    context.check_tool(call_id, name, !call_ids.insert(call_id), calls.len())?;
+                }
                 calls.push((call_id.to_owned(), name.to_owned(), input.clone()));
             }
             _ => return Err(error(format!("{path}.type"), "unsupported content block")),
@@ -876,12 +1287,14 @@ fn messages_response(
         ));
     }
     if responses {
+        let context = context.ok_or_else(|| error("$", "Responses request context is required"))?;
+        context.check_answer(&text, finish)?;
         let mut output = Vec::new();
         if !text.is_empty() {
             output.push(json!({"id":format!("msg_{id}"),"type":"message","status":"completed","role":"assistant","content":[response_output_text(&text)]}));
         }
         for (call_id, name, input) in calls {
-            output.push(json!({"id":format!("fc_{call_id}"),"type":"function_call","status":"completed","call_id":call_id,"name":name,"arguments":input.to_string()}));
+            output.push(response_function_item(context, json!({"id":format!("fc_{call_id}"),"type":"function_call","status":"completed","call_id":call_id,"name":name,"arguments":input.to_string()}), &name));
         }
         let status = if finish == "length" {
             "incomplete"
@@ -889,7 +1302,6 @@ fn messages_response(
             "completed"
         };
         let response_usage = response_usage(input_total, output_tokens, cached, cache_write, 0)?;
-        let context = context.ok_or_else(|| error("$", "Responses request context is required"))?;
         let mut result = response_base(id, created_now(), status, output, response_usage, context);
         if finish == "length" {
             result["incomplete_details"] = json!({"reason":"max_output_tokens"});
@@ -925,6 +1337,9 @@ fn chat_response(
             "system_fingerprint",
             "service_tier",
             "obfuscation",
+            "routing",
+            "latency_checkpoint",
+            "prompt_filter_results",
         ],
     )?;
     check_chat_metadata(fields, "$")?;
@@ -973,8 +1388,15 @@ fn chat_response(
     let choice_fields = checked_object(
         choice,
         "$.choices[0]",
-        &["index", "message", "finish_reason", "logprobs"],
+        &[
+            "index",
+            "message",
+            "finish_reason",
+            "logprobs",
+            "content_filter_results",
+        ],
     )?;
+    check_choice_metadata(choice_fields)?;
     if choice_fields.get("index").and_then(Value::as_u64) != Some(0) {
         return Err(error("$.choices[0].index", "only choice zero is supported"));
     }
@@ -991,8 +1413,17 @@ fn chat_response(
     let message_fields = checked_object(
         message,
         "$.choices[0].message",
-        &["role", "content", "tool_calls", "refusal"],
+        &["role", "content", "tool_calls", "refusal", "annotations"],
     )?;
+    if message_fields
+        .get("annotations")
+        .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
+    {
+        return Err(error(
+            "$.choices[0].message.annotations",
+            "annotations cannot be represented",
+        ));
+    }
     if message_fields
         .get("refusal")
         .is_some_and(|value| !value.is_null())
@@ -1019,6 +1450,7 @@ fn chat_response(
         }
     };
     let mut calls = Vec::new();
+    let mut call_ids = HashSet::new();
     if let Some(raw) = message_fields.get("tool_calls") {
         let tools = raw.as_array().ok_or_else(|| {
             error(
@@ -1068,6 +1500,9 @@ fn chat_response(
                     "arguments must be a JSON object",
                 ));
             }
+            if let Some(context) = context {
+                context.check_tool(call_id, name, !call_ids.insert(call_id), calls.len())?;
+            }
             calls.push((
                 call_id.to_owned(),
                 name.to_owned(),
@@ -1094,6 +1529,9 @@ fn chat_response(
             "empty output cannot be represented",
         ));
     }
+    if let Some(context) = context {
+        context.check_answer(text.unwrap_or_default(), reason)?;
+    }
     if anthropic {
         let mut blocks = Vec::new();
         if let Some(text) = text {
@@ -1113,14 +1551,13 @@ fn chat_response(
             json!({"id":id,"type":"message","role":"assistant","model":model,"content":blocks,"stop_reason":stop_reason,"stop_sequence":null,"usage":client_usage}),
         )
     } else {
+        let context = context.ok_or_else(|| error("$", "Responses request context is required"))?;
         let mut output = Vec::new();
         if let Some(text) = text {
             output.push(json!({"id":format!("msg_{id}"),"type":"message","status":"completed","role":"assistant","content":[response_output_text(text)]}));
         }
         for (call_id, name, arguments, _) in calls {
-            output.push(
-                json!({"id":format!("fc_{call_id}"),"type":"function_call","status":"completed","call_id":call_id,"name":name,"arguments":arguments}),
-            );
+            output.push(response_function_item(context, json!({"id":format!("fc_{call_id}"),"type":"function_call","status":"completed","call_id":call_id,"name":name,"arguments":arguments}), &name));
         }
         let status = if reason == "length" {
             "incomplete"
@@ -1134,7 +1571,6 @@ fn chat_response(
             cache_write,
             reasoning,
         )?;
-        let context = context.ok_or_else(|| error("$", "Responses request context is required"))?;
         let mut result = response_base(
             id,
             created.unwrap_or_else(created_now),
@@ -1163,7 +1599,47 @@ fn checked_object<'a>(
     Ok(fields)
 }
 
+fn check_filter_results(value: &Value, path: &str) -> Result<(), ConversionError> {
+    for verdict in required_object(value, path)?.values() {
+        let info = required_object(verdict, path)?;
+        if info
+            .get("filtered")
+            .is_some_and(|v| v.as_bool() != Some(false))
+        {
+            return Err(error(path, "filtered content cannot be represented"));
+        }
+    }
+    Ok(())
+}
+
+fn check_choice_metadata(choice: &Map<String, Value>) -> Result<(), ConversionError> {
+    if let Some(results) = choice.get("content_filter_results") {
+        check_filter_results(results, "$.choices[0].content_filter_results")?;
+    }
+    Ok(())
+}
+
 fn check_chat_metadata(fields: &Map<String, Value>, path: &str) -> Result<(), ConversionError> {
+    for name in ["routing", "latency_checkpoint"] {
+        if let Some(v) = fields.get(name)
+            && !v.is_null()
+        {
+            required_object(v, &format!("{path}.{name}"))?;
+        }
+    }
+    if let Some(results) = fields.get("prompt_filter_results") {
+        let path = "$.prompt_filter_results";
+        for prompt in results
+            .as_array()
+            .ok_or_else(|| error(path, "expected prompt results"))?
+        {
+            let result = checked_object(prompt, path, &["prompt_index", "content_filter_results"])?;
+            if let Some(index) = result.get("prompt_index") {
+                nonnegative_u64(index, path)?;
+            }
+            check_filter_results(field(prompt, "content_filter_results", path)?, path)?;
+        }
+    }
     for name in ["system_fingerprint", "service_tier", "obfuscation"] {
         if let Some(value) = fields.get(name)
             && !value.is_null()
@@ -1283,7 +1759,10 @@ fn messages_usage(
     output: u64,
     usage: &Map<String, Value>,
 ) -> Result<Value, ConversionError> {
-    let details = match usage.get("prompt_tokens_details") {
+    let details = match usage
+        .get("prompt_tokens_details")
+        .or_else(|| usage.get("input_tokens_details"))
+    {
         None | Some(Value::Null) => None,
         Some(value) => Some(required_object(value, "$.usage.prompt_tokens_details")?),
     };
@@ -1325,6 +1804,7 @@ fn validate_native_usage(
             optional_usage_count(usage, "cache_read_input_tokens", "$.usage")?;
             optional_usage_count(usage, "cache_creation_input_tokens", "$.usage")?;
         }
+        AdapterKind::MessagesToResponses => (),
         AdapterKind::ResponsesToChat | AdapterKind::MessagesToChat => {
             let prompt = nonnegative_u64(
                 field(&value, "prompt_tokens", "$.usage")?,
@@ -1385,6 +1865,12 @@ fn response_base(
     context: &ResponseContext,
 ) -> Value {
     let mut response = json!({"id":id,"object":"response","created_at":created_at,"model":context.model,"status":status,"output":output,"parallel_tool_calls":context.parallel_tool_calls,"tool_choice":context.tool_choice,"tools":context.tools,"instructions":context.instructions,"max_output_tokens":context.max_output_tokens,"temperature":context.temperature,"top_p":context.top_p,"usage":usage});
+    if let Some(text) = &context.text {
+        response["text"] = text.clone();
+    }
+    if let Some(reasoning) = &context.reasoning {
+        response["reasoning"] = reasoning.clone();
+    }
     if status == "completed" {
         response["completed_at"] = json!(created_now().max(created_at));
     }
@@ -1432,6 +1918,7 @@ fn error(path: impl Into<String>, reason: &'static str) -> ConversionError {
     ConversionError {
         path: path.into(),
         reason,
+        schema_mismatch: false,
         native_usage: None,
         observed_usage_raw: None,
         usage_verified: false,

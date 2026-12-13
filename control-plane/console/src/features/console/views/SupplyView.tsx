@@ -107,6 +107,7 @@ type OfferDraftState = OfferDraft & TtlRetailPrices & {
 type PendingOffer = {
   key: string
   displayName: string
+  catalogModel: realSupply.ProviderCatalogModel
   offer: OfferDraftState & { id: string }
   // True while the zero prices came from catalog fallbacks rather than
   // operator input; cleared once the draft is saved from the edit dialog.
@@ -288,14 +289,47 @@ function derivedOfferProtocols(
   baseURLs: realSupply.ProviderBaseURLs,
   upstreamModel: string
 ): string[] {
-  const families = configuredFamilies(baseURLs)
-  const protocols = providerEndpointFields.flatMap(field =>
-    families.has(field.key) ? FAMILY_PROTOCOLS[field.key] : []
-  )
+  const protocols = configuredOfferProtocols(baseURLs)
   if (/embedding/i.test(upstreamModel) && protocols.includes('openai_embeddings')) {
     return ['openai_embeddings']
   }
   return protocols
+}
+
+function configuredOfferProtocols(baseURLs: realSupply.ProviderBaseURLs): string[] {
+  const families = configuredFamilies(baseURLs)
+  return providerEndpointFields.flatMap(field =>
+    families.has(field.key) ? FAMILY_PROTOCOLS[field.key] : []
+  )
+}
+
+function configuredSelectableOfferProtocols(baseURLs: realSupply.ProviderBaseURLs): string[] {
+  const configured = configuredOfferProtocols(baseURLs)
+  if (configured.includes('openai_chat_completions')) configured.push('openai_decisions')
+  return configured
+}
+
+function catalogOfferProtocols(
+  baseURLs: realSupply.ProviderBaseURLs,
+  model: realSupply.ProviderCatalogModel
+): string[] {
+  return configuredSelectableOfferProtocols(baseURLs).filter(protocol => model.protocol_evidence?.[protocol] !== false)
+}
+
+function catalogProtocolSelection(model: realSupply.ProviderCatalogModel, protocols: string[]) {
+  return {
+    from_catalog: true,
+    protocols,
+    unverified_protocols: protocols.filter(protocol => !model.protocols.includes(protocol))
+  }
+}
+
+function offerProtocolLabel(protocol: string, copy: Copy, catalogModel?: realSupply.ProviderCatalogModel) {
+  const name = ENDPOINT_SHAPE_NAME[protocol]
+  const label = name ? copy(name.zh, name.en) : protocol
+  return catalogModel && !catalogModel.protocols.includes(protocol)
+    ? copy(`${label}（目录未声明）`, `${label} (not declared by catalog)`)
+    : label
 }
 
 // Families the provider can actually serve: those with a non-empty Base URL.
@@ -731,6 +765,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   const [createCatalogLoading, setCreateCatalogLoading] = useState(false)
   const [createCatalogSelected, setCreateCatalogSelected] = useState<Set<string>>(new Set())
   const [pendingOffers, setPendingOffers] = useState<PendingOffer[]>([])
+  const stagedProviderRef = useRef<Provider | null>(null)
   const [pendingEditKey, setPendingEditKey] = useState<string | null>(null)
   // Fetch failures surface as a centered error dialog, not the drawer banner.
   const [fetchCatalogError, setFetchCatalogError] = useState<string | null>(null)
@@ -778,6 +813,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setCreateCatalogLoading(false)
     setCreateCatalogSelected(new Set())
     setPendingOffers([])
+    stagedProviderRef.current = null
     setPendingEditKey(null)
     setRevealedKey(null)
     setKeyRevealed(false)
@@ -788,6 +824,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setLedgerPage(1)
     setError(null)
     setProviderError(null)
+    setSaving(false)
     setDialogError(null)
     setFetchCatalogError(null)
   }, [sessionKey])
@@ -879,8 +916,6 @@ export default function SupplyView({ mode }: { mode: Mode }) {
   const createDraftFamilies = providerDraft
     ? Object.keys(normalizeProviderBaseURLs(providerDraft.base_urls))
     : []
-  // The catalog preview fetches through the first filled Base URL family,
-  // using that family's native contract (OpenAI → Anthropic → Gemini).
   const createDraftOpenAiUrl = providerDraft
     ? (normalizeProviderBaseURLs(providerDraft.base_urls).openai ?? '')
     : ''
@@ -1026,6 +1061,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setCreateCatalogLoading(false)
     setCreateCatalogSelected(new Set())
     setPendingOffers([])
+    stagedProviderRef.current = null
     setPendingEditKey(null)
     setProviderError(null)
     setCreateTemplate(null)
@@ -1156,8 +1192,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             providerDraft.api_key?.trim() ?? ''
           )
       setCreateCatalog(result.models)
-      // Default to importing everything the upstream offers.
-      setCreateCatalogSelected(new Set(result.models.map(model => model.id)))
+      setCreateCatalogSelected(new Set(result.models.filter(model => model.protocols.length > 0).map(model => model.id)))
     } catch (cause) {
       // The code-mapped reason goes to the centered error dialog; the drawer
       // banner stays for form-level errors.
@@ -1176,6 +1211,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     return {
       key: model.id,
       displayName: model.name,
+      catalogModel: model,
       priceAssumed:
         model.input_price == null && model.output_price == null && model.cached_input_price == null,
       offer: {
@@ -1191,21 +1227,30 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         max_output_tokens: model.context_window
           ? Math.min(16384, model.context_window)
           : DEFAULT_MAX_OUTPUT_TOKENS,
+        protocols: model.protocols,
         enabled: true
       }
     }
   }
 
   function confirmCreateCatalog() {
-    if (!createCatalog) return
+    if (!createCatalog || !providerDraft) return
     const catalogIds = new Set(createCatalog.map(model => model.id))
     setPendingOffers(previous => [
       // Entries from an earlier fetch (other protocol families) stay untouched.
       ...previous.filter(item => !catalogIds.has(item.key)),
       ...createCatalog
         .filter(model => createCatalogSelected.has(model.id))
-        // Re-confirming a model keeps the edits already made to its draft.
-        .map(model => previous.find(item => item.key === model.id) ?? pendingDraftFrom(model))
+        .map(model => {
+          const draft = previous.find(item => item.key === model.id)
+          if (!draft) return pendingDraftFrom(model)
+          const available = catalogOfferProtocols(providerDraft.base_urls, model)
+          const protocols = (draft.offer.protocols ?? []).filter(protocol =>
+            available.includes(protocol) &&
+            (!draft.catalogModel.protocols.includes(protocol) || model.protocols.includes(protocol))
+          )
+          return { ...draft, catalogModel: model, offer: { ...draft.offer, protocols } }
+        })
     ])
     setCreateCatalog(null)
   }
@@ -1267,20 +1312,23 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     setSaving(true)
     setProviderError(null)
     const isCreate = !providerDraft.id
+    const stagedProvider = isCreate ? stagedProviderRef.current : null
+    const generation = requestGeneration.current
     try {
       const saved = await supply.workspaceSupplyUpsertProvider(
         {
           ...providerDraft,
-          // Editing keeps the original slug; creating derives one from the name.
-          slug: providerDraft.id
+          ...(stagedProvider ? { id: stagedProvider.id } : {}),
+          slug: stagedProvider?.slug ?? (providerDraft.id
             ? providerDraft.slug
-            : uniqueProviderSlug(slugifyProviderName(providerDraft.name), providers),
+            : uniqueProviderSlug(slugifyProviderName(providerDraft.name), providers)),
           base_urls: baseURLs,
           ...(providerDraft.api_key ? {} : { api_key: undefined })
         },
         // Custom success copy and the operation error dialog cover both outcomes.
         false
       )
+      if (!mounted.current || generation !== requestGeneration.current) return
       if (providerDraft.id && draftBalance !== providerById.get(providerDraft.id)?.available_balance) {
         try {
           await realSupply.workspaceSupplyAdjustProvider({
@@ -1294,9 +1342,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         }
       }
       if (isCreate && pendingOffers.length > 0) {
-        // One batch call closes the loop: the backend reuses same-slug
-        // logical models or creates the missing ones inside the import
-        // transaction, so no per-model requests leave the console.
+        stagedProviderRef.current = saved
         const entries: realSupply.ProviderCatalogImportModel[] = pendingOffers.map(pending => {
           const base = {
             upstream_model: pending.offer.upstream_model,
@@ -1308,7 +1354,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             ...Object.fromEntries(cacheWriteTtls.map(ttl => [`cache_write_${ttl}_price`, pending.offer[`cache_write_${ttl}_price`]]).filter(([, value]) => value !== undefined)),
             ...(pending.offer.cache_write_pricing_contract !== undefined ? {cache_write_pricing_contract: pending.offer.cache_write_pricing_contract} : {}),
             ...(pending.offer.max_billable_input_tokens !== undefined ? {max_billable_input_tokens: pending.offer.max_billable_input_tokens} : {}),
-            ...(pending.offer.protocols !== undefined ? {protocols: pending.offer.protocols} : {}),
+            ...catalogProtocolSelection(pending.catalogModel, pending.offer.protocols ?? []),
             weight: pending.offer.weight,
             max_input_tokens: pending.offer.max_input_tokens,
             max_output_tokens: pending.offer.max_output_tokens,
@@ -1332,6 +1378,9 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             { provider_id: saved.id, models: entries.slice(offset, offset + batchSize) },
             false
           )
+          if (!mounted.current || generation !== requestGeneration.current) return
+          const completed = new Set(pendingOffers.slice(offset, offset + batchSize).map(item => item.key))
+          setPendingOffers(previous => previous.filter(item => !completed.has(item.key)))
         }
         await load()
         resetCreateCatalogState()
@@ -1357,7 +1406,12 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         showToast(copy('供应商已保存', 'Provider saved'))
       }
     } catch (cause) {
-      if (cause instanceof MockConflictError) {
+      if (!mounted.current || generation !== requestGeneration.current) return
+      if (isCreate && stagedProviderRef.current) {
+        await load()
+        setProviderError(copy('供应商已保存，仍有模型待导入。请检查目录后重试。', 'The provider was saved. Some models are still pending. Check the catalog and retry.'))
+        setOperationError(requestError(cause, copy))
+      } else if (cause instanceof MockConflictError) {
         setProviderFieldErrors({
           [cause.field]:
             cause.field === 'slug'
@@ -1368,7 +1422,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         setOperationError(requestError(cause, copy))
       }
     } finally {
-      setSaving(false)
+      if (mounted.current && generation === requestGeneration.current) setSaving(false)
     }
   }
 
@@ -1632,10 +1686,14 @@ export default function SupplyView({ mode }: { mode: Mode }) {
     if (draft.cache_write_price != null && !isNonNegativeDecimal(draft.cache_write_price))
       return copy('缓存写入价格必须为非负十进制，且不能有多余前导零。', 'Cache-write price must be a non-negative decimal without leading zeros.')
     const provider = providers.find(item => item.id === draft.provider_id)
-    const inferred = draft.provider_id === PENDING_PROVIDER_ID && providerDraft
-      ? derivedOfferProtocols(providerDraft.base_urls, draft.upstream_model)
-      : provider ? derivedOfferProtocols(providerBaseURLs(provider), draft.upstream_model) : []
-    const actualProtocols = draft.protocols?.length ? draft.protocols : inferred
+    const pending = pendingOffers.find(item => item.offer.id === draft.id)
+    const inferred = provider ? derivedOfferProtocols(providerBaseURLs(provider), draft.upstream_model) : []
+    const actualProtocols = pending ? (draft.protocols ?? []) : (draft.protocols?.length ? draft.protocols : inferred)
+    if (pending && providerDraft) {
+      const available = catalogOfferProtocols(providerDraft.base_urls, pending.catalogModel)
+      if (actualProtocols.length === 0 || actualProtocols.some(protocol => !available.includes(protocol)))
+        return copy('请为待导入模型至少选择一个可用协议。', 'Select at least one available protocol for the staged model.')
+    }
     if (draft.cache_write_pricing_contract && draft.cache_write_pricing_contract !== 'flat_total_v1' && draft.cache_write_pricing_contract !== 'ttl_split_v1')
       return copy('未知的缓存写入计价合同，不能安全保存。', 'Unknown cache-write pricing contract; saving is disabled.')
     if (draft.cache_write_pricing_contract === 'ttl_split_v1') {
@@ -3046,13 +3104,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
                           key: pending.key,
                           displayName: pending.displayName,
                           upstreamModel: pending.offer.upstream_model,
-                          protocols:
-                            pending.offer.protocols && pending.offer.protocols.length > 0
-                              ? pending.offer.protocols
-                              : derivedOfferProtocols(
-                                  providerDraft?.base_urls ?? {},
-                                  pending.offer.upstream_model
-                                ),
+                          protocols: pending.offer.protocols ?? [],
                           inputPrice: pending.offer.input_price,
                           outputPrice: pending.offer.output_price,
                           enabled: pending.offer.enabled,
@@ -3710,14 +3762,14 @@ export default function SupplyView({ mode }: { mode: Mode }) {
             <DialogContent className="flex min-h-0 flex-col gap-3">
               <Text size={200} className="text-ui-muted-foreground">
                 {copy(
-                  '按已填写的 API 地址探测到的上游模型；确认后作为待导入标签加入抽屉。',
-                  'Upstream models detected from the API addresses above; confirming adds them as staged tags in the drawer.'
+                  '确认后，所选上游模型会加入待导入列表。',
+                  'Confirm your selection to stage these upstream models for import.'
                 )}
               </Text>
               <Text size={200} className="text-ui-muted-foreground">
                 {copy(
-                  '上游未提供价格时按 0 创建，可稍后在模型管理中修改；协议由已填写的 API 地址自动派生，上下文窗口缺省时按默认值创建。',
-                  'When the upstream omits prices, offers are created at 0 — editable later in model management; protocols derive from the configured API addresses and missing context windows fall back to defaults.'
+                  '会预选目录已确认且已配置地址的协议。目录未声明的协议需手动确认。缺少价格或上下文窗口时会填入默认值。',
+                  'Protocols confirmed by the catalog and configured for this provider are selected by default. Confirm undeclared protocols manually. Missing prices and context windows use defaults.'
                 )}
               </Text>
               {createCatalog.length === 0 ? (
@@ -3769,6 +3821,7 @@ export default function SupplyView({ mode }: { mode: Mode }) {
         {offerDraft ? (
           <OfferForm
             draft={offerDraft}
+            catalogModel={pendingEdit?.catalogModel}
             model={offerDialogModel}
             models={models}
             modelChoice={!pendingEdit}
@@ -5025,7 +5078,7 @@ function modelOptionLabel(model: { slug: string; display_name: string }): string
 }
 
 function catalogDraftValid(draft: CatalogDraft | undefined, logicalModels: Model[]): boolean {
-  if (!draft) return false
+  if (!draft || draft.protocols.length === 0) return false
   const decision = draft.protocols.some(protocol => protocol === 'openai_decisions' || protocol === 'typesafe_systemone')
   const model = logicalModels.find(item => item.id === draft.model_id)
   if (decision) {
@@ -5147,10 +5200,7 @@ function CatalogImportWizard({
                 {
                   model_id: sameSlug ? sameSlug.id : `new:${sanitizeSlug(model.id)}`,
                   upstream_model: model.id,
-                  // Blank prices stay blank (import falls back to 0) and remain
-                  // editable on this wizard. Protocols default to the full set
-                  // derived from the provider's configured Base URLs; the
-                  // operator can narrow them per model on the next step.
+                  // Blank prices stay editable and import falls back to zero.
                   input_price: model.input_price ?? '',
                   output_price: model.output_price ?? '',
                   cached_input_price: model.cached_input_price ?? '',
@@ -5160,9 +5210,7 @@ function CatalogImportWizard({
                     : DEFAULT_MAX_OUTPUT_TOKENS,
                   weight: 100,
                   enabled: true,
-                  protocols: provider
-                    ? derivedOfferProtocols(providerBaseURLs(provider), model.id)
-                    : [],
+                  protocols: model.protocols,
                   // The upstream catalog does not declare modalities; new
                   // logical models are auto-created as text models.
                   modalities: ['text']
@@ -5239,9 +5287,7 @@ function CatalogImportWizard({
             ...Object.fromEntries(cacheWriteTtls.map(ttl => [`employee_cache_write_${ttl}_price`, draft[`employee_cache_write_${ttl}_price`] ?? null]))
           } : {model_id:modelId}),
           upstream_model: draft.upstream_model,
-          // Explicit (possibly narrowed) protocol selection; the backend
-          // re-derives the provider set and intersects it with this list.
-          protocols: draft.protocols,
+          ...catalogProtocolSelection(model, draft.protocols),
           input_price: draft.input_price || '0',
           output_price: draft.output_price || '0',
           cached_input_price: draft.cached_input_price || '0',
@@ -5412,8 +5458,8 @@ function CatalogImportWizard({
               {invalidCount > 0 ? (
                 <Text size={200} className="text-ui-destructive" role="alert">
                   {copy(
-                    `${invalidCount} 行校验未通过：请检查价格、tokens、决策协议及缓存写入合同；分档须配置实际上游每档采购和零售价（0 有效，留空不可用）。`,
-                    `${invalidCount} rows invalid: check prices, tokens, decision requirements and cache-write contracts. Every actual upstream tier needs purchase and retail prices (0 is valid, blank is not).`
+                    `${invalidCount} 行校验未通过，请检查协议选择、价格、tokens、决策要求和缓存写入计价。分档须配置实际上游每档采购和零售价，0 为有效价格。`,
+                    `${invalidCount} rows invalid. Check protocol selections, prices, tokens, decision requirements, and cache-write pricing. Every upstream tier requires purchase and retail prices. Zero is valid.`
                   )}
                 </Text>
               ) : null}
@@ -5433,17 +5479,10 @@ function CatalogImportWizard({
               const bindingLabel = draft?.model_id?.startsWith('new:')
                 ? copy(`新建 ${draft.model_id.slice(4)}`, `New ${draft.model_id.slice(4)}`)
                 : (logicalModels.find(item => item.id === draft?.model_id)?.slug ?? draft?.model_id)
-              // Same derivation as the manual offer form: the provider's base
-              // URLs define the available set, the model name may narrow it.
-              const inheritedProtocols = provider ? derivedOfferProtocols(providerBaseURLs(provider), model.id) : []
-              const availableProtocols = provider && providerBaseURLs(provider).openai ? [...inheritedProtocols, 'openai_decisions'] : inheritedProtocols
-              const selectedProtocols = (draft?.protocols ?? []).filter(protocol =>
+              const availableProtocols = provider ? catalogOfferProtocols(providerBaseURLs(provider), model) : []
+              const effectiveProtocols = (draft?.protocols ?? []).filter(protocol =>
                 availableProtocols.includes(protocol)
               )
-              // An empty selection falls back to "serve all available" so a
-              // stale draft can never silently drop every protocol.
-              const effectiveProtocols =
-                selectedProtocols.length > 0 ? selectedProtocols : inheritedProtocols
               const toggleProtocol = (protocol: string) => {
                 const next = effectiveProtocols.includes(protocol)
                   ? effectiveProtocols.filter(item => item !== protocol)
@@ -5561,8 +5600,8 @@ function CatalogImportWizard({
                     {availableProtocols.length === 0 ? (
                       <p className="text-sm text-ui-muted-foreground">
                         {copy(
-                          '供应商未配置任何协议地址，导入将被拒绝。',
-                          'The provider has no protocol base URL configured; import will be rejected.'
+                          '此模型没有可选协议。请检查供应商地址和目录能力。',
+                          'This model has no selectable protocols. Check the provider URLs and catalog capabilities.'
                         )}
                       </p>
                     ) : (
@@ -5574,7 +5613,7 @@ function CatalogImportWizard({
                               key={protocol}
                               checked={checked}
                               disabled={checked && effectiveProtocols.length === 1}
-                              label={ENDPOINT_SHAPE_NAME[protocol] ? copy(ENDPOINT_SHAPE_NAME[protocol].zh, ENDPOINT_SHAPE_NAME[protocol].en) : protocol}
+                              label={offerProtocolLabel(protocol, copy, model)}
                               onChange={() => toggleProtocol(protocol)}
                             />
                           )
@@ -5623,6 +5662,7 @@ function CatalogImportWizard({
 
 function OfferForm({
   draft,
+  catalogModel,
   model,
   models,
   modelChoice,
@@ -5635,6 +5675,7 @@ function OfferForm({
   onSubmit
 }: {
   draft: OfferDraftState
+  catalogModel?: realSupply.ProviderCatalogModel
   model: Model | undefined
   models: Model[]
   modelChoice: boolean
@@ -5680,11 +5721,11 @@ function OfferForm({
   // The provider's configured base URLs define which endpoint shapes this
   // offer can serve; the model name may narrow it further (embeddings).
   const offerProvider = providers.find(provider => provider.id === draft.provider_id)
-  const inheritedProtocols = offerProvider ? derivedOfferProtocols(providerBaseURLs(offerProvider), draft.upstream_model) : []
-  const availableProtocols = offerProvider && providerBaseURLs(offerProvider).openai
-    ? [...inheritedProtocols, 'openai_decisions'] : inheritedProtocols
-  // An empty draft list means "auto": the backend stores every available
-  // protocol. Once the operator touches a checkbox the list becomes explicit.
+  const baseURLs = offerProvider ? providerBaseURLs(offerProvider) : {}
+  const inheritedProtocols = catalogModel ? [] : derivedOfferProtocols(baseURLs, draft.upstream_model)
+  const availableProtocols = catalogModel
+    ? catalogOfferProtocols(baseURLs, catalogModel)
+    : configuredSelectableOfferProtocols(baseURLs)
   const selectedProtocols =
     draft.protocols && draft.protocols.length > 0
       ? draft.protocols.filter(protocol => availableProtocols.includes(protocol))
@@ -5761,6 +5802,7 @@ function OfferForm({
         <Field label={copy('上游模型名', 'Upstream model')} required>
           <Input
             value={draft.upstream_model}
+            readOnly={Boolean(catalogModel)}
             onChange={(_, data) => update('upstream_model', data.value)}
           />
         </Field>
@@ -5770,7 +5812,9 @@ function OfferForm({
           required>
           {availableProtocols.length === 0 ? (
             <p className="text-sm text-ui-muted-foreground">
-              {copy('请先选择供应商。', 'Select a provider first.')}
+              {catalogModel
+                ? copy('此模型没有可选协议。', 'This model has no selectable protocols.')
+                : copy('请先选择供应商。', 'Select a provider first.')}
             </p>
           ) : (
             <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -5781,7 +5825,7 @@ function OfferForm({
                     key={protocol}
                     checked={checked}
                     disabled={checked && selectedProtocols.length === 1}
-                    label={ENDPOINT_SHAPE_NAME[protocol] ? copy(ENDPOINT_SHAPE_NAME[protocol].zh, ENDPOINT_SHAPE_NAME[protocol].en) : protocol}
+                    label={offerProtocolLabel(protocol, copy, catalogModel)}
                     onChange={() => toggleProtocol(protocol)}
                   />
                 )

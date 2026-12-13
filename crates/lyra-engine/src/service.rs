@@ -58,6 +58,9 @@ pub async fn assemble(
         Arc::new(crate::idgen::new),
         Arc::new(chrono::Utc::now),
     )
+    .with_composition_tool_candidate_max_output_tokens(
+        cfg.composition_tool_candidate_max_output_tokens,
+    )
     .with_snapshot_resolver(Arc::new(resolver))
     .with_session_store(store.clone())
     .with_client_session_store(store);

@@ -157,6 +157,34 @@ impl SupplyRequestPlan {
 pub(super) struct SupplyError(pub StatusCode, pub &'static str);
 
 impl SupplyError {
+    fn reservation(status: StatusCode, body: &[u8]) -> Self {
+        let status = match status.as_u16() {
+            400 | 403 | 404 | 409 | 422 | 402 => status,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        let reason = serde_json::from_slice::<Value>(body).ok();
+        let reason = reason
+            .as_ref()
+            .and_then(|value| value.get("details"))
+            .and_then(|details| details.get("reason"))
+            .and_then(Value::as_str);
+        let code = match (status.as_u16(), reason) {
+            (403, Some("model_protocol_unsupported")) => "model_protocol_unsupported",
+            (402, Some("member_spend_limit_reached")) => "member_spend_limit_reached",
+            (402, Some("apikey_spend_limit_reached")) => "apikey_spend_limit_reached",
+            _ => match status.as_u16() {
+                402 => "insufficient_supplier_balance",
+                403 => "supplier_permission_denied",
+                404 => "supply_model_unavailable",
+                409 => "supply_request_conflict",
+                422 => "supplier_token_limit_exceeded",
+                400 => "invalid_supply_request",
+                _ => "supply_reservation_unavailable",
+            },
+        };
+        Self(status, code)
+    }
+
     pub(super) fn message(&self) -> &'static str {
         match self.1 {
             "member_spend_limit_reached" => {
@@ -168,6 +196,7 @@ impl SupplyError {
             "insufficient_supplier_balance" => {
                 "No compatible supplier has sufficient available balance"
             }
+            "model_protocol_unsupported" => "This model does not expose the requested protocol",
             "supplier_permission_denied" => "This API key cannot use the requested platform supply",
             "supply_model_unavailable" => "No compatible supplier is configured for this model",
             "supply_request_already_reserved" | "supply_request_conflict" => {
@@ -184,6 +213,9 @@ impl SupplyError {
             }
             "supply_request_id_must_be_uuid" => {
                 "Platform supply requires a UUID request ID; omit X-Request-ID to generate one"
+            }
+            "supply_dispatch_unavailable" => {
+                "Supplier dispatch could not be confirmed; no inference was sent"
             }
             "invalid_supply_request" => "The request is invalid for Platform supply",
             _ => "Supplier reservation could not be confirmed; no inference was sent",
@@ -295,20 +327,7 @@ impl SupplyClient {
                 )
             })?;
         if !response.status.is_success() {
-            let status = match response.status.as_u16() {
-                400 | 402 | 403 | 404 | 409 | 422 => response.status,
-                _ => StatusCode::SERVICE_UNAVAILABLE,
-            };
-            let code = match status.as_u16() {
-                402 => "insufficient_supplier_balance",
-                403 => "supplier_permission_denied",
-                404 => "supply_model_unavailable",
-                409 => "supply_request_conflict",
-                422 => "supplier_token_limit_exceeded",
-                400 => "invalid_supply_request",
-                _ => "supply_reservation_unavailable",
-            };
-            return Err(SupplyError(status, code));
+            return Err(SupplyError::reservation(response.status, &response.body));
         }
         let envelope: Envelope = serde_json::from_slice(&response.body)
             .map_err(|_| SupplyError(StatusCode::BAD_GATEWAY, "invalid_supply_reservation"))?;
@@ -392,7 +411,7 @@ impl SupplyClient {
                         credential: &reservation.api_key,
                         user_id: &snapshot.config.user_id,
                         protocol: target_protocol,
-                        request_id,
+                        request_id: None,
                     },
                     None,
                 )
@@ -443,6 +462,9 @@ impl SupplyClient {
                     "supply_dispatch_unavailable",
                 )
             })?;
+        if response.status == StatusCode::FORBIDDEN {
+            return Err(SupplyError::reservation(response.status, &response.body));
+        }
         let envelope = serde_json::from_slice::<Value>(&response.body).ok();
         if !response.status.is_success()
             || !envelope
@@ -543,30 +565,7 @@ impl SupplyClient {
             // A missing route and a business-level 404 are indistinguishable on
             // old control planes. Never retry v1 after a v2 rejection: that could
             // bypass authorization or reserve the same request twice.
-            let status = match response.status.as_u16() {
-                400 | 403 | 404 | 409 | 422 | 402 => response.status,
-                _ => StatusCode::SERVICE_UNAVAILABLE,
-            };
-            let reason = serde_json::from_slice::<Value>(&response.body).ok();
-            let reason = reason
-                .as_ref()
-                .and_then(|value| value.get("details"))
-                .and_then(|details| details.get("reason"))
-                .and_then(Value::as_str);
-            let code = match (status.as_u16(), reason) {
-                (402, Some("member_spend_limit_reached")) => "member_spend_limit_reached",
-                (402, Some("apikey_spend_limit_reached")) => "apikey_spend_limit_reached",
-                _ => match status.as_u16() {
-                    402 => "insufficient_supplier_balance",
-                    403 => "supplier_permission_denied",
-                    404 => "supply_model_unavailable",
-                    409 => "supply_request_conflict",
-                    422 => "supplier_token_limit_exceeded",
-                    400 => "invalid_supply_request",
-                    _ => "supply_reservation_unavailable",
-                },
-            };
-            return Err(SupplyError(status, code));
+            return Err(SupplyError::reservation(response.status, &response.body));
         }
         let envelope: Envelope = serde_json::from_slice(&response.body)
             .map_err(|_| SupplyError(StatusCode::BAD_GATEWAY, "invalid_supply_reservation"))?;
@@ -690,7 +689,7 @@ impl SupplyClient {
                     credential: &reservation.api_key,
                     user_id: &snapshot.config.user_id,
                     protocol: target_protocol,
-                    request_id,
+                    request_id: None,
                 },
                 Some(&reservation.upstream_model),
             )
@@ -771,31 +770,66 @@ pub(super) fn request_requires_affinity(body: &[u8]) -> bool {
 }
 
 fn has_provider_state(value: &Value, include_creation: bool) -> bool {
+    state_fields(value, include_creation, true)
+}
+
+fn state_fields(value: &Value, include_creation: bool, root: bool) -> bool {
     match value {
         Value::Object(fields) => fields.iter().any(|(key, value)| {
-            (matches!(
-                key.as_str(),
-                "previous_response_id"
-                    | "conversation"
-                    | "cachedContent"
-                    | "cached_content"
-                    | "file_id"
-                    | "file_uri"
-                    | "fileUri"
-                    | "container"
-                    | "assistant_id"
-                    | "thread_id"
-            ) && !value.is_null())
-                || (include_creation
-                    && matches!(key.as_str(), "background" | "store")
-                    && value == &Value::Bool(true))
-                || has_provider_state(value, include_creation)
+            if root
+                && ((key == "text" && fields.contains_key("input"))
+                    || (key == "output_config" && fields.contains_key("messages")))
+                && let Some(options) = value.as_object()
+                && let Some(format) = options.get("format").and_then(Value::as_object)
+                && format.get("type").and_then(Value::as_str) == Some("json_schema")
+            {
+                return options.iter().any(|(name, v)| {
+                    if name == "format" {
+                        format
+                            .iter()
+                            .any(|(k, v)| k != "schema" && state_field(k, v, include_creation))
+                    } else {
+                        state_field(name, v, include_creation)
+                    }
+                });
+            }
+            if root
+                && key == "client_metadata"
+                && fields.contains_key("input")
+                && let Some(metadata) = value.as_object()
+            {
+                return metadata.iter().any(|(name, v)| {
+                    !(name == "thread_id" && v.is_string())
+                        && state_field(name, v, include_creation)
+                });
+            }
+            state_field(key, value, include_creation)
         }),
         Value::Array(values) => values
             .iter()
-            .any(|value| has_provider_state(value, include_creation)),
+            .any(|v| state_fields(v, include_creation, false)),
         _ => false,
     }
+}
+
+fn state_field(key: &str, value: &Value, include_creation: bool) -> bool {
+    (matches!(
+        key,
+        "previous_response_id"
+            | "conversation"
+            | "cachedContent"
+            | "cached_content"
+            | "file_id"
+            | "file_uri"
+            | "fileUri"
+            | "container"
+            | "assistant_id"
+            | "thread_id"
+    ) && !value.is_null())
+        || (include_creation
+            && matches!(key, "background" | "store")
+            && value == &Value::Bool(true))
+        || state_fields(value, include_creation, false)
 }
 
 /// Provider-owned state and hosted tools cannot be moved to another supplier.
@@ -1249,11 +1283,15 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn propagates_member_and_key_budget_rejections() {
-        for reason in ["member_spend_limit_reached", "apikey_spend_limit_reached"] {
+    async fn propagates_protocol_and_budget_rejections() {
+        for (status, reason) in [
+            (StatusCode::PAYMENT_REQUIRED, "member_spend_limit_reached"),
+            (StatusCode::PAYMENT_REQUIRED, "apikey_spend_limit_reached"),
+            (StatusCode::FORBIDDEN, "model_protocol_unsupported"),
+        ] {
             let (client, _) = reserve_fixture(
-                StatusCode::PAYMENT_REQUIRED,
-                json!({"code":402,"details":{"reason":reason,"period_days":7}}),
+                status,
+                json!({"code":status.as_u16(),"details":{"reason":reason,"period_days":7}}),
             )
             .await;
             let mut snapshot = crate::identity::valid_snapshot(7, "12", 1, 0);
@@ -1272,7 +1310,7 @@ mod tests {
                 .await
                 .err()
                 .unwrap();
-            assert_eq!(error.0, StatusCode::PAYMENT_REQUIRED);
+            assert_eq!(error.0, status);
             assert_eq!(error.1, reason);
             assert!(snapshot.config.supply_reservation_id.is_empty());
         }
@@ -1538,10 +1576,35 @@ mod tests {
     }
 }
 #[test]
+fn structured_output_field_names_do_not_bind_provider_state() {
+    let format = json!({"type":"json_schema","schema":{"type":"object","properties":{
+        "file_id":{"type":"string"},"thread_id":{"type":"integer"},"conversation":{"type":"boolean"}
+    },"required":["file_id","thread_id","conversation"],"additionalProperties":false}});
+    for mut body in [
+        json!({"input":"hello","text":{"format":format}}),
+        json!({"messages":[{"role":"user","content":"hello"}],"output_config":{"format":format}}),
+    ] {
+        let bytes = serde_json::to_vec(&body).unwrap();
+        assert!(!request_requires_affinity(&bytes));
+        assert!(request_can_failover(&bytes));
+        body["previous_response_id"] = json!("real-provider-reference");
+        let bytes = serde_json::to_vec(&body).unwrap();
+        assert!(request_requires_affinity(&bytes));
+        assert!(!request_can_failover(&bytes));
+    }
+}
+
+#[test]
 fn provider_state_requires_existing_binding_and_disallows_failover() {
+    let local = br#"{"input":"hi","client_metadata":{"thread_id":"local-session"}}"#;
+    assert!(!request_requires_affinity(local));
+    assert!(request_can_failover(local));
     for body in [
         json!({"previous_response_id":"resp-1"}),
         json!({"conversation":"conv-1"}),
+        json!({"input":"hi","thread_id":"provider-thread"}),
+        json!({"input":"hi","client_metadata":{"thread_id":"local","file_id":"upstream"}}),
+        json!({"input":[{"client_metadata":{"thread_id":"nested"}}]}),
         json!({"input":[{"file_id":"file-1"}]}),
         json!({"cachedContent":"cached-1"}),
     ] {

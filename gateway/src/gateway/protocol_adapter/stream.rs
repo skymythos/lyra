@@ -6,11 +6,14 @@
 use bytes::Bytes;
 use serde_json::{Map, Value, json};
 
+mod responses;
+use responses::ResponsesState;
+
 use super::{
     AdapterKind, ConversionError, ResponseContext, check_chat_metadata, check_null_metadata,
     checked_keys, checked_object, created_now, error, field, messages_response, messages_usage,
     nested_usage_count, nonnegative_u64, required_object, required_string, response_base,
-    response_output_text, response_usage, validate_native_usage,
+    response_function_item, response_output_text, response_usage, validate_native_usage,
 };
 
 const MAX_PENDING_EVENT_BYTES: usize = 1 << 20;
@@ -42,12 +45,14 @@ pub(crate) struct StreamAdapter {
     usage_accumulator: Map<String, Value>,
     observed_usage_raw: Option<Value>,
     terminal: bool,
+    output_error: Option<ConversionError>,
     response_sequence: u64,
 }
 
 enum StreamState {
     Anthropic(AnthropicState),
     Chat(ChatState),
+    Responses(ResponsesState),
 }
 
 #[derive(Default)]
@@ -58,9 +63,15 @@ struct AnthropicState {
     usage: Map<String, Value>,
     blocks: Vec<AnthropicBlock>,
     stop_reason: Option<String>,
+    private_bytes: usize,
 }
 
 enum AnthropicBlock {
+    Private {
+        redacted: bool,
+        signature_seen: bool,
+        closed: bool,
+    },
     Text {
         text: String,
         closed: bool,
@@ -96,8 +107,10 @@ struct ChatTool {
 impl StreamAdapter {
     /// Override the client-facing model while retaining the provider model for usage facts.
     pub(crate) fn set_public_model(&mut self, model: &str) {
-        if let StreamState::Chat(state) = &mut self.state {
-            state.public_model = Some(model.to_owned());
+        match &mut self.state {
+            StreamState::Chat(state) => state.public_model = Some(model.to_owned()),
+            StreamState::Responses(state) => state.public_model = Some(model.to_owned()),
+            StreamState::Anthropic(_) => {}
         }
     }
 
@@ -108,17 +121,25 @@ impl StreamAdapter {
         if kind != AdapterKind::MessagesToChat && context.is_none() {
             return Err(error("$", "Responses request context is required"));
         }
-        if kind == AdapterKind::MessagesToChat && context.is_some() {
+        if kind == AdapterKind::MessagesToChat
+            && context.as_ref().is_some_and(|c| !c.messages_options)
+        {
             return Err(error(
                 "$",
                 "Messages conversion cannot use Responses context",
             ));
+        }
+        if kind == AdapterKind::MessagesToResponses
+            && context.as_ref().is_none_or(|c| !c.messages_options)
+        {
+            return Err(error("$", "Messages conversion requires Messages context"));
         }
         let state = match kind {
             AdapterKind::ResponsesToMessages => StreamState::Anthropic(AnthropicState::default()),
             AdapterKind::ResponsesToChat | AdapterKind::MessagesToChat => {
                 StreamState::Chat(ChatState::default())
             }
+            AdapterKind::MessagesToResponses => StreamState::Responses(ResponsesState::default()),
         };
         Ok(Self {
             kind,
@@ -130,13 +151,13 @@ impl StreamAdapter {
             usage_accumulator: Map::new(),
             observed_usage_raw: None,
             terminal: false,
+            output_error: None,
             response_sequence: 0,
         })
     }
 
     /// Feed arbitrary transport chunks. Output may be empty until a complete
-    /// SSE event arrives. A reported terminal means a translated final event
-    /// and native usage have both been observed.
+    /// SSE event arrives. Hold terminal output until finish confirms clean EOF.
     pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<StreamChunk, ConversionError> {
         self.push_inner(bytes).map_err(|mut failure| {
             failure.native_usage = Some(self.native_usage());
@@ -202,7 +223,10 @@ impl StreamAdapter {
         if self.pending.len() > MAX_PENDING_EVENT_BYTES {
             return Err(error("$", "SSE event exceeds size limit"));
         }
-        if self.kind != AdapterKind::MessagesToChat {
+        if !matches!(
+            self.kind,
+            AdapterKind::MessagesToChat | AdapterKind::MessagesToResponses
+        ) {
             output = self.decorate_responses_events(&output)?;
         }
         let native_usage = self.native_usage();
@@ -225,6 +249,7 @@ impl StreamAdapter {
         match &self.state {
             StreamState::Anthropic(state) => &state.model,
             StreamState::Chat(state) => &state.model,
+            StreamState::Responses(state) => &state.model,
         }
     }
 
@@ -288,9 +313,15 @@ impl StreamAdapter {
 
     fn response_item_id(&self, index: usize) -> Result<String, ConversionError> {
         match &self.state {
-            StreamState::Anthropic(state) => match state.blocks.get(index) {
+            StreamState::Anthropic(state) => match state
+                .blocks
+                .iter()
+                .filter(|block| !matches!(block, AnthropicBlock::Private { .. }))
+                .nth(index)
+            {
                 Some(AnthropicBlock::Text { .. }) => Ok(format!("msg_{}", state.id)),
                 Some(AnthropicBlock::Tool { id, .. }) => Ok(format!("fc_{id}")),
+                Some(AnthropicBlock::Private { .. }) => unreachable!(),
                 None => Err(error("$.output_index", "unknown output item")),
             },
             StreamState::Chat(state) => {
@@ -306,6 +337,9 @@ impl StreamAdapter {
                         .map(|tool| format!("fc_{}", tool.id))
                         .ok_or_else(|| error("$.output_index", "unknown output item"))
                 }
+            }
+            StreamState::Responses(_) => {
+                Err(error("$.output_index", "unexpected Responses output item"))
             }
         }
     }
@@ -328,6 +362,12 @@ impl StreamAdapter {
                 self.terminal && validate_native_usage(self.kind, &self.usage_accumulator).is_ok();
             return Err(failure);
         }
+        if let Some(mut failure) = self.output_error.clone() {
+            failure.native_usage = Some(self.native_usage());
+            failure.usage_verified =
+                validate_native_usage(self.kind, &self.usage_accumulator).is_ok();
+            return Err(failure);
+        }
         Ok(())
     }
 
@@ -341,19 +381,62 @@ impl StreamAdapter {
         if self.terminal {
             return Err(error("$", "events after terminal are unsupported"));
         }
-        match &mut self.state {
+        let start = output.len();
+        let result = match &mut self.state {
             StreamState::Anthropic(state) => {
                 let event = event.ok_or_else(|| error("$", "Anthropic event name is required"))?;
-                state.process(self.kind, self.context.as_ref(), event, data, output)?;
-                self.terminal = event == "message_stop";
+                state
+                    .process(self.kind, self.context.as_ref(), event, data, output)
+                    .map(|()| event == "message_stop")
             }
             StreamState::Chat(state) => {
                 if event.is_some() {
                     return Err(error("$", "Chat SSE must not use named events"));
                 }
-                self.terminal = state.process(self.kind, self.context.as_ref(), data, output)?;
+                state.process(self.kind, self.context.as_ref(), data, output)
             }
+            StreamState::Responses(state) => {
+                state.process(self.context.as_ref(), event, data, output)
+            }
+        };
+        if self
+            .context
+            .as_ref()
+            .and_then(ResponseContext::schema)
+            .is_some()
+            && match &self.state {
+                StreamState::Anthropic(s) => {
+                    matches!(s.blocks.last(), Some(AnthropicBlock::Tool { .. }))
+                        && s.blocks.iter().any(
+                            |b| matches!(b, AnthropicBlock::Text { text, .. } if !text.is_empty()),
+                        )
+                }
+                StreamState::Chat(s) => !s.text.is_empty() && !s.tools.is_empty(),
+                StreamState::Responses(_) => false,
+            }
+        {
+            output.truncate(start);
         }
+        self.terminal = match result {
+            Err(error)
+                if error.schema_mismatch
+                    && (event == Some("message_stop")
+                        || data == b"[DONE]"
+                        || (self.kind == AdapterKind::MessagesToResponses
+                            && serde_json::from_slice::<Value>(data)
+                                .ok()
+                                .and_then(|frame| {
+                                    frame.get("type").and_then(Value::as_str).map(str::to_owned)
+                                })
+                                .as_deref()
+                                == Some("response.completed"))) =>
+            {
+                output.clear();
+                self.output_error = Some(error);
+                true
+            }
+            other => other?,
+        };
         if let Some(usage) = observed_usage {
             self.merge_authoritative_usage(&usage)?;
         }
@@ -364,12 +447,20 @@ impl StreamAdapter {
         let Ok(frame) = serde_json::from_slice::<Value>(data) else {
             return None;
         };
-        let usage =
-            if self.kind == AdapterKind::ResponsesToMessages && event == Some("message_start") {
-                frame.pointer("/message/usage")
+        let usage = if self.kind == AdapterKind::MessagesToResponses {
+            if matches!(
+                frame.get("type").and_then(Value::as_str),
+                Some("response.completed" | "response.failed" | "response.incomplete")
+            ) {
+                frame.pointer("/response/usage")
             } else {
-                frame.get("usage")
-            };
+                None
+            }
+        } else if self.kind == AdapterKind::ResponsesToMessages && event == Some("message_start") {
+            frame.pointer("/message/usage")
+        } else {
+            frame.get("usage")
+        };
         let usage = usage.filter(|value| !value.is_null())?;
         self.observed_usage_raw = Some(usage.clone());
         Some(usage.clone())
@@ -436,9 +527,9 @@ impl AnthropicState {
         }
         match event {
             "message_start" => self.start(kind, context, &frame, output),
-            "content_block_start" => self.block_start(kind, &frame, output),
+            "content_block_start" => self.block_start(kind, context, &frame, output),
             "content_block_delta" => self.block_delta(kind, &frame, output),
-            "content_block_stop" => self.block_stop(kind, &frame, output),
+            "content_block_stop" => self.block_stop(kind, context, &frame, output),
             "message_delta" => self.message_delta(&frame),
             "message_stop" => self.stop(kind, context, &frame, output),
             _ => Err(error("$.type", "unsupported Anthropic SSE event")),
@@ -567,6 +658,7 @@ impl AnthropicState {
     fn block_start(
         &mut self,
         kind: AdapterKind,
+        context: Option<&ResponseContext>,
         frame: &Value,
         output: &mut Vec<u8>,
     ) -> Result<(), ConversionError> {
@@ -578,12 +670,64 @@ impl AnthropicState {
         if index != self.blocks.len() {
             return Err(error("$.index", "content blocks must be sequential"));
         }
+        if self.stop_reason.is_some()
+            || self.blocks.last().is_some_and(|block| match block {
+                AnthropicBlock::Private { closed, .. }
+                | AnthropicBlock::Text { closed, .. }
+                | AnthropicBlock::Tool { closed, .. } => !closed,
+            })
+        {
+            return Err(error("$.index", "previous content block is not closed"));
+        }
         if self.blocks.len() >= MAX_OUTPUT_BLOCKS {
             return Err(error("$.index", "too many output blocks"));
         }
+        let output_index = self
+            .blocks
+            .iter()
+            .filter(|block| !matches!(block, AnthropicBlock::Private { .. }))
+            .count();
         let block = field(frame, "content_block", "$")?;
         let fields = required_object(block, "$.content_block")?;
         match fields.get("type").and_then(Value::as_str) {
+            Some("thinking" | "redacted_thinking") => {
+                if kind != AdapterKind::ResponsesToMessages
+                    || !context.is_some_and(ResponseContext::allows_private_thinking)
+                {
+                    return Err(error(
+                        "$.content_block.type",
+                        "private thinking is not enabled",
+                    ));
+                }
+                if self
+                    .blocks
+                    .iter()
+                    .any(|block| !matches!(block, AnthropicBlock::Private { .. }))
+                {
+                    return Err(error(
+                        "$.content_block.type",
+                        "private thinking must precede visible output",
+                    ));
+                }
+                let redacted =
+                    fields.get("type").and_then(Value::as_str) == Some("redacted_thinking");
+                let size = super::options::private_block_size(block, "$.content_block")?;
+                self.private_bytes = self.private_bytes.saturating_add(size);
+                if self.private_bytes > MAX_ACCUMULATED_OUTPUT_BYTES {
+                    return Err(error(
+                        "$.content_block",
+                        "private content exceeds size limit",
+                    ));
+                }
+                self.blocks.push(AnthropicBlock::Private {
+                    redacted,
+                    signature_seen: fields
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty()),
+                    closed: false,
+                });
+            }
             Some("text") => {
                 checked_keys(fields, "$.content_block", &["type", "text", "citations"])?;
                 check_null_metadata(fields, "$.content_block", &["citations"])?;
@@ -615,12 +759,12 @@ impl AnthropicState {
                     emit(
                         output,
                         Some("response.output_item.added"),
-                        &json!({"type":"response.output_item.added","output_index":index,"item":{"type":"message","role":"assistant","content":[]}}),
+                        &json!({"type":"response.output_item.added","output_index":output_index,"item":{"type":"message","role":"assistant","content":[]}}),
                     )?;
                     emit(
                         output,
                         Some("response.content_part.added"),
-                        &json!({"type":"response.content_part.added","output_index":index,"content_index":0,"part":response_output_text("")}),
+                        &json!({"type":"response.content_part.added","output_index":output_index,"content_index":0,"part":response_output_text("")}),
                     )?;
                 }
             }
@@ -649,6 +793,12 @@ impl AnthropicState {
                     .iter()
                     .filter(|block| matches!(block, AnthropicBlock::Tool { .. }))
                     .count();
+                if let Some(context) = context {
+                    let duplicate = self.blocks.iter().any(
+                        |b| matches!(b, AnthropicBlock::Tool {id: previous, ..} if previous == &id),
+                    );
+                    context.check_tool(&id, &name, duplicate, tool_index)?;
+                }
                 self.blocks.push(AnthropicBlock::Tool {
                     id: id.clone(),
                     name: name.clone(),
@@ -659,7 +809,7 @@ impl AnthropicState {
                     emit(
                         output,
                         Some("response.output_item.added"),
-                        &json!({"type":"response.output_item.added","output_index":index,"item":{"type":"function_call","call_id":id,"name":name,"arguments":""}}),
+                        &json!({"type":"response.output_item.added","output_index":output_index,"item":response_function_item(context.ok_or_else(|| error("$", "Responses request context is required"))?, json!({"type":"function_call","call_id":id,"name":name,"arguments":""}), &name)}),
                     )?;
                 } else {
                     emit(
@@ -689,6 +839,13 @@ impl AnthropicState {
     ) -> Result<(), ConversionError> {
         checked_object(frame, "$", &["type", "index", "delta"])?;
         let index = index(field(frame, "index", "$")?, "$.index")?;
+        if self.stop_reason.is_some() || index.checked_add(1) != Some(self.blocks.len()) {
+            return Err(error("$.index", "delta must target the current block"));
+        }
+        let output_index = self.blocks[..index]
+            .iter()
+            .filter(|block| !matches!(block, AnthropicBlock::Private { .. }))
+            .count();
         let delta = field(frame, "delta", "$")?;
         let fields = required_object(delta, "$.delta")?;
         let added = fields
@@ -702,6 +859,7 @@ impl AnthropicState {
             .map(|block| match block {
                 AnthropicBlock::Text { text, .. } => text.len(),
                 AnthropicBlock::Tool { arguments, .. } => arguments.len(),
+                AnthropicBlock::Private { .. } => 0,
             })
             .sum();
         if existing.saturating_add(added) > MAX_ACCUMULATED_OUTPUT_BYTES {
@@ -712,6 +870,41 @@ impl AnthropicState {
             .get_mut(index)
             .ok_or_else(|| error("$.index", "unknown content block"))?;
         match (block, fields.get("type").and_then(Value::as_str)) {
+            (
+                AnthropicBlock::Private {
+                    redacted: false,
+                    signature_seen,
+                    closed: false,
+                },
+                Some("thinking_delta"),
+            ) if !*signature_seen => {
+                checked_keys(fields, "$.delta", &["type", "thinking"])?;
+                let value = field(delta, "thinking", "$.delta")?
+                    .as_str()
+                    .ok_or_else(|| error("$.delta.thinking", "expected string"))?;
+                self.private_bytes = self.private_bytes.saturating_add(value.len());
+                if self.private_bytes > MAX_ACCUMULATED_OUTPUT_BYTES {
+                    return Err(error("$.delta", "private content exceeds size limit"));
+                }
+            }
+            (
+                AnthropicBlock::Private {
+                    redacted: false,
+                    signature_seen,
+                    closed: false,
+                },
+                Some("signature_delta"),
+            ) => {
+                checked_keys(fields, "$.delta", &["type", "signature"])?;
+                let value = field(delta, "signature", "$.delta")?
+                    .as_str()
+                    .ok_or_else(|| error("$.delta.signature", "expected string"))?;
+                *signature_seen = true;
+                self.private_bytes = self.private_bytes.saturating_add(value.len());
+                if self.private_bytes > MAX_ACCUMULATED_OUTPUT_BYTES {
+                    return Err(error("$.delta", "private content exceeds size limit"));
+                }
+            }
             (
                 AnthropicBlock::Text {
                     text,
@@ -726,7 +919,7 @@ impl AnthropicState {
                     emit(
                         output,
                         Some("response.output_text.delta"),
-                        &json!({"type":"response.output_text.delta","output_index":index,"content_index":0,"delta":value}),
+                        &json!({"type":"response.output_text.delta","output_index":output_index,"content_index":0,"delta":value}),
                     )?;
                 } else {
                     emit(
@@ -760,7 +953,7 @@ impl AnthropicState {
                     emit(
                         output,
                         Some("response.function_call_arguments.delta"),
-                        &json!({"type":"response.function_call_arguments.delta","output_index":index,"delta":value}),
+                        &json!({"type":"response.function_call_arguments.delta","output_index":output_index,"delta":value}),
                     )?;
                 } else {
                     let tool_index = self.blocks[..index]
@@ -789,16 +982,25 @@ impl AnthropicState {
     fn block_stop(
         &mut self,
         kind: AdapterKind,
+        context: Option<&ResponseContext>,
         frame: &Value,
         output: &mut Vec<u8>,
     ) -> Result<(), ConversionError> {
         checked_object(frame, "$", &["type", "index"])?;
         let index = index(field(frame, "index", "$")?, "$.index")?;
+        if self.stop_reason.is_some() || index.checked_add(1) != Some(self.blocks.len()) {
+            return Err(error("$.index", "stop must target the current block"));
+        }
+        let output_index = self.blocks[..index]
+            .iter()
+            .filter(|block| !matches!(block, AnthropicBlock::Private { .. }))
+            .count();
         let block = self
             .blocks
             .get_mut(index)
             .ok_or_else(|| error("$.index", "unknown content block"))?;
         match block {
+            AnthropicBlock::Private { closed, .. } if !*closed => *closed = true,
             AnthropicBlock::Text { text, closed } if !*closed => {
                 if text.is_empty() {
                     return Err(error("$.index", "empty text block is unsupported"));
@@ -808,17 +1010,17 @@ impl AnthropicState {
                     emit(
                         output,
                         Some("response.output_text.done"),
-                        &json!({"type":"response.output_text.done","output_index":index,"content_index":0,"text":text}),
+                        &json!({"type":"response.output_text.done","output_index":output_index,"content_index":0,"text":text}),
                     )?;
                     emit(
                         output,
                         Some("response.content_part.done"),
-                        &json!({"type":"response.content_part.done","output_index":index,"content_index":0,"part":response_output_text(text)}),
+                        &json!({"type":"response.content_part.done","output_index":output_index,"content_index":0,"part":response_output_text(text)}),
                     )?;
                     emit(
                         output,
                         Some("response.output_item.done"),
-                        &json!({"type":"response.output_item.done","output_index":index,"item":{"type":"message","role":"assistant","content":[response_output_text(text)]}}),
+                        &json!({"type":"response.output_item.done","output_index":output_index,"item":{"type":"message","role":"assistant","content":[response_output_text(text)]}}),
                     )?;
                 }
             }
@@ -845,12 +1047,12 @@ impl AnthropicState {
                     emit(
                         output,
                         Some("response.function_call_arguments.done"),
-                        &json!({"type":"response.function_call_arguments.done","output_index":index,"arguments":arguments}),
+                        &json!({"type":"response.function_call_arguments.done","output_index":output_index,"arguments":arguments}),
                     )?;
                     emit(
                         output,
                         Some("response.output_item.done"),
-                        &json!({"type":"response.output_item.done","output_index":index,"item":{"type":"function_call","call_id":id,"name":name,"arguments":arguments}}),
+                        &json!({"type":"response.output_item.done","output_index":output_index,"item":response_function_item(context.ok_or_else(|| error("$", "Responses request context is required"))?, json!({"type":"function_call","call_id":id,"name":name,"arguments":arguments}), name)}),
                     )?;
                 }
             }
@@ -860,6 +1062,13 @@ impl AnthropicState {
     }
 
     fn message_delta(&mut self, frame: &Value) -> Result<(), ConversionError> {
+        if self.blocks.last().is_some_and(|block| match block {
+            AnthropicBlock::Private { closed, .. }
+            | AnthropicBlock::Text { closed, .. }
+            | AnthropicBlock::Tool { closed, .. } => !closed,
+        }) {
+            return Err(error("$.delta", "content block is not closed"));
+        }
         let frame_fields = checked_object(
             frame,
             "$",
@@ -942,17 +1151,21 @@ impl AnthropicState {
             .ok_or_else(|| error("$", "missing message_delta"))?;
         if self.blocks.is_empty()
             || self.blocks.iter().any(|block| match block {
-                AnthropicBlock::Text { closed, .. } | AnthropicBlock::Tool { closed, .. } => {
-                    !*closed
-                }
+                AnthropicBlock::Private { closed, .. }
+                | AnthropicBlock::Text { closed, .. }
+                | AnthropicBlock::Tool { closed, .. } => !*closed,
             })
         {
             return Err(error("$", "content blocks are incomplete"));
         }
-        let content: Vec<Value> = self.blocks.iter().map(|block| match block {
-            AnthropicBlock::Text { text, .. } => json!({"type":"text","text":text}),
-            AnthropicBlock::Tool { id, name, arguments, .. } => json!({"type":"tool_use","id":id,"name":name,"input":serde_json::from_str::<Value>(if arguments.is_empty() { "{}" } else { arguments }).expect("validated at block_stop")}),
+        let content: Vec<Value> = self.blocks.iter().filter_map(|block| match block {
+            AnthropicBlock::Private { .. } => None,
+            AnthropicBlock::Text { text, .. } => Some(json!({"type":"text","text":text})),
+            AnthropicBlock::Tool { id, name, arguments, .. } => Some(json!({"type":"tool_use","id":id,"name":name,"input":serde_json::from_str::<Value>(if arguments.is_empty() { "{}" } else { arguments }).expect("validated at block_stop")})),
         }).collect();
+        if content.is_empty() {
+            return Err(error("$.content", "private thinking has no visible output"));
+        }
         let native = json!({"id":self.id,"type":"message","role":"assistant","model":self.model,"content":content,"stop_reason":reason,"stop_sequence":null,"usage":self.usage});
         let converted =
             messages_response(&native, kind == AdapterKind::ResponsesToMessages, context)?;
@@ -1029,9 +1242,29 @@ impl ChatState {
                 "system_fingerprint",
                 "service_tier",
                 "obfuscation",
+                "routing",
+                "latency_checkpoint",
+                "prompt_filter_results",
             ],
         )?;
         check_chat_metadata(fields, "$")?;
+        if self.id.is_empty()
+            && frame
+                .get("prompt_filter_results")
+                .and_then(Value::as_array)
+                .is_some_and(|v| !v.is_empty())
+            && frame
+                .get("choices")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            && ["object", "model", "id"]
+                .iter()
+                .all(|k| frame[*k].as_str() == Some(""))
+            && frame["created"].as_u64() == Some(0)
+            && frame["usage"].is_null()
+        {
+            return Ok(false);
+        }
         if let Some(tier) = fields.get("service_tier").and_then(Value::as_str) {
             if self
                 .service_tier
@@ -1112,8 +1345,15 @@ impl ChatState {
             let fields = checked_object(
                 choice,
                 "$.choices[0]",
-                &["index", "delta", "finish_reason", "logprobs"],
+                &[
+                    "index",
+                    "delta",
+                    "finish_reason",
+                    "logprobs",
+                    "content_filter_results",
+                ],
             )?;
+            super::check_choice_metadata(fields)?;
             if fields.get("index").and_then(Value::as_u64) != Some(0) {
                 return Err(error("$.choices[0].index", "only choice zero is supported"));
             }
@@ -1157,6 +1397,7 @@ impl ChatState {
                 for (index, tool) in tools.iter().enumerate() {
                     self.tool_delta(
                         kind,
+                        context,
                         tool,
                         &format!("$.choices[0].delta.tool_calls[{index}]"),
                         output,
@@ -1235,6 +1476,7 @@ impl ChatState {
     fn tool_delta(
         &mut self,
         kind: AdapterKind,
+        context: Option<&ResponseContext>,
         value: &Value,
         path: &str,
         output: &mut Vec<u8>,
@@ -1300,6 +1542,9 @@ impl ChatState {
                 &format!("{path}.function.name"),
                 MAX_TOOL_NAME_BYTES,
             )?;
+            if let Some(context) = context {
+                context.check_tool(id, name, self.tools.iter().any(|t| t.id == id), index)?;
+            }
             self.tools.push(ChatTool {
                 id: id.into(),
                 name: name.into(),
@@ -1309,7 +1554,7 @@ impl ChatState {
                 emit(
                     output,
                     Some("response.output_item.added"),
-                    &json!({"type":"response.output_item.added","output_index":output_index,"item":{"type":"function_call","call_id":id,"name":name,"arguments":""}}),
+                    &json!({"type":"response.output_item.added","output_index":output_index,"item":response_function_item(context.ok_or_else(|| error("$", "Responses request context is required"))?, json!({"type":"function_call","call_id":id,"name":name,"arguments":""}), name)}),
                 )?;
             }
         } else if fields.contains_key("id") || function.contains_key("name") {
@@ -1374,6 +1619,9 @@ impl ChatState {
                 "token total does not match input and output",
             ));
         }
+        if let Some(context) = context {
+            context.check_answer(&self.text, reason)?;
+        }
         if kind == AdapterKind::MessagesToChat {
             return self.finish_messages(output, reason, input, output_tokens);
         }
@@ -1416,7 +1664,11 @@ impl ChatState {
                 Some("response.function_call_arguments.done"),
                 &json!({"type":"response.function_call_arguments.done","output_index":output_index,"arguments":tool.arguments}),
             )?;
-            let item = json!({"id":format!("fc_{}", tool.id),"type":"function_call","status":"completed","call_id":tool.id,"name":tool.name,"arguments":tool.arguments});
+            let item = response_function_item(
+                context.ok_or_else(|| error("$", "Responses request context is required"))?,
+                json!({"id":format!("fc_{}", tool.id),"type":"function_call","status":"completed","call_id":tool.id,"name":tool.name,"arguments":tool.arguments}),
+                &tool.name,
+            );
             emit(
                 output,
                 Some("response.output_item.done"),

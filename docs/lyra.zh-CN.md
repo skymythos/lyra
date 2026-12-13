@@ -21,7 +21,15 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 模型出现在列表中，不保证上游供应商、余额或凭据持续可用；发生错误时应检查对应的供给、授权或服务状态。
 
-三个创建接口都支持 JSON 和 SSE 文本生成。Responses 组合模式拒绝函数工具。Lyra Responses 使用调用方提供的会话历史，暂不支持 `previous_response_id` 或按 ID 查询响应。Lyra 创建接口接收文本输入。携带 `lyra.hard_cost_cap_usd` 的请求会在调用任何模型前被拒绝。预算控制可使用已有的成员或 API Key 花费上限。
+三个创建接口都支持 JSON 和 SSE 文本生成。要在组合模式中使用客户端工具，请为请求的接口配置原生支持该接口的综合模型。候选模型提供文本建议。综合模型接收原生会话和工具声明。客户端执行工具调用并回传结果。Responses 支持客户端函数工具，包括命名空间中的工具。上游 API 托管的工具（例如 Responses 原生 `web_search`）不受支持。
+
+组合模式下，原生客户端工具首轮的非搜索候选只需给出简短建议。`engine.composition_tool_candidate_max_output_tokens` 默认限制每个候选最多输出 2048 个 token。Helm 使用 `engine.compositionToolCandidateMaxOutputTokens`。设为 `0` 可关闭这项额外限制。有效上限不会高于调用方和已知模型、Key 的上限。缺少模型元数据且调用方未指定上限时，沿用供给默认值。综合模型和工具续轮保留原预算。空白或截断建议不计入所需的有效候选数量，实际用量仍会记录。
+
+Claude Code 使用 `/v1/messages`，Codex 使用 `/v1/responses`。每次请求保留客户端会话头（Claude Code 使用 `X-Claude-Code-Session-ID`，Codex 使用 `Session-ID`）。直接调用 API 的客户端可以使用 `X-Lyra-Session-ID`。每次续轮都要发送完整会话及原始工具调用 ID。Lyra 核对会话绑定，并将工具续轮发给同一个综合模型。`previous_response_id` 和按响应 ID 查询暂不受支持。
+
+组合模式下使用 Responses 严格 JSON Schema 时，Lyra 将不可信的候选建议与原始对话分开，并保留调用方的 Schema 和指令。对于只有一个字符串字段且没有工具的请求，Lyra 可以提示综合模型直接填写字段值。包含 JSON 的字符串仍按字符串返回。请在使用前校验业务所需的字段值。跨协议参数支持范围见[模型目录](model-catalog.zh-CN.md)。
+
+携带 `lyra.hard_cost_cap_usd` 的请求会在调用任何模型前被拒绝。预算控制可使用已有的成员或 API Key 花费上限。
 
 本地开发用 `make dev` 启动整套服务。仅分离布局使用 `python3 scripts/dev.py lyra-engine` 单独启动 Engine。
 
@@ -30,6 +38,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 每次底层模型尝试都经过 Gateway 正常的供给预留与同步用量回报，并遵循既有结算及失败语义；多次尝试可能产生多笔费用。Engine 执行报告只汇总执行，不会再次收费。执行费用反映关联的已结算用量；显示为零也可能表示尚未结算。
 
 Engine 在投递前将执行报告写入 `engine.report_dir`，投递失败后可重放持久积压。Compose 为该目录挂载 `lyra-data` 卷。重启和升级期间应保留此卷，直到报告送达或核对完成。该 outbox 只承载执行报告，不能替代 Gateway 同步用量回报，也不能恢复 Gateway 进程崩溃时丢失的用量。日常重启不要删除此卷。
+
+已经发往供应商的原生文本请求若读取中断、缺少协议终态或用量证据不完整，费用会保留待核。收到有效回答与费用已确认是两个独立状态。工具参数中的同名用量字段不能作为计费凭据。
 
 ## 升级已有安装
 

@@ -994,3 +994,62 @@ async fn conflicting_stream_ttl_facts_are_omitted_from_failure_report() {
         expected
     );
 }
+
+#[tokio::test]
+async fn schema_mismatch_only_settles_after_verified_native_eof() {
+    use crate::gateway::{
+        delivery::{ConvertedStreamBody, ConvertedStreamOwner},
+        protocol_adapter::{AdapterKind, StreamAdapter, convert_request},
+    };
+    let schema = json!({"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false});
+    for kind in [
+        AdapterKind::ResponsesToMessages,
+        AdapterKind::ResponsesToChat,
+        AdapterKind::MessagesToChat,
+    ] {
+        let request = if kind == AdapterKind::MessagesToChat {
+            json!({"model":"m","messages":[{"role":"user","content":"Hi"}],"max_tokens":64,"stream":true,
+                "output_config":{"format":{"type":"json_schema","schema":schema}}})
+        } else {
+            json!({"model":"m","input":"Hi","stream":true,"max_output_tokens":64,
+                "text":{"format":{"type":"json_schema","strict":true,"name":"answer","schema":schema}}})
+        };
+        let upstream = kind.upstream_protocol();
+        let context = convert_request(kind, &serde_json::to_vec(&request).unwrap())
+            .unwrap()
+            .response_context;
+        for (tail, identity, expected) in [
+            ("", "provider-id", "interrupted"),
+            (": final comment\n\n", "provider-id", "interrupted"),
+            ("data: {}\n\n", "provider-id", "unknown"),
+            ("data: unfinished", "provider-id", "unknown"),
+            ("", "", "unknown"),
+        ] {
+            let (_reporter, uploader, _, mut finalizer) =
+                cancellation_drain_harness("schema-conversion", true);
+            finalizer.upstream_request_id = identity.into();
+            let wire = native_ttl_stream(upstream) + tail;
+            let adapter = StreamAdapter::new(kind, context.clone()).unwrap();
+            let body = ConvertedStreamOwner::new(ConvertedStreamBody::new(
+                Full::new(Bytes::from(wire)),
+                adapter,
+                finalizer.with_usage_path(kind.upstream_path()),
+                Duration::from_secs(1),
+            ));
+            assert!(body.collect().await.is_err());
+            let reports = uploader.0.lock().unwrap();
+            assert_eq!(reports.len(), 1);
+            let report = &reports[0];
+            assert_eq!(report.delivery_status, expected);
+            if expected == "interrupted" {
+                assert_eq!(report.status, "success");
+                assert_eq!(
+                    Value::Object(report.token_detail.usage.clone()),
+                    expected_ttl_usage(upstream)
+                );
+            } else {
+                assert_ne!(report.status, "success");
+            }
+        }
+    }
+}

@@ -10,8 +10,7 @@ const SupplyBudgetDecisionInput = "decision_input"
 
 // ValidateSupplyReserveV2 checks the static ceiling of Gateway's declared
 // capabilities without inspecting or inferring the inference request itself.
-// Streaming Responses -> Messages, Responses -> Chat, and Messages -> Chat are
-// supported; Responses -> Gemini is rejected before any balance hold.
+// The same text conversion ceiling applies to JSON and streaming requests.
 // InputBound must already cover the original and every eligible converted body.
 func ValidateSupplyReserveV2(in SupplyReserveInput) error {
 	if in.BudgetMode == SupplyBudgetDecisionInput {
@@ -103,10 +102,13 @@ func SupplyDecisionConversionAllowed(entry, upstream string) bool {
 			(entry == "typesafe_systemone" && upstream == "openai_decisions"))
 }
 
-// SupplyTextConversionAllowed is the static text-v1 edge ceiling shared by
-// dispatch validation and explicitly configured model discovery. A true result
-// does not establish that a particular request's fields can be converted.
+// SupplyTextConversionAllowed bounds the candidate list declared by Gateway preflight.
 func SupplyTextConversionAllowed(entry, upstream string, stream bool) bool {
+	return SupplyTextConversionDiscoverable(entry, upstream) ||
+		(entry == "anthropic_messages" && upstream == "openai_responses")
+}
+
+func SupplyTextConversionDiscoverable(entry, upstream string) bool {
 	switch entry {
 	case "openai_responses":
 		return upstream == "anthropic_messages" || upstream == "openai_chat_completions"

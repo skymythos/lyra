@@ -9,6 +9,7 @@ tls: {{ .Values.redis.tls }}
 catalog_token_file: /run/secrets/lyra/internal-api
 report_token_file: /run/secrets/lyra/gateway-callback
 report_dir: /var/lib/lyra-engine/reports
+composition_tool_candidate_max_output_tokens: {{ .Values.engine.compositionToolCandidateMaxOutputTokens | int64 }}
 {{- end -}}
 
 {{- define "ai-gateway.remoteSecrets" -}}

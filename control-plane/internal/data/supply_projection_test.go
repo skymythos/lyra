@@ -36,6 +36,8 @@ func TestSupplyProjectedProtocolsUsesExplicitExecutableEntries(t *testing.T) {
 		{"responses to messages", "anthropic_messages", []string{"openai_responses"}, []string{"openai_responses"}},
 		{"responses to chat", "openai_chat_completions", []string{"openai_responses"}, []string{"openai_responses"}},
 		{"messages to chat", "openai_chat_completions", []string{"anthropic_messages"}, []string{"anthropic_messages"}},
+		{"responses-only does not inherit messages", "openai_responses", nil, []string{"openai_responses"}},
+		{"responses-only cannot advertise messages", "openai_responses", []string{"anthropic_messages", "openai_responses"}, []string{"openai_responses"}},
 		{"chat to messages unavailable", "anthropic_messages", []string{"openai_chat_completions"}, nil},
 		{"gemini stays native", "gemini_generate_content", []string{"gemini_generate_content", "openai_responses", "anthropic_messages"}, []string{"gemini_generate_content"}},
 		{"chat cannot expose gemini or decisions", "openai_chat_completions", []string{"gemini_generate_content", "openai_decisions"}, nil},

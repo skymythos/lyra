@@ -182,7 +182,12 @@ func (r *supplyRepo) ProviderCredentials(ctx context.Context, providerID int64) 
 		return nil, err
 	}
 	result := supplyProvider(&row, true, key)
+	result.CatalogRevision = supplyCatalogRevision(row)
 	return &result, nil
+}
+
+func supplyCatalogRevision(provider SupplyProvider) string {
+	return credentialDigest(provider.Protocol + "\x00" + provider.BaseURL + "\x00" + string(provider.BaseURLs) + "\x00" + provider.APIKeyEncrypted)
 }
 
 func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, entries []biz.SupplyImportEntry) ([]biz.SupplyModel, error) {
@@ -221,7 +226,11 @@ func (r *supplyRepo) ImportModels(ctx context.Context, providerID int64, entries
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", providerID).Take(&provider).Error; err != nil {
 			return err
 		}
+		revision := supplyCatalogRevision(provider)
 		for _, entry := range entries {
+			if entry.FromCatalog && entry.CatalogRevision != revision {
+				return apierr.New(apierr.Conflict, "provider credentials or base URLs changed during catalog import")
+			}
 			offer := entry.SupplyOffer
 			if err := validateProviderOffer(provider, offer); err != nil {
 				return err

@@ -27,6 +27,7 @@ type SupplyProvider struct {
 	APIKey, AvailableBalance  string
 	APIKeyConfigured, Enabled bool
 	CreatedAt, UpdatedAt      time.Time
+	CatalogRevision           string `json:"-"`
 }
 
 type SupplyModel struct {
@@ -370,8 +371,7 @@ func SupplyProtocolsForBaseURLs(baseURLs map[string]string) []string {
 	return protocols
 }
 
-// DeriveOfferProtocols computes an offer's protocol set from the provider's
-// configured base URLs; operators no longer pick protocols per offer.
+// DeriveOfferProtocols computes the default protocol set for a manual offer.
 func DeriveOfferProtocols(baseURLs map[string]string, upstreamModel string) []string {
 	return narrowEmbeddingProtocols(SupplyProtocolsForBaseURLs(baseURLs), upstreamModel)
 }
@@ -649,9 +649,12 @@ func (uc *SupplyUsecase) offerProtocols(ctx context.Context, providerID int64, u
 }
 
 func deriveSelectableOfferProtocols(baseURLs map[string]string, upstreamModel string, requested []string) []string {
-	protocols := DeriveOfferProtocols(baseURLs, upstreamModel)
+	if len(requested) == 0 {
+		return DeriveOfferProtocols(baseURLs, upstreamModel)
+	}
+	protocols := SupplyProtocolsForBaseURLs(baseURLs)
 	for _, protocol := range requested {
-		if protocol == "openai_decisions" && baseURLs["openai"] != "" {
+		if protocol == "openai_decisions" && strings.TrimSpace(baseURLs["openai"]) != "" {
 			protocols = append(protocols, protocol)
 		}
 	}

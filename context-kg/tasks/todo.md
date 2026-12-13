@@ -1,3 +1,71 @@
+## Tool turns and supply outcomes / 工具续轮与供应商结果
+
+### English
+
+- [x] Preserve compatible effort and final output constraints across tool calls.
+- [x] Limit tool candidate output without changing the final answer budget.
+- [x] Verify incomplete native deliveries, metering evidence and isolated clients.
+
+### 中文
+
+- [x] 工具调用和续轮保留可转换的强度与最终输出约束。
+- [x] 限制工具候选输出，保留最终回答预算。
+- [x] 验证原生交付中断、计量证据和隔离客户端。
+
+## Structured output and reasoning / 结构化输出与思考参数
+
+### English
+
+- [x] Preserve portable effort and structured output constraints across conversions.
+- [x] Separate candidate data from the final schema in Lyra synthesis.
+- [x] Verify JSON, SSE, CLI use and settlement evidence.
+
+The portable effort and schema cases passed over JSON and SSE. The original single-field example and intentional JSON-in-string output both passed. Candidate timeouts can still cause slower, degraded answers and leave upstream costs pending review.
+
+### 中文
+
+- [x] 在协议转换时保留可映射的思考强度和结构化输出约束。
+- [x] 在 Lyra 综合阶段区分候选数据和最终输出结构。
+- [x] 复测 JSON、SSE、CLI 和结算证据。
+
+可转换的思考强度与 Schema 请求已通过 JSON 和 SSE 测试。原先出错的单字段样例和有意将 JSON 放进字符串的样例均通过。候选超时仍可能引起延迟、降级和上游费用待核。
+
+## Dual-protocol agent compatibility / 双协议智能体兼容
+
+### English
+
+- [x] Check the native routes, client request shapes and session binding.
+- [x] Adapt portable requests and preserve native composition tools for both APIs.
+- [x] Verify real model traffic, CLI tool continuations and per-attempt settlement.
+
+The core JSON and SSE scenarios and isolated CLI file reads passed for the tested routes. That round did not support cross-protocol reasoning controls. Structured output can match the schema but contain the wrong value. Some supplier calls still need billing review.
+
+### 中文
+
+- [x] 核对原生路由、客户端请求形态和会话绑定。
+- [x] 适配可转换的请求，在两个编排入口保留原生工具。
+- [x] 实测跨协议请求、CLI 工具续轮和各次底层调用的结算。
+
+已测路由的核心 JSON、SSE 场景和隔离 CLI 文件读取通过。该轮尚未支持跨协议思考参数。结构化输出可能符合 Schema 但字段值有误，部分上游调用仍待核账。
+
+## Protocol and settlement regression / 协议与结算回归
+
+### English
+
+- [x] Trace provider request IDs, catalog capabilities, HTTP body completion and malformed JSON errors.
+- [x] Keep supplier IDs independent, constrain discovered protocols and correct delivery and error reporting.
+- [x] Run isolated regressions and verify real streaming, non-streaming, CLI and settlement results.
+
+Review covered replay after protocol revocation, response body completion, Messages input corrections and settlement evidence. The final run covered all 368 model, protocol and streaming combinations. Two Chat responses included extra text. The isolated CLI profiles passed. Earlier cases with missing supplier evidence or cache pricing remain under review.
+
+### 中文
+
+- [x] 定位上游请求标识、目录能力、响应完成判定与非法 JSON 错误路径。
+- [x] 分离供应商与网关标识，收窄已发现协议，修正交付记录及错误分类。
+- [x] 执行隔离回归，核对真实流式、非流式、CLI 与结算结果。
+
+复核覆盖协议撤销后的重放、响应体完成判定、Messages 输入量更正和结算证据。最终回归覆盖模型、协议及流式模式的全部 368 个组合。两次 Chat 响应包含额外文本。隔离 CLI 配置验证通过。此前缺少供应商证据或缓存写入价格的请求仍待核对。
+
 ## Console chat controls / 对话设置与附件
 
 ### English

@@ -218,11 +218,12 @@ fn validate_tool(tool: &Value, protocol: &str, depth: usize) -> Result<(), Engin
             if typ == "namespace" {
                 return validate_namespace(tool, depth);
             }
-            matches!(typ, "function" | "custom")
-                && valid_name(tool)
-                && (typ == "custom"
-                    || tool.get("parameters").is_some()
-                    || tool.get("format").is_some())
+            valid_name(tool)
+                && match typ {
+                    "function" => tool.get("parameters").is_some_and(Value::is_object),
+                    "custom" => true,
+                    _ => false,
+                }
         }
         _ => false,
     };
@@ -233,7 +234,7 @@ fn validate_tool(tool: &Value, protocol: &str, depth: usize) -> Result<(), Engin
     }
 }
 fn validate_namespace(tool: &Value, depth: usize) -> Result<(), EngineError> {
-    if depth > NAMESPACE_DEPTH {
+    if depth > NAMESPACE_DEPTH || !valid_name(tool) {
         return Err(EngineError::InvalidRequest);
     }
     let nested = tool

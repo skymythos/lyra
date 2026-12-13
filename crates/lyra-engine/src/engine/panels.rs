@@ -4,6 +4,9 @@ use super::validation::{generated_protocol, search_requested};
 use super::*;
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use std::collections::BTreeSet;
+
+const TOOL_CANDIDATE_INSTRUCTION: &str = "Give brief advice about the next tool decision and its necessary arguments. If no tool is needed, say so briefly. You have no tools. Do not simulate calls or results, restate the conversation, or write the final answer.";
+
 #[derive(Default)]
 pub(crate) struct PanelResult {
     pub outputs: Vec<String>,
@@ -14,6 +17,7 @@ struct PanelOutcome {
     index: usize,
     id: String,
     searched: bool,
+    tool_candidate: bool,
     outcome: InvocationOutcome,
 }
 struct PanelJob {
@@ -189,7 +193,30 @@ impl Engine {
             live: true,
             ..Stage::default()
         };
-        let invocation = build_invocation(r, e, &job.id, &stage);
+        let mut invocation = build_invocation(r, e, &job.id, &stage);
+        let tool_candidate = role == Role::Panel
+            && r.plan.composition_mode
+            && r.execution_version == 9
+            && !search
+            && r.native_request["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty());
+        if tool_candidate {
+            invocation.instruction = TOOL_CANDIDATE_INSTRUCTION.into();
+            let configured_limit = i64::from(self.composition_tool_candidate_max_output_tokens);
+            let request_limit = invocation.max_output_tokens;
+            let model_limit = r.tool_candidate_output_limits.get(&stage.model).copied();
+            let existing_limit = model_limit
+                .into_iter()
+                .chain((request_limit > 0).then_some(request_limit))
+                .min();
+            if configured_limit > 0
+                && let Some(limit) = existing_limit
+            {
+                invocation.max_output_tokens = configured_limit.min(limit);
+                invocation.use_model_output_defaults = false;
+            }
+        }
         self.start(ctx, e, &invocation).await?;
         let invoke_ctx = if search && r.plan.search.attempt_timeout_ms > 0 {
             state.context.with_timeout(std::time::Duration::from_millis(
@@ -206,6 +233,7 @@ impl Engine {
                     index: job.index,
                     id: job.id,
                     searched: search,
+                    tool_candidate,
                     outcome,
                 }
             }
@@ -221,6 +249,16 @@ impl Engine {
         state: &mut Panels,
         mut p: PanelOutcome,
     ) -> Result<(), EngineError> {
+        if p.tool_candidate
+            && p.outcome.error.is_none()
+            && (p.outcome.response.output.trim().is_empty()
+                || p.outcome.response.output_limit_reached
+                || p.outcome.response.responses_incomplete_details.is_some())
+        {
+            p.outcome.error = Some(EngineError::Invocation(
+                "incomplete tool candidate advice".into(),
+            ));
+        }
         if p.outcome.error.is_none() && p.searched {
             if validate_citations(
                 &p.outcome.response.citations,

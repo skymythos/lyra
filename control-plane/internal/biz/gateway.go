@@ -428,7 +428,7 @@ func (uc *GatewayUsecase) processUsage(ctx context.Context, raw GatewayRawReport
 		}
 	}
 	attributionFamily := protocolFamily
-	untrustedSupplyID := raw.Status == "success" && raw.SupplyReservationID != "" && !trustedSupplyUpstreamRequestID(raw.UpstreamRequestID)
+	untrustedSupplyID := gatewayUsageSucceeded(raw.Status) && raw.SupplyReservationID != "" && !trustedSupplyUpstreamRequestID(raw.UpstreamRequestID, raw.RequestID)
 	if raw.Status == "success" || (raw.SchemaVersion >= 3 && toolCharge.SuccessfulCalls > 0) {
 		if !opaqueBillingRequestID(raw.UpstreamRequestID) && !untrustedSupplyID {
 			return GatewayReportResult{}, &GatewayReportError{
@@ -1087,6 +1087,9 @@ func validateUsageFact(in *GatewayReportInput) error {
 	if in.UnpriceableReason == SupplyUpstreamRequestIDUntrusted && !untrustedSupplyRequestIDReview(in) {
 		return fmt.Errorf("untrusted upstream request ID requires a successful reserved usage review")
 	}
+	if in.SupplyReservationID != "" && gatewayUsageSucceeded(in.ResourceStatus) && !trustedSupplyUpstreamRequestID(in.UpstreamRequestID, in.RequestID) && !untrustedSupplyRequestIDReview(in) {
+		return fmt.Errorf("reserved success requires an independent upstream request ID or review")
+	}
 	if in.LyraExecutionID != "" || in.LyraParentRequestID != "" {
 		if len(in.LyraExecutionID) > 128 || strings.TrimSpace(in.LyraExecutionID) != in.LyraExecutionID || in.LyraExecutionID == "" {
 			return fmt.Errorf("lyra_execution_id is invalid")
@@ -1120,8 +1123,8 @@ func validateUsageFact(in *GatewayReportInput) error {
 	return nil
 }
 
-func trustedSupplyUpstreamRequestID(value string) bool {
-	if !opaqueBillingRequestID(value) || !utf8.ValidString(value) || strings.TrimSpace(value) != value {
+func trustedSupplyUpstreamRequestID(value, requestID string) bool {
+	if strings.EqualFold(value, requestID) || !opaqueBillingRequestID(value) || !utf8.ValidString(value) || strings.TrimSpace(value) != value {
 		return false
 	}
 	for _, character := range value {
@@ -1137,6 +1140,6 @@ func trustedSupplyUpstreamRequestID(value string) bool {
 func untrustedSupplyRequestIDReview(in *GatewayReportInput) bool {
 	return in.UnpriceableReason == SupplyUpstreamRequestIDUntrusted &&
 		in.APIKeyID > 0 && uuid.Validate(in.SupplyReservationID) == nil &&
-		in.ResourceStatus == "success" && in.OK && in.DeliveryStatus == "unknown" &&
-		!trustedSupplyUpstreamRequestID(in.UpstreamRequestID)
+		gatewayUsageSucceeded(in.ResourceStatus) && in.OK && in.DeliveryStatus == "unknown" &&
+		!trustedSupplyUpstreamRequestID(in.UpstreamRequestID, in.RequestID)
 }

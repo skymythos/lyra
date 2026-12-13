@@ -83,6 +83,7 @@ func conversionFixture(t *testing.T, entry string, specs ...conversionOfferSpec)
 func TestSupplyReserveV2ConversionFollowsOfferWeightAndCandidateOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		entry      string
 		protocols  [][]string
 		candidates []string
 		contract   string
@@ -90,23 +91,29 @@ func TestSupplyReserveV2ConversionFollowsOfferWeightAndCandidateOrder(t *testing
 		wantIndex  int
 		wantProto  string
 	}{
-		{"higher weight conversion beats native", [][]string{{"anthropic_messages"}, {"openai_responses"}},
+		{"higher weight conversion beats native", "openai_responses", [][]string{{"anthropic_messages"}, {"openai_responses"}},
 			[]string{"openai_responses", "anthropic_messages"}, biz.SupplyConversionTextV1, false, 0, "anthropic_messages"},
-		{"one offer prefers native", [][]string{{"openai_responses", "anthropic_messages"}},
+		{"one offer prefers native", "openai_responses", [][]string{{"openai_responses", "anthropic_messages"}},
 			[]string{"anthropic_messages", "openai_responses"}, biz.SupplyConversionTextV1, false, 0, "openai_responses"},
-		{"ordered conversions messages first", [][]string{{"openai_chat_completions", "anthropic_messages"}},
+		{"ordered conversions messages first", "openai_responses", [][]string{{"openai_chat_completions", "anthropic_messages"}},
 			[]string{"openai_responses", "anthropic_messages", "openai_chat_completions"}, biz.SupplyConversionTextV1, true, 0, "anthropic_messages"},
-		{"ordered conversions chat first", [][]string{{"openai_chat_completions", "anthropic_messages"}},
+		{"ordered conversions chat first", "openai_responses", [][]string{{"openai_chat_completions", "anthropic_messages"}},
 			[]string{"openai_responses", "openai_chat_completions", "anthropic_messages"}, biz.SupplyConversionTextV1, true, 0, "openai_chat_completions"},
-		{"legacy v2 stays native", [][]string{{"anthropic_messages"}, {"openai_responses"}},
+		{"legacy v2 stays native", "openai_responses", [][]string{{"anthropic_messages"}, {"openai_responses"}},
 			[]string{"openai_responses", "anthropic_messages"}, "", false, 1, "openai_responses"},
+		{"prechecked messages prefer responses within an offer", "anthropic_messages", [][]string{{"openai_chat_completions", "openai_responses"}},
+			[]string{"anthropic_messages", "openai_responses", "openai_chat_completions"}, biz.SupplyConversionTextV1, false, 0, "openai_responses"},
+		{"prechecked messages keep native within an offer", "anthropic_messages", [][]string{{"openai_chat_completions", "openai_responses", "anthropic_messages"}},
+			[]string{"anthropic_messages", "openai_responses", "openai_chat_completions"}, biz.SupplyConversionTextV1, true, 0, "anthropic_messages"},
+		{"ordinary messages use chat without a responses candidate", "anthropic_messages", [][]string{{"openai_responses"}, {"openai_chat_completions"}},
+			[]string{"anthropic_messages", "openai_chat_completions"}, biz.SupplyConversionTextV1, false, 1, "openai_chat_completions"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var specs []conversionOfferSpec
 			for index, protocols := range tc.protocols {
 				specs = append(specs, conversionOfferSpec{protocols: protocols, weight: 10 - index})
 			}
-			db, repo, in, providers, offers := conversionFixture(t, "openai_responses", specs...)
+			db, repo, in, providers, offers := conversionFixture(t, tc.entry, specs...)
 			in.CandidateProtocols, in.ConversionContract, in.Stream = tc.candidates, tc.contract, tc.stream
 			reservation, err := repo.Reserve(context.Background(), in)
 			if err != nil {
@@ -139,13 +146,13 @@ func TestSupplyReserveV2ConversionFollowsOfferWeightAndCandidateOrder(t *testing
 }
 
 func TestSupplyReserveV2ConversionRejectsInvalidOrUnavailableRoutesWithoutHold(t *testing.T) {
-	for _, tc := range []struct {
+	cases := []struct {
 		name   string
 		modify func(*gorm.DB, *biz.SupplyReserveInput) error
 		code   apierr.Code
 	}{
 		{"fake edge", func(_ *gorm.DB, in *biz.SupplyReserveInput) error {
-			in.CandidateProtocols = []string{"openai_responses", "gemini_generate_content"}
+			in.CandidateProtocols = []string{in.Protocol, "gemini_generate_content"}
 			return nil
 		}, apierr.ValidationFailed},
 		{"unknown contract", func(_ *gorm.DB, in *biz.SupplyReserveInput) error {
@@ -157,24 +164,60 @@ func TestSupplyReserveV2ConversionRejectsInvalidOrUnavailableRoutesWithoutHold(t
 			return nil
 		}, apierr.ModelNotAvailable},
 		{"candidate not prechecked", func(_ *gorm.DB, in *biz.SupplyReserveInput) error {
-			in.CandidateProtocols = []string{"openai_responses"}
+			in.CandidateProtocols = []string{in.Protocol}
 			return nil
 		}, apierr.ModelNotAvailable},
-		{"entry not exposed", func(db *gorm.DB, _ *biz.SupplyReserveInput) error {
-			return db.Exec(`UPDATE supply_models SET exposed_protocols='["anthropic_messages"]'`).Error
+		{"no implicit conversion", func(db *gorm.DB, _ *biz.SupplyReserveInput) error {
+			return db.Exec("UPDATE supply_models SET exposed_protocols=NULL").Error
+		}, apierr.ModelNotAvailable},
+		{"entry not exposed", func(db *gorm.DB, in *biz.SupplyReserveInput) error {
+			return db.Exec("UPDATE supply_models SET exposed_protocols=?::jsonb", string(supplyJSON(in.CandidateProtocols[1:]))).Error
 		}, apierr.ModelProtocolUnsupported},
+	}
+	for _, edge := range []struct{ entry, upstream string }{
+		{"openai_responses", "anthropic_messages"},
+		{"anthropic_messages", "openai_responses"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, repo, in, providers, _ := conversionFixture(t, "openai_responses", conversionOfferSpec{protocols: []string{"anthropic_messages"}, weight: 1})
-			in.CandidateProtocols = []string{"openai_responses", "anthropic_messages"}
-			if err := tc.modify(db, &in); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := repo.Reserve(context.Background(), in); err == nil || apierr.From(err).Code != tc.code {
-				t.Fatalf("expected %v, got %v", tc.code, err)
-			}
-			assertConversionNoHold(t, db, providers[0].ID)
-		})
+		for _, tc := range cases {
+			t.Run(edge.entry+"/"+tc.name, func(t *testing.T) {
+				db, repo, in, providers, _ := conversionFixture(t, edge.entry, conversionOfferSpec{protocols: []string{edge.upstream}, weight: 1})
+				in.CandidateProtocols = []string{edge.entry, edge.upstream}
+				if err := tc.modify(db, &in); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := repo.Reserve(context.Background(), in); err == nil || apierr.From(err).Code != tc.code {
+					t.Fatalf("expected %v, got %v", tc.code, err)
+				}
+				assertConversionNoHold(t, db, providers[0].ID)
+			})
+		}
+	}
+}
+
+func TestInheritedProtocolsOnlySelectNativeOffers(t *testing.T) {
+	ctx := context.Background()
+	db, repo, in, _, offers := conversionFixture(t, "openai_responses",
+		conversionOfferSpec{protocols: []string{"anthropic_messages"}, weight: 10},
+		conversionOfferSpec{protocols: []string{"openai_responses"}, weight: 1})
+	in.CandidateProtocols = []string{in.Protocol, "anthropic_messages"}
+	first, err := repo.Reserve(ctx, in)
+	if err != nil || first.OfferID != offers[0].ID {
+		t.Fatalf("explicit conversion: %+v %v", first, err)
+	}
+	if err := db.Exec("UPDATE supply_models SET exposed_protocols=NULL").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Reserve(ctx, in); err == nil || apierr.From(err).Code != apierr.ModelProtocolUnsupported {
+		t.Fatalf("converted replay after revoking exposure: %v", err)
+	}
+	err = repo.Claim(ctx, biz.SupplyClaimInput{APIKeyID: in.APIKeyID, RequestID: in.RequestID, ReservationID: first.ReservationID, AffinityVersion: first.AffinityVersion})
+	if err == nil || apierr.From(err).Code != apierr.ModelProtocolUnsupported {
+		t.Fatalf("converted claim after revoking exposure: %v", err)
+	}
+	in.RequestID = uuid.NewString()
+	second, err := repo.Reserve(ctx, in)
+	if err != nil || second.OfferID != offers[1].ID || second.UpstreamProtocol != in.Protocol {
+		t.Fatalf("inherited native routing: %+v %v", second, err)
 	}
 }
 
@@ -197,6 +240,7 @@ func TestSupplyReserveV2StreamingTextEdgesFreezeContract(t *testing.T) {
 		{"openai_responses", "anthropic_messages"},
 		{"openai_responses", "openai_chat_completions"},
 		{"anthropic_messages", "openai_chat_completions"},
+		{"anthropic_messages", "openai_responses"},
 	} {
 		t.Run(edge.entry+"-"+edge.upstream, func(t *testing.T) {
 			db, repo, in, _, offers := conversionFixture(t, edge.entry,
@@ -218,6 +262,11 @@ func TestSupplyReserveV2StreamingTextEdgesFreezeContract(t *testing.T) {
 			changed.Stream = false
 			if _, err := repo.Reserve(ctx, changed); err == nil || apierr.From(err).Code != apierr.Conflict {
 				t.Fatalf("replay accepted changed stream: %v", err)
+			}
+			changed = in
+			changed.CandidateProtocols = []string{edge.upstream, edge.entry}
+			if _, err := repo.Reserve(ctx, changed); err == nil || apierr.From(err).Code != apierr.Conflict {
+				t.Fatalf("replay accepted changed candidate order: %v", err)
 			}
 			if err := repo.Claim(ctx, biz.SupplyClaimInput{APIKeyID: in.APIKeyID, RequestID: in.RequestID,
 				ReservationID: reservation.ReservationID, AffinityVersion: reservation.AffinityVersion}); err != nil {

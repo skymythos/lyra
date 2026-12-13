@@ -4,11 +4,97 @@ package data
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"testing"
+
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
+	"github.com/apigo-labs/gateway-control-plane/internal/pkg/apierr"
 	"github.com/apigo-labs/gateway-control-plane/internal/pkg/money"
 	"github.com/google/uuid"
-	"testing"
 )
+
+func TestSupplyCatalogImportRoutesOnlyDeclaredProtocols(t *testing.T) {
+	db, port := newGatewaySupplyCostIntegrationDB(t)
+	repo := port.(*supplyRepo)
+	if err := db.Exec("UPDATE users SET role=? WHERE id=1", biz.RoleAdmin).Error; err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" || r.Header.Get("Authorization") == "" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[
+			{"id":"only-messages","capabilities":{"chat_completions":false,"responses":false,"anthropic_messages":true,"gemini_generate_content":false}},
+			{"id":"only-gemini","capabilities":{"chat_completions":false,"responses":false,"anthropic_messages":false,"gemini_generate_content":true}},
+			{"id":"both-openai","capabilities":{"chat_completions":true,"responses":true,"anthropic_messages":false,"gemini_generate_content":false}},
+			{"id":"three-entries","capabilities":{"chat_completions":true,"responses":true,"anthropic_messages":true,"gemini_generate_content":false}}
+		]}`))
+	}))
+	defer server.Close()
+	provider := importDecisionProvider(t, repo, map[string]string{"openai": server.URL, "anthropic": server.URL, "gemini": server.URL})
+	usecase := biz.NewSupplyUsecase(repo, biz.NewIdentityUsecase(NewUserIdentityRepo(repo.data)), nil, nil)
+	const chat = "openai_chat_completions"
+	const responses = "openai_responses"
+	const messages = "anthropic_messages"
+	const gemini = "gemini_generate_content"
+	want := map[string][]string{
+		"only-messages": {messages}, "only-gemini": {gemini}, "both-openai": {chat, responses}, "three-entries": {chat, responses, messages},
+	}
+	entries := make([]biz.SupplyImportEntry, 0, len(want))
+	for slug := range want {
+		entries = append(entries, biz.SupplyImportEntry{
+			FromCatalog: true, ModelSlug: slug,
+			SupplyOffer: biz.SupplyOffer{UpstreamModel: slug, MaxInputTokens: 100, MaxOutputTokens: 10, Weight: 1, Enabled: true},
+		})
+	}
+	models, err := usecase.ImportModels(t.Context(), 1, provider.ID, entries)
+	if err != nil || len(models) != len(want) {
+		t.Fatalf("catalog import: %+v, %v", models, err)
+	}
+	_, _, projection, err := repo.SupplyProjection(t.Context())
+	if err != nil || !reflect.DeepEqual(projection, want) {
+		t.Fatalf("visible protocols: %v, %v", projection, err)
+	}
+	for model, protocols := range want {
+		for _, protocol := range []string{chat, responses, messages, gemini} {
+			_, err := repo.Reserve(t.Context(), biz.SupplyReserveInput{
+				APIKeyID: 12, Model: model, Protocol: protocol, RequestID: uuid.NewString(),
+			})
+			if (err == nil) != slices.Contains(protocols, protocol) {
+				t.Fatalf("%s/%s reserve: %v", model, protocol, err)
+			}
+		}
+	}
+}
+
+func TestSupplyCatalogImportRejectsAChangedProviderRevision(t *testing.T) {
+	_, port := newGatewaySupplyCostIntegrationDB(t)
+	repo := port.(*supplyRepo)
+	provider := importDecisionProvider(t, repo, map[string]string{"openai": "https://example.test"})
+	conn, err := repo.ProviderCredentials(t.Context(), provider.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.APIKey = "rotated-fixture"
+	if _, err := repo.UpsertProvider(t.Context(), *conn); err != nil {
+		t.Fatal(err)
+	}
+	entry := biz.SupplyImportEntry{
+		FromCatalog: true, CatalogRevision: conn.CatalogRevision, ModelSlug: "stale-catalog",
+		SupplyOffer: biz.SupplyOffer{UpstreamModel: "stale-catalog", Protocols: []string{"openai_chat_completions"}, MaxInputTokens: 100, MaxOutputTokens: 10},
+	}
+	if _, err := repo.ImportModels(t.Context(), provider.ID, []biz.SupplyImportEntry{entry}); err == nil || apierr.From(err).Code != apierr.Conflict {
+		t.Fatalf("stale connection was not rejected: %v", err)
+	}
+	models, err := repo.ListModels(t.Context())
+	if err != nil || len(models) != 0 {
+		t.Fatalf("stale import changed model bindings: %+v, %v", models, err)
+	}
+}
 
 func TestSupplyImportNamespaceProtocolsAndDualSettlement(t *testing.T) {
 	db, port := newGatewaySupplyCostIntegrationDB(t)

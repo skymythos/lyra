@@ -118,10 +118,12 @@ fn file_roles_and_legacy_aliases_accept_relative_secret_files_without_environmen
         format!("{BASE}{GATEWAY}mode: gateway\n{ORCHESTRATING_GATEWAY}"),
         format!("{BASE}{GATEWAY}mode: ai-gateway\n{ORCHESTRATING_GATEWAY}{REMOTE_GATEWAY}"),
         format!(
-            "{BASE}mode: engine\n{ENGINE}  listen: \"127.0.0.1:8082\"\n  shutdown_timeout: .5s\n{REMOTE_ENGINE}"
+            "{BASE}mode: engine\n{ENGINE}  listen: \"127.0.0.1:8082\"\n  shutdown_timeout: .5s\n  composition_tool_candidate_max_output_tokens: 512\n{REMOTE_ENGINE}"
         ),
         format!("{BASE}mode: lyra-engine\n{ENGINE}  listen: \"127.0.0.1:8082\"\n{REMOTE_ENGINE}"),
-        format!("{BASE}{GATEWAY}mode: all\n{ORCHESTRATING_GATEWAY}{ENGINE}"),
+        format!(
+            "{BASE}{GATEWAY}mode: all\n{ORCHESTRATING_GATEWAY}{ENGINE}  composition_tool_candidate_max_output_tokens: 0\n"
+        ),
     ] {
         let path = fixture.config(&yaml);
         for mut command in [command(), poisoned_command()] {
@@ -193,6 +195,13 @@ fn rejects_wrong_roles_unknown_fields_duplicate_keys_and_invalid_values() {
             "{BASE}{GATEWAY}mode: all\n{ORCHESTRATING_GATEWAY}{ENGINE}  listen: \"127.0.0.1:8082\"\n"
         ),
         "engine.listen: not allowed",
+    );
+    assert_invalid(
+        &fixture,
+        &format!(
+            "{BASE}{GATEWAY}mode: all\n{ORCHESTRATING_GATEWAY}{ENGINE}  composition_tool_candidate_max_output_tokens: -1\n"
+        ),
+        "composition_tool_candidate_max_output_tokens",
     );
     assert_invalid(
         &fixture,

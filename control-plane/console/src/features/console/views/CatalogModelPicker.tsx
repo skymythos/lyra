@@ -375,11 +375,11 @@ export function CatalogModelPicker({
                 ) : model.protocols.length === 0 ? (
                   <Tooltip
                     content={copy(
-                      '未导入；上游未声明协议能力，导入时将按供应商已配置的 Base URL 自动派生。',
-                      "Not imported; protocols derive automatically from the provider's configured Base URLs."
+                      '目录未确认可用协议。导入前请选择供应商已确认支持的协议。',
+                      'The catalog has no confirmed protocols. Select the protocols your provider supports before importing.'
                     )}>
                     <Badge appearance="tint" color="informative">
-                      {copy('未导入 · 自动协议', 'Not imported')}
+                      {copy('协议待确认', 'Confirm protocols')}
                     </Badge>
                   </Tooltip>
                 ) : (

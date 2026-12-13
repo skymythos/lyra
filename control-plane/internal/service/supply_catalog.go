@@ -39,6 +39,8 @@ type supplyOfferRequest struct {
 
 type supplyImportModelRequest struct {
 	supplyOfferRequest
+	FromCatalog                 bool            `json:"from_catalog"`
+	UnverifiedProtocols         []string        `json:"unverified_protocols"`
 	ModelSlug                   string          `json:"model_slug"`
 	ModelDisplayName            string          `json:"model_display_name"`
 	ModelModalities             []string        `json:"model_modalities"`
@@ -237,11 +239,13 @@ func parseSupplyImportEntries(models []supplyImportModelRequest) ([]biz.SupplyIm
 			}
 		}
 		entries = append(entries, biz.SupplyImportEntry{
-			SupplyOffer:        biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, CacheWritePrice: wp, CacheWritePriceSet: wpSet, CacheWriteFlatPrice: flat, CacheWriteFlatPriceSet: flatSet, CacheWritePricingContract: flatContract, CacheWritePricingContractSet: flatContractSet, CacheWrite5mPrice: ttl[0], CacheWrite1hPrice: ttl[1], CacheWrite30mPrice: ttl[2], CacheWrite12hPrice: ttl[3], CacheWrite5mPriceSet: ttlSet[0], CacheWrite1hPriceSet: ttlSet[1], CacheWrite30mPriceSet: ttlSet[2], CacheWrite12hPriceSet: ttlSet[3], Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, MaxBillableInputTokens: m.MaxBillableInputTokens, Enabled: m.Enabled, Protocols: m.Protocols},
-			ModelSlug:          m.ModelSlug,
-			ModelDisplayName:   m.ModelDisplayName,
-			ModelModalities:    m.ModelModalities,
-			EmployeeInputPrice: eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp,
+			SupplyOffer:         biz.SupplyOffer{ModelID: modelID, UpstreamModel: m.UpstreamModel, InputPrice: ip, OutputPrice: op, CachedInputPrice: cp, CacheWritePrice: wp, CacheWritePriceSet: wpSet, CacheWriteFlatPrice: flat, CacheWriteFlatPriceSet: flatSet, CacheWritePricingContract: flatContract, CacheWritePricingContractSet: flatContractSet, CacheWrite5mPrice: ttl[0], CacheWrite1hPrice: ttl[1], CacheWrite30mPrice: ttl[2], CacheWrite12hPrice: ttl[3], CacheWrite5mPriceSet: ttlSet[0], CacheWrite1hPriceSet: ttlSet[1], CacheWrite30mPriceSet: ttlSet[2], CacheWrite12hPriceSet: ttlSet[3], Weight: m.Weight, MaxInputTokens: m.MaxInputTokens, MaxOutputTokens: m.MaxOutputTokens, MaxBillableInputTokens: m.MaxBillableInputTokens, Enabled: m.Enabled, Protocols: m.Protocols},
+			FromCatalog:         m.FromCatalog,
+			UnverifiedProtocols: m.UnverifiedProtocols,
+			ModelSlug:           m.ModelSlug,
+			ModelDisplayName:    m.ModelDisplayName,
+			ModelModalities:     m.ModelModalities,
+			EmployeeInputPrice:  eip, EmployeeOutputPrice: eop, EmployeeCachedInputPrice: ecp,
 			EmployeeCacheWritePrice: ewp, EmployeeCacheWritePriceSet: ewpSet,
 			EmployeeCacheWriteFlatPrice: eflat, EmployeeCacheWriteFlatPriceSet: eflatSet,
 			EmployeeCacheWrite5mPrice: retailTTL[0], EmployeeCacheWrite1hPrice: retailTTL[1], EmployeeCacheWrite30mPrice: retailTTL[2], EmployeeCacheWrite12hPrice: retailTTL[3],

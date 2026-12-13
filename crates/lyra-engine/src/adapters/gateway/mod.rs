@@ -286,6 +286,7 @@ fn parse_json(raw: &[u8], invocation: &Invocation, provider: String) -> Invocati
     let mut response = ModelResponse {
         output: content,
         reasoning,
+        output_limit_reached: output_limit_reached(&value, &invocation.protocol),
         responses_incomplete_details: incomplete_details,
         usage: Usage {
             provider,
@@ -336,4 +337,14 @@ fn parse_json(raw: &[u8], invocation: &Invocation, provider: String) -> Invocati
         }
     }
     InvocationOutcome { response, error }
+}
+
+fn output_limit_reached(value: &Value, protocol: &str) -> bool {
+    match protocol {
+        "openai_chat_completions" => value["choices"][0]["finish_reason"] == "length",
+        "anthropic_messages" => {
+            value["stop_reason"] == "max_tokens" || value["delta"]["stop_reason"] == "max_tokens"
+        }
+        _ => false,
+    }
 }

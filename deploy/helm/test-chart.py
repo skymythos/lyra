@@ -204,6 +204,25 @@ class IndependentChartTests(unittest.TestCase):
                 if expected == "gateway-only":
                     self.assertFalse(any(kind == "PersistentVolumeClaim" for kind, _ in objects))
 
+    def test_tool_candidate_limit_only_goes_to_the_engine(self):
+        key = "composition_tool_candidate_max_output_tokens"
+        self.assertEqual(configuration(render(), "gateway")["engine"][key], 2048)
+        for layout, limit in (("all", 512), ("split", 0), ("gateway-only", 777)):
+            item = values()
+            item.update(layout=layout, engine={"compositionToolCandidateMaxOutputTokens": limit})
+            objects = render(item)
+            gateway = configuration(objects, "gateway")
+            if layout == "all":
+                self.assertEqual(gateway["engine"][key], limit)
+            else:
+                self.assertNotIn("engine", gateway)
+                if layout == "split":
+                    self.assertEqual(configuration(objects, "gateway", "engine.yaml")["engine"][key], limit)
+        for invalid in (-1, 1.5, 4294967296):
+            item = values()
+            item["engine"] = {"compositionToolCandidateMaxOutputTokens": invalid}
+            render(item, failure=True)
+
     def test_configuration_change_updates_probe_port_and_pod_checksum(self):
         item = values()
         before = render()

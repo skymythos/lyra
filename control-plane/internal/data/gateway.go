@@ -243,7 +243,7 @@ func sameUnknownConfirmationIdentity(a, b *UsageRecord) bool {
 		return false
 	}
 	if a.ErrorCode != nil && *a.ErrorCode == biz.SupplyUpstreamRequestIDUntrusted &&
-		(!b.OK || (b.ResourceStatus != nil && *b.ResourceStatus != "success")) {
+		(!b.OK || (b.ResourceStatus != nil && !sameOptionalString(a.ResourceStatus, b.ResourceStatus))) {
 		return false
 	}
 	if a.ErrorCode != nil && reviewReasonAllowed(*a.ErrorCode) {

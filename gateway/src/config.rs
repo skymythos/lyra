@@ -175,6 +175,7 @@ fn enabled() -> bool {
 struct Engine {
     listen: Option<String>,
     shutdown_timeout: Option<String>,
+    composition_tool_candidate_max_output_tokens: Option<u32>,
     version_url: Option<String>,
     catalog_token_file: PathBuf,
     report_token_file: PathBuf,
@@ -552,6 +553,11 @@ impl Engine {
             .unwrap_or(Path::new("/var/lib/lyra-engine/lyra-report-outbox"));
         let report_outbox_dir = source.resolve_path("engine.report_dir", report_dir)?;
         Ok(lyra_engine::config::Config {
+            composition_tool_candidate_max_output_tokens: self
+                .composition_tool_candidate_max_output_tokens
+                .unwrap_or(
+                    lyra_engine::config::DEFAULT_COMPOSITION_TOOL_CANDIDATE_MAX_OUTPUT_TOKENS,
+                ),
             platform_version_url,
             platform_token: source.token("engine.catalog_token_file", &self.catalog_token_file)?,
             execution_report_url,

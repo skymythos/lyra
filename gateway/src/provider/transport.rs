@@ -43,6 +43,14 @@ const X_GOOG_API_KEY: HeaderName = HeaderName::from_static("x-goog-api-key");
 const X_APIGO_USER_ID: HeaderName = HeaderName::from_static("x-apigo-userid");
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
+pub(crate) const PROVIDER_REQUEST_ID_HEADERS: [&str; 5] = [
+    "x-apigo-request-id",
+    "x-backend-request-id",
+    "x-upstream-request-id",
+    "x-request-id",
+    "request-id",
+];
+
 type ProviderConnector = HttpsConnector<HttpConnector>;
 
 /// One cloneable Hyper client owns the HTTP/1.1 and HTTP/2 connection pools.
@@ -114,7 +122,7 @@ pub(crate) struct ProviderTarget<'a> {
     pub(crate) credential: &'a str,
     pub(crate) user_id: &'a str,
     pub(crate) protocol: ProviderProtocol,
-    pub(crate) request_id: &'a str,
+    pub(crate) request_id: Option<&'a str>,
 }
 
 /// An inbound request whose body and metadata can be reproduced byte-for-byte.
@@ -159,28 +167,40 @@ impl ReplayableRequest {
         &self.headers
     }
 
-    /// Text conversion cannot preserve query parameters or provider extensions.
-    /// Keep those requests on their native protocol instead of silently dropping
-    /// a caller's version, beta, compression, or account-selection semantics.
+    /// Only known Messages client markers may accompany a portable request.
     pub(crate) fn supports_text_conversion(&self) -> bool {
+        let messages = self.uri.path() == "/v1/messages";
         self.method == Method::POST
-            && self.uri.query().is_none()
-            && [
-                "anthropic-beta",
-                "openai-beta",
-                "openai-organization",
-                "openai-project",
-            ]
-            .iter()
-            .all(|name| !self.headers.contains_key(*name))
+            && self
+                .uri
+                .query()
+                .is_none_or(|q| messages && q == "beta=true")
+            && self.headers.get_all("anthropic-beta").iter().all(|v| {
+                messages
+                    && v.to_str().is_ok_and(|raw| {
+                        raw.split(',').all(|s| {
+                            matches!(
+                                s.trim(),
+                                "claude-code-20250219"
+                                    | "interleaved-thinking-2025-05-14"
+                                    | "effort-2025-11-24"
+                            )
+                        })
+                    })
+            })
+            && ["openai-beta", "openai-organization", "openai-project"]
+                .iter()
+                .all(|name| !self.headers.contains_key(*name))
             && self
                 .headers
-                .get("anthropic-version")
-                .is_none_or(|value| value.as_bytes() == b"2023-06-01")
+                .get_all("anthropic-version")
+                .iter()
+                .all(|value| value.as_bytes() == b"2023-06-01")
             && self
                 .headers
-                .get("content-encoding")
-                .is_none_or(|value| value.as_bytes().eq_ignore_ascii_case(b"identity"))
+                .get_all("content-encoding")
+                .iter()
+                .all(|value| value.as_bytes().eq_ignore_ascii_case(b"identity"))
     }
 
     /// Rebuild a converted JSON request with a closed upstream header set.
@@ -294,10 +314,11 @@ impl ReplayableRequest {
                 headers.insert(HOST, HeaderValue::from_str(authority)?);
             }
         }
-        if let Ok(request_id) = HeaderValue::from_str(target.request_id) {
+        if let Some(request_id) = target
+            .request_id
+            .and_then(|id| HeaderValue::from_str(id).ok())
+        {
             headers.insert(X_REQUEST_ID, request_id);
-        } else {
-            headers.remove(&X_REQUEST_ID);
         }
 
         let mut request = Request::new(Full::new(body));
@@ -336,6 +357,9 @@ pub(crate) enum RewriteError {
 }
 
 fn strip_client_credentials(headers: &mut HeaderMap) {
+    for name in PROVIDER_REQUEST_ID_HEADERS {
+        headers.remove(name);
+    }
     headers.remove(AUTHORIZATION);
     headers.remove(&X_API_KEY);
     headers.remove(&X_GOOG_API_KEY);
@@ -928,6 +952,33 @@ mod tests {
             assert!(!request.supports_text_conversion(), "{name}");
         }
         assert!(!replayable("/v1/responses?beta=true", b"{}").supports_text_conversion());
+        let mut messages = replayable("/v1/messages?beta=true", b"{}");
+        assert!(messages.supports_text_conversion());
+        for (name, valid, invalid) in [
+            ("content-encoding", "identity", "gzip"),
+            ("anthropic-version", "2023-06-01", "2099-01-01"),
+        ] {
+            let mut duplicate = messages.clone();
+            duplicate
+                .headers
+                .append(name, HeaderValue::from_static(valid));
+            duplicate
+                .headers
+                .append(name, HeaderValue::from_static(invalid));
+            assert!(!duplicate.supports_text_conversion());
+        }
+        messages.headers.insert(
+            "anthropic-beta",
+            HeaderValue::from_static(
+                "claude-code-20250219,interleaved-thinking-2025-05-14,effort-2025-11-24",
+            ),
+        );
+        assert!(messages.supports_text_conversion());
+        messages
+            .headers
+            .append("anthropic-beta", HeaderValue::from_static("other-feature"));
+        assert!(!messages.supports_text_conversion());
+        assert!(!replayable("/v1/messages?beta=true&extra=1", b"{}").supports_text_conversion());
     }
 
     #[test]
@@ -979,6 +1030,33 @@ mod tests {
             .to_bytes()
     }
 
+    #[test]
+    fn supply_attempts_leave_identity_to_the_provider() {
+        let mut source = replayable("/v1/chat/completions", br#"{"model":"primary"}"#);
+        for name in PROVIDER_REQUEST_ID_HEADERS {
+            source
+                .headers
+                .append(name, HeaderValue::from_static("client"));
+            source
+                .headers
+                .append(name, HeaderValue::from_static("duplicate"));
+        }
+        let target = ProviderTarget {
+            base_url: "https://provider.example",
+            credential: "provider",
+            user_id: "user",
+            protocol: ProviderProtocol::OpenAi,
+            request_id: None,
+        };
+        for model in [None, Some("fallback")] {
+            let request = source.attempt(target, model).expect("supply attempt");
+            for name in PROVIDER_REQUEST_ID_HEADERS {
+                assert!(!request.headers().contains_key(name));
+                assert_eq!(source.headers.get_all(name).iter().count(), 2);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn rewrites_openai_target_auth_model_and_internal_headers() {
         let source = replayable(
@@ -992,7 +1070,7 @@ mod tests {
                     credential: "provider-secret",
                     user_id: " trusted-user ",
                     protocol: ProviderProtocol::OpenAi,
-                    request_id: "request-1",
+                    request_id: Some("request-1"),
                 },
                 Some("fallback"),
             )
@@ -1056,7 +1134,7 @@ mod tests {
                     credential: "Bearer typesafe-secret",
                     user_id: "",
                     protocol: ProviderProtocol::TypeSafe,
-                    request_id: "decision-1",
+                    request_id: Some("decision-1"),
                 },
                 None,
             )
@@ -1075,7 +1153,7 @@ mod tests {
                         credential: "typesafe-secret",
                         user_id: "",
                         protocol: ProviderProtocol::TypeSafe,
-                        request_id: "decision-1",
+                        request_id: Some("decision-1"),
                     },
                     None,
                 )
@@ -1089,7 +1167,7 @@ mod tests {
                         credential: "Bearer ",
                         user_id: "",
                         protocol: ProviderProtocol::TypeSafe,
-                        request_id: "decision-1",
+                        request_id: Some("decision-1"),
                     },
                     None,
                 )
@@ -1110,7 +1188,7 @@ mod tests {
                 credential: "provider-secret",
                 user_id: "",
                 protocol: ProviderProtocol::OpenAi,
-                request_id: "request-h2",
+                request_id: Some("request-h2"),
             },
             None,
         )
@@ -1133,7 +1211,7 @@ mod tests {
                     credential: "Bearer provider-secret",
                     user_id: "",
                     protocol: ProviderProtocol::Anthropic,
-                    request_id: "request-2",
+                    request_id: Some("request-2"),
                 },
                 None,
             )
@@ -1156,7 +1234,7 @@ mod tests {
                 credential: "provider secret",
                 user_id: "user-3",
                 protocol: ProviderProtocol::Gemini,
-                request_id: "request-3",
+                request_id: Some("request-3"),
             },
             Some("gemini-fallback"),
         )
@@ -1181,7 +1259,7 @@ mod tests {
             credential: "provider-secret",
             user_id: "user-id",
             protocol: ProviderProtocol::OpenAi,
-            request_id: "same-id",
+            request_id: Some("same-id"),
         };
         let mut first = source.attempt(target, None).expect("first");
         first.headers_mut().insert(
@@ -1204,7 +1282,7 @@ mod tests {
             credential: "secret",
             user_id: "user-id",
             protocol: ProviderProtocol::OpenAi,
-            request_id: "request",
+            request_id: Some("request"),
         };
         assert!(matches!(
             source.attempt(target, None),

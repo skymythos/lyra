@@ -339,7 +339,15 @@ async fn run_scenario(scenario: Scenario) {
                     gateway.stderr.take().unwrap().read_to_string(&mut stderr).await.unwrap();
                     assert!(stderr.contains("synchronous usage reports did not finish before shutdown"),
                         "shutdown must report its unfinished usage deadline");
-                    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0,
+                    let mut entries = std::fs::read_dir(directory.path()).unwrap()
+                        .map(|entry| {
+                            let entry = entry.unwrap();
+                            assert!(entry.file_type().unwrap().is_file());
+                            entry.file_name()
+                        })
+                        .collect::<Vec<_>>();
+                    entries.sort();
+                    assert_eq!(entries, vec![std::ffi::OsString::from("callback-token"), std::ffi::OsString::from("gateway.yaml")],
                         "the synchronous reporter must not create a disk queue");
                 }
                 Scenario::ShutdownBeforeReport => unreachable!(),

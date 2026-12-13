@@ -1053,3 +1053,445 @@ fn messages_stream_maps_cache_buckets_without_changing_native_usage() {
         }
     }
 }
+
+#[test]
+fn anthropic_namespace_tool_stream_restores_identity() {
+    let request = json!({"model":"m","input":"hi","max_output_tokens":16,"stream":true,"reasoning":{},"include":["reasoning.encrypted_content"],"tools":[{"type":"namespace","name":"message_user","tools":[{"type":"function","name":"request_user_input","strict":false,"parameters":{}}]}]});
+    let context = convert_request(
+        AdapterKind::ResponsesToMessages,
+        &serde_json::to_vec(&request).unwrap(),
+    )
+    .unwrap()
+    .response_context;
+    let mut adapter = StreamAdapter::new(AdapterKind::ResponsesToMessages, context).unwrap();
+    let wire = format!(
+        "{}{}{}{}{}",
+        anthropic_start(),
+        named(
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call","name":"message_user__request_user_input","input":{}}})
+        ),
+        named(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}})
+        ),
+        named(
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":0})
+        ),
+        anthropic_stop("tool_use")
+    );
+    let (output, result) = feed_split(&mut adapter, &wire, wire.len() / 2);
+    assert!(result.terminal);
+    assert!(output.contains("\"namespace\":\"message_user\""));
+    assert!(output.contains("\"name\":\"request_user_input\""));
+    assert!(!output.contains("\"name\":\"message_user__request_user_input\""));
+}
+
+#[test]
+fn chat_filter_prelude_never_becomes_an_output_or_identity() {
+    let prelude = json!({"id":"","model":"","object":"","created":0,"choices":[],"prompt_filter_results":[{"prompt_index":0,"content_filter_results":{"hate":{"filtered":false,"severity":"safe"}}}]});
+    let mut adapter = new_adapter(AdapterKind::MessagesToChat);
+    assert!(
+        adapter
+            .push(chat(prelude.clone()).as_bytes())
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    let text = chat(
+        json!({"id":"real","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"Hi"},"content_filter_results":{},"finish_reason":"stop"}]}),
+    );
+    let usage = chat(
+        json!({"id":"real","object":"chat.completion.chunk","model":"m","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7},"latency_checkpoint":{"engine_tbt_ms":10},"routing":{"serving_pipereplica":"private"}}),
+    );
+    let chunk = adapter
+        .push(format!("{text}{usage}data: [DONE]\n\n").as_bytes())
+        .unwrap();
+    let events = String::from_utf8(chunk.events.to_vec()).unwrap();
+    assert!(events.contains("message_stop") && events.contains("Hi"));
+    assert!(!events.contains("private"));
+    assert_eq!(chunk.native_usage["total_tokens"], 7);
+    adapter.finish().unwrap();
+
+    let mut filtered = prelude.clone();
+    filtered["prompt_filter_results"][0]["content_filter_results"]["hate"]["filtered"] =
+        json!(true);
+    let mut with_usage = prelude.clone();
+    with_usage["usage"] = json!({"prompt_tokens":3,"total_tokens":3,"completion_tokens":0});
+    let mut no_filter = prelude.clone();
+    no_filter
+        .as_object_mut()
+        .unwrap()
+        .remove("prompt_filter_results");
+    for invalid in [filtered, with_usage, no_filter] {
+        let mut adapter = new_adapter(AdapterKind::MessagesToChat);
+        assert!(adapter.push(chat(invalid).as_bytes()).is_err());
+    }
+    let mut adapter = new_adapter(AdapterKind::MessagesToChat);
+    adapter.push(text.as_bytes()).unwrap();
+    assert!(adapter.push(chat(prelude).as_bytes()).is_err());
+}
+
+fn thinking_adapter() -> StreamAdapter {
+    let request = json!({"model":"m","input":"hi","max_output_tokens":16,"stream":true,"reasoning":{"effort":"medium"}});
+    let context = convert_request(
+        AdapterKind::ResponsesToMessages,
+        &serde_json::to_vec(&request).unwrap(),
+    )
+    .unwrap()
+    .response_context
+    .unwrap();
+    StreamAdapter::new(AdapterKind::ResponsesToMessages, Some(context)).unwrap()
+}
+
+#[test]
+fn private_thinking_stream_is_hidden_and_visible_indices_are_contiguous() {
+    let wire = format!(
+        "{}{}{}{}{}{}{}{}{}{}{}",
+        anthropic_start(),
+        named(
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"private-start"}})
+        ),
+        named(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private-reason"}})
+        ),
+        named(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"private-signature"}})
+        ),
+        named(
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":0})
+        ),
+        named(
+            "content_block_start",
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"private-redacted"}})
+        ),
+        named(
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":1})
+        ),
+        named(
+            "content_block_start",
+            json!({"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}})
+        ),
+        named(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"answer"}})
+        ),
+        named(
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":2})
+        ),
+        anthropic_stop("end_turn")
+    );
+    let mut adapter = thinking_adapter();
+    let (output, last) = feed_split(&mut adapter, &wire, wire.len() / 2);
+    assert!(last.terminal);
+    assert!(output.contains("answer"));
+    assert!(output.contains("\"output_index\":0"));
+    assert!(!output.contains("\"output_index\":2"));
+    for secret in [
+        "private-start",
+        "private-reason",
+        "private-signature",
+        "private-redacted",
+    ] {
+        assert!(!output.contains(secret));
+    }
+}
+
+#[test]
+fn private_thinking_stream_rejects_unenabled_wrong_order_and_hidden_only() {
+    let start = named(
+        "content_block_start",
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+    );
+    let mut disabled = new_adapter(AdapterKind::ResponsesToMessages);
+    assert!(
+        disabled
+            .push(format!("{}{}", anthropic_start(), start).as_bytes())
+            .is_err()
+    );
+    let signature = named(
+        "content_block_delta",
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"s"}}),
+    );
+    let thought = named(
+        "content_block_delta",
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"x"}}),
+    );
+    let stop = named(
+        "content_block_stop",
+        json!({"type":"content_block_stop","index":0}),
+    );
+    let mut wrong_order = thinking_adapter();
+    assert!(
+        wrong_order
+            .push(format!("{}{}{}{}", anthropic_start(), start, signature, thought).as_bytes())
+            .is_err()
+    );
+    let mut hidden_only = thinking_adapter();
+    assert!(
+        hidden_only
+            .push(
+                format!(
+                    "{}{}{}{}",
+                    anthropic_start(),
+                    start,
+                    stop,
+                    anthropic_stop("end_turn")
+                )
+                .as_bytes()
+            )
+            .is_err()
+    );
+    let mut wrong_type = thinking_adapter();
+    let bad = named(
+        "content_block_delta",
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":17}}),
+    );
+    assert!(
+        wrong_type
+            .push(format!("{}{}{}", anthropic_start(), start, bad).as_bytes())
+            .is_err()
+    );
+    let mut unclosed = thinking_adapter();
+    let next = named(
+        "content_block_start",
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}),
+    );
+    assert!(
+        unclosed
+            .push(format!("{}{}{}", anthropic_start(), start, next).as_bytes())
+            .is_err()
+    );
+}
+
+#[test]
+fn private_thinking_bounds_and_redacted_deltas_fail_closed() {
+    let start = named(
+        "content_block_start",
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+    );
+    let mut adapter = thinking_adapter();
+    adapter
+        .push(format!("{}{}", anthropic_start(), start).as_bytes())
+        .unwrap();
+    let fragment = named(
+        "content_block_delta",
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"x".repeat(600_000)}}),
+    );
+    adapter.push(fragment.as_bytes()).unwrap();
+    assert!(adapter.push(fragment.as_bytes()).is_err());
+    let mut adapter = thinking_adapter();
+    let redacted = named(
+        "content_block_start",
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"private"}}),
+    );
+    let delta = named(
+        "content_block_delta",
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private"}}),
+    );
+    assert!(
+        adapter
+            .push(format!("{}{}{}", anthropic_start(), redacted, delta).as_bytes())
+            .is_err()
+    );
+}
+
+#[test]
+fn structured_stream_completion_requires_a_matching_value_for_each_adapter() {
+    let schema = json!({"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false});
+    for kind in [
+        AdapterKind::ResponsesToMessages,
+        AdapterKind::ResponsesToChat,
+        AdapterKind::MessagesToChat,
+    ] {
+        let source = if kind == AdapterKind::MessagesToChat {
+            json!({"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"max_tokens":100,
+                "output_config":{"format":{"type":"json_schema","schema":schema}}})
+        } else {
+            json!({"model":"m","input":"hi","stream":true,"max_output_tokens":100,
+                "text":{"format":{"type":"json_schema","name":"code","strict":true,"schema":schema}}})
+        };
+        let request = convert_request(kind, &serde_json::to_vec(&source).unwrap()).unwrap();
+        let create = || StreamAdapter::new(kind, request.response_context.clone()).unwrap();
+        let fixture = terminal_fixture(kind);
+        let mut invalid = create();
+        let chunk = invalid.push(fixture.as_bytes()).unwrap();
+        assert!(chunk.terminal && chunk.usage_verified && chunk.events.is_empty());
+        let failure = invalid.finish().unwrap_err();
+        assert!(failure.schema_mismatch && failure.usage_verified);
+        assert_eq!(failure.path, "$.content");
+        assert!(failure.native_usage.is_some());
+        let valid = fixture.replace("Hello", r#"{\"code\":\"accepted\"}"#);
+        let mut adapter = create();
+        let (output, chunk) = feed_split(&mut adapter, &valid, valid.len() / 2);
+        assert!(chunk.terminal);
+        assert!(output.contains("accepted"));
+        if kind != AdapterKind::MessagesToChat {
+            assert!(output.contains("json_schema"));
+        }
+        adapter.finish().unwrap();
+    }
+}
+
+#[test]
+fn standalone_effort_never_emits_an_unexpected_tool() {
+    let source = json!({"model":"m","input":"hi","stream":true,"max_output_tokens":64,"reasoning":{"effort":"low"}});
+    for kind in [
+        AdapterKind::ResponsesToMessages,
+        AdapterKind::ResponsesToChat,
+        AdapterKind::MessagesToChat,
+    ] {
+        let request = if kind == AdapterKind::MessagesToChat {
+            json!({"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"max_tokens":64,
+                "thinking":{"type":"adaptive"},"output_config":{"effort":"high"}})
+        } else {
+            source.clone()
+        };
+        let context = convert_request(kind, &serde_json::to_vec(&request).unwrap())
+            .unwrap()
+            .response_context;
+        let mut adapter = StreamAdapter::new(kind, context).unwrap();
+        let event = if kind == AdapterKind::ResponsesToMessages {
+            let _ = adapter.push(anthropic_start().as_bytes()).unwrap();
+            named(
+                "content_block_start",
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"unrequested","name":"read","input":{}}}),
+            )
+        } else {
+            chat(
+                json!({"id":"chat-1","object":"chat.completion.chunk","created":10,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"unrequested","type":"function","function":{"name":"read","arguments":"{}"}}]},"finish_reason":null}]}),
+            )
+        };
+        let error = adapter.push(event.as_bytes()).unwrap_err();
+        assert_eq!(error.reason, "unexpected tool call");
+    }
+}
+
+#[test]
+fn effort_tool_stream_checks_identity_before_emitting_and_validates_the_final_turn() {
+    for kind in [
+        AdapterKind::ResponsesToMessages,
+        AdapterKind::ResponsesToChat,
+        AdapterKind::MessagesToChat,
+    ] {
+        let mut source = super::tests::mixed_tools(kind);
+        source["stream"] = json!(true);
+        let context = convert_request(kind, &serde_json::to_vec(&source).unwrap())
+            .unwrap()
+            .response_context;
+        let create = || StreamAdapter::new(kind, context.clone()).unwrap();
+        let event = |name: &str| {
+            if kind == AdapterKind::ResponsesToMessages {
+                anthropic_start()
+                    + &named(
+                        "content_block_start",
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":name,"input":{}}}),
+                    )
+            } else {
+                chat(
+                    json!({"id":"chat-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,
+                    "delta":{"tool_calls":[{"index":0,"id":"t1","type":"function","function":{"name":name,"arguments":"{}"}}]},"finish_reason":"tool_calls"}]}),
+                )
+            }
+        };
+        assert_eq!(
+            create()
+                .push(event("unlisted").as_bytes())
+                .unwrap_err()
+                .reason,
+            "unexpected tool call"
+        );
+        if kind == AdapterKind::ResponsesToMessages {
+            let private = anthropic_start()
+                + &named(
+                    "content_block_start",
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":"private"}}),
+                );
+            assert!(create().push(private.as_bytes()).is_err());
+        }
+        let mut wire = event("lookup");
+        if kind == AdapterKind::ResponsesToMessages {
+            wire.push_str(&named(
+                "content_block_stop",
+                json!({"type":"content_block_stop","index":0}),
+            ));
+            wire.push_str(&anthropic_stop("tool_use"));
+        } else {
+            wire.push_str(&chat(json!({"id":"chat-1","object":"chat.completion.chunk","model":"m","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}})));
+            wire.push_str("data: [DONE]\n\n");
+        }
+        let mut adapter = create();
+        let (output, last) = feed_split(&mut adapter, &wire, wire.len() / 2);
+        assert!(
+            last.terminal
+                && last.usage_verified
+                && output.contains("lookup")
+                && output.contains("t1")
+        );
+        adapter.finish().unwrap();
+    }
+}
+
+#[test]
+fn mixed_schema_output_does_not_emit_a_tool_before_the_terminal_check() {
+    for kind in [
+        AdapterKind::ResponsesToMessages,
+        AdapterKind::ResponsesToChat,
+    ] {
+        let mut request = super::tests::mixed_tools(kind);
+        request["stream"] = json!(true);
+        let context = convert_request(kind, &serde_json::to_vec(&request).unwrap())
+            .unwrap()
+            .response_context;
+        let mut adapter = StreamAdapter::new(kind, context).unwrap();
+        let (prefix, terminal) = if kind == AdapterKind::ResponsesToMessages {
+            (
+                anthropic_start()
+                    + &named(
+                        "content_block_start",
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                    )
+                    + &named(
+                        "content_block_delta",
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"before"}}),
+                    )
+                    + &named(
+                        "content_block_stop",
+                        json!({"type":"content_block_stop","index":0}),
+                    )
+                    + &named(
+                        "content_block_start",
+                        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"lookup","input":{}}}),
+                    )
+                    + &named(
+                        "content_block_stop",
+                        json!({"type":"content_block_stop","index":1}),
+                    ),
+                anthropic_stop("tool_use"),
+            )
+        } else {
+            (
+                chat(
+                    json!({"id":"chat-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"before"},"finish_reason":null}]}),
+                ) + &chat(
+                    json!({"id":"chat-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}),
+                ),
+                chat(
+                    json!({"id":"chat-1","object":"chat.completion.chunk","model":"m","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}),
+                ) + "data: [DONE]\n\n",
+            )
+        };
+        let mid = adapter.push(prefix.as_bytes()).unwrap();
+        assert!(!String::from_utf8_lossy(&mid.events).contains("function_call"));
+        let end = adapter.push(terminal.as_bytes()).unwrap();
+        assert!(end.terminal && end.usage_verified && end.events.is_empty());
+        assert!(adapter.finish().unwrap_err().schema_mismatch);
+    }
+}

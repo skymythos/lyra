@@ -25,6 +25,9 @@ PROTOCOLS = ["openai_chat_completions", "openai_responses", "anthropic_messages"
 PATHS = ["/v1/chat/completions", "/v1/responses", "/v1/messages"]
 SECOND_MODEL = "lyra-e2e-second"
 INCOMPLETE_INPUT = "Exercise the output token limit"
+TOOL_NAME = "fixture_lookup"
+TOOL_ID = "call_fixture"
+TOOL_RESULT = "fixture-tool-result"
 
 
 class Supplier(BaseHTTPRequestHandler):
@@ -52,6 +55,20 @@ class Supplier(BaseHTTPRequestHandler):
         router = "Extract task features only" in json.dumps(body)
         text = json.dumps({"task_type": "general", "difficulty": "low", "continuity": "new_task",
                            "preferred_capabilities": ["general"], "uncertainty": "low"}) if router else "lyra answer"
+        tool_turn = any(tool.get("name") == TOOL_NAME for tool in body.get("tools", []))
+        followup = False
+        if tool_turn:
+            if self.path.endswith("/responses"):
+                followup = any(item.get("type") == "function_call_output"
+                               and item.get("call_id") == TOOL_ID and item.get("output") == TOOL_RESULT
+                               for item in body["input"])
+            else:
+                followup = any(block.get("type") == "tool_result"
+                               and block.get("tool_use_id") == TOOL_ID and block.get("content") == TOOL_RESULT
+                               for message in body["messages"] if isinstance(message["content"], list)
+                               for block in message["content"])
+            if followup:
+                text = TOOL_RESULT
         identity = "fixture_" + uuid.uuid4().hex
         usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
         if self.path.endswith("/messages"):
@@ -83,6 +100,8 @@ class Supplier(BaseHTTPRequestHandler):
             events = [(None, {"id": identity, "object": "chat.completion.chunk", "model": body["model"], "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]}),
                       (None, {"id": identity, "object": "chat.completion.chunk", "model": body["model"], "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage}),
                       (None, "[DONE]")]
+        if tool_turn and not followup:
+            result, events = tool_response(self.path, result, events)
         if body.get("stream"):
             raw = b"".join((("event: " + event + "\n") if event else "").encode() + b"data: " +
                            (value.encode() if isinstance(value, str) else json.dumps(value).encode()) + b"\n\n" for event, value in events)
@@ -100,6 +119,28 @@ class Supplier(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+
+def tool_response(path, result, events):
+    if path.endswith("/responses"):
+        call = {"type": "function_call", "id": "fc_fixture", "call_id": TOOL_ID,
+                "name": TOOL_NAME, "arguments": "{}", "status": "completed"}
+        result["output"] = [call]
+        return result, [events[0],
+                        ("response.output_item.added", {"type": "response.output_item.added", "output_index": 0,
+                                                        "item": {**call, "status": "in_progress", "arguments": ""}}),
+                        ("response.function_call_arguments.delta", {"type": "response.function_call_arguments.delta",
+                                                                    "item_id": call["id"], "output_index": 0, "delta": "{}"}),
+                        ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": call}),
+                        ("response.completed", {"type": "response.completed", "response": result})]
+    call = {"type": "tool_use", "id": TOOL_ID, "name": TOOL_NAME, "input": {}}
+    result.update(content=[call], stop_reason="tool_use")
+    return result, [events[0],
+                    ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": call}),
+                    ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                             "delta": {"type": "input_json_delta", "partial_json": "{}"}}),
+                    events[3],
+                    ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+                                       "usage": {"output_tokens": 5}}), events[-1]]
 
 
 class Callback(BaseHTTPRequestHandler):
@@ -227,12 +268,12 @@ def assert_running_grant_revoked(public, gateway, pg, data, change):
 def assert_protocol_boundaries(gateway, pg, secret):
     before = len(Supplier.calls)
     body = {"model": "lyra/team", "input": "hello", "max_output_tokens": 100}
-    tool = {"type": "function", "name": "lookup", "parameters": {"type": "object", "properties": {}}}
+    tool = {"type": "web_search"}
     for stream in (False, True):
         status, headers, raw = call_wire(gateway, secret, "/v1/responses", {**body, "tools": [tool], "stream": stream})
         fixture.check(status == 400 and headers.get_content_type() == "application/json"
                       and json.loads(raw)["error"]["code"] == "lyra_input_unsupported",
-                      f"invalid tool request returned HTTP {status}: {raw!r}")
+                      f"hosted tool request returned HTTP {status}: {raw!r}")
         for cap in ("0", "0.10", None):
             status, _, raw = call_wire(gateway, secret, "/v1/responses", {
                 **body, "lyra": {"hard_cost_cap_usd": cap}, "stream": stream,
@@ -276,6 +317,58 @@ def assert_protocol_boundaries(gateway, pg, secret):
                       f"truncated response lost reason or usage: {response}")
         assert_execution(pg, parent, 1)
     print("PASS: stream admission, unsupported cap, opaque trace IDs, and Responses truncation", flush=True)
+
+
+def assert_composition_tool_roundtrips(gateway, pg, secret):
+    schema = {"type": "object", "properties": {}}
+    for path, session_header in [("/v1/responses", "Session-ID"), ("/v1/messages", "X-Claude-Code-Session-ID")]:
+        responses = path.endswith("/responses")
+        tool = {"type": "function", "name": TOOL_NAME, "parameters": schema}
+        if responses:
+            body = {"tools": [tool, {"type": "namespace", "name": "fixture", "tools": [{**tool, "name": "nested"}]}],
+                    "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Look up the code"}]}]}
+        else:
+            body = {"tools": [{"name": TOOL_NAME, "input_schema": schema}], "max_tokens": 100,
+                    "messages": [{"role": "user", "content": "Look up the code"}]}
+        for stream in (False, True):
+            headers = {session_header: str(uuid.uuid4()), "X-Request-ID": str(uuid.uuid4())}
+            request = {**body, "model": "lyra/team", "stream": stream}
+            before = len(Supplier.calls)
+            status, _, raw = call_wire(gateway, secret, path, request, headers)
+            fixture.check(status == 200, f"native tool request failed: {raw!r}")
+            assert_execution(pg, headers["X-Request-ID"], 2)
+            members = [member for _, member in Supplier.calls[before:]]
+            fixture.check(len(members) == 2 and not members[0].get("tools") and members[1]["tools"] == body["tools"],
+                          "candidate received native tools or the synthesizer lost tool declarations")
+            synth = members[1]["model"]
+            if stream:
+                frames = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith(b"data: ")]
+                types = [frame["type"] for frame in frames]
+                terminal = "response.completed" if responses else "message_stop"
+                fixture.check(types[-1] == terminal and types.count(terminal) == 1 and "error" not in types,
+                              f"tool stream ended incorrectly: {types}")
+                call = frames[-1]["response"]["output"][0] if responses else next(
+                    frame["content_block"] for frame in frames if frame["type"] == "content_block_start")
+            else:
+                call = json.loads(raw)["output" if responses else "content"][0]
+            fixture.check(call["name"] == TOOL_NAME and call["call_id" if responses else "id"] == TOOL_ID,
+                          f"tool call ID or name changed: {call}")
+            if responses:
+                request["input"] = body["input"] + [call, {"type": "function_call_output", "call_id": TOOL_ID, "output": TOOL_RESULT}]
+            else:
+                request["messages"] = body["messages"] + [{"role": "assistant", "content": [call]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": TOOL_ID, "content": TOOL_RESULT}]}]
+            before = len(Supplier.calls)
+            headers["X-Request-ID"] = str(uuid.uuid4())
+            status, _, raw = call_wire(gateway, secret, path, request, {**headers, session_header: str(uuid.uuid4())})
+            fixture.check(status == 409 and len(Supplier.calls) == before, "tool continuation accepted a different session")
+            headers["X-Request-ID"] = str(uuid.uuid4())
+            status, _, raw = call_wire(gateway, secret, path, request, headers)
+            fixture.check(status == 200 and TOOL_RESULT.encode() in raw, f"tool continuation lost the result: {raw!r}")
+            assert_execution(pg, headers["X-Request-ID"], 1)
+            fixture.check(len(Supplier.calls) == before + 1 and Supplier.calls[-1][1]["model"] == synth,
+                          "tool continuation did not stay with the original synthesizer")
+    print("PASS: Messages and Responses tool round trips in JSON and SSE", flush=True)
 
 
 def assert_auto_protocol_change(public, gateway, pg, data, second):
@@ -353,6 +446,7 @@ def run_cases(public, inner, gateway, pg, data, callback_token):
     fixture.api(public, "/api/v1/lyra/models/status", {"slug": "team", "enabled": True}, data["admin_token"])
     fixture.wait_until(lambda: "lyra/team" in gateway_models(gateway, data["secret"]), "Lyra enable invalidation")
     assert_protocol_boundaries(gateway, pg, data["secret"])
+    assert_composition_tool_roundtrips(gateway, pg, data["secret"])
     models = fixture.api(public, "/api/v1/supply/models", token=data["admin_token"])["items"]
     assert_auto_protocol_change(public, gateway, pg, data, next(model for model in models if model["slug"] == SECOND_MODEL))
     offers = [offer for model in models for offer in model["offers"]]

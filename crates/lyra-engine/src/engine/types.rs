@@ -333,6 +333,8 @@ pub struct ModelResponse {
     pub citations: Vec<Citation>,
     pub native_response: Value,
     pub native_stream_response: String,
+    #[serde(skip)]
+    pub output_limit_reached: bool,
     /// Present when a Responses invocation ends with the protocol's incomplete terminal state.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub responses_incomplete_details: Option<Value>,
@@ -376,6 +378,8 @@ pub struct RunRequest {
     /// Public plans use live offer projections as ranking hints. None preserves private schema5 admission.
     #[serde(skip)]
     pub(crate) auto_protocol_limits: Option<BTreeMap<String, Vec<AutoOfferLimits>>>,
+    #[serde(skip)]
+    pub(crate) tool_candidate_output_limits: BTreeMap<String, i64>,
     pub session: Option<SessionRef>,
     pub client_session: Option<ClientSessionRef>,
     pub native_headers: BTreeMap<String, String>,

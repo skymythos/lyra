@@ -6,6 +6,7 @@
 //! and usage report. Keeping it byte-oriented also makes chunk boundaries an
 //! implementation detail rather than a provider compatibility hazard.
 
+use crate::usage::{NativeTextProtocol, native_text_usage_complete};
 use serde_json::{Map, Value};
 
 pub(crate) mod transport;
@@ -58,6 +59,12 @@ pub struct ProtocolObserver {
     line_buffer: Vec<u8>,
     event_name: Option<String>,
     outcome: Option<Outcome>,
+    message_started: bool,
+    native_text_protocol: Option<NativeTextProtocol>,
+    native_final_usage: bool,
+    native_failure_usage: bool,
+    native_terminal_seen: bool,
+    native_usage_sealed: bool,
     usage: UsageSnapshot,
 }
 
@@ -66,6 +73,13 @@ impl ProtocolObserver {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn new_native_text(protocol: NativeTextProtocol) -> Self {
+        Self {
+            native_text_protocol: Some(protocol),
+            ..Self::default()
+        }
     }
 
     /// Consumes bytes from an upstream SSE body.
@@ -96,6 +110,14 @@ impl ProtocolObserver {
         &self.usage
     }
 
+    pub(crate) fn native_usage_ready(&self) -> bool {
+        self.native_text_protocol.is_none() || self.native_final_usage
+    }
+
+    pub(crate) fn native_failure_usage_ready(&self) -> bool {
+        self.native_text_protocol.is_none() || self.native_failure_usage
+    }
+
     fn observe_line(&mut self, line: &[u8], observation: &mut Observation) {
         let line = strip_line_ending(line);
         if line.is_empty() {
@@ -123,6 +145,16 @@ impl ProtocolObserver {
         let payload = trim_ascii_bytes(payload);
         if payload == b"[DONE]" {
             observation.activity = true;
+            if self
+                .native_text_protocol
+                .is_some_and(|protocol| protocol != NativeTextProtocol::Chat)
+            {
+                return;
+            }
+            if self.native_text_protocol.is_some() {
+                self.native_terminal_seen = true;
+                self.native_usage_sealed = true;
+            }
             self.record_terminal(Outcome::Success, observation);
             return;
         }
@@ -138,13 +170,172 @@ impl ProtocolObserver {
         };
 
         observation.activity = true;
-        observe_usage(&frame, &mut self.usage);
+        let kind = object.get("type").and_then(Value::as_str);
+        let event_matches = self
+            .event_name
+            .as_deref()
+            .is_none_or(|name| Some(name) == kind);
+        if let Some(protocol) = self.native_text_protocol {
+            self.observe_native_text(protocol, &frame, event_matches);
+        } else if self.message_started {
+            // Only a live Messages delta owns usage. Nested tool content and
+            // frames after message_stop cannot change the billable snapshot.
+            if self.outcome.is_none()
+                && event_matches
+                && kind == Some("message_delta")
+                && let Some(update) = object.get("usage").and_then(Value::as_object)
+            {
+                merge_usage(&mut self.usage.usage, update);
+                apply_message_input_correction(&frame, &mut self.usage.usage);
+            }
+        } else if self.outcome.is_none()
+            && event_matches
+            && kind == Some("message_start")
+            && let Some(message) = object.get("message").and_then(Value::as_object)
+        {
+            self.message_started = true;
+            observe_usage_fields(message, &mut self.usage);
+        } else {
+            observe_usage(&frame, &mut self.usage);
+        }
         observation.output_delta |= is_output_delta(object);
+        let success = self.native_text_protocol.map_or_else(
+            || is_success_terminal(self.event_name.as_deref(), object),
+            |protocol| native_success_terminal(protocol, object, event_matches),
+        );
         if is_upstream_error(self.event_name.as_deref(), object) {
             self.record_terminal(Outcome::UpstreamError, observation);
-        } else if is_success_terminal(self.event_name.as_deref(), object) {
+        } else if success {
             self.record_terminal(Outcome::Success, observation);
         }
+    }
+
+    fn observe_native_text(
+        &mut self,
+        protocol: NativeTextProtocol,
+        frame: &Value,
+        event_matches: bool,
+    ) {
+        let Some(object) = frame.as_object() else {
+            return;
+        };
+        if self.native_usage_sealed {
+            return;
+        }
+        let terminal = native_success_terminal(protocol, object, event_matches);
+        if is_upstream_error(self.event_name.as_deref(), object) {
+            let owner = match protocol {
+                NativeTextProtocol::Responses => object.get("response").and_then(Value::as_object),
+                _ => Some(object),
+            };
+            if let Some(owner) = owner {
+                let keys: &[&str] = if protocol == NativeTextProtocol::Gemini {
+                    &["usageMetadata", "usage_metadata"]
+                } else {
+                    &["usage"]
+                };
+                observe_native_usage_fields(owner, keys, &mut self.usage);
+                if let Some(usage) = keys
+                    .iter()
+                    .find_map(|key| owner.get(*key))
+                    .and_then(Value::as_object)
+                {
+                    self.native_failure_usage = native_text_usage_complete(protocol, usage);
+                    if self.native_failure_usage {
+                        self.usage.usage = usage.clone();
+                    }
+                }
+            }
+            self.native_usage_sealed = true;
+            return;
+        }
+        match protocol {
+            NativeTextProtocol::Chat => {
+                observe_native_usage_fields(object, &["usage"], &mut self.usage);
+                if (terminal || self.native_terminal_seen)
+                    && let Some(usage) = object.get("usage").and_then(Value::as_object)
+                {
+                    self.native_final_usage = native_text_usage_complete(protocol, usage);
+                    if self.native_final_usage {
+                        self.usage.usage = usage.clone();
+                    }
+                    self.native_usage_sealed = true;
+                }
+            }
+            NativeTextProtocol::Responses => {
+                let kind = object.get("type").and_then(Value::as_str);
+                if event_matches && kind.is_some_and(|kind| kind.starts_with("response.")) {
+                    if let Some(response) = object.get("response").and_then(Value::as_object) {
+                        observe_native_usage_fields(response, &["usage"], &mut self.usage);
+                        if kind == Some("response.completed")
+                            && let Some(usage) = response.get("usage").and_then(Value::as_object)
+                        {
+                            self.native_final_usage = native_text_usage_complete(protocol, usage);
+                            if self.native_final_usage {
+                                self.usage.usage = usage.clone();
+                            }
+                        }
+                    }
+                    if matches!(
+                        kind,
+                        Some("response.completed" | "response.failed" | "response.incomplete")
+                    ) {
+                        self.native_usage_sealed = true;
+                    }
+                }
+            }
+            NativeTextProtocol::Messages => {
+                if !event_matches || self.outcome.is_some() {
+                    return;
+                }
+                match object.get("type").and_then(Value::as_str) {
+                    Some("message_start") if !self.message_started => {
+                        if let Some(message) = object.get("message").and_then(Value::as_object) {
+                            self.message_started = true;
+                            observe_native_usage_fields(message, &["usage"], &mut self.usage);
+                        }
+                    }
+                    Some("message_delta") if self.message_started => {
+                        observe_native_usage_fields(object, &["usage"], &mut self.usage);
+                        if let Some(output) = object
+                            .get("usage")
+                            .and_then(Value::as_object)
+                            .and_then(|usage| usage.get("output_tokens"))
+                        {
+                            self.native_final_usage = true;
+                            self.usage
+                                .usage
+                                .insert("output_tokens".to_owned(), output.clone());
+                        }
+                        apply_message_input_correction(frame, &mut self.usage.usage);
+                    }
+                    Some("message_stop") if self.message_started => {
+                        self.native_usage_sealed = true;
+                    }
+                    _ => {}
+                }
+            }
+            NativeTextProtocol::Gemini => {
+                observe_native_usage_fields(
+                    object,
+                    &["usageMetadata", "usage_metadata"],
+                    &mut self.usage,
+                );
+                if (terminal || self.native_terminal_seen)
+                    && let Some(usage) = object
+                        .get("usageMetadata")
+                        .or_else(|| object.get("usage_metadata"))
+                        .and_then(Value::as_object)
+                {
+                    self.native_final_usage = native_text_usage_complete(protocol, usage);
+                    if self.native_final_usage {
+                        self.usage.usage = usage.clone();
+                    }
+                    self.native_usage_sealed = true;
+                }
+            }
+        }
+        self.native_terminal_seen |= terminal;
     }
 
     fn record_terminal(&mut self, outcome: Outcome, observation: &mut Observation) {
@@ -152,6 +343,24 @@ impl ProtocolObserver {
             self.outcome = Some(outcome);
             observation.terminal = Some(outcome);
         }
+    }
+}
+
+fn native_success_terminal(
+    protocol: NativeTextProtocol,
+    object: &Map<String, Value>,
+    event_matches: bool,
+) -> bool {
+    match protocol {
+        NativeTextProtocol::Chat => openai_finished(object),
+        NativeTextProtocol::Responses => {
+            event_matches
+                && object.get("type").and_then(Value::as_str) == Some("response.completed")
+        }
+        NativeTextProtocol::Messages => {
+            event_matches && object.get("type").and_then(Value::as_str) == Some("message_stop")
+        }
+        NativeTextProtocol::Gemini => gemini_finished(object),
     }
 }
 
@@ -333,22 +542,58 @@ fn gemini_finished(frame: &Map<String, Value>) -> bool {
         })
 }
 
+// A Messages start event may contain a provisional input count. Only an
+// explicit top-level delta can replace it, including a correction to zero.
+pub(crate) fn apply_message_input_correction(frame: &Value, usage: &mut Map<String, Value>) {
+    if frame.get("type").and_then(Value::as_str) == Some("message_delta")
+        && let Some(count) = frame.pointer("/usage/input_tokens").and_then(Value::as_u64)
+    {
+        usage.insert("input_tokens".into(), Value::from(count));
+    }
+}
+
+fn observe_usage_fields(object: &Map<String, Value>, snapshot: &mut UsageSnapshot) {
+    if snapshot.response_model.is_none() {
+        snapshot.response_model = ["model", "modelVersion", "model_version"]
+            .into_iter()
+            .find_map(|field| object.get(field).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(ToOwned::to_owned);
+    }
+    for field in ["usage", "usageMetadata", "usage_metadata"] {
+        if let Some(usage) = object.get(field).and_then(Value::as_object) {
+            merge_usage(&mut snapshot.usage, usage);
+        }
+    }
+}
+
+fn observe_native_usage_fields(
+    object: &Map<String, Value>,
+    usage_keys: &[&str],
+    snapshot: &mut UsageSnapshot,
+) {
+    if snapshot.response_model.is_none() {
+        snapshot.response_model = ["model", "modelVersion", "model_version"]
+            .into_iter()
+            .find_map(|field| object.get(field).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(ToOwned::to_owned);
+    }
+    if let Some(usage) = usage_keys
+        .iter()
+        .find_map(|key| object.get(*key))
+        .and_then(Value::as_object)
+    {
+        merge_usage(&mut snapshot.usage, usage);
+    }
+}
+
 fn observe_usage(value: &Value, snapshot: &mut UsageSnapshot) {
     match value {
         Value::Object(object) => {
-            if snapshot.response_model.is_none() {
-                snapshot.response_model = ["model", "modelVersion", "model_version"]
-                    .into_iter()
-                    .find_map(|field| object.get(field).and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|model| !model.is_empty())
-                    .map(ToOwned::to_owned);
-            }
-            for field in ["usage", "usageMetadata", "usage_metadata"] {
-                if let Some(usage) = object.get(field).and_then(Value::as_object) {
-                    merge_usage(&mut snapshot.usage, usage);
-                }
-            }
+            observe_usage_fields(object, snapshot);
             for child in object.values() {
                 observe_usage(child, snapshot);
             }
@@ -387,6 +632,7 @@ fn merge_usage(destination: &mut Map<String, Value>, source: &Map<String, Value>
 #[cfg(test)]
 mod tests {
     use super::{Outcome, ProtocolObserver};
+    use crate::usage::NativeTextProtocol;
     use serde_json::json;
 
     #[test]
@@ -543,6 +789,33 @@ data: {"type":"response.incomplete"}
     }
 
     #[test]
+    fn messages_delta_corrects_only_explicit_input_counts_before_stop() {
+        let mut observer = ProtocolObserver::new();
+        let stream = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":106,\"cache_read_input_tokens\":4}}}\n\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":53,\"output_tokens\":7}}\n\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":8}}\n\n",
+            "data: {\"type\":\"other\",\"nested\":{\"type\":\"message_delta\",\"usage\":{\"input_tokens\":999}}}\n\n",
+        );
+        for chunk in stream.as_bytes().chunks(7) {
+            observer.observe(chunk);
+        }
+        assert_eq!(observer.usage().usage["input_tokens"], 53);
+        assert_eq!(observer.usage().usage["cache_read_input_tokens"], 4);
+        assert_eq!(observer.usage().usage["output_tokens"], 8);
+        observer.observe(
+            b"event: ping\ndata: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":997}}\n\n",
+        );
+        assert_eq!(observer.usage().usage["input_tokens"], 53);
+        observer.observe(b"data: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":-1}}\n\n");
+        assert_eq!(observer.usage().usage["input_tokens"], 53);
+        observer.observe(b"data: {\"type\":\"message_stop\"}\n\n");
+        observer
+            .observe(b"data: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":998}}\n\n");
+        assert_eq!(observer.usage().usage["input_tokens"], 53);
+    }
+
+    #[test]
     fn usage_is_merged_as_cumulative_raw_provider_data() {
         let mut observer = ProtocolObserver::new();
         observer.observe(
@@ -568,6 +841,121 @@ data: {"type":"response.incomplete"}
             .unwrap()
             .clone()
         );
+    }
+
+    #[test]
+    fn native_supply_sse_accepts_only_protocol_owned_usage() {
+        let mut chat = ProtocolObserver::new_native_text(NativeTextProtocol::Chat);
+        chat.observe(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"usage\":{\"prompt_tokens\":99,\"completion_tokens\":99}}]}}]}\n\n");
+        assert!(chat.usage().usage.is_empty());
+        chat.observe(b"data: {\"model\":\"chat\",\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n");
+        assert_eq!(chat.usage().usage["prompt_tokens"], 4);
+
+        let mut responses = ProtocolObserver::new_native_text(NativeTextProtocol::Responses);
+        responses.observe(b"data: {\"type\":\"response.output_item.done\",\"item\":{\"usage\":{\"input_tokens\":99}}}\n\n");
+        assert!(responses.usage().usage.is_empty());
+        assert!(!responses.native_usage_ready());
+        responses.observe(b"data: {\"type\":\"response.completed\",\"response\":{\"model\":\"responses\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n");
+        assert!(responses.native_usage_ready());
+        assert_eq!(responses.usage().usage["input_tokens"], 4);
+
+        let mut messages = ProtocolObserver::new_native_text(NativeTextProtocol::Messages);
+        messages.observe(b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"messages\",\"usage\":{\"input_tokens\":4,\"output_tokens\":0}}}\n\n");
+        messages.observe(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"usage\":{\"output_tokens\":99}}}\n\n");
+        assert!(!messages.native_usage_ready());
+        messages.observe(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2}}\n\n");
+        assert!(messages.native_usage_ready());
+        assert_eq!(messages.usage().usage["output_tokens"], 2);
+
+        let mut gemini = ProtocolObserver::new_native_text(NativeTextProtocol::Gemini);
+        gemini.observe(b"data: {\"candidates\":[{\"content\":{\"usageMetadata\":{\"promptTokenCount\":99}}}]}\n\n");
+        assert!(gemini.usage().usage.is_empty());
+        gemini.observe(
+            b"data: {\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":2}}\n\n",
+        );
+        assert_eq!(gemini.usage().usage["promptTokenCount"], 4);
+    }
+
+    #[test]
+    fn native_supply_final_usage_is_not_filled_or_changed_by_other_frames() {
+        let mut responses = ProtocolObserver::new_native_text(NativeTextProtocol::Responses);
+        responses.observe(b"data: {\"type\":\"response.created\",\"response\":{\"usage\":{\"input_tokens\":8,\"output_tokens\":2}}}\n\n");
+        responses
+            .observe(b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{}}}\n\n");
+        assert!(!responses.native_usage_ready());
+        responses.observe(b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":99,\"output_tokens\":99}}}\n\n");
+        assert!(!responses.native_usage_ready());
+        assert_eq!(responses.usage().usage["input_tokens"], 8);
+
+        let mut responses = ProtocolObserver::new_native_text(NativeTextProtocol::Responses);
+        responses.observe(b"data: {\"type\":\"response.created\",\"response\":{\"usage\":{\"input_tokens\":99,\"output_tokens\":99}}}\n\n");
+        responses.observe(b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":8,\"output_tokens\":2}}}\n\n");
+        responses.observe(b"data: {\"type\":\"response.in_progress\",\"response\":{\"usage\":{\"input_tokens\":100}}}\n\n");
+        assert!(responses.native_usage_ready());
+        assert_eq!(responses.usage().usage["input_tokens"], 8);
+
+        let mut chat = ProtocolObserver::new_native_text(NativeTextProtocol::Chat);
+        chat.observe(b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n");
+        chat.observe(
+            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":2}}\n\n",
+        );
+        chat.observe(b"data: {\"usage\":{\"prompt_tokens\":99,\"completion_tokens\":99}}\n\n");
+        assert!(chat.native_usage_ready());
+        assert_eq!(chat.usage().usage["prompt_tokens"], 8);
+
+        let mut gemini = ProtocolObserver::new_native_text(NativeTextProtocol::Gemini);
+        gemini.observe(b"data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":8,\"candidatesTokenCount\":2}}\n\n");
+        gemini.observe(b"data: {\"usageMetadata\":{\"promptTokenCount\":99}}\n\n");
+        assert!(gemini.native_usage_ready());
+        assert_eq!(gemini.usage().usage["promptTokenCount"], 8);
+
+        let mut messages = ProtocolObserver::new_native_text(NativeTextProtocol::Messages);
+        messages.observe(b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":8,\"output_tokens\":0}}}\n\n");
+        messages.observe(b"data: [DONE]\n\n");
+        assert_eq!(messages.outcome(), None);
+        messages.observe(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2}}\n\n");
+        messages.observe(b"data: {\"type\":\"content_block_delta\",\"choices\":[{\"finish_reason\":\"stop\"}],\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n");
+        assert_eq!(messages.outcome(), None);
+        messages.observe(b"data: {\"type\":\"message_stop\"}\n\n");
+        assert_eq!(messages.outcome(), Some(Outcome::Success));
+    }
+
+    #[test]
+    fn native_supply_protocol_terminal_and_failure_usage_are_independent() {
+        for (protocol, foreign) in [
+            (
+                NativeTextProtocol::Chat,
+                b"data: {\"type\":\"response.completed\"}\n\n".as_slice(),
+            ),
+            (
+                NativeTextProtocol::Responses,
+                b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n".as_slice(),
+            ),
+            (
+                NativeTextProtocol::Messages,
+                b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n".as_slice(),
+            ),
+            (
+                NativeTextProtocol::Gemini,
+                b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n".as_slice(),
+            ),
+        ] {
+            let mut observer = ProtocolObserver::new_native_text(protocol);
+            observer.observe(foreign);
+            assert_eq!(observer.outcome(), None, "{protocol:?}");
+        }
+        for (tail, ready, expected_input) in [
+            (b"data: {\"type\":\"response.failed\",\"response\":{\"usage\":{}}}\n\n".as_slice(), false, 8),
+            (b"data: {\"type\":\"response.failed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n".as_slice(), true, 4),
+            (b"data: {\"type\":\"response.incomplete\",\"response\":{\"usage\":{\"input_tokens\":4}}}\n\n".as_slice(), false, 8),
+        ] {
+            let mut observer = ProtocolObserver::new_native_text(NativeTextProtocol::Responses);
+            observer.observe(b"data: {\"type\":\"response.created\",\"response\":{\"usage\":{\"input_tokens\":8,\"output_tokens\":3}}}\n\n");
+            observer.observe(tail);
+            assert_eq!(observer.outcome(), Some(Outcome::UpstreamError));
+            assert_eq!(observer.native_failure_usage_ready(), ready);
+            assert_eq!(observer.usage().usage["input_tokens"], expected_input);
+        }
     }
 
     #[test]

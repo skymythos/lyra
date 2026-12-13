@@ -59,7 +59,7 @@ fn context_accepts_atomic_protocols_but_still_rejects_media_tasks() {
 }
 #[test]
 fn native_tool_history_stays_in_router_projection() {
-    let root = json!({"input":[{"type":"reasoning"},{"type":"function_call","name":"lookup","arguments":"{}"},{"type":"function_call_output","output":"ok"}]});
+    let root = json!({"input":[{"type":"reasoning"},{"type":"function_call","name":"lookup","arguments":"{}"},{"type":"function_call_output","output":[{"type":"input_text","text":"ok"}]}]});
     let (input, preset) = input::normalize(&root, "openai_responses").unwrap();
     assert_eq!(preset, "auto");
     assert!(input.contains("assistant tool lookup: {}"));
@@ -237,26 +237,93 @@ fn responses_request(body: Value, session: bool) -> Request {
 }
 
 #[tokio::test]
-async fn composition_responses_tool_rejection_matches_json_and_sse() {
+async fn composition_responses_invalid_tool_rejection_matches_json_and_sse() {
     let options = Arc::new(options());
-    for streaming in [false, true] {
-        let response = execute(
-            State(options.clone()),
-            responses_request(
-                json!({
-                    "model":"lyra/team","input":"hi","stream":streaming,
-                    "tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]
-                }),
-                false,
-            ),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(response.headers()["content-type"], "application/json");
-        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["code"], "lyra_input_unsupported");
+    for tool in [
+        json!({"type":"web_search"}),
+        json!({"type":"namespace","tools":[{"type":"function","name":"lookup","parameters":{}}]}),
+        json!({"type":"function","name":"lookup","parameters":null}),
+    ] {
+        for streaming in [false, true] {
+            let response = execute(
+                State(options.clone()),
+                responses_request(
+                    json!({
+                        "model":"lyra/team","input":"hi","stream":streaming,
+                        "tools":[tool]
+                    }),
+                    false,
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response.headers()["content-type"], "application/json");
+            let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"]["code"], "lyra_input_unsupported");
+        }
     }
+}
+
+#[test]
+fn composition_tool_candidates_use_projected_supply_and_key_limits() {
+    let context = json!({
+        "provider_id":"p","request_id":"r","delegation":"cap",
+        "authorized_models":["smaller","larger","legacy","synth"],
+        "max_output_tokens":512,
+        "model_metadata":{
+            "smaller":{"max_output_tokens":128},"larger":{"max_output_tokens":8192},
+            "legacy":{"max_output_tokens":0},"synth":{"max_output_tokens":16384}
+        },
+        "model_protocols":{
+            "smaller":["openai_responses"],"larger":["openai_responses"],
+            "legacy":["openai_responses"],"synth":["openai_responses"]
+        },
+        "configuration":{"lyra_enabled":true,"lyra_models_raw":
+            r#"{"lyra/team":{"version":1,"source":"custom","candidate_models":["smaller","larger","legacy"],"synthesizer_model":"synth"}}"#
+        }
+    });
+    let root = json!({"model":"lyra/team","input":"hi","max_output_tokens":64,
+        "tools":[{"type":"function","name":"lookup","parameters":{}}]});
+    let headers = axum::http::HeaderMap::new();
+    let run = prepare::prepare("/v1/responses", &headers, &context, root)
+        .unwrap()
+        .run;
+    assert_eq!(run.tool_candidate_output_limits.len(), 2);
+    assert_eq!(run.tool_candidate_output_limits["smaller"], 128);
+    assert_eq!(run.tool_candidate_output_limits["larger"], 512);
+    assert_eq!(run.max_output_tokens, 64);
+    assert!(
+        serde_json::to_value(run)
+            .unwrap()
+            .get("tool_candidate_output_limits")
+            .is_none()
+    );
+}
+
+#[test]
+fn legacy_cross_protocol_composition_does_not_discard_client_tools() {
+    let context = json!({
+        "provider_id":"p","request_id":"r","delegation":"cap",
+        "authorized_models":["synth"],"model_protocols":{"synth":["anthropic_messages"]},
+        "configuration":{"lyra_enabled":true,"lyra_models_raw":
+            r#"{"lyra/team":{"version":1,"source":"custom","candidate_models":[],"synthesizer_model":"synth"}}"#
+        }
+    });
+    let headers = axum::http::HeaderMap::new();
+    let mut request = json!({"model":"lyra/team","input":"hi"});
+    assert_eq!(
+        prepare::prepare("/v1/responses", &headers, &context, request.clone())
+            .unwrap()
+            .run
+            .execution_version,
+        8,
+    );
+    request["tools"] = json!([{"type":"function","name":"lookup","parameters":{}}]);
+    assert_eq!(
+        prepare::prepare("/v1/responses", &headers, &context, request).err(),
+        Some("invalid_request"),
+    );
 }
 
 #[derive(Default)]

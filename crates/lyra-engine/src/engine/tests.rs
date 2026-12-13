@@ -553,7 +553,7 @@ fn native_tools_validate_all_protocols_and_last_turn_semantics() {
         ),
         (
             "openai_responses",
-            json!({"input":[{"type":"function_call"},{"type":"function_call_output"}],"tools":[{"type":"namespace","tools":[{"type":"function","name":"echo","parameters":{}}]}]}),
+            json!({"input":[{"type":"function_call"},{"type":"function_call_output"}],"tools":[{"type":"namespace","name":"cli","tools":[{"type":"function","name":"echo","parameters":{}}]}]}),
         ),
         (
             "anthropic_messages",
@@ -977,34 +977,151 @@ fn candidate_hash_encoding_preserves_go_field_order_null_and_html() {
 }
 #[tokio::test]
 async fn v9_composition_continuation_only_runs_bound_synthesizer() {
-    let store = Arc::new(ClientStore::default());
-    let (e, _) = engine(|_, i| async move {
-        if i.role == Role::Synthesizer {
-            assert!(i.allow_native_tools)
-        } else {
-            assert!(i.native_request.is_null())
-        }
-        response("answer")
-    });
-    let e = e.with_client_session_store(store.clone());
-    let first = v9(composition(2));
-    assert_eq!(
-        e.run(RunContext::default(), first.clone()).await.error,
-        None
-    );
-    let (e, _) = engine(|_, i| async move {
-        assert_eq!(i.role, Role::Synthesizer);
-        assert!(i.panel_outputs.is_empty());
-        response("continued")
-    });
-    let e = e.with_client_session_store(store);
-    let mut next = first;
-    next.native_request["messages"] =
-        json!([{"role":"assistant","tool_calls":[]},{"role":"tool","content":"ok"}]);
-    let out = e.run(RunContext::default(), next).await;
-    assert_eq!(out.error, None);
-    assert_eq!(out.result.execution.attempts.len(), 1);
+    let chat = v9(composition(2));
+    let mut responses = chat.clone();
+    responses.public_protocol = "openai_responses".into();
+    responses.attempt_protocols = Some(BTreeMap::from_iter(
+        ["model-0", "model-1", "synth"].map(|model| (model.into(), "openai_responses".into())),
+    ));
+    responses.native_request = json!({"input":"question","tools":[{"type":"namespace","name":"cli","tools":[{"type":"function","name":"echo","parameters":{}}]}]});
+    for (mut request, field, history) in [
+        (
+            chat,
+            "messages",
+            json!([{"role":"assistant","tool_calls":[]},{"role":"tool","content":"ok"}]),
+        ),
+        (
+            responses,
+            "input",
+            json!([{"type":"function_call","name":"echo","call_id":"call_echo","arguments":"{}"},{"type":"function_call_output","call_id":"call_echo","output":"ok"}]),
+        ),
+    ] {
+        let store = Arc::new(ClientStore::default());
+        let (e, _) = engine(|_, invocation| async move {
+            if invocation.role == Role::Synthesizer {
+                assert!(invocation.allow_native_tools);
+                assert_eq!(invocation.panel_outputs.len(), 2);
+            } else {
+                assert!(invocation.native_request.is_null());
+            }
+            response("answer")
+        });
+        let e = e.with_client_session_store(store.clone());
+        assert_eq!(
+            e.run(RunContext::default(), request.clone()).await.error,
+            None
+        );
+        request.native_request[field] = history;
+        let native = request.native_request.clone();
+        let (e, _) = engine(move |_, invocation| {
+            assert_eq!(invocation.role, Role::Synthesizer);
+            assert!(invocation.panel_outputs.is_empty());
+            assert_eq!(invocation.native_request, native);
+            async { response("continued") }
+        });
+        let e = e.with_client_session_store(store);
+        let out = e.run(RunContext::default(), request).await;
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.execution.attempts.len(), 1);
+    }
 }
+#[tokio::test]
+async fn v9_tool_candidate_limits_preserve_lower_budgets_and_synthesizer_request() {
+    for (tools, configured, requested, model_limit, candidate_limit) in [
+        (true, 2048, 0, Some(8192), 2048),
+        (true, 2048, 64, Some(8192), 64),
+        (true, 2048, 0, Some(128), 128),
+        (true, 300, 8192, None, 300),
+        (true, 2048, 0, None, 0),
+        (true, 0, 8192, Some(8192), 8192),
+        (false, 2048, 8192, Some(8192), 8192),
+    ] {
+        let mut request = v9(composition(1));
+        request.max_output_tokens = requested;
+        request.use_model_output_defaults = requested == 0;
+        request.tool_candidate_output_limits = model_limit
+            .into_iter()
+            .map(|limit| ("model-0".into(), limit))
+            .collect();
+        if !tools {
+            request
+                .native_request
+                .as_object_mut()
+                .unwrap()
+                .remove("tools");
+        }
+        let native = request.native_request.clone();
+        let (engine, _) = engine(move |_, invocation| {
+            let native = native.clone();
+            async move {
+                if invocation.role == Role::Panel {
+                    assert_eq!(invocation.max_output_tokens, candidate_limit);
+                    assert_eq!(invocation.use_model_output_defaults, candidate_limit == 0);
+                    assert_eq!(invocation.instruction.contains("next tool decision"), tools);
+                    assert!(invocation.native_request.is_null());
+                } else {
+                    assert_eq!(invocation.role, Role::Synthesizer);
+                    assert_eq!(invocation.native_request, native);
+                    assert_eq!(invocation.max_output_tokens, requested);
+                    assert_eq!(invocation.use_model_output_defaults, requested == 0);
+                    assert_eq!(invocation.panel_outputs, ["ok"]);
+                }
+                response("ok")
+            }
+        });
+        let engine = engine
+            .with_client_session_store(Arc::new(ClientStore::default()))
+            .with_composition_tool_candidate_max_output_tokens(configured);
+        assert_eq!(engine.run(RunContext::default(), request).await.error, None);
+    }
+}
+
+#[tokio::test]
+async fn v9_incomplete_tool_candidates_keep_usage_and_do_not_count_toward_quorum() {
+    for only_candidate in [false, true] {
+        let (engine, _) = engine(move |_, invocation| async move {
+            match invocation.model.as_str() {
+                "model-0" => {
+                    let mut outcome = response("partial Responses advice");
+                    outcome.response.responses_incomplete_details =
+                        Some(json!({"reason":"max_output_tokens"}));
+                    outcome
+                }
+                "model-1" => {
+                    let mut outcome = response("partial Messages advice");
+                    outcome.response.output_limit_reached = true;
+                    outcome
+                }
+                "model-2" => response(" "),
+                "model-3" => response("complete advice"),
+                "synth" => {
+                    assert!(!only_candidate);
+                    assert_eq!(invocation.panel_outputs, ["complete advice"]);
+                    response("final answer")
+                }
+                model => panic!("unexpected model {model}"),
+            }
+        });
+        let engine = engine.with_client_session_store(Arc::new(ClientStore::default()));
+        let request = v9(composition(if only_candidate { 1 } else { 4 }));
+        let result = engine.run(RunContext::default(), request).await;
+        if only_candidate {
+            assert_eq!(result.error, Some(EngineError::QuorumNotMet));
+            assert_eq!(result.result.execution.status, Status::Failed);
+            assert_eq!(result.result.execution.attempts.len(), 1);
+        } else {
+            assert_eq!(result.error, None);
+            assert_eq!(result.result.execution.status, Status::Degraded);
+            assert_eq!(result.result.output, "final answer");
+            assert_eq!(result.result.execution.attempts.len(), 5);
+        }
+        for attempt in result.result.execution.attempts.iter().take(3) {
+            assert_eq!(attempt.status, AttemptStatus::Failed);
+            assert_eq!(attempt.usage.native["tokens"], 9_007_199_254_740_993_u64);
+        }
+    }
+}
+
 #[tokio::test]
 async fn output_budgets_keep_legacy_and_v8_omission_contracts() {
     for (version, budget, defaults, expected) in

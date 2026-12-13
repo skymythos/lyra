@@ -476,13 +476,19 @@ where
 
         let mut managed_search = match managed_web_search::detect(&path, replayable.body()) {
             Ok(detected) => detected,
-            Err(_) => {
+            Err(error) => {
+                let (message, code) = match error {
+                    managed_web_search::ManagedWebSearchError::MalformedRequestBody => {
+                        ("invalid JSON request body", "invalid_json")
+                    }
+                    _ => ("unsupported WebSearch tool", "unsupported_web_search_tool"),
+                };
                 return with_request_id(
                     protocol_error(
                         &path,
                         StatusCode::BAD_REQUEST,
-                        "unsupported WebSearch tool",
-                        "unsupported_web_search_tool",
+                        message,
+                        code,
                         &metadata.request_id,
                     ),
                     &metadata.request_id,
@@ -539,6 +545,28 @@ where
                 .await;
         }
 
+        let protocol_name = request_protocol(&path);
+        if snapshot.config.supply_enabled
+            && !is_decision
+            && internal.is_none()
+            && snapshot
+                .config
+                .projected_protocol_support(&requested_model, protocol_name)
+                == Some(false)
+        {
+            return self
+                .reported_error(
+                    &snapshot,
+                    &metadata,
+                    &path,
+                    started,
+                    StatusCode::FORBIDDEN,
+                    "model protocol is not available",
+                    "model_protocol_unsupported",
+                )
+                .await;
+        }
+
         if stream
             && path == "/v1/chat/completions"
             && let Some(patched) = ensure_stream_usage_hints(replayable.body())
@@ -546,7 +574,6 @@ where
             replayable.replace_body(patched);
         }
 
-        let protocol_name = request_protocol(&path);
         let protocol = ProviderProtocol::classify(protocol_name, &path);
         let layers = quota_layers(&snapshot);
         let admission = Admission {

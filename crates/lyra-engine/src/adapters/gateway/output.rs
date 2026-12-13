@@ -144,6 +144,7 @@ fn tool_item(value: &Value) -> bool {
         "tool_use"
             | "server_tool_use"
             | "function_call"
+            | "custom_tool_call"
             | "web_search_call"
             | "computer_call"
             | "code_interpreter_call"
@@ -167,7 +168,9 @@ pub(super) fn tool_output(raw: &Value, protocol: &str) -> bool {
             } else {
                 &raw["response"]
             };
-            string(&raw["type"]).starts_with("response.function_call")
+            let event = string(&raw["type"]);
+            event.starts_with("response.function_call")
+                || event.starts_with("response.custom_tool_call_input.")
                 || tool_item(&raw["item"])
                 || list(&response["output"]).iter().any(tool_item)
         }
@@ -237,6 +240,16 @@ pub(super) fn delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn responses_detects_custom_tool_items_and_input_events() {
+        for response in [
+            serde_json::json!({"output":[{"type":"custom_tool_call","call_id":"call_native"}]}),
+            serde_json::json!({"type":"response.custom_tool_call_input.delta","delta":"argument"}),
+        ] {
+            assert!(tool_output(&response, "openai_responses"));
+        }
+    }
+
     #[test]
     fn guard_rejects_split_markup_but_preserves_code() {
         let mut guard = TextGuard::default();

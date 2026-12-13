@@ -10,12 +10,13 @@ import (
 )
 
 func TestSuccessfulReservedUsageRetainsUntrustedUpstreamIDForReview(t *testing.T) {
-	for _, upstreamID := range []string{"", strings.Repeat("x", 513), "provider\x00id", " ", " provider-id", "provider\nid"} {
+	const requestID = "a1111111-1111-4111-8111-111111111111"
+	for _, upstreamID := range []string{"", requestID, strings.ToUpper(requestID), strings.Repeat("x", 513), "provider\x00id", " ", " provider-id", "provider\nid"} {
 		repo := &gatewayTestRepo{}
 		uc := NewGatewayUsecase(repo, gatewayKeyLookupStub{key: &APIKey{ID: 7, UserID: 9}}, nil, log.NewStdLogger(io.Discard))
 		raw := GatewayRawReport{
 			SchemaVersion: 3, DeliveryStatus: "completed", APIKeyID: 7,
-			RequestID: "71111111-1111-1111-1111-111111111111", UpstreamRequestID: upstreamID,
+			RequestID: requestID, UpstreamRequestID: upstreamID,
 			SupplyReservationID: "81111111-1111-1111-1111-111111111111", Model: "model", Family: "openai", Status: "success",
 			Usage: map[string]any{"input_tokens": 10, "output_tokens": 2},
 		}
@@ -66,6 +67,11 @@ func TestValidateUsageReportScopesUntrustedUpstreamIDException(t *testing.T) {
 		{"not successful", func(in *GatewayReportInput) { in.ResourceStatus, in.OK = "upstream_error", false }},
 		{"incorrect success eligibility", func(in *GatewayReportInput) { in.OK = false }},
 		{"trusted ID", func(in *GatewayReportInput) { in.UpstreamRequestID = "provider-actual" }},
+		{"echo outside review", func(in *GatewayReportInput) {
+			in.UnpriceableReason = ""
+			in.UpstreamRequestID = in.RequestID
+			in.DeliveryStatus = "completed"
+		}},
 		{"no review reason", func(in *GatewayReportInput) { in.UnpriceableReason = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

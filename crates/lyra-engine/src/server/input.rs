@@ -115,10 +115,7 @@ fn response_item(message: &Value) -> Result<String, &'static str> {
             Ok(format!("assistant tool {name}: {args}"))
         }
         "function_call_output" | "custom_tool_call_output" => {
-            let output = text(message, "output");
-            if output.is_empty() {
-                return Err("tool output");
-            }
+            let output = blocks(&message["output"], "openai_responses", false)?;
             Ok(format!("tool: {output}"))
         }
         "reasoning" => Ok("assistant: [reasoning history retained by final model]".into()),
@@ -162,10 +159,10 @@ fn blocks(value: &Value, protocol: &str, assistant: bool) -> Result<String, &'st
                     text(block, "name"),
                     go_display(&block["input"])
                 ),
-                ("tool_result", false) => format!(
-                    "tool result: {}",
-                    blocks(&block["content"], protocol, false)?
-                ),
+                ("tool_result", false) => match block.get("content") {
+                    Some(content) => format!("tool result: {}", blocks(content, protocol, false)?),
+                    None => "tool result:".into(),
+                },
                 ("thinking" | "redacted_thinking", true) => {
                     "[thinking history retained by final model]".into()
                 }

@@ -380,6 +380,71 @@ fn managed_search_request(path: &str, request_id: &str, body: Value) -> Request<
         .expect("gateway request")
 }
 
+#[tokio::test]
+async fn malformed_json_and_unsupported_search_keep_distinct_protocol_errors() {
+    let harness = managed_search_harness("model-1", Vec::new()).await;
+    for path in [
+        "/v1/chat/completions",
+        "/v1/responses",
+        "/v1/messages",
+        "/v1beta/models/model-1:generateContent",
+        "/v1beta/models/model-1:streamGenerateContent",
+    ] {
+        for body in [br#"{"model":"model-1","tools":[{"#.as_slice(), b"[]"] {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(AUTHORIZATION, "Bearer test-api-key")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-request-id", "request-invalid-json")
+                .body(Full::new(Bytes::copy_from_slice(body)))
+                .unwrap();
+            let response = harness.engine.handle(request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"]["code"], "invalid_json", "{path}");
+            if path == "/v1/messages" {
+                assert_eq!(body["type"], "error");
+                assert_eq!(body["error"]["type"], "invalid_request_error");
+                assert_eq!(body["request_id"], "request-invalid-json");
+            }
+        }
+
+        let response = harness
+            .engine
+            .handle(managed_search_request(
+                path,
+                "request-invalid-search",
+                json!({"model":"model-1","tools":[{"type":"web_search_preview"}]}),
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["error"]["code"], "unsupported_web_search_tool",
+            "{path}"
+        );
+
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from_static(b"{")))
+            .unwrap();
+        let response = harness.engine.handle(request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], "missing_platform_authorization");
+    }
+    assert!(harness.provider.requests.lock().unwrap().is_empty());
+    assert!(harness.queries.lock().unwrap().is_empty());
+    harness.reporter.shutdown(Duration::from_secs(1)).await;
+}
+
 async fn run_managed_search_json(
     path: &str,
     model: &str,

@@ -83,7 +83,7 @@ func supplyProjectedProtocols(provider SupplyProvider, rawProtocols []byte, expo
 			continue
 		}
 		for _, upstream := range native {
-			if entry == upstream || biz.SupplyTextConversionAllowed(entry, upstream, false) ||
+			if entry == upstream || biz.SupplyTextConversionDiscoverable(entry, upstream) ||
 				(decisionEntry && biz.SupplyDecisionConversionAllowed(entry, upstream)) {
 				result = appendUniqueSupply(result, entry)
 				break

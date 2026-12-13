@@ -627,14 +627,15 @@ const PROTOCOLS_BY_FAMILY: Record<string, string[]> = {
 }
 function deriveMockOfferProtocols(
   provider: WorkspaceSupplyProvider,
-  upstreamModel: string
+  upstreamModel: string,
+  selected: string[] = []
 ): string[] {
   const configured = Object.entries(provider.base_urls ?? {})
     .filter(([, url]) => Boolean(url))
     .flatMap(([family]) => PROTOCOLS_BY_FAMILY[family] ?? [])
   // Legacy rows carry a single protocol/base_url pair instead of base_urls.
   const protocols = configured.length > 0 ? configured : [...provider.protocols]
-  if (/embedding/i.test(upstreamModel) && protocols.includes('openai_embeddings')) {
+  if (selected.length === 0 && /embedding/i.test(upstreamModel) && protocols.includes('openai_embeddings')) {
     return ['openai_embeddings']
   }
   return protocols
@@ -966,7 +967,7 @@ export async function workspaceSupplyUpsertOffer(input: {
   const provider = findProvider(input.provider_id)
   // The full set derives from the provider's configured Base URLs; a
   // non-empty client selection narrows it, mirroring the real usecase.
-  const derived = deriveMockOfferProtocols(provider, input.upstream_model)
+  const derived = deriveMockOfferProtocols(provider, input.upstream_model, input.protocols)
   if (provider.base_urls?.openai && input.protocols?.includes('openai_decisions')) derived.push('openai_decisions')
   const protocols =
     input.protocols && input.protocols.length > 0
@@ -1166,7 +1167,7 @@ export async function workspaceSupplyImportProviderCatalog(input: {
     }
     // The full set derives from the provider's configured Base URLs; a
     // non-empty per-entry selection narrows it, mirroring the real usecase.
-    const derived = deriveMockOfferProtocols(provider, item.upstream_model)
+    const derived = deriveMockOfferProtocols(provider, item.upstream_model, item.protocols)
     if (provider.base_urls?.openai && item.protocols?.includes('openai_decisions')) derived.push('openai_decisions')
     model.offers.push({
       id: nextId('mock-o'),

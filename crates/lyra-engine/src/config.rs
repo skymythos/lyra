@@ -1,7 +1,10 @@
 use std::{path::PathBuf, time::Duration};
 
+pub const DEFAULT_COMPOSITION_TOOL_CANDIDATE_MAX_OUTPUT_TOKENS: u32 = 2048;
+
 #[derive(Clone)]
 pub struct Config {
+    pub composition_tool_candidate_max_output_tokens: u32,
     pub platform_version_url: String,
     pub platform_token: String,
     pub execution_report_url: String,

@@ -96,8 +96,12 @@ func supplyFail(c *gin.Context, err error) {
 }
 func supplyInnerFail(c *gin.Context, err error) {
 	e := apierr.From(err)
+	details := e.Details
 	status := http.StatusInternalServerError
 	switch e.Code {
+	case apierr.ModelProtocolUnsupported:
+		status = http.StatusForbidden
+		details = gin.H{"reason": "model_protocol_unsupported"}
 	case apierr.InsufficientBalance:
 		status = http.StatusPaymentRequired
 	case apierr.PermissionDenied:
@@ -111,7 +115,7 @@ func supplyInnerFail(c *gin.Context, err error) {
 	case apierr.Unauthenticated, apierr.InvalidToken:
 		status = http.StatusUnauthorized
 	}
-	c.JSON(status, gin.H{"code": e.Code, "message": e.Message, "data": nil, "details": e.Details})
+	c.JSON(status, gin.H{"code": e.Code, "message": e.Message, "data": nil, "details": details})
 }
 func supplyUserID(c *gin.Context) (int64, error) {
 	encoded := middleware.UserIDFromContext(c.Request.Context())
