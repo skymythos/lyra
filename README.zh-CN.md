@@ -10,7 +10,7 @@ crates/lyra-engine/       Complete Rust Lyra orchestration engine library
 control-plane/           Go identity, configuration, supply and settlement
   console/               React console embedded in the Go server
 deploy/                  Compose deployment and local dependency overrides
-scripts/                 Environment initialization, native development and smoke checks
+scripts/                 File configuration, native development and smoke checks
 tools/mock-llm-provider/  Local protocol test upstream
 Cargo.toml               Shared Rust workspace and release profile
 Makefile                 Product-wide build, test and deployment commands
