@@ -544,8 +544,8 @@ def run_layout(layout):
                 fixture.docker("exec", "-i", pg, "psql", "-U", fixture.PG_USER, "-d", fixture.PG_DATABASE, "-v", "ON_ERROR_STOP=1", input_bytes=migration_sql().encode())
             fixture.check(fixture.sql(pg, "SELECT value->>'keep' FROM system_configs WHERE config_key='lyra-upgrade-fixture'") == "true", "Lyra upgrade changed existing configuration")
             print("PASS: additive upgrade of legacy schema twice preserves existing configuration", flush=True)
-            public_port, inner_port, gateway_port = [fixture.port() for _ in range(3)]
-            internal_port, engine_port = (fixture.port(), fixture.port()) if layout == "split" else (None, None)
+            public_port, inner_port, gateway_port = [fixture.reserve_port(stack) for _ in range(3)]
+            internal_port, engine_port = (fixture.reserve_port(stack), fixture.reserve_port(stack)) if layout == "split" else (None, None)
             public, inner, gateway = [f"http://127.0.0.1:{port}" for port in
                                       (public_port, inner_port, gateway_port)]
             callback = secrets.token_hex(32)

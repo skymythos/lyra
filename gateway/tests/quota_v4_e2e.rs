@@ -31,7 +31,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{TcpListener, TcpStream},
     process::{Child, Command},
     sync::oneshot,
@@ -73,7 +73,9 @@ impl<'a> IdentitySeed<'a> {
 }
 
 struct GatewayProcess {
-    child: Child,
+    _child: Child,
+    port: u16,
+    metrics_port: u16,
     platform_task: JoinHandle<()>,
     reports: Arc<AtomicUsize>,
     _config_dir: tempfile::TempDir,
@@ -81,7 +83,6 @@ struct GatewayProcess {
 
 impl Drop for GatewayProcess {
     fn drop(&mut self) {
-        let _ = self.child.start_kill();
         self.platform_task.abort();
     }
 }
@@ -100,16 +101,15 @@ async fn gateway_starts_without_platform_quota_sync() {
         .get_host_port_ipv4(REDIS_PORT)
         .await
         .expect("Redis mapped port");
-    let gateway_port = free_port();
-    let metrics_port = free_port();
-    let mut gateway = spawn_gateway(
-        gateway_port,
-        metrics_port,
-        &format!("{host}:{redis_port}"),
-        "quota-v4-e2e/one",
-    );
-
-    wait_for_health(gateway_port, &mut gateway.child).await;
+    let gateway = spawn_gateway(&format!("{host}:{redis_port}"), "quota-v4-e2e/one").await;
+    for port in [gateway.port, gateway.metrics_port] {
+        assert_eq!(
+            StdTcpListener::bind(("127.0.0.1", port))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+    }
 }
 
 #[tokio::test]
@@ -127,20 +127,12 @@ async fn real_http_request_is_coordinated_directly_through_redis() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let credential = "e2e-api-key";
     seed_identity(&redis_addr, credential, provider_port, 100, 2_000_000, 10).await;
 
-    let gateway_port = free_port();
-    let metrics_port = free_port();
-    let mut gateway = spawn_gateway(
-        gateway_port,
-        metrics_port,
-        &redis_addr,
-        "quota-v4-e2e/direct-redis",
-    );
-    wait_for_health(gateway_port, &mut gateway.child).await;
+    let gateway = spawn_gateway(&redis_addr, "quota-v4-e2e/direct-redis").await;
+    let gateway_port = gateway.port;
 
     let status = post_chat(gateway_port, credential, 1).await;
     assert_eq!(
@@ -190,20 +182,13 @@ async fn two_gateways_use_input_fallback_when_total_tpm_is_tight() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let credential = "incident-api-key";
     seed_identity(&redis_addr, credential, provider_port, 100, 2_000_000, 10).await;
     seed_tpm_pressure(&redis_addr, 1_900_000, 100_000, 70_000).await;
 
-    let port_one = free_port();
-    let port_two = free_port();
-    let metrics_one = free_port();
-    let metrics_two = free_port();
-    let mut one = spawn_gateway(port_one, metrics_one, &redis_addr, "quota-v4-e2e/one");
-    let mut two = spawn_gateway(port_two, metrics_two, &redis_addr, "quota-v4-e2e/two");
-    wait_for_health(port_one, &mut one.child).await;
-    wait_for_health(port_two, &mut two.child).await;
+    let (one, two) = spawn_pair(&redis_addr, "quota-v4-e2e").await;
+    let (port_one, port_two) = (one.port, two.port);
 
     let content = "x".repeat(179_000);
     let (first, second) = tokio::join!(
@@ -216,12 +201,12 @@ async fn two_gateways_use_input_fallback_when_total_tpm_is_tight() {
         "second instance must use the shared input guard"
     );
     assert!(
-        metrics_text(metrics_one)
+        metrics_text(one.metrics_port)
             .await
             .contains("mode=\"input_fallback\"")
     );
     assert!(
-        metrics_text(metrics_two)
+        metrics_text(two.metrics_port)
             .await
             .contains("mode=\"input_fallback\"")
     );
@@ -243,18 +228,13 @@ async fn hard_tpm_exhaustion_rejects_new_requests_on_both_instances() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let credential = "hard-limit-api-key";
     seed_identity(&redis_addr, credential, provider_port, 100, 2_000_000, 10).await;
     seed_tpm_pressure(&redis_addr, 2_000_000, 2_100_000, 0).await;
 
-    let port_one = free_port();
-    let port_two = free_port();
-    let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-hard/one");
-    let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-hard/two");
-    wait_for_health(port_one, &mut one.child).await;
-    wait_for_health(port_two, &mut two.child).await;
+    let (one, two) = spawn_pair(&redis_addr, "quota-v4-hard").await;
+    let (port_one, port_two) = (one.port, two.port);
 
     let (first, second) = tokio::join!(
         post_chat(port_one, credential, 1),
@@ -281,35 +261,17 @@ async fn concurrency_rejection_does_not_interrupt_inflight_request() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider_with_config(
-        provider_port,
-        ProviderConfig {
-            first_token_delay: Duration::from_secs(2),
-            token_interval: Duration::from_millis(20),
-            output_tokens: 2,
-        },
-    )
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig {
+        first_token_delay: Duration::from_secs(2),
+        token_interval: Duration::from_millis(20),
+        output_tokens: 2,
+    })
     .await;
     let credential = "concurrency-api-key";
     seed_identity(&redis_addr, credential, provider_port, 100, 2_000_000, 1).await;
 
-    let port_one = free_port();
-    let port_two = free_port();
-    let mut one = spawn_gateway(
-        port_one,
-        free_port(),
-        &redis_addr,
-        "quota-v4-concurrency/one",
-    );
-    let mut two = spawn_gateway(
-        port_two,
-        free_port(),
-        &redis_addr,
-        "quota-v4-concurrency/two",
-    );
-    wait_for_health(port_one, &mut one.child).await;
-    wait_for_health(port_two, &mut two.child).await;
+    let (one, two) = spawn_pair(&redis_addr, "quota-v4-concurrency").await;
+    let (port_one, port_two) = (one.port, two.port);
 
     let first_credential = credential.to_owned();
     let first = tokio::spawn(async move { post_chat_stream(port_one, &first_credential).await });
@@ -336,17 +298,12 @@ async fn rpm_is_globally_exact_across_two_instances() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let credential = "rpm-api-key";
     seed_identity(&redis_addr, credential, provider_port, 2, 2_000_000, 10).await;
 
-    let port_one = free_port();
-    let port_two = free_port();
-    let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-rpm/one");
-    let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-rpm/two");
-    wait_for_health(port_one, &mut one.child).await;
-    wait_for_health(port_two, &mut two.child).await;
+    let (one, two) = spawn_pair(&redis_addr, "quota-v4-rpm").await;
+    let (port_one, port_two) = (one.port, two.port);
 
     let (first, second) = tokio::join!(
         post_chat(port_one, credential, 1),
@@ -375,17 +332,12 @@ async fn api_key_limit_constrains_only_its_api_key() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let credential = "user-rpm-api-key";
     seed_identity_limits(&redis_addr, credential, provider_port, (100, 2_000_000, 10)).await;
 
-    let port_one = free_port();
-    let port_two = free_port();
-    let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-user/one");
-    let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-user/two");
-    wait_for_health(port_one, &mut one.child).await;
-    wait_for_health(port_two, &mut two.child).await;
+    let (one, two) = spawn_pair(&redis_addr, "quota-v4-user").await;
+    let (port_one, port_two) = (one.port, two.port);
 
     assert_eq!(post_chat(port_one, credential, 1).await, 200);
     wait_for_provider_requests(provider_port, 1).await;
@@ -409,8 +361,7 @@ async fn different_api_keys_keep_independent_rpm_ledgers_across_two_instances() 
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let mut first_seed = IdentitySeed::active("independent-key-one", 101);
     first_seed.apikey_limits.0 = 1;
     let mut second_seed = IdentitySeed::active("independent-key-two", 102);
@@ -418,12 +369,8 @@ async fn different_api_keys_keep_independent_rpm_ledgers_across_two_instances() 
     seed_identity_config(&redis_addr, provider_port, &first_seed).await;
     seed_identity_config(&redis_addr, provider_port, &second_seed).await;
 
-    let port_one = free_port();
-    let port_two = free_port();
-    let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-multi-key/one");
-    let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-multi-key/two");
-    wait_for_health(port_one, &mut one.child).await;
-    wait_for_health(port_two, &mut two.child).await;
+    let (one, two) = spawn_pair(&redis_addr, "quota-v4-multi-key").await;
+    let (port_one, port_two) = (one.port, two.port);
 
     let (first, second) = tokio::join!(
         post_chat(port_one, first_seed.credential, 1),
@@ -462,8 +409,7 @@ async fn different_api_keys_hold_independent_rpm_across_two_instances() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let mut first_seed = IdentitySeed::active("shared-rpm-key-one", 106);
     first_seed.apikey_limits.0 = 1;
     let mut second_seed = IdentitySeed::active("shared-rpm-key-two", 107);
@@ -471,22 +417,8 @@ async fn different_api_keys_hold_independent_rpm_across_two_instances() {
     seed_identity_config(&redis_addr, provider_port, &first_seed).await;
     seed_identity_config(&redis_addr, provider_port, &second_seed).await;
 
-    let port_one = free_port();
-    let port_two = free_port();
-    let mut one = spawn_gateway(
-        port_one,
-        free_port(),
-        &redis_addr,
-        "quota-v4-shared-rpm/one",
-    );
-    let mut two = spawn_gateway(
-        port_two,
-        free_port(),
-        &redis_addr,
-        "quota-v4-shared-rpm/two",
-    );
-    wait_for_health(port_one, &mut one.child).await;
-    wait_for_health(port_two, &mut two.child).await;
+    let (one, two) = spawn_pair(&redis_addr, "quota-v4-shared-rpm").await;
+    let (port_one, port_two) = (one.port, two.port);
 
     let (first, second) = tokio::join!(
         post_chat_response(port_one, first_seed.credential, 1),
@@ -515,15 +447,11 @@ async fn different_api_keys_hold_independent_concurrency_across_two_instances() 
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider_with_config(
-        provider_port,
-        ProviderConfig {
-            first_token_delay: Duration::from_secs(2),
-            token_interval: Duration::from_millis(20),
-            output_tokens: 2,
-        },
-    )
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig {
+        first_token_delay: Duration::from_secs(2),
+        token_interval: Duration::from_millis(20),
+        output_tokens: 2,
+    })
     .await;
     let mut first_seed = IdentitySeed::active("shared-user-key-one", 111);
     first_seed.apikey_limits.2 = 1;
@@ -532,22 +460,8 @@ async fn different_api_keys_hold_independent_concurrency_across_two_instances() 
     seed_identity_config(&redis_addr, provider_port, &first_seed).await;
     seed_identity_config(&redis_addr, provider_port, &second_seed).await;
 
-    let port_one = free_port();
-    let port_two = free_port();
-    let mut one = spawn_gateway(
-        port_one,
-        free_port(),
-        &redis_addr,
-        "quota-v4-shared-user/one",
-    );
-    let mut two = spawn_gateway(
-        port_two,
-        free_port(),
-        &redis_addr,
-        "quota-v4-shared-user/two",
-    );
-    wait_for_health(port_one, &mut one.child).await;
-    wait_for_health(port_two, &mut two.child).await;
+    let (one, two) = spawn_pair(&redis_addr, "quota-v4-shared-user").await;
+    let (port_one, port_two) = (one.port, two.port);
 
     let first_credential = first_seed.credential.to_owned();
     let inflight = tokio::spawn(async move { post_chat_stream(port_one, &first_credential).await });
@@ -573,8 +487,7 @@ async fn financial_limits_return_precise_402_without_calling_provider() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
 
     let mut quota = IdentitySeed::active("finance-quota-key", 201);
     quota.status = "quota_exceeded";
@@ -613,14 +526,8 @@ async fn financial_limits_return_precise_402_without_calling_provider() {
         seed_identity_config(&redis_addr, provider_port, seed).await;
     }
 
-    let gateway_port = free_port();
-    let mut gateway = spawn_gateway(
-        gateway_port,
-        free_port(),
-        &redis_addr,
-        "quota-v4-finance/all",
-    );
-    wait_for_health(gateway_port, &mut gateway.child).await;
+    let gateway = spawn_gateway(&redis_addr, "quota-v4-finance/all").await;
+    let gateway_port = gateway.port;
 
     for (seed, code, message) in &cases {
         let response = post_chat_response(gateway_port, seed.credential, 1).await;
@@ -650,18 +557,13 @@ async fn elastic_rpm_is_bounded_once_globally_not_per_instance() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let credential = "elastic-rpm-api-key";
     seed_identity(&redis_addr, credential, provider_port, 20, 2_000_000, 10).await;
     seed_rpm_pressure(&redis_addr, 20).await;
 
-    let port_one = free_port();
-    let port_two = free_port();
-    let mut one = spawn_gateway(port_one, free_port(), &redis_addr, "quota-v4-elastic/one");
-    let mut two = spawn_gateway(port_two, free_port(), &redis_addr, "quota-v4-elastic/two");
-    wait_for_health(port_one, &mut one.child).await;
-    wait_for_health(port_two, &mut two.child).await;
+    let (one, two) = spawn_pair(&redis_addr, "quota-v4-elastic").await;
+    let (port_one, port_two) = (one.port, two.port);
 
     assert_eq!(post_chat(port_one, credential, 1).await, 200);
     wait_for_provider_requests(provider_port, 1).await;
@@ -685,14 +587,12 @@ async fn redis_uncertainty_is_503_and_never_calls_provider() {
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let credential = "redis-fault-api-key";
     seed_identity(&redis_addr, credential, provider_port, 1, 2_000_000, 10).await;
 
-    let gateway_port = free_port();
-    let mut gateway = spawn_gateway(gateway_port, free_port(), &redis_addr, "quota-v4-fault/one");
-    wait_for_health(gateway_port, &mut gateway.child).await;
+    let gateway = spawn_gateway(&redis_addr, "quota-v4-fault/one").await;
+    let gateway_port = gateway.port;
     assert_eq!(post_chat(gateway_port, credential, 1).await, 200);
     wait_for_provider_requests(provider_port, 1).await;
     redis.stop().await.expect("stop Redis Testcontainer");
@@ -722,19 +622,12 @@ async fn projected_limit_change_preserves_pending_usage_without_platform_sync() 
         .await
         .expect("Redis mapped port");
     let redis_addr = format!("{host}:{redis_port}");
-    let provider_port = free_port();
-    let provider_shutdown = spawn_provider(provider_port).await;
+    let (provider_port, provider_shutdown) = spawn_provider(ProviderConfig::default()).await;
     let credential = "config-change-api-key";
     seed_identity(&redis_addr, credential, provider_port, 1, 2_000_000, 10).await;
 
-    let gateway_port = free_port();
-    let mut gateway = spawn_gateway(
-        gateway_port,
-        free_port(),
-        &redis_addr,
-        "quota-v4-config/one",
-    );
-    wait_for_health(gateway_port, &mut gateway.child).await;
+    let gateway = spawn_gateway(&redis_addr, "quota-v4-config/one").await;
+    let gateway_port = gateway.port;
     assert_eq!(post_chat(gateway_port, credential, 1).await, 200);
     wait_for_provider_requests(provider_port, 1).await;
 
@@ -747,33 +640,36 @@ async fn projected_limit_change_preserves_pending_usage_without_platform_sync() 
     let _ = provider_shutdown.send(());
 }
 
-fn spawn_gateway(
-    gateway_port: u16,
-    metrics_port: u16,
-    redis_addr: &str,
-    instance_id: &str,
-) -> GatewayProcess {
+async fn spawn_pair(redis_addr: &str, prefix: &str) -> (GatewayProcess, GatewayProcess) {
+    let one = format!("{prefix}/one");
+    let two = format!("{prefix}/two");
+    tokio::join!(
+        spawn_gateway(redis_addr, &one),
+        spawn_gateway(redis_addr, &two)
+    )
+}
+
+async fn spawn_gateway(redis_addr: &str, instance_id: &str) -> GatewayProcess {
     let (platform_url, platform_task, reports) = spawn_platform_ack();
     let config_dir = tempfile::tempdir().expect("create Gateway fixture config directory");
-    let config = GatewayFixtureConfig {
-        gateway_port,
+    let RunningGateway {
+        child,
+        port,
         metrics_port,
+        ..
+    } = GatewayFixtureConfig {
         redis_addr,
         instance_prefix: &instance_id.replace('/', "-"),
         usage_report_url: &platform_url,
         quota_sync_interval: "10ms",
         shutdown_timeout: "10s",
     }
-    .write(config_dir.path());
-    let child = Command::new(env!("CARGO_BIN_EXE_tclaw-gateway"))
-        .kill_on_drop(true)
-        .env_clear()
-        .arg("--config")
-        .arg(config)
-        .spawn()
-        .expect("spawn Gateway");
+    .start(config_dir.path())
+    .await;
     GatewayProcess {
-        child,
+        _child: child,
+        port,
+        metrics_port,
         platform_task,
         reports,
         _config_dir: config_dir,
@@ -781,8 +677,6 @@ fn spawn_gateway(
 }
 
 struct GatewayFixtureConfig<'a> {
-    gateway_port: u16,
-    metrics_port: u16,
     redis_addr: &'a str,
     instance_prefix: &'a str,
     usage_report_url: &'a str,
@@ -790,7 +684,83 @@ struct GatewayFixtureConfig<'a> {
     shutdown_timeout: &'a str,
 }
 
+struct RunningGateway {
+    child: Child,
+    port: u16,
+    metrics_port: u16,
+    stderr: JoinHandle<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct BoundListener {
+    listener: String,
+    bound_addr: std::net::SocketAddr,
+}
+
 impl GatewayFixtureConfig<'_> {
+    async fn start(&self, directory: &Path) -> RunningGateway {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tclaw-gateway"))
+            .kill_on_drop(true)
+            .env_clear()
+            .arg("--config")
+            .arg(self.write(directory))
+            .current_dir(directory)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn Gateway");
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let (ready, ports) = oneshot::channel();
+        let stderr = tokio::spawn(async move {
+            let mut ready = Some(ready);
+            let (mut proxy, mut metrics) = (None, None);
+            let mut tail = std::collections::VecDeque::new();
+            while let Some(line) = lines.next_line().await.expect("read Gateway stderr") {
+                eprintln!("{line}");
+                if ready.is_some()
+                    && let Ok(event) = serde_json::from_str::<BoundListener>(&line)
+                {
+                    let addr = event.bound_addr;
+                    assert_eq!(addr.ip(), std::net::Ipv4Addr::LOCALHOST);
+                    assert_ne!(addr.port(), 0);
+                    match event.listener.as_str() {
+                        "Proxy" => proxy = Some(addr.port()),
+                        "Metrics" => metrics = Some(addr.port()),
+                        _ => continue,
+                    }
+                    if let (Some(proxy), Some(metrics)) = (proxy, metrics) {
+                        let _ = ready.take().unwrap().send((proxy, metrics));
+                    }
+                }
+                if tail.len() == 32 {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
+            }
+            tail.make_contiguous().join("\n")
+        });
+        let (port, metrics_port) = timeout(Duration::from_secs(10), ports)
+            .await
+            .expect("Gateway listener timeout")
+            .expect("Gateway closed stderr before announcing both listeners");
+        assert_ne!(port, metrics_port);
+        timeout(Duration::from_secs(10), async {
+            assert_eq!(http_status(port, "/ready").await, Some(200));
+            assert_eq!(http_status(metrics_port, "/metrics").await, Some(200));
+        })
+        .await
+        .expect("Gateway health timeout");
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "Gateway exited during startup"
+        );
+        RunningGateway {
+            child,
+            port,
+            metrics_port,
+            stderr,
+        }
+    }
+
     fn write(&self, directory: &Path) -> PathBuf {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -809,7 +779,7 @@ impl GatewayFixtureConfig<'_> {
             "version": 1,
             "mode": "ai-gateway",
             "gateway": {
-                "listen": format!("127.0.0.1:{}", self.gateway_port),
+                "listen": "127.0.0.1:0",
                 "instance_prefix": self.instance_prefix,
                 "quota_sync_interval": self.quota_sync_interval,
                 "shutdown_timeout": self.shutdown_timeout,
@@ -821,8 +791,8 @@ impl GatewayFixtureConfig<'_> {
                 "usage_report_url": self.usage_report_url,
                 "hydrate_enabled": false,
             },
-            "log": {"level": "error"},
-            "observability": {"metrics_listen": format!("127.0.0.1:{}", self.metrics_port)},
+            "log": {"level": "info"},
+            "observability": {"metrics_listen": "127.0.0.1:0"},
         });
         let path = directory.join("gateway.yaml");
         fs::write(&path, config.to_string()).expect("write Gateway fixture config");
@@ -874,14 +844,11 @@ fn spawn_platform_ack() -> (String, JoinHandle<()>, Arc<AtomicUsize>) {
     (format!("http://{address}/usage/report"), task, reports)
 }
 
-async fn spawn_provider(port: u16) -> oneshot::Sender<()> {
-    spawn_provider_with_config(port, ProviderConfig::default()).await
-}
-
-async fn spawn_provider_with_config(port: u16, config: ProviderConfig) -> oneshot::Sender<()> {
-    let listener = TcpListener::bind(("127.0.0.1", port))
+async fn spawn_provider(config: ProviderConfig) -> (u16, oneshot::Sender<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("bind mock provider");
+    let port = listener.local_addr().unwrap().port();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     tokio::spawn(async move {
         mock_llm_provider::listen(listener, config, async {
@@ -890,7 +857,7 @@ async fn spawn_provider_with_config(port: u16, config: ProviderConfig) -> onesho
         .await
         .expect("mock provider server");
     });
-    shutdown_tx
+    (port, shutdown_tx)
 }
 
 async fn wait_for_provider_active(port: u16, expected: i64) {
@@ -1221,30 +1188,6 @@ async fn post_chat_stream(port: u16, credential: &str) -> u16 {
     http_request(port, &request)
         .await
         .expect("Gateway streaming HTTP response")
-}
-
-fn free_port() -> u16 {
-    StdTcpListener::bind("127.0.0.1:0")
-        .expect("reserve local port")
-        .local_addr()
-        .expect("reserved address")
-        .port()
-}
-
-async fn wait_for_health(port: u16, child: &mut Child) {
-    timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(status) = child.try_wait().expect("inspect Gateway process") {
-                panic!("Gateway exited before health check: {status}");
-            }
-            if http_status(port, "/health").await == Some(200) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("Gateway health timeout");
 }
 
 async fn http_status(port: u16, path: &str) -> Option<u16> {

@@ -13,7 +13,7 @@ import uuid
 from test_usage_settlement_e2e import (
     SCHEMA, PG_IMAGE, REDIS_IMAGE, PG_USER, PG_DATABASE,
     MODEL_SLUG, UPSTREAM_MODEL, ManagedServer, ProviderHandler,
-    api, check, container_port, docker, fixture_binaries, gateway_config, healthy, platform_config, port,
+    api, check, container_port, docker, fixture_binaries, gateway_config, healthy, platform_config, reserve_port,
     process, provision, stop_process, wait_until, write_config,
 )
 
@@ -120,7 +120,7 @@ def main():
                    "-v", "ON_ERROR_STOP=1", input_bytes=SCHEMA.read_bytes())
             upstream = ManagedServer(ProviderHandler)
             servers.append(upstream)
-            public_port, inner_port, gateway_port = port(), port(), port()
+            public_port, inner_port, gateway_port = (reserve_port(stack) for _ in range(3))
             public, inner, gateway = (f"http://127.0.0.1:{p}" for p in (public_port, inner_port, gateway_port))
             callback_token = secrets.token_hex(32)
             platform_file = platform_config(

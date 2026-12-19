@@ -16,8 +16,8 @@ import json
 import os
 import secrets
 import shutil
-import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -29,6 +29,9 @@ import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORM = ROOT / "control-plane"
+sys.path.insert(0, str(PLATFORM / "tools"))
+from fixture_ports import reserve_port
+
 SCHEMA = PLATFORM / "migrations/001_schema.sql"
 PG_IMAGE = os.environ.get("USAGE_E2E_POSTGRES_IMAGE", "postgres:16-alpine")
 REDIS_IMAGE = os.environ.get("USAGE_E2E_REDIS_IMAGE", "redis:7-alpine")
@@ -43,12 +46,6 @@ RESERVE_PATH = "/inner/api/v1/supply/reserve-v2"
 def check(condition, message):
     if not condition:
         raise AssertionError(message)
-
-
-def port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def clean_process_env():
@@ -126,9 +123,14 @@ def sql_request(container, request_id, select):
     return sql(container, select.replace("{request_id}", valid))
 
 
+class FixtureHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+    allow_reuse_port = False
+
+
 class ManagedServer:
     def __init__(self, handler):
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.server = FixtureHTTPServer(("127.0.0.1", 0), handler)
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -744,7 +746,7 @@ def main(extra_cases=None, run_baseline=True):
                    "-v", "ON_ERROR_STOP=1", input_bytes=SCHEMA.read_bytes())
             upstream = ManagedServer(ProviderHandler)
             servers.append(upstream)
-            public_port, inner_port, gateway_port = port(), port(), port()
+            public_port, inner_port, gateway_port = (reserve_port(stack) for _ in range(3))
             public, inner, gateway = (f"http://127.0.0.1:{p}" for p in (public_port, inner_port, gateway_port))
             callback_token = secrets.token_hex(32)
             platform_file = platform_config(

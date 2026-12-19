@@ -1,7 +1,7 @@
 //! Real TCP cancellation and Unix process shutdown around synchronous reports.
 
 use super::*;
-use std::{process::Stdio, sync::Mutex};
+use std::sync::Mutex;
 
 use futures_util::{future::BoxFuture, stream};
 use http_body_util::{StreamBody, combinators::UnsyncBoxBody};
@@ -249,24 +249,14 @@ async fn run_scenario(scenario: Scenario) {
         let before_report = matches!(scenario, Scenario::ShutdownBeforeReport);
         let provider = ProviderGate::new(!before_report);
         let directory = tempfile::tempdir().unwrap();
-        let gateway_port = free_port();
-        let metrics_port = free_port();
-        let config = GatewayFixtureConfig {
-            gateway_port,
-            metrics_port,
+        let RunningGateway { child: mut gateway, port: gateway_port, metrics_port, stderr } = GatewayFixtureConfig {
             redis_addr: &redis_addr,
             instance_prefix: "usage-lifecycle-fixture",
             usage_report_url: &format!("http://127.0.0.1:{}/usage/report", reports.http.port),
             quota_sync_interval: "20ms",
             shutdown_timeout: if matches!(scenario, Scenario::ShutdownDeadline) { "200ms" } else { "3s" },
         }
-        .write(directory.path());
-        let mut gateway = Command::new(env!("CARGO_BIN_EXE_tclaw-gateway"));
-        gateway.kill_on_drop(true).env_clear()
-            .arg("--config").arg(config)
-            .current_dir(directory.path()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut gateway = gateway.spawn().unwrap();
-        wait_for_health(gateway_port, &mut gateway).await;
+        .start(directory.path()).await;
         seed_identity(&redis_addr, "lifecycle-key", provider.http.port, 100, 1_000_000, 10).await;
         let rejected = matches!(scenario, Scenario::DisconnectRejectedRequest);
         let model = if rejected { "unauthorized-model" } else { "mock-model" };
@@ -335,8 +325,7 @@ async fn run_scenario(scenario: Scenario) {
                     assert!(started.elapsed() >= Duration::from_millis(180),
                         "the configured 200ms deadline must be allowed to elapse");
                     assert!(started.elapsed() < Duration::from_secs(3));
-                    let mut stderr = String::new();
-                    gateway.stderr.take().unwrap().read_to_string(&mut stderr).await.unwrap();
+                    let stderr = stderr.await.unwrap();
                     assert!(stderr.contains("synchronous usage reports did not finish before shutdown"),
                         "shutdown must report its unfinished usage deadline");
                     let mut entries = std::fs::read_dir(directory.path()).unwrap()

@@ -39,6 +39,8 @@ target/debug/tclaw-gateway --config .local/deployment/current/native/gateway.yam
 
 从仓库根目录执行。`make dev-gateway` 启动本地数据面。`gateway.listen` 选择监听地址，`redis` 管理身份和配额存储，`control_plane` 提供认证回调端点。
 
+本地测试时，可将 `gateway.listen` 或 `observability.metrics_listen` 设为 `127.0.0.1:0`，让系统分配端口。绑定成功后，网关会在 info 级别的日志中记录 `listener` 和 `bound_addr`。只有这两个监听器使用回环地址时才允许指定端口 0。
+
 决策协议路由默认启用，网关允许 `/v1/decisions` 和 `/v1/systemone`，并在 `GET /v1/models` 中展示相应能力。API Key 快照还必须明确授权该模型、投影对应决策协议，且为该快照启用 Platform 供给。设置 `gateway.decision_routing_enabled: false` 可关闭该功能。
 
 跨协议文本流式转换默认启用：当模型公开协议和上游协议需要转换时，支持 Responses 转 Messages、Responses 转 Chat Completions，以及 Messages 转 Chat Completions。原生流式请求不需要此设置。Messages 转 Chat Completions 会先缓冲上游输出，再交付转换后的流；转换流不会自动重试其他供应商。设置 `gateway.text_stream_conversion_enabled: false` 可关闭转换。

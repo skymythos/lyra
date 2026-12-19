@@ -115,6 +115,9 @@ fn file_roles_and_legacy_aliases_accept_relative_secret_files_without_environmen
     let fixture = Fixture::new();
     for yaml in [
         format!("{BASE}{GATEWAY}"),
+        format!(
+            "{BASE}{GATEWAY}gateway: {{listen: '127.0.0.1:0'}}\nobservability: {{metrics_listen: '[::1]:0'}}\n"
+        ),
         format!("{BASE}{GATEWAY}mode: gateway\n{ORCHESTRATING_GATEWAY}"),
         format!("{BASE}{GATEWAY}mode: ai-gateway\n{ORCHESTRATING_GATEWAY}{REMOTE_GATEWAY}"),
         format!(
@@ -155,7 +158,12 @@ fn rejects_wrong_roles_unknown_fields_duplicate_keys_and_invalid_values() {
         ("mode: combined\n", "mode: unknown value"),
         ("mode: null\n", "mode: empty"),
         ("mode: '  '\n", "mode: empty"),
-        ("gateway: {listen: '127.0.0.1:0'}\n", "gateway.listen"),
+        ("gateway: {listen: '0.0.0.0:0'}\n", "gateway.listen"),
+        ("gateway: {listen: ':0'}\n", "gateway.listen"),
+        (
+            "observability: {metrics_listen: '[::]:0'}\n",
+            "observability.metrics_listen",
+        ),
         ("gateway: {listen: '127.0.0.1:80000'}\n", "gateway.listen"),
         (
             "gateway: {stream_idle_timeout: '0s'}\n",
@@ -202,6 +210,19 @@ fn rejects_wrong_roles_unknown_fields_duplicate_keys_and_invalid_values() {
             "{BASE}{GATEWAY}mode: all\n{ORCHESTRATING_GATEWAY}{ENGINE}  composition_tool_candidate_max_output_tokens: -1\n"
         ),
         "composition_tool_candidate_max_output_tokens",
+    );
+    assert_invalid(
+        &fixture,
+        &format!("{BASE}mode: lyra-engine\n{ENGINE}  listen: '127.0.0.1:0'\n{REMOTE_ENGINE}"),
+        "engine.listen",
+    );
+    assert_invalid(
+        &fixture,
+        &format!(
+            "{BASE}{GATEWAY}mode: ai-gateway\n{ORCHESTRATING_GATEWAY}{}",
+            REMOTE_GATEWAY.replace("127.0.0.1:8081", "127.0.0.1:0")
+        ),
+        "remote.callback_listen",
     );
     assert_invalid(
         &fixture,

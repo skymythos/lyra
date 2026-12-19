@@ -18,7 +18,7 @@ use crate::{
     metrics::{GatewayMetrics, TokenMetricsConfig, TokenMetricsPool},
     provider::transport::SharedTransport,
     quota::{Manager, ManagerConfig},
-    server,
+    server::{self, ListenerKind},
     web_search::RedisWebSearchBackend,
 };
 
@@ -207,62 +207,41 @@ pub(crate) async fn run(
                 .run(cancel)
         },
     ));
-    #[derive(Clone, Copy, Debug)]
-    enum ListenerKind {
-        Proxy,
-        Metrics,
-        Internal,
-    }
 
     let mut servers = JoinSet::new();
-    let proxy_config = server::ServerConfig::proxy(config.addr.clone(), config.shutdown_timeout);
-    let proxy_shutdown = shutdown.clone();
-    let proxy_drain = drain.clone();
-    servers.spawn(async move {
-        (
-            ListenerKind::Proxy,
-            server::listen_and_serve(
-                proxy_config,
-                proxy_routes,
-                proxy_shutdown,
-                Some(proxy_drain),
-            )
-            .await,
-        )
-    });
+    let mut start_listener = |kind, config, routes, drain| {
+        let shutdown = shutdown.clone();
+        servers.spawn(async move {
+            let result = server::listen_and_serve(kind, config, routes, shutdown, drain).await;
+            (kind, result)
+        });
+    };
+    start_listener(
+        ListenerKind::Proxy,
+        server::ServerConfig::proxy(config.addr.clone(), config.shutdown_timeout),
+        proxy_routes,
+        Some(drain.clone()),
+    );
     if let Some((internal_addr, internal_runtime)) = internal_listener {
         let internal_handler = server::handler(move |request| {
             let engine = internal_engine.clone();
             let runtime = internal_runtime.clone();
             async move { engine.handle_internal(request, runtime).await }
         });
-        let internal_config = server::ServerConfig::proxy(internal_addr, config.shutdown_timeout);
-        let internal_shutdown = shutdown.clone();
-        let internal_drain = drain.clone();
-        let internal_routes = server::internal_routes(internal_handler, drain.clone());
-        servers.spawn(async move {
-            (
-                ListenerKind::Internal,
-                server::listen_and_serve(
-                    internal_config,
-                    internal_routes,
-                    internal_shutdown,
-                    Some(internal_drain),
-                )
-                .await,
-            )
-        });
+        start_listener(
+            ListenerKind::Internal,
+            server::ServerConfig::proxy(internal_addr, config.shutdown_timeout),
+            server::internal_routes(internal_handler, drain.clone()),
+            Some(drain.clone()),
+        );
     }
     if let Some(metrics_addr) = metrics_addr {
-        let metrics_config = server::ServerConfig::metrics(metrics_addr, config.shutdown_timeout);
-        let metrics_shutdown = shutdown.clone();
-        servers.spawn(async move {
-            (
-                ListenerKind::Metrics,
-                server::listen_and_serve(metrics_config, metrics_routes, metrics_shutdown, None)
-                    .await,
-            )
-        });
+        start_listener(
+            ListenerKind::Metrics,
+            server::ServerConfig::metrics(metrics_addr, config.shutdown_timeout),
+            metrics_routes,
+            None,
+        );
     }
 
     let mut run_error: Option<Box<dyn Error + Send + Sync>> = None;

@@ -2,10 +2,7 @@
 """Exercise atomic import against disposable local Platform, PostgreSQL and Redis."""
 from contextlib import ExitStack
 from pathlib import Path
-import json
-import os
 import secrets
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,9 +22,6 @@ def main():
         tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='decision-ui-api-')))
         log = stack.enter_context(tempfile.TemporaryFile(mode='w+'))
         config = tmp / 'configs'
-        config.mkdir()
-        for name in ('config.yaml', 'manufacturers.yaml', 'supply_provider_templates.yaml'):
-            shutil.copyfile(h.PLATFORM / 'configs' / name, config / name)
         try:
             binary = tmp / 'server'
             subprocess.run(['go', 'build', '-o', str(binary), './cmd/server'], cwd=h.PLATFORM, check=True)
@@ -39,18 +33,13 @@ def main():
             h.wait_until(lambda:h.docker('exec',pg,'pg_isready','-h','127.0.0.1','-U',h.PG_USER,'-d',h.PG_DATABASE) != '', 'PostgreSQL')
             h.wait_until(lambda:h.docker('exec',redis,'redis-cli','PING') == 'PONG','Redis')
             h.docker('exec','-i',pg,'psql','-U',h.PG_USER,'-d',h.PG_DATABASE,'-v','ON_ERROR_STOP=1',input_bytes=h.SCHEMA.read_bytes())
-            public_port, inner_port = h.port(), h.port()
+            public_port, inner_port, gateway_port = (h.reserve_port(stack) for _ in range(3))
             public = f'http://127.0.0.1:{public_port}'
-            env = h.clean_process_env()
-            env.update({'HOME':str(tmp),'PLATFORM_ENV':'smoke','PLATFORM_BOOTSTRAP_SECRET_ID':'',
-                'PLATFORM_AUTH_JWT_SECRET':secrets.token_hex(32),'PLATFORM_AUTH_INTERNAL_API_TOKEN':secrets.token_hex(32),
-                'PLATFORM_CONFIG_ENCRYPT_KEY':secrets.token_hex(32),'PLATFORM_DATA_GATEWAY_CALLBACK_TOKEN':secrets.token_hex(32),
-                'PLATFORM_DATA_DATABASE_PRIMARY_DSN':f'postgres://{h.PG_USER}@127.0.0.1:{pg_port}/{h.PG_DATABASE}?sslmode=disable',
-                'PLATFORM_DATA_DATABASE_ANALYTICS_DSN':'','PLATFORM_DATA_REDIS_ADDR':f'127.0.0.1:{redis_port}',
-                'PLATFORM_DATA_REDIS_PASSWORD':'','PLATFORM_DATA_REDIS_DB':'0','PLATFORM_DATA_REDIS_TLS':'false',
-                'PLATFORM_SERVER_PUBLIC_HTTP_ADDR':f'127.0.0.1:{public_port}','PLATFORM_SERVER_INTERNAL_HTTP_ADDR':f'127.0.0.1:{inner_port}',
-                'PLATFORM_DATA_MODEL_CATALOG_BASE_URL':'','PLATFORM_DATA_MODEL_CATALOG_API_KEY':''})
-            process = h.process(binary,tmp,env,log,config)
+            platform_file = h.platform_config(
+                config, public_port, inner_port, f'http://127.0.0.1:{gateway_port}',
+                pg_port, redis_port, secrets.token_hex(32),
+            )
+            process = h.process(binary, tmp, log, platform_file)
             h.wait_until(lambda:h.healthy(public),'Platform')
             admin={'email':f'admin-{identity}@example.invalid','password':secrets.token_urlsafe(24)+'aA1!','name':'Fixture admin'}
             h.api(public,'/api/v1/auth/bootstrap',admin)

@@ -188,9 +188,17 @@ pub fn metrics_routes(metrics: RequestHandler, internal: RequestHandler) -> Requ
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum ListenerKind {
+    Proxy,
+    Metrics,
+    Internal,
+}
+
 /// Run a listener. Before returning, stop accepting and request graceful
 /// shutdown of all accepted Hyper connections within the configured deadline.
 pub async fn listen_and_serve(
+    kind: ListenerKind,
     config: ServerConfig,
     request_handler: RequestHandler,
     shutdown: CancellationToken,
@@ -200,6 +208,12 @@ pub async fn listen_and_serve(
     let listener = TcpListener::bind(address)
         .await
         .map_err(|source| ServerError::Bind { address, source })?;
+    if address.port() == 0 {
+        let bound = listener
+            .local_addr()
+            .map_err(|source| ServerError::Bind { address, source })?;
+        tracing::info!(listener = ?kind, bound_addr = %bound, "HTTP listener bound");
+    }
     serve_listener(listener, config, request_handler, shutdown, planned_drain).await
 }
 

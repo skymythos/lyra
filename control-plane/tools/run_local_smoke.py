@@ -1,24 +1,20 @@
 #!/usr/bin/env python3
 """Start a temporary local server and run the Compose-backed smoke test."""
 
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import shutil
 import secrets
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
 
+from fixture_ports import reserve_port
+
 ROOT = Path(__file__).resolve().parent.parent
-
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def write_fixture_config(directory, public_port, internal_port, postgres_dsn, redis_addr):
@@ -58,18 +54,29 @@ data:
     return config_path, secrets_by_name
 
 
+def compose_address(service, port):
+    address = subprocess.check_output(
+        ["docker", "compose", "port", service, str(port)], cwd=ROOT, text=True
+    ).strip()
+    host, _, number = address.partition(":")
+    if host != "127.0.0.1" or not number.isdecimal() or not 0 < int(number) <= 65535:
+        raise RuntimeError(f"Expected one loopback port for {service}")
+    return address
+
+
 def main():
-    public_port, internal_port = free_port(), free_port()
-    env = {**os.environ, "SMOKE_BASE_URL": f"http://127.0.0.1:{public_port}"}
-    subprocess.run(["go", "build", "-o", "bin/server", "./cmd/server"], cwd=ROOT, check=True)
-    with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryFile(mode="w+") as output:
+    with ExitStack() as stack, tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryFile(mode="w+") as output:
+        binary = Path(temporary) / "server"
+        subprocess.run(["go", "build", "-o", str(binary), "./cmd/server"], cwd=ROOT, check=True)
+        public_port, internal_port = reserve_port(stack), reserve_port(stack)
+        env = {**os.environ, "SMOKE_BASE_URL": f"http://127.0.0.1:{public_port}"}
         config, fixture_secrets = write_fixture_config(
             Path(temporary), public_port, internal_port,
-            "postgres://controlplane:controlplane@127.0.0.1:15432/controlplane?sslmode=disable",
-            "127.0.0.1:16379",
+            f"postgres://controlplane:controlplane@{compose_address('postgres', 5432)}/controlplane?sslmode=disable",
+            compose_address("redis", 6379),
         )
         process = subprocess.Popen(
-            [str(ROOT / "bin/server"), "--config", str(config)],
+            [str(binary), "--config", str(config)],
             cwd=ROOT, env=env, stdout=output, stderr=output,
         )
         try:

@@ -61,6 +61,8 @@ target/debug/tclaw-gateway --config .local/deployment/current/native/gateway.yam
 
 Run from the repository root. Start the native data plane with `make dev-gateway`. Use `gateway.listen` for the listener, `redis` for identity and quota storage, and `control_plane` for authenticated callbacks.
 
+For local tests, set `gateway.listen` or `observability.metrics_listen` to `127.0.0.1:0` to let the OS assign a port. At info level, the gateway logs `listener` and `bound_addr` after binding. Port zero is only accepted on loopback addresses for these two listeners.
+
 Decision protocol routing is enabled by default, allowing
 `/v1/decisions` and `/v1/systemone` and advertising their capabilities in
 `GET /v1/models`. The API key snapshot must explicitly authorize the model and

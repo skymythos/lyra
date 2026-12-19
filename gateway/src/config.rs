@@ -698,9 +698,13 @@ impl Source<'_> {
         normalized
             .parse::<SocketAddr>()
             .ok()
-            .filter(|addr| addr.port() != 0)
+            .filter(|addr| {
+                addr.port() != 0
+                    || (addr.ip().is_loopback()
+                        && matches!(field, "gateway.listen" | "observability.metrics_listen"))
+            })
             .map(|_| value.to_owned())
-            .ok_or_else(|| self.error(field, "expected a numeric listen address and nonzero port"))
+            .ok_or_else(|| self.error(field, "expected a numeric listen address with a valid port"))
     }
 
     fn duration(&self, field: &str, value: &str) -> Result<Duration, ConfigError> {

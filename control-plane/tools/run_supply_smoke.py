@@ -1,23 +1,18 @@
 #!/usr/bin/env python3
 """Run the supply smoke against caller-owned disposable PostgreSQL/Redis containers."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
 
+from fixture_ports import reserve_port
 from run_local_smoke import write_fixture_config
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        return sock.getsockname()[1]
 
 
 def mapped_port(container, port):
@@ -31,19 +26,19 @@ def main():
     pg = os.environ['SUPPLY_SMOKE_PG_CONTAINER']
     redis = os.environ['SUPPLY_SMOKE_REDIS_CONTAINER']
     pgaddr, redisaddr = mapped_port(pg, 5432), mapped_port(redis, 6379)
-    public, inner = free_port(), free_port()
     pg_user = os.environ.get('SUPPLY_SMOKE_PG_USER', 'controlplane')
     pg_database = os.environ.get('SUPPLY_SMOKE_PG_DATABASE', 'controlplane')
-    env = {
-        **os.environ,
-        'SUPPLY_SMOKE_BASE_URL': f'http://127.0.0.1:{public}',
-        'SUPPLY_SMOKE_INNER_URL': f'http://127.0.0.1:{inner}',
-    }
     with open(ROOT / 'migrations/001_schema.sql', 'rb') as schema:
         subprocess.run(['docker', 'exec', '-i', pg, 'psql', '-U', pg_user, '-d', pg_database, '-v', 'ON_ERROR_STOP=1'], stdin=schema, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
     local = ROOT.parent / '.local'
     local.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='supply-smoke-', dir=local) as temporary:
+    with ExitStack() as stack, tempfile.TemporaryDirectory(prefix='supply-smoke-', dir=local) as temporary:
+        public, inner = reserve_port(stack), reserve_port(stack)
+        env = {
+            **os.environ,
+            'SUPPLY_SMOKE_BASE_URL': f'http://127.0.0.1:{public}',
+            'SUPPLY_SMOKE_INNER_URL': f'http://127.0.0.1:{inner}',
+        }
         config, fixture_secrets = write_fixture_config(
             Path(temporary), public, inner,
             f'postgres://{pg_user}@{pgaddr}/{pg_database}?sslmode=disable', redisaddr,
