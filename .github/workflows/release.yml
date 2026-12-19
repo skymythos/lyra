@@ -1,0 +1,199 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a new version on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' > "$RUNNER_TEMP/versions"
+          if grep -Fxq "$GITHUB_REF_NAME" "$RUNNER_TEMP/versions"; then exit 1; fi
+
+  build:
+    needs: verify
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        image: [gateway, control-plane, migrations]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Free runner space for the Rust build
+        if: matrix.image == 'gateway'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Select build inputs
+        id: inputs
+        env:
+          COMPONENT: ${{ matrix.image }}
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-$COMPONENT" >> "$GITHUB_OUTPUT"
+          case "$COMPONENT" in
+            gateway) echo "file=gateway/Dockerfile" ;;
+            control-plane) echo "file=control-plane/Dockerfile" ;;
+            migrations) echo "file=deploy/migrations.Dockerfile" ;;
+          esac >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: ${{ matrix.image == 'control-plane' && 'control-plane' || '.' }}
+          file: ${{ steps.inputs.outputs.file }}
+          outputs: type=image,name=${{ steps.inputs.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ runner.os }}-${{ runner.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ runner.os }}-${{ runner.arch }}
+      - run: echo "${{ steps.build.outputs.digest }}" > "${{ matrix.image }}-${{ runner.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.image }}-${{ runner.arch }}
+          path: ${{ matrix.image }}-${{ runner.arch }}
+          overwrite: true
+
+  check:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require successful main CI for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..120}; do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" \
+              --jq '.workflow_runs[0] | .conclusion // .status // "waiting"')
+            case "$status" in
+              success) exit 0 ;;
+              failure|cancelled|timed_out|action_required) echo "Main CI: $status"; exit 1 ;;
+            esac
+            sleep 20
+          done
+          exit 1
+
+  package:
+    needs: [build, check]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install PyYAML==6.0.3
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - run: bash deploy/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/*
+          overwrite: true
+
+  install:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: Verify anonymous pulls and clean installs
+        run: |
+          export DOCKER_CONFIG="$(mktemp -d)"
+          (cd dist && sha256sum -c SHA256SUMS)
+          docker pull "$(awk '/^  migrations:/ { print $2 }' dist/images.yaml)"
+          for package in dist/*.tar.gz; do
+            tar xzf "$package" -C "$RUNNER_TEMP"
+            dir=$(basename "$package" .tar.gz)
+            python3 deploy/test-package.py "$RUNNER_TEMP/$dir"
+          done
+
+  publish:
+    needs: install
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          English
+          -------
+
+          Download **lyra-compose.tar.gz**, verify it against SHA256SUMS, and extract it. In the lyra-compose directory run \`docker compose up -d\`. Open http://localhost:18888 to create the first administrator. For new installations only. See the [deployment guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/deployment.md).
+
+          中文
+          ----
+
+          全新安装请下载 **lyra-compose.tar.gz**，对照 SHA256SUMS 校验并解压。在 lyra-compose 目录运行 \`docker compose up -d\`，打开 http://localhost:18888 创建首位管理员。已有实例请先阅读[部署指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/deployment.zh-CN.md)。
+
+          [Source code / 对应源码](https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz) · AGPL-3.0-only · linux/amd64 · linux/arm64
+          EOF
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Lyra $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" \
+            lyra-compose*.tar.gz ai-gateway-*.tgz images.yaml SHA256SUMS

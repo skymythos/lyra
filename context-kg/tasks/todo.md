@@ -1,3 +1,17 @@
+## Docker Compose releases / Docker Compose 版本交付
+
+### English
+
+- [x] Separate the first model request and self-hosting paths from developer instructions.
+- [x] Package three layouts with pinned application images and persistent credentials.
+- [x] Gate releases on main CI, anonymous pulls, clean installs and restart checks.
+
+### 中文
+
+- [x] 分开介绍首次调用、自托管安装与开发流程。
+- [x] 为三种布局提供固定应用镜像并保留凭据的安装包。
+- [x] 发布前检查主分支 CI、匿名拉取、全新安装和重启。
+
 ## Tool turns and supply outcomes / 工具续轮与供应商结果
 
 ### English

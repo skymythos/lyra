@@ -25,7 +25,7 @@ verify both before publishing. Set `origin` only to the confirmed target reposit
 
 ### Development requirements
 
-- Use Rust 1.94.0 from `rust-toolchain.toml`, Go 1.26.5 and Node.js 24+.
+- Use Rust 1.94.0 from `rust-toolchain.toml`, Go 1.26.10 and Node.js 24+.
 - Run product commands from the repository root; the console belongs to `control-plane/console/`.
 - Keep code comments in English.
 - Update English and Simplified Chinese documentation together. Paired README
@@ -41,10 +41,67 @@ Run the applicable checks before opening a pull request:
 ```bash
 make build
 make verify
+python3 tools/check_open_source.py
 ```
 
 Integration tests require Docker. Describe any omitted check and its reason in
 the pull request. Use English commit subjects and bodies.
+
+### Source installation
+
+To run the product from source, install Git, Docker with Compose v2.20 or
+later, Make, Python 3.11+ and PyYAML 6. The first start builds the application
+images inside containers. Start with a fresh checkout.
+
+```sh
+git clone https://github.com/skymythos/lyra.git
+cd lyra
+make up
+make smoke
+```
+
+`make up` prepares `.local/deployment/current/`, builds the images and starts
+the services. `make smoke` checks the listeners, embedded console assets and
+unauthenticated rejection without calling a model provider. Use `make status`,
+`make logs` and `make down` to inspect or stop the source deployment. `make down` retains
+named volumes. For first use, see the [README](README.md#get-started).
+
+### Repository and native development
+
+Product commands run from the repository root. `gateway/` contains the Rust
+gateway, `crates/lyra-engine/` its orchestration library, `control-plane/` the
+Go server and `control-plane/console/` its embedded React console. `deploy/`
+contains deployment files, `scripts/` contains development tools, and
+`tools/mock-llm-provider/` contains a local protocol test upstream. The root
+`Cargo.toml` and lockfile define the Rust workspace and release profile.
+
+For native builds, also install a native C toolchain and CMake. The standalone
+legacy outbox converter additionally requires C++20 and Clang/libclang. Docker
+provides dependencies and container-backed tests. `make build` itself does
+not need Docker.
+
+```sh
+make doctor
+make build
+make dev
+```
+
+`make build` compiles the console and embeds it in `control-plane/bin/server`,
+then builds `target/debug/tclaw-gateway` and the Rust test tools. `make release`
+builds the optimized gateway. `make dev` runs PostgreSQL and Redis in
+containers, with the Go server, Rust data plane and Vite on the host. Vite
+serves <http://127.0.0.1:5173> and proxies API calls to the Go server. Ctrl-C
+stops the development processes but leaves the dependency containers running.
+Stop the full container deployment before native development to free ports.
+
+Use `make dev-control-plane`, `make dev-gateway`,
+`python3 scripts/dev.py lyra-engine` or `make dev-console` for individual components. Go and Rust
+changes require a process restart. Vite reloads frontend changes. Configure
+native ports in `.local/deployment/current/native/` and Compose bindings in
+`compose/settings.yaml`. Separate checkouts need distinct Compose project names
+and host ports. See the [gateway](gateway/README.md), [control plane](control-plane/README.md),
+[Engine](crates/lyra-engine/README.md) and [mock upstream](tools/mock-llm-provider/README.md)
+guides, and the [gateway build and storage guide](docs/gateway-build-storage.md#english).
 
 ### License
 
@@ -77,7 +134,7 @@ git ls-remote origin  # or, for SSH: ssh -T git@github.com
 
 ### 开发要求
 
-- 使用 `rust-toolchain.toml` 中的 Rust 1.94.0、Go 1.26.5 和 Node.js 24+。
+- 使用 `rust-toolchain.toml` 中的 Rust 1.94.0、Go 1.26.10 和 Node.js 24+。
 - 在仓库根目录运行产品命令；控制台归属于 `control-plane/console/`。
 - 代码注释使用英文。
 - 同步更新英文和简体中文文档。成对的 README 必须保留彼此可见的链接；同一文件中的双语文档必须保留两个语言章节。
@@ -89,9 +146,39 @@ git ls-remote origin  # or, for SSH: ssh -T git@github.com
 ```bash
 make build
 make verify
+python3 tools/check_open_source.py
 ```
 
 集成测试需要 Docker。请在 Pull Request 中说明未执行的检查及原因。commit 标题和正文使用英文。
+
+### 源码安装
+
+从源码运行产品需要 Git、Docker 和 Compose v2.20 或更高版本、Make、Python 3.11+ 和 PyYAML 6。首次启动会在容器中构建应用镜像。按以下步骤获取源码并启动。
+
+```sh
+git clone https://github.com/skymythos/lyra.git
+cd lyra
+make up
+make smoke
+```
+
+`make up` 准备 `.local/deployment/current/`、构建镜像并启动服务。`make smoke` 检查监听器、内嵌控制台资源和未鉴权拒绝，不调用模型供应商。使用 `make status`、`make logs` 和 `make down` 查看或停止源码部署。`make down` 会保留命名卷。首次使用步骤见 [README](README.zh-CN.md#开始使用)。
+
+### 仓库与本地开发
+
+产品命令在仓库根目录执行。`gateway/` 存放 Rust 网关，`crates/lyra-engine/` 存放编排库，`control-plane/` 存放 Go 服务，`control-plane/console/` 存放其内嵌 React 控制台。`deploy/` 存放部署文件，`scripts/` 存放开发工具，`tools/mock-llm-provider/` 存放本地协议测试上游。根目录的 `Cargo.toml` 和锁文件定义 Rust workspace 与 release profile。
+
+本地构建还需原生 C 工具链和 CMake。独立的旧版 outbox 转换工具还需 C++20 和 Clang/libclang。Docker 用于依赖服务和容器测试，`make build` 本身不需要 Docker。
+
+```sh
+make doctor
+make build
+make dev
+```
+
+`make build` 先编译控制台并嵌入 `control-plane/bin/server`，再构建 `target/debug/tclaw-gateway` 和 Rust 测试工具。`make release` 构建优化版网关。`make dev` 在容器中运行 PostgreSQL 和 Redis，在宿主机运行 Go 服务、Rust 数据面和 Vite。Vite 使用 <http://127.0.0.1:5173> 并将 API 请求代理到 Go 服务。Ctrl-C 停止开发进程，但保留依赖容器。进行本地开发前先停止完整容器部署，释放端口。
+
+使用 `make dev-control-plane`、`make dev-gateway`、`python3 scripts/dev.py lyra-engine` 或 `make dev-console` 启动单个组件。Go 和 Rust 改动需要重启进程，Vite 会重新加载前端。原生端口在 `.local/deployment/current/native/` 中配置，Compose 绑定在 `compose/settings.yaml` 中配置。不同工作副本需要使用不同的 Compose 项目名和宿主端口。更多信息见 [Gateway](gateway/README.zh-CN.md)、[控制面](control-plane/README.zh-CN.md)、[Engine](crates/lyra-engine/README.zh-CN.md)、[模拟上游](tools/mock-llm-provider/README.md)和[网关构建与存储](docs/gateway-build-storage.md#中文)。
 
 ### 许可证
 

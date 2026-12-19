@@ -12,14 +12,16 @@
 
 ## 发布制品与前置条件
 
-从同一审核提交构建既有控制面、Gateway 镜像，并在本仓库根目录构建独立迁移镜像：
+发布后，从同一个 [GitHub Release](https://github.com/skymythos/lyra/releases/latest) 下载 `ai-gateway-<version>.tgz`、`images.yaml` 和 `SHA256SUMS`，安装前用 `SHA256SUMS` 校验下载文件。Chart 包与镜像覆盖文件属于同一版本。`images.yaml` 将控制面、Gateway 和迁移镜像固定到 GHCR digest。将其与发布文件一起保留，并在每次 Helm 命令中放在其他 values 文件之后，以保持镜像一致。
+
+Release 尚不可用时，从同一审核提交构建控制面和 Gateway 镜像，并在本仓库根目录构建独立迁移镜像、打包 Chart。
 
 ```sh
 docker build -f deploy/migrations.Dockerfile -t ai-gateway-migrations:review .
 helm package deploy/helm/ai-gateway --destination /tmp/ai-gateway-release
 ```
 
-按自身发布流程发布制品后，在安装 values 中填写不可变镜像 digest。上述命令不发布镜像。迁移镜像携带本版权威初始 Schema 和增量 SQL，不是通用 PostgreSQL 初始化镜像。
+按自身发布流程发布镜像后，在安装 values 中填写不可变镜像 digest。迁移镜像携带初始 Schema 和增量 SQL，不是通用 PostgreSQL 初始化镜像。上述源码构建和打包命令不会发布镜像。
 
 安装前准备 Kubernetes 1.26+、Helm 3、实际执行 NetworkPolicy 的 CNI、StorageClass（或既有回执卷 PVC）、私网 PostgreSQL/Redis，以及 Console 和模型 API 的公开 HTTPS Ingress。Ingress 配置与证书由运维方管理；只路由控制面公开 Service 的 18888 和 Gateway Service 的 8080，内部 Service 的 18889、Redis 与 PostgreSQL 不得公开。
 
@@ -33,9 +35,9 @@ helm package deploy/helm/ai-gateway --destination /tmp/ai-gateway-release
 | `integration.existingSecret`，启用时 | `integration-token`（可通过 `tokenKey` 修改） |
 | `oidc.existingSecret`，启用时 | `client-secret`（可通过 `clientSecretKey` 修改） |
 
-运行时密钥格式与 Compose 安装的 `make init` 产物相同。升级时保留数据库 DSN、配置加密密钥及现有身份/凭据 Secret。Integration token、OIDC client secret 和用户的模型 API Key 用途不同，不得复用。
+运行时密钥格式与源码 Compose 安装的 `make init` 产物相同。升级时保留数据库 DSN、配置加密密钥及现有身份/凭据 Secret。Integration token、OIDC client secret 和用户的模型 API Key 用途不同，不得复用。
 
-非敏感 values 示例（所有镜像引用均须替换为已发布 digest）：
+非敏感 values 示例（使用配套 Release 的 `images.yaml` 时可省略 `images`，否则须将示例引用替换为已发布 digest）。
 
 ```yaml
 images:
@@ -71,17 +73,25 @@ OIDC 与 integration 默认关闭，分别显式启用。在身份提供方精�
 
 迁移默认关闭。**全新空数据库**显式配置 `migration.enabled=true` 和 `migration.mode=initialize`，pre-install Job 从迁移镜像运行 `001_schema.sql`。运行器获取数据库 advisory lock，在初始 Schema 写入前拒绝已有 public 表的数据库。
 
-存量受支持数据库先备份，再选择 `migration.enabled=true` 和 `migration.mode=upgrade`。本版仅运行 `003_platform_integration.sql`，不重跑初始 Schema。该迁移同时更新 creator 保护函数：本地 creator 仍受保护；已绑定的受管 creator 只允许在匹配的托管身份事务中同步角色和访问状态，仍禁止删除或移除账户，不重写既有账号与凭据记录。较旧版本可能有自身前置条件，包括既有 [Lyra 升级步骤](lyra.zh-CN.md#升级已有安装)。本运行器不替代这些流程，也不回放历史 Gateway outbox。
+存量受支持数据库先备份，再选择 `migration.enabled=true` 和 `migration.mode=upgrade`。运行器按顺序执行 003–012 迁移，不重跑初始 Schema。003 迁移同时更新 creator 保护函数：本地 creator 仍受保护。已绑定的受管 creator 只允许在匹配的托管身份事务中同步角色和访问状态，仍禁止删除或移除账户，不重写既有账号与凭据记录。较旧版本可能有自身前置条件，包括既有 [Lyra 升级步骤](lyra.zh-CN.md#升级已有安装)。本运行器不替代这些流程，也不回放历史 Gateway outbox。
+
+将下方 `VERSION` 替换为下载的 Chart 版本。审查 values 和数据库后，对全新空数据库执行：
 
 ```sh
-helm upgrade --install maas deploy/helm/ai-gateway -n maas \
-  -f /secure/path/maas-values.yaml \
+helm upgrade --install maas ./ai-gateway-VERSION.tgz -n maas \
+  -f /secure/path/maas-values.yaml -f images.yaml \
   --set migration.enabled=true --set migration.mode=initialize --wait
-# For a later upgrade, after backup and migration review:
-helm upgrade maas deploy/helm/ai-gateway -n maas \
-  -f /secure/path/maas-values.yaml \
+```
+
+对于受支持的存量数据库，仅在备份并审查迁移后执行这一独立命令：
+
+```sh
+helm upgrade maas ./ai-gateway-VERSION.tgz -n maas \
+  -f /secure/path/maas-values.yaml -f images.yaml \
   --set migration.enabled=true --set migration.mode=upgrade --wait
 ```
+
+源码构建时可将 Chart 路径改为 `deploy/helm/ai-gateway`，并在 values 文件中自行提供不可变镜像引用。
 
 迁移失败会阻止 Helm，不自动重试。检查保留的 Job 和 PostgreSQL 错误，不通过删数据或切换 initialize 解决。Schema 成功应用后，普通镜像升级可保持 `migration.enabled=false`。Helm 回滚只改变镜像，不回滚数据库结构；使用兼容现有 Schema 的应用版本，或独立审核后的恢复流程。
 
