@@ -187,10 +187,14 @@ jobs:
 
           Download **lyra-compose.tar.gz**, verify it against SHA256SUMS, and extract it. In the lyra-compose directory run \`docker compose up -d\`. Open http://localhost:18888 to create the first administrator. For new installations only. See the [deployment guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/deployment.md).
 
+          For Kubernetes, download the Helm chart and **images.yaml** from this release and follow the [Kubernetes guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/kubernetes.md).
+
           中文
           ----
 
           全新安装请下载 **lyra-compose.tar.gz**，对照 SHA256SUMS 校验并解压。在 lyra-compose 目录运行 \`docker compose up -d\`，打开 http://localhost:18888 创建首位管理员。已有实例请先阅读[部署指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/deployment.zh-CN.md)。
+
+          使用 Kubernetes 时，请下载本版本的 Helm Chart 和 **images.yaml**，按 [Kubernetes 指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/kubernetes.zh-CN.md) 部署。
 
           [Source code / 对应源码](https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz) · AGPL-3.0-only · linux/amd64 · linux/arm64
           EOF

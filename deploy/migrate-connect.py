@@ -1,7 +1,9 @@
 import ctypes
 import os
 from pathlib import Path
+import subprocess
 import sys
+import time
 
 
 class ConnectionOption(ctypes.Structure):
@@ -14,6 +16,29 @@ class ConnectionOption(ctypes.Structure):
         ("dispchar", ctypes.c_char_p),
         ("dispsize", ctypes.c_int),
     ]
+
+
+def wait_for_database(env):
+    deadline = time.monotonic() + 30
+    for attempt in range(6):
+        if attempt:
+            time.sleep(1)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            probe = subprocess.run(
+                ["pg_isready", "-q", "-t", "2"], env=env, stdin=subprocess.DEVNULL, timeout=remaining
+            )
+        except subprocess.TimeoutExpired:
+            sys.exit("PostgreSQL readiness probe timed out before migration")
+        except OSError:
+            sys.exit("Cannot run the PostgreSQL readiness probe")
+        if probe.returncode == 0:
+            return
+        if probe.returncode not in (1, 2):
+            sys.exit("Invalid PostgreSQL readiness probe configuration")
+    sys.exit("PostgreSQL is not ready for migration")
 
 
 def main():
@@ -38,6 +63,7 @@ def main():
                 env[option.envvar] = option.val
     finally:
         library.PQconninfoFree(options)
+    wait_for_database(env)
     os.execvpe("psql", ["psql", "-X", "--set=ON_ERROR_STOP=1"], env)
 
 

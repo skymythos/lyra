@@ -6,7 +6,7 @@ For Kubernetes, see the [Helm chart and explicit migration image](kubernetes.md)
 
 ## Install from a release
 
-When release assets are available, download `lyra-compose.tar.gz` and
+Download `lyra-compose.tar.gz` and
 `SHA256SUMS` from the same [GitHub Release](https://github.com/skymythos/lyra/releases/latest).
 Calculate the archive's SHA-256 with `sha256sum lyra-compose.tar.gz` on Linux
 or `shasum -a 256 lyra-compose.tar.gz` on macOS, and compare it with the

@@ -1,6 +1,6 @@
 # Lyra
 
-[简体中文](README.zh-CN.md) · [Self-host Lyra](#self-host-lyra) · [Connect an app](#connect-an-app)
+[简体中文](README.zh-CN.md) · [Self-host Lyra](#self-host-lyra) · [Kubernetes](#kubernetes) · [Connect an app](#connect-an-app)
 
 Lyra is a self-hosted AI gateway. Give your team one endpoint for models from multiple providers, a personal API key for each member, and controls over model access and spending. Members can chat in a browser or use the models in their own apps, Codex, and Claude Code.
 
@@ -28,11 +28,13 @@ The package uses images for Linux amd64 and arm64. Once the services are healthy
 1. Create the first administrator on the sign-in page and sign in. There is no default password.
 2. Add a provider, enter its **provider API key**, and sync or record a positive procurement balance.
 3. Import a model, enable the model and its offer, set a positive offer weight, and grant the intended users access.
-4. In Chat, select the model and send “Hello”. After you get a reply, look up the request in your usage records.
+4. In Chat, select the model and send “Hello”. Chat with a regular provider model consumes upstream credits without creating a gateway billing record. To check billing, [make an API call](#connect-an-app).
 
 By default, the console and gateway listen only on your machine. Use `docker compose logs` to inspect logs and `docker compose down` to stop services while keeping data volumes. The release package currently supports new installations only. Do not use it to replace an existing installation in place. See the [deployment and backup guide](docs/deployment.md) for release verification, layouts, configuration and data preservation.
 
-If a release package is not available yet, use the [source installation](CONTRIBUTING.md#source-installation) instead.
+### Kubernetes
+
+If you have a cluster, PostgreSQL and Redis, you can deploy with Helm. Download `ai-gateway-<version>.tgz`, `images.yaml` and `SHA256SUMS` from the same [release](https://github.com/skymythos/lyra/releases/latest). Follow the [Kubernetes guide](docs/kubernetes.md) to prepare secrets, initialize an empty database and verify both services.
 
 ## Connect an app
 
@@ -54,7 +56,7 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"MODEL_ID","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-Look for the reply in `choices[0].message.content`. If the model list is empty, ask your administrator to check model access, provider balance and offer status.
+Look for the reply in `choices[0].message.content`. Then find this gateway request in the console’s usage records by model and time. If the model list is empty, ask your administrator to check model access, provider balance and offer status.
 
 | Client | Local base URL | Model selection |
 | --- | --- | --- |

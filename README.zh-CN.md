@@ -1,6 +1,6 @@
 # Lyra
 
-[English](README.md) · [自己部署](#自己部署) · [接入应用](#接入应用)
+[English](README.md) · [自己部署](#自己部署) · [Kubernetes](#kubernetes) · [接入应用](#接入应用)
 
 Lyra 是一个可自托管的 AI 网关。团队可以把多家模型供应商接到同一个地址，给每位成员分配独立的 API Key，控制谁能用哪些模型、能花多少钱。成员可以直接在浏览器里对话，也可以把模型接入自己的应用、Codex 或 Claude Code。
 
@@ -28,11 +28,13 @@ docker compose ps
 1. 在登录页创建首位管理员，完成后登录。系统没有默认密码。
 2. 添加供应商，填入**供应商 API Key**，同步或登记大于零的采购余额。
 3. 导入一个模型，启用模型和报价，确认报价权重大于零，并给使用者授权。
-4. 在「对话」里选择该模型，发送一句「你好」。收到回复后，在用量记录中核对这次调用。
+4. 在「对话」里选择该模型，发送一句「你好」。普通供应商模型的试聊会消耗上游额度，但不会生成网关计费记录。要验证计费，请完成下方的[应用调用](#接入应用)。
 
 默认只有本机能访问控制台和网关。用 `docker compose logs` 查看日志，`docker compose down` 停止服务并保留数据卷。发布包目前只支持新装，不要用它原地替换已有安装。校验发布文件、选择布局、配置及保留数据的方法见[部署与备份指南](docs/deployment.zh-CN.md)。
 
-如果 Release 安装包尚不可用，请先使用[源码安装](CONTRIBUTING.md#源码安装)。
+### Kubernetes
+
+已有 Kubernetes 集群、PostgreSQL 和 Redis 时，可以使用 Helm 部署。从同一个 [Release](https://github.com/skymythos/lyra/releases/latest) 下载 `ai-gateway-<version>.tgz`、`images.yaml` 和 `SHA256SUMS`，按照 [Kubernetes 安装指南](docs/kubernetes.zh-CN.md) 准备密钥、初始化空数据库并验证服务。
 
 ## 接入应用
 
@@ -54,7 +56,7 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"MODEL_ID","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-在 `choices[0].message.content` 中查看回复。若模型列表为空，请管理员检查模型授权、供应商余额和报价状态。
+在 `choices[0].message.content` 中查看回复，随后在控制台的用量记录中按模型和时间核对这次网关请求。若模型列表为空，请管理员检查模型授权、供应商余额和报价状态。
 
 | 客户端 | 本机接入地址 | 如何选择模型 |
 | --- | --- | --- |

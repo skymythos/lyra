@@ -1,3 +1,17 @@
+## Kubernetes installation and first request / Kubernetes 安装与首次调用
+
+### English
+
+- [x] Document the Helm installation path and distinguish Chat from gateway billing.
+- [x] Check PostgreSQL readiness before launching the migration session. Never replay migration SQL.
+- [x] Verify isolated Compose and Helm installs, provider routing and usage with a local test provider.
+
+### 中文
+
+- [x] 说明 Helm 安装步骤以及控制台试聊与网关计费的区别。
+- [x] 启动迁移会话前检查 PostgreSQL 就绪状态，不重放迁移 SQL。
+- [x] 用本地测试供应商验证隔离的 Compose 和 Helm 安装、请求路由与用量记录。
+
 ## Docker Compose releases / Docker Compose 版本交付
 
 ### English

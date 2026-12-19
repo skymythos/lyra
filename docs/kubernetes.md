@@ -12,7 +12,7 @@ Each process receives a versioned YAML file from a ConfigMap. Secret keys are re
 
 ## Release artifacts and prerequisites
 
-When available, download `ai-gateway-<version>.tgz`, `images.yaml` and
+Download `ai-gateway-<version>.tgz`, `images.yaml` and
 `SHA256SUMS` from the same [GitHub Release](https://github.com/skymythos/lyra/releases/latest).
 Check the downloaded files against `SHA256SUMS` before installation. The chart
 archive and the image override are version-matched. `images.yaml` pins the
@@ -20,7 +20,7 @@ control-plane, Gateway and migration images to GHCR digests. Keep it with the
 release artifacts and include it in every Helm invocation, after your other
 values files, so the selected images stay consistent.
 
-Until a release is available, build the control-plane and Gateway images from
+For a source build, build the control-plane and Gateway images from
 the same reviewed commit. Build the additional migration image and package the
 chart from the repository root.
 
@@ -34,10 +34,10 @@ references in installation values. The migration image contains the initial
 schema and incremental SQL. It is not a generic PostgreSQL initialization
 image. Source build and packaging commands do not publish images.
 
-Before installation, provide Kubernetes 1.26+, Helm 3, a CNI enforcing
+Before installation, provide Kubernetes 1.26+, Helm 3 or 4, a CNI enforcing
 NetworkPolicy, a StorageClass (or an existing report-outbox PVC), private
 PostgreSQL and Redis, and public HTTPS ingress for the console and model API.
-Ingress configuration and certificates remain operator-owned. Route only the
+Configure ingress and certificates yourself. Restrict console access to the installer until the first administrator has been created. Route only the
 control-plane public Service port 18888 and Gateway Service port 8080. Never
 expose the internal Service port 18889, Redis, or PostgreSQL publicly.
 
@@ -56,6 +56,33 @@ Runtime keys use the same formats as the source Compose installation generated
 by `make init`. Keep the database DSN, configuration encryption key and all existing
 identity/credential secrets across upgrades. Integration tokens, OIDC client
 secrets and users' model API keys have separate purposes and must not be reused.
+
+## New installation
+
+Check your cluster context and target namespace. This example uses an existing `lyra` namespace, a dedicated empty database and the default StorageClass. Create the first three Secrets listed above in that namespace. Generate each of the seven runtime keys independently from 32 cryptographically random bytes encoded as 64 lowercase hexadecimal characters. Save the following as `values.yaml` and replace the console origin and Redis address. For Redis over TLS, add `tls: true` under `redis`.
+
+```yaml
+existingSecret: gateway-runtime
+consoleOrigin: https://console.example.test
+postgresql:
+  existingSecret: gateway-database
+redis:
+  address: redis:6379
+  existingSecret: gateway-redis
+```
+
+Replace `VERSION` with the downloaded chart version. Run this only after confirming the target database is empty.
+
+```sh
+helm install lyra ./ai-gateway-VERSION.tgz -n lyra \
+  -f values.yaml -f images.yaml \
+  --set migration.enabled=true --set migration.mode=initialize --wait
+kubectl -n lyra get pods,svc,pvc
+```
+
+Check that both application Pods are Ready and the reports PVC is Bound. Expect HTTP 200 from `/healthz` on the HTTPS console origin and `/ready` on the gateway. An unauthenticated request to `/v1/models` on the gateway should return 401. Create the first administrator before opening the console to your team. Then [make a request](../README.md#connect-an-app) and check the usage record.
+
+### Optional settings
 
 Example nonsecret values (omit `images` when using the matching release
 `images.yaml`, otherwise replace the examples with published digests).
@@ -112,28 +139,19 @@ releases may require their own prerequisites, including the existing
 [Lyra upgrade procedure](lyra.md#upgrading-an-existing-installation). This runner
 does not replace those procedures or replay legacy Gateway outboxes.
 
-Replace `VERSION` below with the downloaded chart's version. Review your values
-and database before running the command for a new empty database.
-
-```sh
-helm upgrade --install maas ./ai-gateway-VERSION.tgz -n maas \
-  -f /secure/path/maas-values.yaml -f images.yaml \
-  --set migration.enabled=true --set migration.mode=initialize --wait
-```
-
 For an existing supported database, use this separate command only after backup
 and migration review.
 
 ```sh
-helm upgrade maas ./ai-gateway-VERSION.tgz -n maas \
-  -f /secure/path/maas-values.yaml -f images.yaml \
+helm upgrade lyra ./ai-gateway-VERSION.tgz -n lyra \
+  -f values.yaml -f images.yaml \
   --set migration.enabled=true --set migration.mode=upgrade --wait
 ```
 
 For a source build, use `deploy/helm/ai-gateway` as the chart path and provide
 your own immutable image references in the values file.
 
-A failed migration blocks Helm and is not automatically retried. Inspect the
+A failed migration blocks Helm. Migration SQL is never retried automatically. If a new Pod’s first database connection is refused, check network and database readiness from the same namespace and inspect whether the migration wrote any data. Inspect the
 retained Job and PostgreSQL errors; do not delete data or switch to initialize.
 After successful schema application, ordinary image-only upgrades can keep
 `migration.enabled=false`. Helm rollback changes images, not database schema.
