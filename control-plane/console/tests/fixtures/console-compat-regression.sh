@@ -32,9 +32,14 @@ done
   const routing=page.getByRole("dialog",{name:"Create routing policy"}); await routing.waitFor();
   await routing.getByPlaceholder("e.g. Production high availability").fill("Fixture policy");
   await routing.getByRole("button",{name:"Cancel",exact:true}).click(); await routing.waitFor({state:"hidden"}); await page.waitForTimeout(500);
+  const duplicateKeys=[];
+  page.on("console", message => {
+    if (message.text().includes("Encountered two children with the same key")) duplicateKeys.push(message.text());
+  });
   await page.getByRole("button",{name:"Keys fixture"}).click();
   await page.getByRole("button",{name:"Assign API key"}).click();
   const keys=page.getByRole("dialog",{name:"Assign API key"}); await keys.waitFor();
   await keys.getByLabel("Key name",{exact:false}).fill("Fixture key");
   await keys.getByRole("button",{name:"Cancel",exact:true}).click(); await keys.waitFor({state:"hidden"});
+  if (duplicateKeys.length) throw Error(duplicateKeys[0]);
 }'
