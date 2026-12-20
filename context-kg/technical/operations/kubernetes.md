@@ -105,6 +105,12 @@ backend provisioning. Enabling `oidc.enabled` also requires `integration.enabled
 and exact issuer equality. The chart requires HTTPS for issuer and callback URLs.
 [Identity and provisioning contract](../contracts/platform-integration.md#configuration-contract)
 
+When the OIDC identity provider or an upstream gateway uses a private CA,
+provide an existing ConfigMap holding the CA bundle via
+`tlsTrust.configMapName` and `tlsTrust.key` (default `ca-bundle.crt`). The
+chart mounts it read-only at `/etc/lyra-tls-trust` and sets `SSL_CERT_FILE`.
+Use `tlsTrust.hostAliases` when pods need explicit hostname-to-IP mappings.
+
 ## Explicit initialization and upgrade
 
 Migrations are disabled by default. For a **new empty database**, explicitly use

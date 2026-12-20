@@ -254,6 +254,42 @@ class IndependentChartTests(unittest.TestCase):
             self.assertEqual(database["items"], [{"key": "database-url", "path": "postgres-dsn"}])
             self.assertIn("pre-upgrade", job["metadata"]["annotations"]["helm.sh/hook"])
 
+    def test_pod_labels_and_optional_tls_trust(self):
+        default_objects = render()
+        for component in ("control-plane", "gateway"):
+            metadata = default_objects["Deployment", "maas-ai-gateway-" + component]["spec"]["template"]["metadata"]
+            self.assertEqual(metadata["labels"]["app.kubernetes.io/name"], "ai-gateway")
+            pod = pod_spec(default_objects, component)
+            self.assertNotIn("hostAliases", pod)
+            self.assertFalse(any(v["name"] == "tls-trust" for v in pod["volumes"]))
+            self.assertNotIn("env", pod["containers"][0])
+
+        item = values()
+        item["migration"] = {"enabled": True, "mode": "upgrade"}
+        item["tlsTrust"] = {
+            "configMapName": "custom-ca",
+            "key": "ca.pem",
+            "hostAliases": [{"ip": "10.0.0.2", "hostnames": ["id.example.test"]}],
+        }
+        item["layout"] = "split"
+        trusted = render(item)
+        job_labels = trusted["Job", "maas-ai-gateway-migrate"]["spec"]["template"]["metadata"]["labels"]
+        self.assertEqual(job_labels["app.kubernetes.io/name"], "ai-gateway")
+        self.assertEqual(job_labels["app.kubernetes.io/component"], "migration")
+
+        for component in ("control-plane", "gateway"):
+            pod = pod_spec(trusted, component)
+            self.assertEqual(pod["hostAliases"], [{"ip": "10.0.0.2", "hostnames": ["id.example.test"]}])
+            volume = next(v for v in pod["volumes"] if v["name"] == "tls-trust")
+            self.assertEqual(volume["configMap"], {"name": "custom-ca"})
+            for container in pod["containers"]:
+                self.assertEqual(container["env"], [{"name": "SSL_CERT_FILE", "value": "/etc/lyra-tls-trust/ca.pem"}])
+                mount = next(m for m in container["volumeMounts"] if m["name"] == "tls-trust")
+                self.assertEqual(mount, {"name": "tls-trust", "mountPath": "/etc/lyra-tls-trust", "readOnly": True})
+            before_sum = default_objects["Deployment", "maas-ai-gateway-" + component]["spec"]["template"]["metadata"]["annotations"]["checksum/configuration"]
+            after_sum = trusted["Deployment", "maas-ai-gateway-" + component]["spec"]["template"]["metadata"]["annotations"]["checksum/configuration"]
+            self.assertNotEqual(before_sum, after_sum)
+
 
 if __name__ == "__main__":
     unittest.main()

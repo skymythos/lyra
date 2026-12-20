@@ -80,6 +80,8 @@ oidc:
 
 两项功能默认关闭。可单独启用 `integration.enabled` 以使用后台分配。启用 `oidc.enabled` 时必须同时启用 `integration.enabled`，且 issuer 完全一致。Chart 要求 issuer 与回调 URL 使用 HTTPS。[身份与分配契约](../contracts/platform-integration.zh-CN.md#配置契约)
 
+当 OIDC 身份提供方或上游网关使用私有 CA 时，可通过 `tlsTrust.configMapName` 和 `tlsTrust.key`（默认 `ca-bundle.crt`）挂载已有证书束 ConfigMap；Chart 会将其只读挂载至 `/etc/lyra-tls-trust` 并设置 `SSL_CERT_FILE`。如需为 Pod 指定主机名到 IP 的映射，可配置 `tlsTrust.hostAliases`。
+
 ## 显式初始化与升级
 
 迁移默认关闭。**全新空数据库**显式配置 `migration.enabled=true` 和 `migration.mode=initialize`，pre-install Job 从迁移镜像运行 `001_schema.sql`。运行器获取数据库 advisory lock，在初始 Schema 写入前拒绝已有 public 表的数据库。

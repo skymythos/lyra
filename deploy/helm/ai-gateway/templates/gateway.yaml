@@ -22,15 +22,18 @@ spec:
     matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: gateway}
   template:
     metadata:
-      labels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: gateway}
+      labels: {app.kubernetes.io/name: ai-gateway, app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: gateway}
       annotations:
-        checksum/configuration: {{ printf "%s\n%s" (include "ai-gateway.gatewayConfig" .) (ternary (include "ai-gateway.standaloneEngineConfig" .) "" (eq $layout "split")) | sha256sum | quote }}
+        checksum/configuration: {{ printf "%s\n%s\n%s" (include "ai-gateway.gatewayConfig" .) (ternary (include "ai-gateway.standaloneEngineConfig" .) "" (eq $layout "split")) (toJson .Values.tlsTrust) | sha256sum | quote }}
         lyra.ai/secret-revision: {{ .Values.secretRevision | quote }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext: {fsGroup: 10001, fsGroupChangePolicy: OnRootMismatch}
       terminationGracePeriodSeconds: 60
+      {{- with .Values.tlsTrust.hostAliases }}
+      hostAliases: {{ toJson . }}
+      {{- end }}
       {{- with .Values.images.pullSecrets }}
       imagePullSecrets: {{ toJson . }}
       {{- end }}
@@ -46,12 +49,19 @@ spec:
           readinessProbe: {httpGet: {path: /ready, port: public}, periodSeconds: 5}
           livenessProbe: {httpGet: {path: /health, port: public}, periodSeconds: 15}
           resources: {{ toJson .Values.gateway.resources }}
+          {{- if .Values.tlsTrust.configMapName }}
+          env:
+            - {name: SSL_CERT_FILE, value: {{ printf "/etc/lyra-tls-trust/%s" (default "ca-bundle.crt" .Values.tlsTrust.key) | quote }}}
+          {{- end }}
           volumeMounts:
             - {name: configuration, mountPath: /etc/lyra/gateway.yaml, subPath: gateway.yaml, readOnly: true}
             - {name: gateway-credentials, mountPath: /run/secrets/lyra, readOnly: true}
             - {name: gateway-tmp, mountPath: /tmp}
             {{- if eq $layout "all" }}
             - {name: reports, mountPath: /var/lib/lyra-engine}
+            {{- end }}
+            {{- if .Values.tlsTrust.configMapName }}
+            - {name: tls-trust, mountPath: /etc/lyra-tls-trust, readOnly: true}
             {{- end }}
         {{- if eq $layout "split" }}
         - name: engine
@@ -68,11 +78,18 @@ spec:
             exec: {command: [curl, --fail, --silent, "http://127.0.0.1:8082/health"]}
             periodSeconds: 15
           resources: {{ toJson .Values.engine.resources }}
+          {{- if .Values.tlsTrust.configMapName }}
+          env:
+            - {name: SSL_CERT_FILE, value: {{ printf "/etc/lyra-tls-trust/%s" (default "ca-bundle.crt" .Values.tlsTrust.key) | quote }}}
+          {{- end }}
           volumeMounts:
             - {name: configuration, mountPath: /etc/lyra/engine.yaml, subPath: engine.yaml, readOnly: true}
             - {name: engine-credentials, mountPath: /run/secrets/lyra, readOnly: true}
             - {name: reports, mountPath: /var/lib/lyra-engine}
             - {name: engine-tmp, mountPath: /tmp}
+            {{- if .Values.tlsTrust.configMapName }}
+            - {name: tls-trust, mountPath: /etc/lyra-tls-trust, readOnly: true}
+            {{- end }}
         {{- end }}
       volumes:
         {{- if ne $layout "gateway-only" }}
@@ -98,4 +115,7 @@ spec:
               {{- include "ai-gateway.secretSource" (dict "name" .Values.existingSecret "items" (dict "internal-api-token" "internal-api" "gateway-callback-token" "gateway-callback" "lyra-engine-token" "engine-token" "lyra-gateway-token" "gateway-token")) | nindent 14 }}
               {{- include "ai-gateway.redisSecret" . | nindent 14 }}
         - {name: engine-tmp, emptyDir: {}}
+        {{- end }}
+        {{- if .Values.tlsTrust.configMapName }}
+        - {name: tls-trust, configMap: {name: {{ .Values.tlsTrust.configMapName | quote }}}}
         {{- end }}
