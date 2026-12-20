@@ -699,9 +699,13 @@ struct BoundListener {
 
 impl GatewayFixtureConfig<'_> {
     async fn start(&self, directory: &Path) -> RunningGateway {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tclaw-gateway"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tclaw-gateway"));
+        command.env_clear();
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
+        let mut child = command
             .kill_on_drop(true)
-            .env_clear()
             .arg("--config")
             .arg(self.write(directory))
             .current_dir(directory)
