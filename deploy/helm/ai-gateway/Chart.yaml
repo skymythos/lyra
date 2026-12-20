@@ -2,6 +2,6 @@ apiVersion: v2
 name: ai-gateway
 description: Independently deployed Lyra control plane and data plane
 type: application
-version: 1.0.0-ALPHA.0
-appVersion: "v1.0.0-ALPHA.0"
+version: 1.0.0-ALPHA.1
+appVersion: "v1.0.0-ALPHA.1"
 kubeVersion: ">=1.26.0-0"
