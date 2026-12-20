@@ -77,6 +77,7 @@ export default defineConfig(({ command }) => {
   return {
     envDir: false,
     envPrefix: [],
+    define: { __LYRA_SUPPLY_MOCK__: false },
     plugins: [tailwindcss(), reactRouter(), devFetchDelay(dev)],
     server: dev && {
       host: '127.0.0.1',

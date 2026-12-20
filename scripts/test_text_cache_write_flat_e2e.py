@@ -75,7 +75,7 @@ def provider_handler(state):
                 self.end_headers()
                 self.wfile.write(raw)
             except (BrokenPipeError, ConnectionResetError):
-                pass
+                self.close_connection = True
             except Exception as error:
                 with state.lock:
                     state.errors.append(str(error))

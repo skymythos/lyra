@@ -4520,11 +4520,11 @@ ${dimensions.map(([k, n]) => n + " " + formatNumber(row[k])).join("\n")}</title>
         });
         if ($("#memberstatus")) $("#memberstatus").onchange = (e) => {
           filter = e.target.value; render();
-        }
+        };
         if ($("#modelprovider")) $("#modelprovider").onchange = (e) => {
           filter = e.target.value;
           render();
-        }
+        };
         $$("[data-keyscope]").forEach(
           (b) =>
             (b.onclick = () => {

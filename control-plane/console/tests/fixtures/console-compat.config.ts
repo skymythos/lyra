@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
 export default defineConfig({
+  define: { __LYRA_SUPPLY_MOCK__: !process.env.DECISION_REAL_FIXTURE },
   plugins: [
     {
       name: 'console-fixture',
@@ -21,10 +22,7 @@ export default defineConfig({
       },
       transform(code, id) {
         if (!process.env.DECISION_REAL_FIXTURE && id.endsWith('/supplyMockData.ts')) {
-          let fixture = code.replace(
-            'export const USE_SUPPLY_MOCK = false',
-            'export const USE_SUPPLY_MOCK = true'
-          )
+          let fixture = code
           if (process.env.LEGACY_FLAT_FIXTURE) {
             fixture = fixture.replace("cache_write_pricing_contract: offer.cache_write_pricing_contract ?? '', ", '')
             fixture = fixture.replace('  await delay(300)\n  const existing = input.id ? findModel(input.id) : undefined', '  ;(window as any).__lastModelInput = input\n  await delay(300)\n  const existing = input.id ? findModel(input.id) : undefined')

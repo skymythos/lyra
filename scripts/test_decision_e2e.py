@@ -8,7 +8,6 @@ container, server and process; no external provider or account is contacted.
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler
 import json
-import os
 import secrets
 import threading
 import uuid

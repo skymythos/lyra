@@ -2,6 +2,7 @@
 """Run native development processes and clean up only their process groups."""
 
 import argparse
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -251,16 +252,15 @@ def run(component):
         return 0
     finally:
         for child in children:
-            try:
+            with suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
         deadline = time.monotonic() + 60
         for child in children:
             try:
                 child.wait(timeout=max(0.1, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
 
 

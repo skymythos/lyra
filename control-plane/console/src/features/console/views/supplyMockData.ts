@@ -2,8 +2,6 @@
 // It mirrors every function of '@/api/endpoints/workspaceSupply' with the
 // same signatures, backed by an in-memory store plus small artificial
 // latency, so SupplyView can be tuned without a running control plane.
-// Flip USE_SUPPLY_MOCK to false (in SupplyView.tsx it selects between this
-// module and the real API module) to reconnect the real backend.
 
 import type { AuthUser } from '@/api/types'
 import type { PlatformSettings } from '@/api/endpoints/platform'
@@ -18,7 +16,9 @@ import type {
   WorkspaceSupplyProvider
 } from '@/api/endpoints/workspaceSupply'
 
-export const USE_SUPPLY_MOCK = false
+declare const __LYRA_SUPPLY_MOCK__: boolean
+
+export const USE_SUPPLY_MOCK = typeof __LYRA_SUPPLY_MOCK__ !== 'undefined' && __LYRA_SUPPLY_MOCK__
 
 export const MOCK_USER: AuthUser = {
   id: 'mock-user-admin',

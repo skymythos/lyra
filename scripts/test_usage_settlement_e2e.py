@@ -301,7 +301,7 @@ class CallbackHandler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(raw)
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            self.close_connection = True
 
 
 def fixture_binaries():

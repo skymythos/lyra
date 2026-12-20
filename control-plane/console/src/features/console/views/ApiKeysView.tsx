@@ -559,7 +559,7 @@ export function EditLimitsDialog({
   return (
     <>
       <Dialog
-        open={keyRecord != null}
+        open
         onOpenChange={(_, data) => {
           if (!data.open) onClose()
         }}>

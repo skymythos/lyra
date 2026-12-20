@@ -47,10 +47,9 @@ done
   await page.getByRole("button",{name:"Fetch from upstream"}).click();
   const wizard=page.getByRole("dialog",{name:/Import provider catalog/}); await wizard.waitFor();
   await wizard.getByRole("checkbox",{name:"o4-mini"}).check(); await wizard.getByRole("button",{name:/Next/}).click();
-  for (const label of ["chat.completions", "embeddings", "generateContent"]) {
-    const box=wizard.getByRole("checkbox",{name:label,exact:true});
-    if (await box.count() && await box.isChecked()) await box.uncheck();
-  }
+  await wizard.getByRole("checkbox",{name:/^responses\b/}).check();
+  await wizard.getByRole("checkbox",{name:/^messages\b/}).check();
+  await wizard.getByRole("checkbox",{name:"chat.completions",exact:true}).uncheck();
   await wizard.getByRole("checkbox",{name:"Enable TTL pricing"}).check();
   if (!(await wizard.getByRole("button",{name:"Import 1 models"}).isDisabled())) throw Error("missing TTL prices allowed");
   for (const ttl of ["5m","1h","30m","12h"]) {
