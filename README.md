@@ -76,4 +76,17 @@ Once an administrator configures the model, select it in Chat or change the mode
 
 [Members and costs](docs/platform-console.md#english) · [Deployment and HTTPS](docs/deployment.md) · [Kubernetes](docs/kubernetes.md) · [Monitoring and Grafana](deploy/observability/README.md#english) · [Contributing](CONTRIBUTING.md#english)
 
-Lyra is licensed under [AGPL-3.0-only](LICENSE). See the [licensing notes](LICENSING.md#english).
+## Internal use, commercial services and source code obligations
+
+Lyra uses [AGPL-3.0-only](LICENSE). **Businesses may host and modify Lyra and charge for services built on it.** Charging a fee alone does not determine when you must offer source code.
+
+| How you use Lyra | Who must be offered the source code? |
+| --- | --- |
+| Run unmodified Lyra solely as an internal or public API service | Running the unmodified service alone does not trigger the source offer requirement in section 13, even if you charge for API calls. |
+| Modify Lyra for employees to use over an internal network | Offer the source to every employee who interacts with the modified version over the network. You do not need to publish it to the general public. |
+| Modify Lyra and offer it as a gateway service to customers | Offer the source to everyone who interacts with the modified version over the network, including both free and paying users. |
+| Distribute Docker images or binaries to customers | Whether or not you modified Lyra, retain the license and applicable notices and provide recipients with the Corresponding Source or a way to obtain it that complies with sections 4–6. |
+
+For a modified network service, section 13 requires a prominent offer to download the complete Corresponding Source at no charge. For example, place a download link in the console or API documentation. The source must match the running version and include your changes and the scripts needed to build, install and run it. A link to the unmodified upstream repository alone is insufficient.
+
+An independent application generally does not have to disclose its own source just because it calls Lyra through an API. The scope depends on how the application integrates with Lyra. See the [licensing notes](LICENSING.md#english).
