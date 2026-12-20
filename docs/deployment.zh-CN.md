@@ -6,7 +6,7 @@ Kubernetes 部署见 [Helm Chart 与显式迁移镜像](kubernetes.zh-CN.md)。
 
 ## 使用 Release 安装
 
-从同一个 [GitHub Release](https://github.com/skymythos/lyra/releases/latest) 下载 `lyra-compose.tar.gz` 和 `SHA256SUMS`。在 Linux 上使用 `sha256sum lyra-compose.tar.gz`、在 macOS 上使用 `shasum -a 256 lyra-compose.tar.gz` 计算压缩包的 SHA-256，并与 `SHA256SUMS` 中对应的值比较，再解压并启动。
+从同一个 [GitHub Release](https://github.com/skymythos/lyra/releases) 下载 `lyra-compose.tar.gz` 和 `SHA256SUMS`。在 Linux 上使用 `sha256sum lyra-compose.tar.gz`、在 macOS 上使用 `shasum -a 256 lyra-compose.tar.gz` 计算压缩包的 SHA-256，并与 `SHA256SUMS` 中对应的值比较，再解压并启动。
 
 ```sh
 tar -xzf lyra-compose.tar.gz

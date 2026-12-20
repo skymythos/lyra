@@ -30,6 +30,21 @@ class ReleaseTests(unittest.TestCase):
                                "--output", str(target), "--layout", layout], cwd=self.root, capture_output=True,
                               text=True)
 
+    def test_release_tags(self):
+        def classify(tag):
+            return subprocess.run(["bash", str(ROOT / "deploy/release-version.sh"), tag],
+                                  capture_output=True, text=True)
+
+        for tag, flag in [("v1.0.0", "false"), ("v1.0.0-ALPHA.0", "true"), ("v2.12.3-ALPHA.10", "true")]:
+            with self.subTest(tag=tag):
+                result = classify(tag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "prerelease=" + flag)
+        for tag in ["1.0.0", "v01.0.0", "v1.0.0-ALPHA", "v1.0.0-ALPHA.01",
+                    "v1.0.0-alpha.0", "v1.0.0-ALPHA.0+build", "v1x0x0"]:
+            with self.subTest(tag=tag):
+                self.assertNotEqual(classify(tag).returncode, 0)
+
     def test_archives_are_portable_and_secret_free(self):
         for layout in ("all", "split", "gateway-only"):
             with self.subTest(layout=layout):

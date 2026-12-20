@@ -14,7 +14,7 @@ Lyra 是一个可自托管的 AI 网关。团队可以把多家模型供应商�
 
 ### 自己部署
 
-在安装了 Docker 和 Docker Compose v2.20 或更高版本的机器上，从 [GitHub 最新 Release](https://github.com/skymythos/lyra/releases/latest) 下载 `lyra-compose.tar.gz`，按以下步骤启动。
+在安装了 Docker 和 Docker Compose v2.20 或更高版本的机器上，从 [GitHub Releases](https://github.com/skymythos/lyra/releases) 下载 `lyra-compose.tar.gz`，按以下步骤启动。Alpha 版本供预览和测试使用。
 
 ```sh
 tar -xzf lyra-compose.tar.gz
@@ -34,7 +34,7 @@ docker compose ps
 
 ### Kubernetes
 
-已有 Kubernetes 集群、PostgreSQL 和 Redis 时，可以使用 Helm 部署。从同一个 [Release](https://github.com/skymythos/lyra/releases/latest) 下载 `ai-gateway-<version>.tgz`、`images.yaml` 和 `SHA256SUMS`，按照 [Kubernetes 安装指南](docs/kubernetes.zh-CN.md) 准备密钥、初始化空数据库并验证服务。
+已有 Kubernetes 集群、PostgreSQL 和 Redis 时，可以使用 Helm 部署。从同一个 [Release](https://github.com/skymythos/lyra/releases) 下载 `ai-gateway-<version>.tgz`、`images.yaml` 和 `SHA256SUMS`，按照 [Kubernetes 安装指南](docs/kubernetes.zh-CN.md) 准备密钥、初始化空数据库并验证服务。
 
 ## 接入应用
 

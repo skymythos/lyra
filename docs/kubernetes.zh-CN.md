@@ -12,7 +12,7 @@
 
 ## 发布制品与前置条件
 
-从同一个 [GitHub Release](https://github.com/skymythos/lyra/releases/latest) 下载 `ai-gateway-<version>.tgz`、`images.yaml` 和 `SHA256SUMS`，安装前用 `SHA256SUMS` 校验下载文件。Chart 包与镜像覆盖文件属于同一版本。`images.yaml` 将控制面、Gateway 和迁移镜像固定到 GHCR digest。将其与发布文件一起保留，并在每次 Helm 命令中放在其他 values 文件之后，以保持镜像一致。
+从同一个 [GitHub Release](https://github.com/skymythos/lyra/releases) 下载 `ai-gateway-<version>.tgz`、`images.yaml` 和 `SHA256SUMS`，安装前用 `SHA256SUMS` 校验下载文件。Chart 包与镜像覆盖文件属于同一版本。`images.yaml` 将控制面、Gateway 和迁移镜像固定到 GHCR digest。将其与发布文件一起保留，并在每次 Helm 命令中放在其他 values 文件之后，以保持镜像一致。
 
 如需自行构建，从同一审核提交构建控制面和 Gateway 镜像，并在本仓库根目录构建独立迁移镜像、打包 Chart。
 

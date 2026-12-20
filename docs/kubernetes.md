@@ -13,7 +13,7 @@ Each process receives a versioned YAML file from a ConfigMap. Secret keys are re
 ## Release artifacts and prerequisites
 
 Download `ai-gateway-<version>.tgz`, `images.yaml` and
-`SHA256SUMS` from the same [GitHub Release](https://github.com/skymythos/lyra/releases/latest).
+`SHA256SUMS` from the same [GitHub Release](https://github.com/skymythos/lyra/releases).
 Check the downloaded files against `SHA256SUMS` before installation. The chart
 archive and the image override are version-matched. `images.yaml` pins the
 control-plane, Gateway and migration images to GHCR digests. Keep it with the

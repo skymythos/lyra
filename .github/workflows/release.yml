@@ -11,17 +11,21 @@ concurrency: release-${{ github.ref }}
 
 jobs:
   verify:
+    if: github.event.created && !github.event.deleted
     runs-on: ubuntu-24.04
+    outputs:
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Require a new version on main
+        id: version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          bash deploy/release-version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' > "$RUNNER_TEMP/versions"
           if grep -Fxq "$GITHUB_REF_NAME" "$RUNNER_TEMP/versions"; then exit 1; fi
@@ -165,7 +169,7 @@ jobs:
           done
 
   publish:
-    needs: install
+    needs: [verify, install]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -177,6 +181,7 @@ jobs:
       - name: Publish verified files
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         run: |
           cd dist
           sha256sum -c SHA256SUMS
@@ -198,6 +203,12 @@ jobs:
 
           [Source code / 对应源码](https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz) · AGPL-3.0-only · linux/amd64 · linux/arm64
           EOF
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          flags=(--verify-tag)
+          case "$PRERELEASE" in
+            true) flags+=(--prerelease --latest=false) ;;
+            false) ;;
+            *) exit 1 ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --repo "$GITHUB_REPOSITORY" \
             --title "Lyra $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" \
             lyra-compose*.tar.gz ai-gateway-*.tgz images.yaml SHA256SUMS

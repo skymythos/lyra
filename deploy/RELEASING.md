@@ -5,7 +5,11 @@
 ## English
 
 For installation, see the [deployment guide](../docs/deployment.md). The release
-workflow accepts a new `vMAJOR.MINOR.PATCH` tag on a commit reachable from main.
+workflow accepts a new `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-ALPHA.N`
+tag on a commit reachable from main. Start the Alpha sequence at
+`v1.0.0-ALPHA.0` and increment N without leading zeros. Alpha builds are
+GitHub prereleases. Git and GHCR use the full tag, while the Helm chart version
+omits the leading `v`.
 Restrict release tag creation to maintainers. Review the exact revision, the
 changes to the pinned PostgreSQL and Redis images, and the
 [source distribution requirements](../LICENSING.md#english) before tagging.
@@ -33,7 +37,9 @@ does not authorize replacing previously published assets.
 ## 中文
 
 安装说明见[部署指南](../docs/deployment.zh-CN.md)。发布工作流接受指向 main 分支已有提交的新标签
-`v主版本.次版本.修订号`。建议仅允许维护者创建发布标签。打标签前审查目标提交、
+`v主版本.次版本.修订号` 或 `v主版本.次版本.修订号-ALPHA.N`。Alpha 从 `v1.0.0-ALPHA.0` 开始，N 依次递增，不加前导零。
+Alpha 在 GitHub 上标记为预发布。Git 和 GHCR 使用完整标签，Helm Chart 版本去掉开头的 `v`。
+建议仅允许维护者创建发布标签。打标签前审查目标提交、
 PostgreSQL 和 Redis 固定镜像的变更以及[源码分发要求](../LICENSING.md#中文)。
 
 1. 将已审查的提交推送到 main 并确认触发 CI。仅创建和推送本次版本标签。不要移动已发布的标签。

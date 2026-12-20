@@ -1,3 +1,17 @@
+## Alpha releases / Alpha 预发布
+
+### English
+
+- [x] Align the Rust packages, console and Helm chart with the Alpha version.
+- [x] Validate stable and Alpha tags and direct installers to the releases list.
+- [ ] Verify the published archives and both architectures before retiring previous versions.
+
+### 中文
+
+- [x] 统一 Rust 软件包、控制台与 Helm Chart 的 Alpha 版本。
+- [x] 校验正式版和 Alpha 标签，将安装入口指向发布列表。
+- [ ] 在移除旧版本前验证新发布的安装包和两种架构的镜像。
+
 ## Kubernetes installation and first request / Kubernetes 安装与首次调用
 
 ### English

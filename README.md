@@ -14,7 +14,7 @@ For example, an administrator can add a provider and grant access to a model. Me
 
 ### Self-host Lyra
 
-On a machine with Docker and Docker Compose v2.20 or later, download `lyra-compose.tar.gz` from the [latest GitHub Release](https://github.com/skymythos/lyra/releases/latest), then run these commands.
+On a machine with Docker and Docker Compose v2.20 or later, download `lyra-compose.tar.gz` from [GitHub Releases](https://github.com/skymythos/lyra/releases), then run these commands. Alpha releases are previews for testing.
 
 ```sh
 tar -xzf lyra-compose.tar.gz
@@ -34,7 +34,7 @@ By default, the console and gateway listen only on your machine. Use `docker com
 
 ### Kubernetes
 
-If you have a cluster, PostgreSQL and Redis, you can deploy with Helm. Download `ai-gateway-<version>.tgz`, `images.yaml` and `SHA256SUMS` from the same [release](https://github.com/skymythos/lyra/releases/latest). Follow the [Kubernetes guide](docs/kubernetes.md) to prepare secrets, initialize an empty database and verify both services.
+If you have a cluster, PostgreSQL and Redis, you can deploy with Helm. Download `ai-gateway-<version>.tgz`, `images.yaml` and `SHA256SUMS` from the same [release](https://github.com/skymythos/lyra/releases). Follow the [Kubernetes guide](docs/kubernetes.md) to prepare secrets, initialize an empty database and verify both services.
 
 ## Connect an app
 
