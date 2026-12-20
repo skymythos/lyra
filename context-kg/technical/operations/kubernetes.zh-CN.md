@@ -1,15 +1,17 @@
 ---
 type: Operations Guide
-title: Kubernetes 部署
-description: 通过 Helm 安装 Lyra、检查就绪状态并执行数据库迁移。
+title: Kubernetes 发布附录
+description: 各版本对应的 Helm 制品、配置、迁移与排障说明。
 tags: [kubernetes, helm, migrations]
 ---
 
-# Kubernetes 部署
+# Kubernetes 发布附录
 
 [English](kubernetes.md)
 
-`deploy/helm/ai-gateway` 部署带内嵌控制台的控制面与数据面。PostgreSQL 和 Redis 由外部管理。客户端通过版本化 integration API 接入。
+请从 GitHub Release 指向的标签或提交查看本附录。安装流程见官网的 [Lyra Kubernetes 指南](https://skymythos.ai/zh/docs/lyra/kubernetes/)。
+
+`deploy/helm/ai-gateway` 部署带内嵌控制台的控制面和 Gateway，使用外部管理的 PostgreSQL 和 Redis。
 
 ## 配置与部署布局
 
@@ -42,34 +44,9 @@ helm package deploy/helm/ai-gateway --destination /tmp/ai-gateway-release
 | `integration.existingSecret`，启用时 | `integration-token`（可通过 `tokenKey` 修改） |
 | `oidc.existingSecret`，启用时 | `client-secret`（可通过 `clientSecretKey` 修改） |
 
-运行时密钥格式与源码 Compose 安装的 `make init` 产物相同。升级时保留数据库 DSN、配置加密密钥及现有身份/凭据 Secret。Integration token、OIDC client secret 和用户的模型 API Key 用途不同，不得复用。
+七个运行时密钥各自使用 32 字节安全随机数，编码为 64 个小写十六进制字符。升级时保留数据库 DSN、配置加密密钥及现有身份/凭据 Secret。Integration token、OIDC client secret 和用户的模型 API Key 用途不同，不得复用。
 
-## 全新安装
-
-确认当前集群和目标命名空间。以下示例使用已创建的 `lyra` 命名空间、独立空数据库和默认 StorageClass。先在该命名空间创建上表前三个 Secret。七个运行时密钥分别使用 32 字节安全随机数，编码为 64 个小写十六进制字符。将以下内容保存为 `values.yaml`，替换控制台地址和 Redis 地址。若 Redis 使用 TLS，在 `redis` 下添加 `tls: true`。
-
-```yaml
-existingSecret: gateway-runtime
-consoleOrigin: https://console.example.test
-postgresql:
-  existingSecret: gateway-database
-redis:
-  address: redis:6379
-  existingSecret: gateway-redis
-```
-
-将 `VERSION` 替换为所下载的 Chart 版本。仅在确认目标数据库为空时执行。
-
-```sh
-helm install lyra ./ai-gateway-VERSION.tgz -n lyra \
-  -f values.yaml -f images.yaml \
-  --set migration.enabled=true --set migration.mode=initialize --wait
-kubectl -n lyra get pods,svc,pvc
-```
-
-确认两个应用 Pod 均为 Ready，报告 PVC 为 Bound。通过控制台 HTTPS 地址检查 `/healthz`，通过网关地址检查 `/ready`，均应返回 HTTP 200。未携带密钥访问网关 `/v1/models` 应返回 401。创建首位管理员后再向团队开放控制台。按 [README](../../../README.zh-CN.md#接入应用) 发起一次 API 请求并核对用量。
-
-### 可选配置
+## 配置示例
 
 非敏感 values 示例（使用配套 Release 的 `images.yaml` 时可省略 `images`，否则须将示例引用替换为已发布 digest）。
 
@@ -101,13 +78,13 @@ oidc:
   existingSecret: gateway-oidc
 ```
 
-OIDC 与 integration 默认关闭，分别显式启用。在身份提供方精确注册上述回调 URI；两项都启用时 issuer 必须一致。Kubernetes Chart 要求 HTTPS，本地 HTTP 协议测试在此生产 Chart 之外使用应用的显式开关。原生登录页承担 SSO；Chart 不预建管理员，也不替客户端选择模型网关。
+两项功能默认关闭。可单独启用 `integration.enabled` 以使用后台分配。启用 `oidc.enabled` 时必须同时启用 `integration.enabled`，且 issuer 完全一致。Chart 要求 issuer 与回调 URL 使用 HTTPS。[身份与分配契约](../contracts/platform-integration.zh-CN.md#配置契约)
 
 ## 显式初始化与升级
 
 迁移默认关闭。**全新空数据库**显式配置 `migration.enabled=true` 和 `migration.mode=initialize`，pre-install Job 从迁移镜像运行 `001_schema.sql`。运行器获取数据库 advisory lock，在初始 Schema 写入前拒绝已有 public 表的数据库。
 
-存量受支持数据库先备份，再选择 `migration.enabled=true` 和 `migration.mode=upgrade`。运行器按顺序执行 003–012 迁移，不重跑初始 Schema。003 迁移同时更新 creator 保护函数：本地 creator 仍受保护。已绑定的受管 creator 只允许在匹配的托管身份事务中同步角色和访问状态，仍禁止删除或移除账户，不重写既有账号与凭据记录。较旧版本可能有自身前置条件，包括既有 [Lyra 升级步骤](../../business/lyra.zh-CN.md#升级已有安装)。本运行器不替代这些流程，也不回放历史 Gateway outbox。
+存量受支持数据库先备份，再选择 `migration.enabled=true` 和 `migration.mode=upgrade`。运行器按顺序执行 003–012 迁移，不重跑初始 Schema。003 迁移同时更新 creator 保护函数：本地 creator 仍受保护。已绑定的受管 creator 只允许在匹配的托管身份事务中同步角色和访问状态，仍禁止删除或移除账户，不重写既有账号与凭据记录。较旧版本可能有自身前置条件，包括既有 [旧版 Lyra Schema 升级](deployment.zh-CN.md#旧版-lyra-schema)。本运行器不替代这些流程，也不回放历史 Gateway outbox。
 
 对于受支持的存量数据库，仅在备份并审查迁移后执行这一独立命令：
 
@@ -124,6 +101,12 @@ helm upgrade lyra ./ai-gateway-VERSION.tgz -n lyra \
 Engine 报告 PVC 标记 `helm.sh/resource-policy: keep`，既有 claim 由原运维方管理。复用原 release、命名空间、卷、数据库、Redis 与 Secret 引用，保留用户、身份绑定、API Key、余额、历史用量和未交付报告。更换网关前排空请求，Deployment 对单写卷使用 `Recreate`。不要删除保留卷来处理升级故障。更新 Secret 后修改 values 中的 `secretRevision`，触发相关工作负载重启并验证凭据。
 
 ## 验证
+
+在目标集群确认两个应用 Pod 均为 Ready，启用编排时报告 PVC 应为 Bound。
+控制台 HTTPS 地址的 `/healthz` 和 Gateway 的 `/ready` 均应返回 HTTP 200。
+未携带密钥访问 `/v1/models` 应返回 HTTP 401。创建管理员与首次 API 调用见官网的 [Lyra 快速上手](https://skymythos.ai/zh/docs/lyra/quick-start/)。
+
+在源码目录执行以下命令，检查打包模板和迁移行为。
 
 ```sh
 python3 deploy/helm/test-chart.py

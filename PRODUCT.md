@@ -29,7 +29,7 @@ This is internal team infrastructure rather than a customer-facing MaaS storefro
 - Administrators manage provider accounts and offers. Provider procurement funds are an operational ledger, not member wallets or customer payments.
 - A model manufacturer identifies the model's creator; a procurement provider is the channel supplying a request. These are separate concepts. Model discovery uses the imported manufacturer before catalog family for `owned_by`, with `unknown` when neither is available.
 - The console is an authenticated web app under `/workspace`. It supports English and Simplified Chinese, plus light, dark and automatic theme modes.
-- Deployment and native development commands run from the repository root. `make up` starts the Compose product; `make dev` starts local development with containerized PostgreSQL and Redis. Vite serves the console with HMR and proxies API calls to the Go control plane. See `README.md` for prerequisites and lifecycle details.
+- Deployment and native development commands run from the repository root. `make up` starts the Compose product; `make dev` starts local development with containerized PostgreSQL and Redis. Vite serves the console with HMR and proxies API calls to the Go control plane. See the [contribution guide](CONTRIBUTING.md#source-installation) for prerequisites and lifecycle details.
 
 ### Capabilities and Constraints
 
@@ -46,8 +46,8 @@ The product and its published documentation use **Lyra**. The console is named *
 
 ### Evidence on Hand
 
-- `README.md` and `README.zh-CN.md`: product boundaries, first-run workflow, build and deployment entry points.
-- `context-kg/business/platform-console.md`: administrator/member responsibilities, authentication and billing boundaries.
+- `README.md` and `README.zh-CN.md`: product overview, release downloads and documentation links.
+- [Console and billing](https://skymythos.ai/docs/lyra/console-and-billing/) and the [control plane reference](control-plane/README.md#usage-and-billing): administrator and member responsibilities, authentication and billing.
 - `control-plane/console/src/pages/ConsolePage.tsx`: console routes and role-dependent entry points.
 - `control-plane/console/src/pages/LoginPage.tsx`: sign-in, administrator setup and current console naming.
 - `control-plane/console/src/i18n/locale.ts` and `control-plane/console/src/theme/ThemeProvider.tsx`: implemented language and theme behavior.
@@ -89,7 +89,7 @@ A product-specific accessibility conformance target and comparative positioning 
 - 管理员管理供应商账户与报价。供应商采购资金属于运行账本，不是成员钱包或客户支付。
 - 模型厂商表示模型的原始开发者，采购供应商表示某次请求的供给渠道，两者是独立概念。模型发现的 `owned_by` 优先使用导入模型厂商，再使用目录厂商分类；均缺失时为 `unknown`。
 - 控制台是位于 `/workspace` 下的鉴权 Web 应用，支持英文与简体中文，以及亮色、暗色和自动主题模式。
-- 部署与原生开发命令在仓库根目录执行。`make up` 启动 Compose 产品，`make dev` 使用容器化 PostgreSQL 和 Redis 启动本地开发；Vite 提供控制台热更新并将 API 请求代理到 Go 控制面。依赖与生命周期细节见 `README.zh-CN.md`。
+- 部署与原生开发命令在仓库根目录执行。`make up` 启动 Compose 产品，`make dev` 使用容器化 PostgreSQL 和 Redis 启动本地开发；Vite 提供控制台热更新并将 API 请求代理到 Go 控制面。依赖与生命周期细节见[贡献指南](CONTRIBUTING.md#源码安装)。
 
 ### 能力与约束
 
@@ -106,8 +106,8 @@ A product-specific accessibility conformance target and comparative positioning 
 
 ### 已有证据
 
-- `README.md` 与 `README.zh-CN.md`：产品边界、首次使用流程、构建及部署入口。
-- `context-kg/business/platform-console.md`：管理员与成员职责、鉴权及账单边界。
+- `README.md` 与 `README.zh-CN.md`：产品简介、发布包下载及文档入口。
+- [控制台与账单](https://skymythos.ai/zh/docs/lyra/console-and-billing/)及[控制面技术说明](control-plane/README.zh-CN.md#用量与账单)记录管理员与成员职责、鉴权和账单行为。
 - `control-plane/console/src/pages/ConsolePage.tsx`：控制台路由及按角色区分的入口。
 - `control-plane/console/src/pages/LoginPage.tsx`：登录、管理员初始化及当前控制台命名。
 - `control-plane/console/src/i18n/locale.ts` 与 `control-plane/console/src/theme/ThemeProvider.tsx`：已实现的语言和主题行为。

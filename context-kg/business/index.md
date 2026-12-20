@@ -1,11 +1,15 @@
-# Product guides / 产品指南
+# Product documentation / 产品文档
+
+[English](#english) · [中文](#中文)
 
 ## English
 
-- [Lyra models](lyra.md) - Configure Auto and Composition models, call them and inspect usage.
-- [Platform console](platform-console.md#english) - Manage members, permissions and billing records.
+- [Lyra documentation](https://skymythos.ai/docs/lyra/)
+- [Lyra models](https://skymythos.ai/docs/lyra/lyra-models/)
+- [Console and billing](https://skymythos.ai/docs/lyra/console-and-billing/)
 
 ## 中文
 
-- [Lyra 模型](lyra.zh-CN.md) - 配置和调用自动模型与组合模型，查看用量。
-- [平台控制台](platform-console.md#中文) - 管理成员与权限，查看账单记录。
+- [Lyra 官方文档](https://skymythos.ai/zh/docs/lyra/)
+- [Lyra 模型](https://skymythos.ai/zh/docs/lyra/lyra-models/)
+- [控制台与账单](https://skymythos.ai/zh/docs/lyra/console-and-billing/)

@@ -1,15 +1,18 @@
 ---
 type: Operations Guide
-title: Kubernetes deployment
-description: Install Lyra with Helm, check readiness and run database migrations.
+title: Kubernetes release appendix
+description: Version-specific Helm artifacts, configuration, migration and troubleshooting.
 tags: [kubernetes, helm, migrations]
 ---
 
-# Kubernetes deployment
+# Kubernetes release appendix
 
 [简体中文](kubernetes.zh-CN.md)
 
-The chart in `deploy/helm/ai-gateway` runs a control plane with an embedded console and a data plane. Supply an externally managed PostgreSQL and Redis. Clients use the versioned integration API.
+Read this appendix from the tag or commit linked by your GitHub Release. For the installation walkthrough,
+see the [Lyra Kubernetes guide](https://skymythos.ai/docs/lyra/kubernetes/).
+
+The chart in `deploy/helm/ai-gateway` runs the control plane and its embedded console alongside the Gateway. It uses externally managed PostgreSQL and Redis.
 
 ## Configuration and layout
 
@@ -59,37 +62,12 @@ your secret manager rather than command-line literals or committed YAML:
 | `integration.existingSecret`, if enabled | `integration-token` (override with `tokenKey`) |
 | `oidc.existingSecret`, if enabled | `client-secret` (override with `clientSecretKey`) |
 
-Runtime keys use the same formats as the source Compose installation generated
-by `make init`. Keep the database DSN, configuration encryption key and all existing
+Each of the seven runtime keys uses 32 independently generated random bytes encoded
+as 64 lowercase hexadecimal characters. Keep the database DSN, configuration encryption key and all existing
 identity/credential secrets across upgrades. Integration tokens, OIDC client
 secrets and users' model API keys have separate purposes and must not be reused.
 
-## New installation
-
-Check your cluster context and target namespace. This example uses an existing `lyra` namespace, a dedicated empty database and the default StorageClass. Create the first three Secrets listed above in that namespace. Generate each of the seven runtime keys independently from 32 cryptographically random bytes encoded as 64 lowercase hexadecimal characters. Save the following as `values.yaml` and replace the console origin and Redis address. For Redis over TLS, add `tls: true` under `redis`.
-
-```yaml
-existingSecret: gateway-runtime
-consoleOrigin: https://console.example.test
-postgresql:
-  existingSecret: gateway-database
-redis:
-  address: redis:6379
-  existingSecret: gateway-redis
-```
-
-Replace `VERSION` with the downloaded chart version. Run this only after confirming the target database is empty.
-
-```sh
-helm install lyra ./ai-gateway-VERSION.tgz -n lyra \
-  -f values.yaml -f images.yaml \
-  --set migration.enabled=true --set migration.mode=initialize --wait
-kubectl -n lyra get pods,svc,pvc
-```
-
-Check that both application Pods are Ready and the reports PVC is Bound. Expect HTTP 200 from `/healthz` on the HTTPS console origin and `/ready` on the gateway. An unauthenticated request to `/v1/models` on the gateway should return 401. Create the first administrator before opening the console to your team. Then [make a request](../../../README.md#connect-an-app) and check the usage record.
-
-### Optional settings
+## Configuration example
 
 Example nonsecret values (omit `images` when using the matching release
 `images.yaml`, otherwise replace the examples with published digests).
@@ -122,12 +100,10 @@ oidc:
   existingSecret: gateway-oidc
 ```
 
-OIDC and integration are disabled by default. Enable each explicitly. Register
-that exact callback URI at the identity provider. Integration and OIDC issuer
-values must match when both are enabled. The Kubernetes chart requires HTTPS;
-local HTTP protocol testing uses the explicit application switches outside this
-production chart. The native login page remains responsible for SSO; the chart
-does not precreate an administrator or choose a client's model gateway.
+Both features are disabled by default. Enable `integration.enabled` on its own for
+backend provisioning. Enabling `oidc.enabled` also requires `integration.enabled`
+and exact issuer equality. The chart requires HTTPS for issuer and callback URLs.
+[Identity and provisioning contract](../contracts/platform-integration.md#configuration-contract)
 
 ## Explicit initialization and upgrade
 
@@ -143,7 +119,7 @@ managed creator's role/access may be synchronized only in the matching managed
 identity transaction. Deletion and account removal remain forbidden. Existing
 account and credential rows are not rewritten. Earlier
 releases may require their own prerequisites, including the existing
-[Lyra upgrade procedure](../../business/lyra.md#upgrading-an-existing-installation). This runner
+[legacy Lyra schema upgrade](deployment.md#legacy-lyra-schema). This runner
 does not replace those procedures or replay legacy Gateway outboxes.
 
 For an existing supported database, use this separate command only after backup
@@ -174,6 +150,13 @@ single-writer volume. Never delete retained volumes to resolve an upgrade error.
 After updating a referenced Secret, change `secretRevision` in the values file to trigger a coordinated rollout. Verify the credentials after restart.
 
 ## Verification
+
+On the target cluster, check that both application Pods are Ready and the reports PVC is Bound
+when orchestration is enabled. The console's HTTPS `/healthz` and Gateway's `/ready` should return
+HTTP 200. An unauthenticated request to `/v1/models` should return HTTP 401.
+For administrator setup and the first API request, see the [Lyra quick start](https://skymythos.ai/docs/lyra/quick-start/).
+
+From the source checkout, these checks validate the packaged template and migration behavior.
 
 ```sh
 python3 deploy/helm/test-chart.py

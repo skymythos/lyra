@@ -1,26 +1,20 @@
 ---
 okf_version: "0.2"
 ---
-# Lyra knowledge base / Lyra 知识库
+# Lyra repository references / Lyra 仓库资料
 
 [English](#english) · [中文](#中文)
 
 ## English
 
-- [Product guides](business/index.md#english) - Set up models, manage members and review costs.
-- [Technical guides](technical/index.md#english) - Deploy Lyra, integrate APIs and explore design decisions.
-- [Tasks and lessons](tasks/index.md#english) - Review implementation plans, test evidence and lessons learned.
-
-### Common tasks
-
-[Install with Docker Compose](technical/operations/deployment.md) · [Deploy on Kubernetes](technical/operations/kubernetes.md) · [Discover models](technical/contracts/model-catalog.md) · [Connect an identity provider](technical/contracts/platform-integration.md)
+- [Lyra documentation](https://skymythos.ai/docs/lyra/) includes user guides for installation, model requests and the console.
+- [Engineering references](technical/index.md#english) cover versioned deployment notes, API contracts and design decisions.
+- [Contributing](../CONTRIBUTING.md#english) covers source builds and local development.
+- [Tasks and lessons](tasks/index.md#english) record implementation plans, test evidence and lessons learned.
 
 ## 中文
 
-- [产品指南](business/index.md#中文) - 配置模型、管理成员和查看费用。
-- [技术指南](technical/index.md#中文) - 部署 Lyra、接入 API 和查阅架构决策。
-- [任务与经验](tasks/index.md#中文) - 查阅实现计划、验证证据和经验总结。
-
-### 常用操作
-
-[使用 Docker Compose 安装](technical/operations/deployment.zh-CN.md) · [部署到 Kubernetes](technical/operations/kubernetes.zh-CN.md) · [查询可用模型](technical/contracts/model-catalog.zh-CN.md) · [接入身份提供方](technical/contracts/platform-integration.zh-CN.md)
+- [Lyra 官方文档](https://skymythos.ai/zh/docs/lyra/)提供安装、模型调用和控制台的使用指南。
+- [工程资料](technical/index.md#中文)包含版本部署附录、API 契约和架构决策。
+- [贡献指南](../CONTRIBUTING.md#中文)包含源码构建和本地开发方式。
+- [任务与经验](tasks/index.md#中文)记录实现计划、验证证据和经验总结。
