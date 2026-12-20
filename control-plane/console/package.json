@@ -92,6 +92,12 @@
       "picomatch": "4.0.5",
       "postcss": "8.5.23"
     },
-    "@radix-ui/react-dismissable-layer": "1.1.19"
+    "@radix-ui/react-dismissable-layer": "1.1.19",
+    "c8": {
+      "test-exclude": {
+        "glob": "14.0.9",
+        "minimatch": "11.0.19"
+      }
+    }
   }
 }
