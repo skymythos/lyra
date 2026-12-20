@@ -4,8 +4,8 @@
 
 ## English
 
-For installation, see the [deployment guide](../context-kg/technical/operations/deployment.md). The release
-workflow accepts a new `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-ALPHA.N`
+For the requirements of each release, see the [Compose appendix](../context-kg/technical/operations/deployment.md)
+and [Kubernetes appendix](../context-kg/technical/operations/kubernetes.md). The release workflow accepts a new `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-ALPHA.N`
 tag on a commit reachable from main. Start the Alpha sequence at
 `v1.0.0-ALPHA.0` and increment N without leading zeros. Alpha builds are
 GitHub prereleases. Git and GHCR use the full tag, while the Helm chart version
@@ -36,7 +36,7 @@ does not authorize replacing previously published assets.
 
 ## 中文
 
-安装说明见[部署指南](../context-kg/technical/operations/deployment.zh-CN.md)。发布工作流接受指向 main 分支已有提交的新标签
+各版本发布要求见 [Compose 附录](../context-kg/technical/operations/deployment.zh-CN.md)和 [Kubernetes 附录](../context-kg/technical/operations/kubernetes.zh-CN.md)。发布工作流接受指向 main 分支已有提交的新标签
 `v主版本.次版本.修订号` 或 `v主版本.次版本.修订号-ALPHA.N`。Alpha 从 `v1.0.0-ALPHA.0` 开始，N 依次递增，不加前导零。
 Alpha 在 GitHub 上标记为预发布。Git 和 GHCR 使用完整标签，Helm Chart 版本去掉开头的 `v`。
 建议仅允许维护者创建发布标签。打标签前审查目标提交、

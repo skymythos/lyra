@@ -31,9 +31,10 @@ verify both before publishing. Set `origin` only to the confirmed target reposit
 - Update English and Simplified Chinese documentation together. Paired README
   files must keep visible links to one another; bilingual documents must retain
   both language sections.
-- Keep product guides, technical references and task records in the root
-  [knowledge base](context-kg/index.md#english). Update the relevant indexes
-  and incoming links when adding or moving a page.
+- Keep user guides in the [Lyra documentation](https://skymythos.ai/docs/lyra/).
+  Keep versioned contracts, release notes and task records in the repository
+  [knowledge base](context-kg/index.md#english). Update indexes and incoming
+  links when adding or moving a page.
 - Do not add private endpoints, credentials, account identifiers, deployment
   records, or environment-specific production claims.
 - Do not infer a production deployment from a successful build, health check,
@@ -77,7 +78,7 @@ make smoke
 the services. `make smoke` checks the listeners, embedded console assets and
 unauthenticated rejection without calling a model provider. Use `make status`,
 `make logs` and `make down` to inspect or stop the source deployment. `make down` retains
-named volumes. For first use, see the [README](README.md#get-started).
+named volumes. For first use, see the [Lyra quick start](https://skymythos.ai/docs/lyra/quick-start/).
 
 ### Repository and native development
 
@@ -151,7 +152,7 @@ git ls-remote origin  # or, for SSH: ssh -T git@github.com
 - 在仓库根目录运行产品命令；控制台归属于 `control-plane/console/`。
 - 代码注释使用英文。
 - 同步更新英文和简体中文文档。成对的 README 必须保留彼此可见的链接；同一文件中的双语文档必须保留两个语言章节。
-- 产品指南、技术资料和任务记录统一归入仓库根目录的[知识库](context-kg/index.md#中文)。新增或移动页面时，同步更新相关索引和引用链接。
+- 用户指南统一维护在 [Lyra 官方文档](https://skymythos.ai/zh/docs/lyra/)。版本相关的接口契约、发布说明和任务记录归入仓库[知识库](context-kg/index.md#中文)。新增或移动页面时，同步更新索引和引用链接。
 - 不要添加私有端点、凭证、账号标识、部署记录或依赖特定环境的生产声明。
 - 不要把构建成功、健康检查成功或单元测试成功推断为已完成生产部署。
 
@@ -184,7 +185,7 @@ make up
 make smoke
 ```
 
-`make up` 准备 `.local/deployment/current/`、构建镜像并启动服务。`make smoke` 检查监听器、内嵌控制台资源和未鉴权拒绝，不调用模型供应商。使用 `make status`、`make logs` 和 `make down` 查看或停止源码部署。`make down` 会保留命名卷。首次使用步骤见 [README](README.zh-CN.md#开始使用)。
+`make up` 准备 `.local/deployment/current/`、构建镜像并启动服务。`make smoke` 检查监听器、内嵌控制台资源和未鉴权拒绝，不调用模型供应商。使用 `make status`、`make logs` 和 `make down` 查看或停止源码部署。`make down` 会保留命名卷。首次使用步骤见官网的 [Lyra 快速上手](https://skymythos.ai/zh/docs/lyra/quick-start/)。
 
 ### 仓库与本地开发
 

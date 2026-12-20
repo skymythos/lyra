@@ -27,7 +27,7 @@ Responses、Anthropic Messages 以及 Gemini 的上游流量。它从 Redis 解�
 - 兼容的用量上报端点。
 - 配置文件中的实例前缀，启动时会附加唯一标识。
 
-Lyra 模型通过进程内或独立 Engine 处理 OpenAI Chat Completions、Responses 和 Anthropic Messages。每次底层调用均使用正常的供给预留及同步用量结算，Engine 报告不重复收费。详见 [Lyra 指南](../context-kg/business/lyra.zh-CN.md)。
+Lyra 模型通过进程内或独立 Engine 处理 OpenAI Chat Completions、Responses 和 Anthropic Messages。每次底层调用均使用正常的供给预留及同步用量结算，Engine 报告不重复收费。详见 [Lyra Engine 技术说明](../crates/lyra-engine/README.zh-CN.md#请求与报告契约)。
 
 ## 构建和本地启动
 
