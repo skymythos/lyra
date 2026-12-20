@@ -12,7 +12,7 @@ make build-gateway
 target/debug/tclaw-gateway --config .local/deployment/current/native/gateway.yaml --check-config
 ```
 
-两种编排方式均通过 `control_plane.base_url` 读取版本、上报执行，分别使用 `engine.catalog_token_file` 和 `engine.report_token_file`。会话默认使用 `redis`。`engine.session_redis` 可指定独立会话库。`engine.report_dir` 需要独占可写的持久卷。详见[部署指南](../../docs/deployment.zh-CN.md)。
+两种编排方式均通过 `control_plane.base_url` 读取版本、上报执行，分别使用 `engine.catalog_token_file` 和 `engine.report_token_file`。会话默认使用 `redis`。`engine.session_redis` 可指定独立会话库。`engine.report_dir` 需要独占可写的持久卷。详见[部署指南](../../context-kg/technical/operations/deployment.zh-CN.md)。
 
 ## 验证
 

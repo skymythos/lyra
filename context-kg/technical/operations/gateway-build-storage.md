@@ -1,3 +1,10 @@
+---
+type: Operations Guide
+title: Gateway builds and storage / 网关构建与存储
+description: Build modes, synchronous usage reporting and legacy outbox conversion / 构建模式、同步用量上报与旧版 outbox 转换。
+tags: [gateway, build, usage, outbox]
+---
+
 # Gateway builds and storage / 网关构建与存储
 
 [English](#english) · [中文](#中文)
@@ -103,10 +110,10 @@ acknowledgements. Temporary services and containers are cleaned up on exit.
 
 | Boundary | Regression evidence |
 | --- | --- |
-| HTTP reporting | [Reporter tests](../gateway/src/runtime/usage_reporter/tests.rs): retryable/permanent HTTP statuses, lost/truncated/invalid acknowledgements, identical retry payloads, backoff, and total deadline. |
-| Protocol delivery | [Protocol tests](../gateway/src/gateway/engine/sync_boundary_tests.rs): acknowledgement gates, fragmented terminal/usage frames, trailers, exact/overflow tail limits, cancellation, and reads after errors. |
-| Process lifecycle | [Unix lifecycle tests](../gateway/tests/usage_lifecycle/mod.rs): real TCP reset observed by Gateway, request-owned reporting, SIGTERM before/after submission, and failed shutdown on deadline. |
-| Transaction settlement | [Full-stack test](../scripts/test_usage_settlement_e2e.py): committed acknowledgement loss, concurrent exact replay, one usage/settlement record, precise member/key budgets, and real Platform rejection retaining unresolved reservations. |
+| HTTP reporting | [Reporter tests](../../../gateway/src/runtime/usage_reporter/tests.rs): retryable/permanent HTTP statuses, lost/truncated/invalid acknowledgements, identical retry payloads, backoff, and total deadline. |
+| Protocol delivery | [Protocol tests](../../../gateway/src/gateway/engine/sync_boundary_tests.rs): acknowledgement gates, fragmented terminal/usage frames, trailers, exact/overflow tail limits, cancellation, and reads after errors. |
+| Process lifecycle | [Unix lifecycle tests](../../../gateway/tests/usage_lifecycle/mod.rs): real TCP reset observed by Gateway, request-owned reporting, SIGTERM before/after submission, and failed shutdown on deadline. |
+| Transaction settlement | [Full-stack test](../../../scripts/test_usage_settlement_e2e.py): committed acknowledgement loss, concurrent exact replay, one usage/settlement record, precise member/key budgets, and real Platform rejection retaining unresolved reservations. |
 
 The provider is a deterministic local fixture. These checks do not establish
 compatibility with a real external provider or deployment acceptance.
@@ -223,10 +230,10 @@ Gateway，以及本地模拟供应商。测试主动丢弃已提交事务的确�
 
 | 边界 | 回归证据 |
 | --- | --- |
-| HTTP 上报 | [上报器测试](../gateway/src/runtime/usage_reporter/tests.rs)：可重试与永久拒绝状态、丢失/截断/无效确认、重试报文一致性、退避及总时限。 |
-| 协议交付 | [协议测试](../gateway/src/gateway/engine/sync_boundary_tests.rs)：确认门禁、分片终态与用量、trailer、尾部容量恰好达到/超过上限、取消及错误后读取。 |
-| 进程生命周期 | [Unix 生命周期测试](../gateway/tests/usage_lifecycle/mod.rs)：网关已观测的真实 TCP 复位、请求拥有的上报、提交前/后的 SIGTERM，以及超时失败退出。 |
-| 事务结算 | [全栈测试](../scripts/test_usage_settlement_e2e.py)：已提交确认丢失、原报文并发重放、单条用量/结算记录、成员和 Key 的精确预算，以及真实 Platform 拒绝后保留待核对预留。 |
+| HTTP 上报 | [上报器测试](../../../gateway/src/runtime/usage_reporter/tests.rs)：可重试与永久拒绝状态、丢失/截断/无效确认、重试报文一致性、退避及总时限。 |
+| 协议交付 | [协议测试](../../../gateway/src/gateway/engine/sync_boundary_tests.rs)：确认门禁、分片终态与用量、trailer、尾部容量恰好达到/超过上限、取消及错误后读取。 |
+| 进程生命周期 | [Unix 生命周期测试](../../../gateway/tests/usage_lifecycle/mod.rs)：网关已观测的真实 TCP 复位、请求拥有的上报、提交前/后的 SIGTERM，以及超时失败退出。 |
+| 事务结算 | [全栈测试](../../../scripts/test_usage_settlement_e2e.py)：已提交确认丢失、原报文并发重放、单条用量/结算记录、成员和 Key 的精确预算，以及真实 Platform 拒绝后保留待核对预留。 |
 
 供应商为确定性的本地夹具。这些检查不代表真实外部供应商兼容性或部署验收通过。
 

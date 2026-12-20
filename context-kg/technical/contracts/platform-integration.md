@@ -1,3 +1,10 @@
+---
+type: API Contract
+title: Platform integration and managed member provisioning
+description: Configure OpenID Connect sign-in and provision managed members with the integration API.
+tags: [oidc, provisioning, openapi]
+---
+
 # Platform identity and provisioning
 
 [简体中文](platform-integration.zh-CN.md)

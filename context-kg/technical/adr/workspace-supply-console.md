@@ -17,7 +17,7 @@ The application serves a login page and a Workspace SPA on its existing public H
 
 A Workspace owns provider accounts and model definitions. Each model can have multiple provider offers; a provider account can serve multiple models. Credentials belong to provider accounts and are encrypted at rest. An offer fixes the upstream model identifier, protocol, priority, token limits, and USD purchase prices per million input, output and cached input tokens. Purchase prices are separate from customer billing prices.
 
-Before sending an inference request, Control Plane selects an eligible provider by priority and reserves its conservative configured input/output cost under a database transaction. Insufficient available funds skip that provider; exhaustion rejects the request. The reservation freezes the account, offer and prices. A replayed reservation must not cause a second upstream execution. Actual usage travels with the reservation identity through the durable usage outbox and settles idempotently. Unknown execution outcomes retain their reservation for reconciliation; absence of usage is not proof of zero cost. Customer billing must not silently substitute purchase prices.
+Before sending an inference request, Control Plane selects an eligible provider by priority and reserves its conservative configured input/output cost under a database transaction. Insufficient available funds skip that provider; exhaustion rejects the request. The reservation freezes the account, offer and prices. A replayed reservation must not cause a second upstream execution. Actual usage settles idempotently against the reservation. The original design used a durable usage outbox. The current gateway uses [synchronous usage reporting](../operations/gateway-build-storage.md#synchronous-usage-reporting). Unknown execution outcomes retain their reservation for reconciliation; absence of usage is not proof of zero cost. Customer billing must not silently substitute purchase prices.
 
 Provider credits and usage deductions have immutable ledger entries. Workspace management permission is required for provider/model configuration and credits. Internal reservation and settlement endpoints retain service authentication and validate the API key's Workspace ownership. Secrets never appear in public responses or logs. Deployment-managed upstream host restrictions also apply to Workspace providers.
 
@@ -31,7 +31,7 @@ The implementation passes Go and Rust tests, PostgreSQL transaction tests, and a
 
 Workspace 拥有供应商账户和模型定义。每个模型可以关联多个供应商报价，一个供应商账户可以服务多个模型。凭据属于供应商账户并加密落库。报价配置上游模型标识、协议、优先级、Token 上限，以及按每百万 Token 计价的 USD 输入、输出和缓存输入采购价。采购价与用户收费价格分开。
 
-推理请求发送前，控制面按优先级选择可用供应商，在数据库事务中按配置的输入/输出上界预留费用。可用余额不足则跳过该供应商，全部不足则拒绝调用。预留记录固定账户、报价和价格，重复预留不得导致第二次上游执行。实际用量携带预留标识进入持久化用量 outbox 并幂等结算。执行结果未知时保留预留额度等待对账，缺少用量不能证明费用为零。用户计费不得静默使用采购价替代。
+推理请求发送前，控制面按优先级选择可用供应商，在数据库事务中按配置的输入/输出上界预留费用。可用余额不足则跳过该供应商，全部不足则拒绝调用。预留记录固定账户、报价和价格，重复预留不得导致第二次上游执行。实际用量按预留标识幂等结算。原设计使用持久化用量 outbox，当前网关采用[同步用量上报](../operations/gateway-build-storage.md#同步用量上报)。执行结果未知时保留预留额度等待对账，缺少用量不能证明费用为零。用户计费不得静默使用采购价替代。
 
 供应商额度增加和调用扣款均记录不可变流水。供应商、模型配置及额度操作要求 Workspace 管理权限。内部预留和结算接口保留服务认证并验证 API Key 的 Workspace 归属。公开响应和日志不包含密钥。Workspace 供应商也遵守部署侧的上游域名限制。
 

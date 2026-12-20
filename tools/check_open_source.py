@@ -19,13 +19,25 @@ LICENSE_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abc
 CJK = re.compile(r"[\u3400-\u9fff]")
 EXCLUDED_PARTS = {".git", ".codegraph", ".worktree", ".handoff", "target", "__pycache__", "control-plane", "node_modules", "artifacts", ".local"}
 SOURCE_SUFFIXES = {".rs", ".py", ".sh", ".toml", ".yaml", ".yml"}
-DOC_PAIRS = (("README.md", "README.zh-CN.md"), ("gateway/README.md", "gateway/README.zh-CN.md"), ("crates/lyra-engine/README.md", "crates/lyra-engine/README.zh-CN.md"), ("docs/deployment.md", "docs/deployment.zh-CN.md"))
+DOC_PAIRS = (
+    ("README.md", "README.zh-CN.md"),
+    ("gateway/README.md", "gateway/README.zh-CN.md"),
+    ("crates/lyra-engine/README.md", "crates/lyra-engine/README.zh-CN.md"),
+    ("context-kg/business/lyra.md", "context-kg/business/lyra.zh-CN.md"),
+    ("context-kg/technical/operations/deployment.md", "context-kg/technical/operations/deployment.zh-CN.md"),
+    ("context-kg/technical/operations/kubernetes.md", "context-kg/technical/operations/kubernetes.zh-CN.md"),
+    ("context-kg/technical/contracts/model-catalog.md", "context-kg/technical/contracts/model-catalog.zh-CN.md"),
+    ("context-kg/technical/contracts/platform-integration.md", "context-kg/technical/contracts/platform-integration.zh-CN.md"),
+    ("context-kg/technical/research/provider-endpoint-survey.md", "context-kg/technical/research/provider-endpoint-survey.zh-CN.md"),
+)
 BILINGUAL_DOCS = (
     "CONTRIBUTING.md",
     "AGENTS.md",
     "LICENSING.md",
     "context-kg/tasks/lessons.md",
-    "docs/gateway-build-storage.md",
+    "context-kg/business/platform-console.md",
+    "context-kg/technical/adr/workspace-supply-console.md",
+    "context-kg/technical/operations/gateway-build-storage.md",
     "tools/mock-llm-provider/README.md",
 )
 

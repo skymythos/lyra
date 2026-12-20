@@ -1,3 +1,10 @@
+---
+type: Operations Guide
+title: Deployment
+description: Install, configure, upgrade and back up Lyra with Docker Compose.
+tags: [deployment, docker-compose, https]
+---
+
 # Deployment
 
 [简体中文](deployment.zh-CN.md)
@@ -28,7 +35,7 @@ pins the Lyra images from `ghcr.io/skymythos/lyra-control-plane` and
 Once the services are healthy, open <http://localhost:18888>. Create the first
 administrator on the sign-in page. There is no default password. The
 administrator can then create members, configure a provider and grant model
-access. See the [first-use steps](../README.md#get-started). The gateway listens
+access. See the [first-use steps](../../../README.md#get-started). The gateway listens
 on `127.0.0.1:8080`. PostgreSQL, Redis, the internal control API and metrics are
 not exposed as host ports.
 
@@ -135,7 +142,7 @@ administrator on the sign-in page, then use the console to create members.
 Configure Turnstile and an external mail dispatcher as needed, and configure
 allowed public HTTPS providers with procurement funds and API keys. Monitoring
 is optional and requires a data source. No default administrator, real provider
-credential or email dispatcher is created. See [control-plane integration boundaries](../control-plane/README.md#integration-boundaries).
+credential or email dispatcher is created. See [control-plane integration boundaries](../../../control-plane/README.md#integration-boundaries).
 
 ## Source deployment releases and upgrades
 

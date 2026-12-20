@@ -31,6 +31,9 @@ verify both before publishing. Set `origin` only to the confirmed target reposit
 - Update English and Simplified Chinese documentation together. Paired README
   files must keep visible links to one another; bilingual documents must retain
   both language sections.
+- Keep product guides, technical references and task records in the root
+  [knowledge base](context-kg/index.md#english). Update the relevant indexes
+  and incoming links when adding or moving a page.
 - Do not add private endpoints, credentials, account identifiers, deployment
   records, or environment-specific production claims.
 - Do not infer a production deployment from a successful build, health check,
@@ -111,7 +114,7 @@ native ports in `.local/deployment/current/native/` and Compose bindings in
 `compose/settings.yaml`. Separate checkouts need distinct Compose project names
 and host ports. See the [gateway](gateway/README.md), [control plane](control-plane/README.md),
 [Engine](crates/lyra-engine/README.md) and [mock upstream](tools/mock-llm-provider/README.md)
-guides, and the [gateway build and storage guide](docs/gateway-build-storage.md#english).
+guides, and the [gateway build and storage guide](context-kg/technical/operations/gateway-build-storage.md#english).
 
 ### License
 
@@ -148,6 +151,7 @@ git ls-remote origin  # or, for SSH: ssh -T git@github.com
 - 在仓库根目录运行产品命令；控制台归属于 `control-plane/console/`。
 - 代码注释使用英文。
 - 同步更新英文和简体中文文档。成对的 README 必须保留彼此可见的链接；同一文件中的双语文档必须保留两个语言章节。
+- 产品指南、技术资料和任务记录统一归入仓库根目录的[知识库](context-kg/index.md#中文)。新增或移动页面时，同步更新相关索引和引用链接。
 - 不要添加私有端点、凭证、账号标识、部署记录或依赖特定环境的生产声明。
 - 不要把构建成功、健康检查成功或单元测试成功推断为已完成生产部署。
 
@@ -196,7 +200,7 @@ make dev
 
 `make build` 先编译控制台并嵌入 `control-plane/bin/server`，再构建 `target/debug/tclaw-gateway` 和 Rust 测试工具。`make release` 构建优化版网关。`make dev` 在容器中运行 PostgreSQL 和 Redis，在宿主机运行 Go 服务、Rust 数据面和 Vite。Vite 使用 <http://127.0.0.1:5173> 并将 API 请求代理到 Go 服务。Ctrl-C 停止开发进程，但保留依赖容器。进行本地开发前先停止完整容器部署，释放端口。
 
-使用 `make dev-control-plane`、`make dev-gateway`、`python3 scripts/dev.py lyra-engine` 或 `make dev-console` 启动单个组件。Go 和 Rust 改动需要重启进程，Vite 会重新加载前端。原生端口在 `.local/deployment/current/native/` 中配置，Compose 绑定在 `compose/settings.yaml` 中配置。不同工作副本需要使用不同的 Compose 项目名和宿主端口。更多信息见 [Gateway](gateway/README.zh-CN.md)、[控制面](control-plane/README.zh-CN.md)、[Engine](crates/lyra-engine/README.zh-CN.md)、[模拟上游](tools/mock-llm-provider/README.md)和[网关构建与存储](docs/gateway-build-storage.md#中文)。
+使用 `make dev-control-plane`、`make dev-gateway`、`python3 scripts/dev.py lyra-engine` 或 `make dev-console` 启动单个组件。Go 和 Rust 改动需要重启进程，Vite 会重新加载前端。原生端口在 `.local/deployment/current/native/` 中配置，Compose 绑定在 `compose/settings.yaml` 中配置。不同工作副本需要使用不同的 Compose 项目名和宿主端口。更多信息见 [Gateway](gateway/README.zh-CN.md)、[控制面](control-plane/README.zh-CN.md)、[Engine](crates/lyra-engine/README.zh-CN.md)、[模拟上游](tools/mock-llm-provider/README.md)和[网关构建与存储](context-kg/technical/operations/gateway-build-storage.md#中文)。
 
 ### 许可证
 

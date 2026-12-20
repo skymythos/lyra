@@ -27,7 +27,7 @@ Responses、Anthropic Messages 以及 Gemini 的上游流量。它从 Redis 解�
 - 兼容的用量上报端点。
 - 配置文件中的实例前缀，启动时会附加唯一标识。
 
-Lyra 模型通过进程内或独立 Engine 处理 OpenAI Chat Completions、Responses 和 Anthropic Messages。每次底层调用均使用正常的供给预留及同步用量结算，Engine 报告不重复收费。详见 [Lyra 指南](../docs/lyra.zh-CN.md)。
+Lyra 模型通过进程内或独立 Engine 处理 OpenAI Chat Completions、Responses 和 Anthropic Messages。每次底层调用均使用正常的供给预留及同步用量结算，Engine 报告不重复收费。详见 [Lyra 指南](../context-kg/business/lyra.zh-CN.md)。
 
 ## 构建和本地启动
 
@@ -52,11 +52,11 @@ target/debug/tclaw-gateway --config .local/deployment/current/native/gateway.yam
 
 ## 构建模式与存储升级
 
-快速构建与旧版 outbox 转换见[构建与存储](../docs/gateway-build-storage.md#中文)。
+快速构建与旧版 outbox 转换见[构建与存储](../context-kg/technical/operations/gateway-build-storage.md#中文)。
 
 ## 容器镜像
 
-用 `make images` 构建，按[部署指南](../docs/deployment.zh-CN.md)挂载 YAML 和各进程所需的只读密钥文件。
+用 `make images` 构建，按[部署指南](../context-kg/technical/operations/deployment.zh-CN.md)挂载 YAML 和各进程所需的只读密钥文件。
 
 ## 测试和检查
 

@@ -1,3 +1,10 @@
+---
+type: Operations Guide
+title: Kubernetes 部署
+description: 通过 Helm 安装 Lyra、检查就绪状态并执行数据库迁移。
+tags: [kubernetes, helm, migrations]
+---
+
 # Kubernetes 部署
 
 [English](kubernetes.md)
@@ -60,7 +67,7 @@ helm install lyra ./ai-gateway-VERSION.tgz -n lyra \
 kubectl -n lyra get pods,svc,pvc
 ```
 
-确认两个应用 Pod 均为 Ready，报告 PVC 为 Bound。通过控制台 HTTPS 地址检查 `/healthz`，通过网关地址检查 `/ready`，均应返回 HTTP 200。未携带密钥访问网关 `/v1/models` 应返回 401。创建首位管理员后再向团队开放控制台。按 [README](../README.zh-CN.md#接入应用) 发起一次 API 请求并核对用量。
+确认两个应用 Pod 均为 Ready，报告 PVC 为 Bound。通过控制台 HTTPS 地址检查 `/healthz`，通过网关地址检查 `/ready`，均应返回 HTTP 200。未携带密钥访问网关 `/v1/models` 应返回 401。创建首位管理员后再向团队开放控制台。按 [README](../../../README.zh-CN.md#接入应用) 发起一次 API 请求并核对用量。
 
 ### 可选配置
 
@@ -100,7 +107,7 @@ OIDC 与 integration 默认关闭，分别显式启用。在身份提供方精�
 
 迁移默认关闭。**全新空数据库**显式配置 `migration.enabled=true` 和 `migration.mode=initialize`，pre-install Job 从迁移镜像运行 `001_schema.sql`。运行器获取数据库 advisory lock，在初始 Schema 写入前拒绝已有 public 表的数据库。
 
-存量受支持数据库先备份，再选择 `migration.enabled=true` 和 `migration.mode=upgrade`。运行器按顺序执行 003–012 迁移，不重跑初始 Schema。003 迁移同时更新 creator 保护函数：本地 creator 仍受保护。已绑定的受管 creator 只允许在匹配的托管身份事务中同步角色和访问状态，仍禁止删除或移除账户，不重写既有账号与凭据记录。较旧版本可能有自身前置条件，包括既有 [Lyra 升级步骤](lyra.zh-CN.md#升级已有安装)。本运行器不替代这些流程，也不回放历史 Gateway outbox。
+存量受支持数据库先备份，再选择 `migration.enabled=true` 和 `migration.mode=upgrade`。运行器按顺序执行 003–012 迁移，不重跑初始 Schema。003 迁移同时更新 creator 保护函数：本地 creator 仍受保护。已绑定的受管 creator 只允许在匹配的托管身份事务中同步角色和访问状态，仍禁止删除或移除账户，不重写既有账号与凭据记录。较旧版本可能有自身前置条件，包括既有 [Lyra 升级步骤](../../business/lyra.zh-CN.md#升级已有安装)。本运行器不替代这些流程，也不回放历史 Gateway outbox。
 
 对于受支持的存量数据库，仅在备份并审查迁移后执行这一独立命令：
 

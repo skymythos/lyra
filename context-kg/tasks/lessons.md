@@ -1,3 +1,10 @@
+---
+type: Task Notes
+title: Open-source constraints / 开源约束
+description: Lessons on product boundaries, collaboration and publication / 产品边界、协作与发布经验。
+tags: [lessons, open-source]
+---
+
 # Open-source constraints / 开源约束
 
 ## English

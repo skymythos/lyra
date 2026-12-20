@@ -1,3 +1,12 @@
+---
+type: Task Plan
+title: Lyra tasks and reviews / Lyra 任务与验收
+description: Implementation plans, progress and verification history / 实现计划、进度与验证记录。
+tags: [tasks, review]
+---
+
+# Lyra tasks and reviews / Lyra 任务与验收
+
 ## Coverage baseline / 覆盖率基线
 
 ### English
@@ -616,7 +625,7 @@ CodeGraph 索引同步完成，入口为 `PlatformModelsView → platformModels 
 
 检查通过：`make check`；Go 全量单元测试、vet、格式检查；前端 60 项测试、lint、typecheck 和生产构建；Rust fmt、全目标全特性 Clippy 与 236 项测试（含 Docker 集成）；PostgreSQL/Redis 的 data 集成测试通过，命令使用 `-tags=integration -skip MiniStack`，两个对象存储 MiniStack 专项未运行。扩展验证同时修复了两个过时的账务导出测试夹具，保持原业务断言。
 
-真实本地网络链路已证明首次 Key 回填、完整 ID 到上游模型改写、采购与员工双价冻结/结算、只落一条结算流水，以及 Prometheus 通用 hashmod 采集和 Key/模型/供应商/时间四维查询。具体数值见文末 E2E Review。验收使用本地模拟上游；没有连接真实 ApiGo 供应商，也没有提交、推送或云端部署。旧多空间与旧模型目录需要显式迁移，见 `docs/platform-console.md`。
+真实本地网络链路已证明首次 Key 回填、完整 ID 到上游模型改写、采购与员工双价冻结/结算、只落一条结算流水，以及 Prometheus 通用 hashmod 采集和 Key/模型/供应商/时间四维查询。具体数值见文末 E2E Review。验收使用本地模拟上游；没有连接真实 ApiGo 供应商，也没有提交、推送或云端部署。该次验收要求显式迁移旧多空间与旧模型目录。当前控制台的功能范围见[控制台指南](../business/platform-console.md#中文)。
 
 本地运行配置、测试登录信息、日志和截图均在 Git 忽略目录中；`.handoff/` 与提交边界已核对。保留原有原型和既有工作区改动。
 

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 spec = importlib.util.spec_from_file_location("checks", Path(__file__).with_name("check_open_source.py"))
@@ -15,6 +16,43 @@ spec.loader.exec_module(checks)
 
 
 class PublicationChecks(unittest.TestCase):
+    def test_migrated_document_checks(self):
+        pair = ("context-kg/technical/operations/deployment.md", "context-kg/technical/operations/deployment.zh-CN.md")
+        bilingual = "context-kg/business/platform-console.md"
+        self.assertIn(pair, checks.DOC_PAIRS)
+        self.assertIn(bilingual, checks.BILINGUAL_DOCS)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for english, chinese in checks.DOC_PAIRS:
+                for document, other in ((english, chinese), (chinese, english)):
+                    path = root / document
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(f"[language]({os.path.relpath(root / other, path.parent)})\n", encoding="utf-8")
+            for document in checks.BILINGUAL_DOCS:
+                path = root / document
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("## English\n\n## 中文\n", encoding="utf-8")
+            with patch.object(checks, "ROOT", root):
+                errors = []
+                checks.check_docs(errors)
+                self.assertEqual(errors, [])
+                for document, other in (pair, pair[::-1]):
+                    path = root / document
+                    content = path.read_text(encoding="utf-8")
+                    path.write_text("No language link\n", encoding="utf-8")
+                    errors = []
+                    checks.check_docs(errors)
+                    self.assertEqual(errors, [f"{document} must link to {os.path.relpath(root / other, path.parent)}"])
+                    path.write_text(content, encoding="utf-8")
+                (root / bilingual).unlink()
+                errors = []
+                checks.check_docs(errors)
+                self.assertEqual(errors, [f"missing bilingual documentation: {bilingual}"])
+                (root / bilingual).write_text("## English\n\n## 中文\n", encoding="utf-8")
+                errors = []
+                checks.check_docs(errors)
+                self.assertEqual(errors, [])
+
     def test_comments_skip_literals_and_detect_inline_and_nested_comments(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "fixture.rs"
@@ -57,7 +95,7 @@ class PublicationChecks(unittest.TestCase):
         self.assertEqual(errors, [])
         with tempfile.TemporaryDirectory() as directory:
             original = checks.ROOT
-            for name in ["LICENSE", "gateway/Cargo.toml", "crates/lyra-engine/Cargo.toml", "tools/mock-llm-provider/Cargo.toml", "tools/usage-outbox-migrate/Cargo.toml", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSING.md", "docs/gateway-build-storage.md", "gateway/Dockerfile", "tools/mock-llm-provider/Dockerfile"]:
+            for name in ["LICENSE", "gateway/Cargo.toml", "crates/lyra-engine/Cargo.toml", "tools/mock-llm-provider/Cargo.toml", "tools/usage-outbox-migrate/Cargo.toml", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSING.md", "gateway/Dockerfile", "tools/mock-llm-provider/Dockerfile"]:
                 target = Path(directory) / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(original / name, target)

@@ -1,4 +1,4 @@
-# ![Lyra](docs/assets/lyra-banner.png)
+# ![Lyra](context-kg/assets/lyra-banner.png)
 
 <div align="center">
 
@@ -34,11 +34,11 @@ The package uses images for Linux amd64 and arm64. Once the services are healthy
 3. Import a model, enable the model and its offer, set a positive offer weight, and grant the intended users access.
 4. In Chat, select the model and send “Hello”. Chat with a regular provider model consumes upstream credits without creating a gateway billing record. To check billing, [make an API call](#connect-an-app).
 
-By default, the console and gateway listen only on your machine. Use `docker compose logs` to inspect logs and `docker compose down` to stop services while keeping data volumes. The release package currently supports new installations only. Do not use it to replace an existing installation in place. See the [deployment and backup guide](docs/deployment.md) for release verification, layouts, configuration and data preservation.
+By default, the console and gateway listen only on your machine. Use `docker compose logs` to inspect logs and `docker compose down` to stop services while keeping data volumes. The release package currently supports new installations only. Do not use it to replace an existing installation in place. See the [deployment and backup guide](context-kg/technical/operations/deployment.md) for release verification, layouts, configuration and data preservation.
 
 ### Kubernetes
 
-If you have a cluster, PostgreSQL and Redis, you can deploy with Helm. Download `ai-gateway-<version>.tgz`, `images.yaml` and `SHA256SUMS` from the same [release](https://github.com/skymythos/lyra/releases). Follow the [Kubernetes guide](docs/kubernetes.md) to prepare secrets, initialize an empty database and verify both services.
+If you have a cluster, PostgreSQL and Redis, you can deploy with Helm. Download `ai-gateway-<version>.tgz`, `images.yaml` and `SHA256SUMS` from the same [release](https://github.com/skymythos/lyra/releases). Follow the [Kubernetes guide](context-kg/technical/operations/kubernetes.md) to prepare secrets, initialize an empty database and verify both services.
 
 ## Connect an app
 
@@ -68,17 +68,17 @@ Look for the reply in `choices[0].message.content`. Then find this gateway reque
 | Codex | `http://127.0.0.1:8080/v1` | Choose a model that supports Responses |
 | Claude Code | `http://127.0.0.1:8080` | Choose a model that supports Messages |
 
-The gateway also supports native Gemini requests. Protocols, tools and reasoning options vary by model. See the [model catalog](docs/model-catalog.md).
+The gateway also supports native Gemini requests. Protocols, tools and reasoning options vary by model. See the [model catalog](context-kg/technical/contracts/model-catalog.md).
 
 ## Use multiple models together
 
 Create an **Auto** model to choose a model for each task. For a second opinion, use **Composition** to gather independent suggestions from several models and have another model synthesize the answer.
 
-Once an administrator configures the model, select it in Chat or change the model ID in your app to `lyra/<slug>`. One request can trigger multiple model calls. Each call counts toward usage. [Set up and call a Lyra model](docs/lyra.md)
+Once an administrator configures the model, select it in Chat or change the model ID in your app to `lyra/<slug>`. One request can trigger multiple model calls. Each call counts toward usage. [Set up and call a Lyra model](context-kg/business/lyra.md)
 
 ## Guides
 
-[Members and costs](docs/platform-console.md#english) · [Deployment and HTTPS](docs/deployment.md) · [Kubernetes](docs/kubernetes.md) · [Monitoring and Grafana](deploy/observability/README.md#english) · [Contributing](CONTRIBUTING.md#english)
+[Members and costs](context-kg/business/platform-console.md#english) · [Deployment and HTTPS](context-kg/technical/operations/deployment.md) · [Kubernetes](context-kg/technical/operations/kubernetes.md) · [Monitoring and Grafana](deploy/observability/README.md#english) · [Contributing](CONTRIBUTING.md#english) · [All guides](context-kg/index.md#english)
 
 ## Internal use, commercial services and source code obligations
 

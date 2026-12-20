@@ -1,10 +1,12 @@
 ---
 type: Task Plan
-title: 开源发布文档整理
+title: Control plane publication / 控制面开源发布文档整理
+description: Original release checklist and verification scope / 早期发布清单与验证范围。
+tags: [control-plane, release, review]
 status: stable
 ---
 
-# Open-source publication documentation / 开源发布文档
+# Control plane publication / 控制面开源发布
 
 ## English
 

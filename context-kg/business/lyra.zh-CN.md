@@ -1,3 +1,10 @@
+---
+type: Product Guide
+title: Lyra 模型
+description: 配置与调用自动模型和组合模型，查看用量并恢复报告。
+tags: [lyra, auto, composition]
+---
+
 # Lyra 模型
 
 [English](lyra.md)
@@ -6,7 +13,7 @@ Lyra 组合或自动选择已有供给模型。新装默认在同一个 `tclaw-g
 
 ## 配置与使用
 
-1. 新装从仓库根目录执行 `make init` 和 `make up`。已有部署先按[升级指南](deployment.zh-CN.md)迁移配置。
+1. 新装从仓库根目录执行 `make init` 和 `make up`。已有部署先按[升级指南](../technical/operations/deployment.zh-CN.md)迁移配置。
 2. 以管理员登录。配置供应商、凭据与采购资金，导入并启用供给模型和报价。可选模型需要供应商已启用且配置凭据，并有支持所选接口、已启用且权重大于零的报价。
 3. 在控制台打开 **Lyra 模型**，创建命名模型，选择支持的接口和工作方式：**组合**为每种接口选择一个综合模型和最多四个候选模型；**Auto** 为每种接口选择一个路由模型，候选取自保存时的可用供给；新增供给后需重新保存。Auto 按接口跳过不可用候选，每种接口的路由模型必须保持可用且已授权。保存并启用模型。修改会发布新的定义版本。
 4. 确保成员的 API Key 可访问该 Lyra 模型及其底层供给模型，且相关供给可用。使用成员 Key 调用 `GET /v1/models` 检查模型发现。获授权成员可在控制台 Chat 选用模型并查看自己的 Lyra 执行记录；管理员可查看所有用户的执行记录。
@@ -27,7 +34,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 Claude Code 使用 `/v1/messages`，Codex 使用 `/v1/responses`。每次请求保留客户端会话头（Claude Code 使用 `X-Claude-Code-Session-ID`，Codex 使用 `Session-ID`）。直接调用 API 的客户端可以使用 `X-Lyra-Session-ID`。每次续轮都要发送完整会话及原始工具调用 ID。Lyra 核对会话绑定，并将工具续轮发给同一个综合模型。`previous_response_id` 和按响应 ID 查询暂不受支持。
 
-组合模式下使用 Responses 严格 JSON Schema 时，Lyra 将不可信的候选建议与原始对话分开，并保留调用方的 Schema 和指令。对于只有一个字符串字段且没有工具的请求，Lyra 可以提示综合模型直接填写字段值。包含 JSON 的字符串仍按字符串返回。请在使用前校验业务所需的字段值。跨协议参数支持范围见[模型目录](model-catalog.zh-CN.md)。
+组合模式下使用 Responses 严格 JSON Schema 时，Lyra 将不可信的候选建议与原始对话分开，并保留调用方的 Schema 和指令。对于只有一个字符串字段且没有工具的请求，Lyra 可以提示综合模型直接填写字段值。包含 JSON 的字符串仍按字符串返回。请在使用前校验业务所需的字段值。跨协议参数支持范围见[模型目录](../technical/contracts/model-catalog.zh-CN.md)。
 
 携带 `lyra.hard_cost_cap_usd` 的请求会在调用任何模型前被拒绝。预算控制可使用已有的成员或 API Key 花费上限。
 
@@ -43,6 +50,6 @@ Engine 在投递前将执行报告写入 `engine.report_dir`，投递失败后�
 
 ## 升级已有安装
 
-升级前备份 PostgreSQL、Redis、活动配置、密钥和报告卷。旧版先按[部署指南](deployment.zh-CN.md)迁移。`control-plane/migrations/001_schema.sql` 定义全新安装所需的 Lyra 模型版本、报告和用量关联。Compose 仅在空数据库卷上执行初始化。`make up` 和 `make up-prebuilt` 会先启动 PostgreSQL，再执行 Lyra 增量升级，随后启动应用服务。可用 `python3 scripts/upgrade_lyra.py` 预览事务 SQL，或用 `make upgrade-lyra` 单独执行。升级只补充缺失的 Lyra 表、索引和可空用量关联列，重复执行会保留已有记录。不要用全新安装脚本覆盖已有数据库。回滚镜像不会撤销 Schema 变更。详见[部署与升级](deployment.zh-CN.md)。
+升级前备份 PostgreSQL、Redis、活动配置、密钥和报告卷。旧版先按[部署指南](../technical/operations/deployment.zh-CN.md)迁移。`control-plane/migrations/001_schema.sql` 定义全新安装所需的 Lyra 模型版本、报告和用量关联。Compose 仅在空数据库卷上执行初始化。`make up` 和 `make up-prebuilt` 会先启动 PostgreSQL，再执行 Lyra 增量升级，随后启动应用服务。可用 `python3 scripts/upgrade_lyra.py` 预览事务 SQL，或用 `make upgrade-lyra` 单独执行。升级只补充缺失的 Lyra 表、索引和可空用量关联列，重复执行会保留已有记录。不要用全新安装脚本覆盖已有数据库。回滚镜像不会撤销 Schema 变更。详见[部署与升级](../technical/operations/deployment.zh-CN.md)。
 
 本地测试和健康检查不证明真实供应商生成、计费验收、部署环境中的报告重放或容器部署验收已经完成。

@@ -1,3 +1,10 @@
+---
+type: Operations Guide
+title: 部署
+description: 使用 Docker Compose 安装、配置、升级与备份 Lyra。
+tags: [deployment, docker-compose, https]
+---
+
 # 部署
 
 [English](deployment.md)
@@ -17,7 +24,7 @@ docker compose ps
 
 宿主机需要 Docker 和 Docker Compose v2.20 或更高版本。镜像支持 Linux amd64 和 arm64，无需应用构建工具链。Compose 文件通过 digest 固定 `ghcr.io/skymythos/lyra-control-plane` 和 `ghcr.io/skymythos/lyra-gateway` 镜像。Release 还提供用于 Kubernetes 的 `ghcr.io/skymythos/lyra-migrations` 镜像和 Helm 制品。
 
-服务健康后打开 <http://localhost:18888>，在登录页创建首位管理员。系统没有默认密码。管理员之后可以创建成员、配置供应商并授予模型访问权限，详见[首次使用步骤](../README.zh-CN.md#开始使用)。网关监听 `127.0.0.1:8080`。PostgreSQL、Redis、内部控制接口及指标不映射到宿主机端口。
+服务健康后打开 <http://localhost:18888>，在登录页创建首位管理员。系统没有默认密码。管理员之后可以创建成员、配置供应商并授予模型访问权限，详见[首次使用步骤](../../../README.zh-CN.md#开始使用)。网关监听 `127.0.0.1:8080`。PostgreSQL、Redis、内部控制接口及指标不映射到宿主机端口。
 
 默认安装包在同一进程运行 Gateway 和 Engine（`all`）。同一 Release 还提供 `lyra-compose-split.tar.gz`，分别运行 Gateway 和 Engine 容器，以及 `lyra-compose-gateway-only.tar.gz`，仅提供推理，不启用 Lyra 编排。每个压缩包解压后的目录名为去掉 `.tar.gz` 的包名。三种布局都包含控制面和控制台。请在安装前选择布局，进入对应目录后运行相同的 `docker compose` 命令。三种布局使用相同的默认宿主端口。
 
@@ -62,7 +69,7 @@ Caddy 分别代理控制台与网关，及时刷新网关响应而不缓冲，�
 
 已有入口代理时可以复用它，分别转发两个公开监听器。依赖转发的客户端 IP 前，按实际网络拓扑配置可信代理 CIDR 和跳数；基础部署保留服务的保守默认值。内部 API 与 Redis 必须保持私有访问。
 
-这一步启动软件，第三方集成需另行配置。在登录页创建首位管理员，再通过控制台创建成员。按需接入 Turnstile 和外部邮件投递器，并配置允许的公共 HTTPS 供应商、采购资金及 API Key。监控可选，但需要数据源。部署不创建默认管理员、真实供应商凭据或邮件投递器。详见[控制面集成边界](../control-plane/README.zh-CN.md#集成边界)。
+这一步启动软件，第三方集成需另行配置。在登录页创建首位管理员，再通过控制台创建成员。按需接入 Turnstile 和外部邮件投递器，并配置允许的公共 HTTPS 供应商、采购资金及 API Key。监控可选，但需要数据源。部署不创建默认管理员、真实供应商凭据或邮件投递器。详见[控制面集成边界](../../../control-plane/README.zh-CN.md#集成边界)。
 
 ## 源码部署：发布与升级
 

@@ -9,8 +9,6 @@ console/dist
 console/.react-router
 bin
 logs
-context-kg
-
 .env
 console/output
 console/*.tsbuildinfo

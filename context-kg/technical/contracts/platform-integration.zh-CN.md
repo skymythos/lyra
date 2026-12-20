@@ -1,3 +1,10 @@
+---
+type: API Contract
+title: 平台集成与受管成员自动分配
+description: 配置 OpenID Connect 登录，通过集成 API 开通受管成员。
+tags: [oidc, provisioning, openapi]
+---
+
 # 平台身份与自动分配
 
 [English](platform-integration.md)
