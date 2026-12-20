@@ -46,6 +46,21 @@ verify-deployment:
 verify-control-plane:
 	$(MAKE) -C control-plane check
 
+.PHONY: coverage coverage-rust coverage-control-plane
+coverage: coverage-rust coverage-control-plane
+
+coverage-rust:
+	mkdir -p target/coverage
+	cargo llvm-cov --workspace --all-features --locked --lcov --output-path target/coverage/rust.info
+	$(PYTHON) scripts/coverage_reports.py rust target/coverage/rust.info target/coverage/reports
+
+coverage-control-plane: build-console
+	mkdir -p target/coverage
+	cd control-plane && go test -coverprofile=../target/coverage/go.out ./cmd/... ./internal/... ./pkg/... ./console
+	$(PYTHON) scripts/coverage_reports.py go target/coverage/go.out target/coverage/reports
+	cd control-plane/console && npm run test:coverage
+	$(PYTHON) scripts/coverage_reports.py console target/coverage/console/lcov.info target/coverage/reports
+
 verify-gateway:
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings

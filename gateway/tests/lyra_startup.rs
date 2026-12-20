@@ -42,6 +42,9 @@ const ORCHESTRATING_GATEWAY: &str = r#"gateway:
 fn command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tclaw-gateway"));
     command.env_clear();
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     command
 }
 

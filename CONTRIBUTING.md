@@ -47,6 +47,16 @@ python3 tools/check_open_source.py
 Integration tests require Docker. Describe any omitted check and its reason in
 the pull request. Use English commit subjects and bodies.
 
+### Coverage
+
+Run `make coverage` from the repository root with Docker running, the
+`llvm-tools-preview` component installed for the pinned Rust toolchain,
+and `cargo-llvm-cov` 0.9.4 on your path. This writes four reports to
+`target/coverage/reports/` without uploading them. Rust runs with all features and counts inline test code in source files.
+Go measures statements, and the console includes untested TypeScript files.
+The separate Coverage workflow uploads the reports to Codecov. Coverage
+percentages do not block merges or releases.
+
 ### Source installation
 
 To run the product from source, install Git, Docker with Compose v2.20 or
@@ -150,6 +160,14 @@ python3 tools/check_open_source.py
 ```
 
 集成测试需要 Docker。请在 Pull Request 中说明未执行的检查及原因。commit 标题和正文使用英文。
+
+### 覆盖率
+
+启动 Docker，为仓库指定的 Rust 工具链安装 `llvm-tools-preview`，确保能在命令行运行
+`cargo-llvm-cov` 0.9.4，再从仓库根目录执行 `make coverage`。四份报告会写入
+`target/coverage/reports/`，本地命令不会上传报告。Rust 启用全部特性，统计包含源码文件内的内联测试。
+Go 按语句统计，控制台计入未执行的 TypeScript 源文件。独立的 Coverage 工作流将报告上传至 Codecov。
+覆盖率数值不影响合并或发布。
 
 ### 源码安装
 

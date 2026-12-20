@@ -1,3 +1,17 @@
+## Coverage baseline / 覆盖率基线
+
+### English
+
+- [x] Keep the required CI check distinct from the release check.
+- [x] Collect separate Gateway, Engine, control plane and console reports without enforcing coverage thresholds.
+- [x] Review the repository-relative paths and reject missing or empty reports in the coverage workflow.
+
+### 中文
+
+- [x] 区分合并必需的 CI 检查与发布检查。
+- [x] 分别采集 Gateway、Engine、控制面和控制台报告，不设覆盖率门槛。
+- [x] 核对仓库相对路径，并在覆盖率工作流中拒绝缺失或空白的报告。
+
 ## Alpha releases / Alpha 预发布
 
 ### English

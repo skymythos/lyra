@@ -86,6 +86,7 @@ jobs:
           overwrite: true
 
   check:
+    name: Verify main CI for release
     needs: verify
     runs-on: ubuntu-24.04
     permissions:

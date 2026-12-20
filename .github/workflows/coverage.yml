@@ -1,0 +1,107 @@
+name: Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths-ignore: ['**/*.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    name: Gateway and engine coverage
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@8fb61af69707f5f85ec8c197f40cb6180e027d91
+        with:
+          toolchain: '1.94.0'
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-llvm-cov
+        run: |
+          curl -fsSL --retry 3 https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/llvm-cov.tar.gz"
+          echo "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482  $RUNNER_TEMP/llvm-cov.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/llvm-cov.tar.gz" -C "$HOME/.cargo/bin" cargo-llvm-cov
+      - run: docker pull redis:7-alpine
+      - run: make coverage-rust
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rust-coverage
+          path: target/coverage/reports
+          if-no-files-found: error
+          retention-days: 7
+
+  control-plane:
+    name: Control plane and console coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: control-plane/console/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.10'
+          cache-dependency-path: control-plane/go.sum
+      - run: make coverage-control-plane
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: control-plane-coverage
+          path: target/coverage/reports
+          if-no-files-found: error
+          retention-days: 7
+
+  upload:
+    needs: [rust, control-plane]
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {flag: gateway, artifact: rust-coverage, file: gateway.info}
+          - {flag: engine, artifact: rust-coverage, file: engine.info}
+          - {flag: control-plane, artifact: control-plane-coverage, file: control-plane.out}
+          - {flag: console, artifact: control-plane-coverage, file: console.info}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/coverage/reports
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        with:
+          version: v11.3.2
+          use_oidc: true
+          files: target/coverage/reports/${{ matrix.file }}
+          flags: ${{ matrix.flag }}
+          name: ${{ matrix.flag }}
+          disable_search: true
+          fail_ci_if_error: true
