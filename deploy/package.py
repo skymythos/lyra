@@ -75,15 +75,15 @@ def render_compose(workspace, layout):
             service["volumes"] = [bundled_file(Path(source).name, target)]
             service["labels"] = {"lyra.ai/layout": layout}
 
+    postgres_healthcheck = (
+        "pg_isready -h 127.0.0.1 -U controlplane -d controlplane && "
+        "PGPASSWORD=$$(cat /run/secrets/lyra/postgres-password) "
+        "psql -X -h 127.0.0.1 -U controlplane -d controlplane -tAc "
+        "'SELECT 1 FROM public.integration_projects LIMIT 0'"
+    )
     services["postgres"].update({
         "volumes": [bundled_file("001_schema.sql", "/docker-entrypoint-initdb.d/001_schema.sql")],
-        "healthcheck": {"test": [
-            "CMD-SHELL",
-            "pg_isready -h 127.0.0.1 -U controlplane -d controlplane && "
-            "PGPASSWORD=$$(cat /run/secrets/lyra/postgres-password) "
-            "psql -X -h 127.0.0.1 -U controlplane -d controlplane -tAc "
-            "'SELECT 1 FROM public.integration_projects LIMIT 0'",
-        ]},
+        "healthcheck": {"test": ["CMD-SHELL", postgres_healthcheck]},
     })
     override = workspace / "overrides.yaml"
     write_config(override, overrides)

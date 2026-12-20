@@ -118,8 +118,7 @@ type PendingOffer = {
 // Provider id used by pending offer drafts before the provider exists.
 const PENDING_PROVIDER_ID = '__pending__'
 
-// The mock module mirrors the real API surface; this pick keeps the real
-// call sites intact so flipping USE_SUPPLY_MOCK to false restores live data.
+// The mock module mirrors the real API surface.
 type SupplyApi = Pick<
   typeof realSupply,
   | 'workspaceSupplyProviders'

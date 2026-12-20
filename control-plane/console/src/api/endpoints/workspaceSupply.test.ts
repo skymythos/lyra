@@ -5,6 +5,7 @@ import {
   normalizeProviderBaseURLs,
   providerBaseURLs
 } from '../../features/console/views/providerConfiguration'
+import { USE_SUPPLY_MOCK } from '../../features/console/views/supplyMockData'
 
 const source = readFileSync(new URL('./workspaceSupply.ts', import.meta.url), 'utf8')
 const viewSource = readFileSync(
@@ -15,6 +16,10 @@ const mockSource = readFileSync(
   new URL('../../features/console/views/supplyMockData.ts', import.meta.url),
   'utf8'
 )
+
+test('supply mock is disabled without a build-time flag', () => {
+  assert.equal(USE_SUPPLY_MOCK, false)
+})
 
 test('workspace supply endpoints keep externally encoded IDs and money as strings', () => {
   assert.match(source, /id: string/)

@@ -117,7 +117,7 @@ class Supplier(BaseHTTPRequestHandler):
         try:
             self.wfile.write(raw)
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            self.close_connection = True
 
 
 def tool_response(path, result, events):

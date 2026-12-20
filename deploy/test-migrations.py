@@ -59,11 +59,13 @@ class MigrationRunnerTests(unittest.TestCase):
             dsn = Path(directory) / "postgres-dsn"
             dsn.write_text("postgresql://postgres@127.0.0.1/review\n")
             dsn.chmod(0o600)
+            install_dsn = (
+                "cp /fixture/postgres-dsn /destination/postgres-dsn; "
+                "chgrp 70 /destination/postgres-dsn; chmod 0440 /destination/postgres-dsn"
+            )
             run(["docker", "run", "--rm", "--user", "0:0",
                  "-v", str(dsn) + ":/fixture/postgres-dsn:ro", "-v", cls.volume + ":/destination",
-                 "--entrypoint", "sh", "postgres:16-alpine", "-ec",
-                 "cp /fixture/postgres-dsn /destination/postgres-dsn; "
-                 "chgrp 70 /destination/postgres-dsn; chmod 0440 /destination/postgres-dsn"])
+                 "--entrypoint", "sh", "postgres:16-alpine", "-ec", install_dsn])
         run(["docker", "run", "-d", "--name", cls.name, "--label", cls.label,
              "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=review",
              "postgres:16-alpine"])

@@ -79,7 +79,7 @@ done
   const wizard=page.getByRole("dialog",{name:/Import provider catalog/}); await wizard.waitFor();
   await wizard.getByRole("checkbox",{name:"o4-mini"}).check(); await wizard.getByRole("button",{name:/Next/}).click();
   await wizard.getByLabel("OpenAI Decisions").check(); await wizard.getByLabel("Enable flat pricing").check();
-  await wizard.getByText(/Every actual upstream tier needs purchase and retail prices \(0 is valid, blank is not\)/).waitFor();
+  await wizard.getByRole("alert").filter({hasText:"Every upstream tier requires purchase and retail prices. Zero is valid."}).waitFor();
   if (!(await wizard.getByRole("button",{name:"Import 1 models"}).isDisabled())) throw Error("incomplete flat import was allowed");
   await wizard.getByLabel("Text cache-write purchase price USD/M").fill("0"); await wizard.getByLabel("Text cache-write retail price USD/M").fill("0");
   await wizard.getByLabel("Output Token (USD/M)").fill("0");

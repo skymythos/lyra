@@ -21,6 +21,20 @@ tags: [tasks, review]
 - [x] 分别采集 Gateway、Engine、控制面和控制台报告，不设覆盖率门槛。
 - [x] 核对仓库相对路径，并在覆盖率工作流中拒绝缺失或空白的报告。
 
+## Code quality findings / 代码质量检查
+
+### English
+
+- [x] Review all 14 warnings and 8 notes. Keep the production console on the real supply API and let browser fixtures select mock data at build time.
+- [x] Verify both supply data paths and legacy pricing in the browser. Confirm that the PostgreSQL health check and migration fixture still pass each command as one argument.
+- [x] Exercise process exit races and client disconnects. Confirm that unrelated failures remain visible.
+
+### 中文
+
+- [x] 逐一核对 14 条警告和 8 条提示。生产控制台使用真实供应 API，浏览器测试在构建时选择是否使用模拟数据。
+- [x] 在浏览器中验证两种数据路径和旧版计价兼容性。确认 PostgreSQL 健康检查和迁移测试仍将每条命令作为单个参数传递。
+- [x] 模拟进程退出竞态和客户端断连，确认其他错误仍能暴露。
+
 ## Alpha releases / Alpha 预发布
 
 ### English

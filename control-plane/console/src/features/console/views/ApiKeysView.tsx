@@ -559,7 +559,7 @@ export function EditLimitsDialog({
   return (
     <>
       <Dialog
-        open={keyRecord != null}
+        open
         onOpenChange={(_, data) => {
           if (!data.open) onClose()
         }}>
@@ -1885,7 +1885,7 @@ export default function ApiKeysView() {
         }}
       />
       <EditLimitsDialog
-        key={editing?.id ?? 'closed'}
+        key={`limits-${editing?.id ?? 'closed'}`}
         keyRecord={canAllocateLimits ? editing : null}
         onClose={() => setEditing(null)}
         onSave={async limits => {
@@ -1895,7 +1895,7 @@ export default function ApiKeysView() {
         }}
       />
       <KeyDetailDrawer
-        key={detailKeyId ?? 'closed'}
+        key={`detail-${detailKeyId ?? 'closed'}`}
         platformScope={sessionKey ?? undefined}
         isAdmin={permissions.role === 'admin'}
         keyId={detailKeyId}
