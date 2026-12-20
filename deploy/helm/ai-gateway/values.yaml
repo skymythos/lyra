@@ -47,6 +47,10 @@ persistence:
   existingClaim: ""
   storageClass: ""
   size: 10Gi
+tlsTrust:
+  configMapName: ""
+  key: ca-bundle.crt
+  hostAliases: []
 networkPolicy:
   enabled: true
 controlPlane:
