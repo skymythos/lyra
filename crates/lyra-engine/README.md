@@ -12,7 +12,7 @@ make build-gateway
 target/debug/tclaw-gateway --config .local/deployment/current/native/gateway.yaml --check-config
 ```
 
-Both layouts use `control_plane.base_url` for version lookups and execution reports, authenticated by `engine.catalog_token_file` and `engine.report_token_file` respectively. Sessions use `redis` by default or a dedicated `engine.session_redis`. Mount exclusive, writable persistent storage at `engine.report_dir`. See [deployment](../../docs/deployment.md).
+Both layouts use `control_plane.base_url` for version lookups and execution reports, authenticated by `engine.catalog_token_file` and `engine.report_token_file` respectively. Sessions use `redis` by default or a dedicated `engine.session_redis`. Mount exclusive, writable persistent storage at `engine.report_dir`. See [deployment](../../context-kg/technical/operations/deployment.md).
 
 ## Verification
 

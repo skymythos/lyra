@@ -1,3 +1,10 @@
+---
+type: API Contract
+title: 模型目录与版本化模型发现
+description: 通过 GET /v1/models 查询可用模型、协议能力与价格字段。
+tags: [models, discovery, protocols]
+---
+
 # 版本化模型发现
 
 [English](model-catalog.md) · [简体中文](model-catalog.zh-CN.md)

@@ -1,3 +1,10 @@
+---
+type: Product Guide
+title: Lyra models
+description: Configure and call Auto and Composition models, inspect usage and recover reports.
+tags: [lyra, auto, composition]
+---
+
 # Lyra models
 
 [简体中文](lyra.zh-CN.md)
@@ -6,7 +13,7 @@ Lyra combines existing supply models or selects among them with Auto. Fresh inst
 
 ## Set up and use
 
-1. For a new installation run `make init` and `make up` from the repository root. For an existing deployment [migrate the configuration](deployment.md) first.
+1. For a new installation run `make init` and `make up` from the repository root. For an existing deployment [migrate the configuration](../technical/operations/deployment.md) first.
 2. Sign in as an administrator. Configure a provider, its credential and procurement funds, then import and enable supply models and offers. A selectable model needs an enabled provider with a credential and an enabled, positive-weight offer supporting the selected API.
 3. Open **Lyra models** in the console and create a named model. Choose supported APIs and either **Composition**, with a synthesizer and up to four candidate models per API, or **Auto**, with a router model per API. Auto's candidate set is captured from available supply when saved. Save again to include newly added supply. Auto skips unavailable candidates for each API and requires that API's router to remain available and authorized. Save and enable the model. Changes publish a new definition version.
 4. Ensure the member's API key permits the Lyra model and the underlying supply models, and that the relevant supply is available. Use the member's key with `GET /v1/models` to check discovery. In the console, an authorized member can select the model in Chat and see their own Lyra executions; administrators can inspect executions across users.
@@ -27,7 +34,7 @@ In Composition mode, non-search candidates give brief advice on the first native
 
 Use `/v1/messages` for Claude Code and `/v1/responses` for Codex. Keep the client session header on every request (`X-Claude-Code-Session-ID` for Claude Code and `Session-ID` for Codex). Direct API clients can use `X-Lyra-Session-ID`. Send the full conversation, including the original tool call IDs, with each continuation. Lyra checks the session binding and sends tool continuations to the same synthesizer. `previous_response_id` and retrieval by response ID are unsupported.
 
-For strict Responses JSON schemas in Composition mode, Lyra separates untrusted candidate notes from the original conversation and preserves the caller’s schema and instructions. For an object with a single string field and no tools, Lyra can remind the synthesizer to fill that field directly. Strings that contain JSON remain strings. Validate application-specific values before using them. See the [model catalog](model-catalog.md) for cross-protocol options.
+For strict Responses JSON schemas in Composition mode, Lyra separates untrusted candidate notes from the original conversation and preserves the caller’s schema and instructions. For an object with a single string field and no tools, Lyra can remind the synthesizer to fill that field directly. Strings that contain JSON remain strings. Validate application-specific values before using them. See the [model catalog](../technical/contracts/model-catalog.md) for cross-protocol options.
 
 A request carrying `lyra.hard_cost_cap_usd` is rejected before any model call. Use the existing member or API key spending limits for budget controls.
 
@@ -43,6 +50,6 @@ For native text requests dispatched to a supplier, an interrupted read, missing 
 
 ## Upgrading an existing installation
 
-Back up PostgreSQL, Redis, active files, secrets and the report volume. Follow the [deployment guide](deployment.md) to migrate legacy settings. The canonical `control-plane/migrations/001_schema.sql` defines fresh installations, including Lyra model versions, reports and usage associations. Compose's database initialization runs only on an empty volume. `make up` and `make up-prebuilt` start PostgreSQL first and apply the additive Lyra upgrade before starting the application services. Preview the transactional SQL with `python3 scripts/upgrade_lyra.py`, or apply it independently with `make upgrade-lyra`. The upgrade creates missing Lyra tables and indexes and adds nullable usage associations; repeating it preserves existing records. Do not overwrite an existing database with the fresh-install script. Image rollback does not undo schema changes. See [deployment and upgrades](deployment.md).
+Back up PostgreSQL, Redis, active files, secrets and the report volume. Follow the [deployment guide](../technical/operations/deployment.md) to migrate legacy settings. The canonical `control-plane/migrations/001_schema.sql` defines fresh installations, including Lyra model versions, reports and usage associations. Compose's database initialization runs only on an empty volume. `make up` and `make up-prebuilt` start PostgreSQL first and apply the additive Lyra upgrade before starting the application services. Preview the transactional SQL with `python3 scripts/upgrade_lyra.py`, or apply it independently with `make upgrade-lyra`. The upgrade creates missing Lyra tables and indexes and adds nullable usage associations; repeating it preserves existing records. Do not overwrite an existing database with the fresh-install script. Image rollback does not undo schema changes. See [deployment and upgrades](../technical/operations/deployment.md).
 
 Local tests and health checks do not establish real-provider generation, billing acceptance, report replay in a deployed environment, or container deployment acceptance.

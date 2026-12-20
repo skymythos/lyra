@@ -17,7 +17,7 @@ confirming request success.
 - Managed web search for all three protocols when the requested model's Redis
   projection enables it and the referenced provider is present in the Redis
   provider registry.
-- Lyra model dispatch to an embedded or separate Engine for OpenAI Chat Completions, Responses, and Anthropic Messages. Each underlying call uses normal supply reservation and synchronous usage settlement; Engine reports do not charge again. See the [Lyra guide](../docs/lyra.md).
+- Lyra model dispatch to an embedded or separate Engine for OpenAI Chat Completions, Responses, and Anthropic Messages. Each underlying call uses normal supply reservation and synchronous usage settlement; Engine reports do not charge again. See the [Lyra guide](../context-kg/business/lyra.md).
 - Provider fallback, request metrics, OpenTelemetry integration, and Prometheus
   metrics on a separate listener.
 - Synchronous single-report delivery with bounded retries; no local outbox or
@@ -87,11 +87,11 @@ fixtures are not a production provisioning API.
 
 ## Build modes and storage upgrades
 
-See [builds and storage](../docs/gateway-build-storage.md#english) for the quick profile and legacy outbox conversion.
+See [builds and storage](../context-kg/technical/operations/gateway-build-storage.md#english) for the quick profile and legacy outbox conversion.
 
 ## Container image
 
-Use `make images` and mount the YAML and read-only credentials for each process as described in the [deployment guide](../docs/deployment.md).
+Use `make images` and mount the YAML and read-only credentials for each process as described in the [deployment guide](../context-kg/technical/operations/deployment.md).
 
 ## Testing and checks
 

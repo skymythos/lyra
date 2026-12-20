@@ -47,7 +47,7 @@ The product and its published documentation use **Lyra**. The console is named *
 ### Evidence on Hand
 
 - `README.md` and `README.zh-CN.md`: product boundaries, first-run workflow, build and deployment entry points.
-- `docs/platform-console.md`: administrator/member responsibilities, authentication and billing boundaries.
+- `context-kg/business/platform-console.md`: administrator/member responsibilities, authentication and billing boundaries.
 - `control-plane/console/src/pages/ConsolePage.tsx`: console routes and role-dependent entry points.
 - `control-plane/console/src/pages/LoginPage.tsx`: sign-in, administrator setup and current console naming.
 - `control-plane/console/src/i18n/locale.ts` and `control-plane/console/src/theme/ThemeProvider.tsx`: implemented language and theme behavior.
@@ -107,7 +107,7 @@ A product-specific accessibility conformance target and comparative positioning 
 ### 已有证据
 
 - `README.md` 与 `README.zh-CN.md`：产品边界、首次使用流程、构建及部署入口。
-- `docs/platform-console.md`：管理员与成员职责、鉴权及账单边界。
+- `context-kg/business/platform-console.md`：管理员与成员职责、鉴权及账单边界。
 - `control-plane/console/src/pages/ConsolePage.tsx`：控制台路由及按角色区分的入口。
 - `control-plane/console/src/pages/LoginPage.tsx`：登录、管理员初始化及当前控制台命名。
 - `control-plane/console/src/i18n/locale.ts` 与 `control-plane/console/src/theme/ThemeProvider.tsx`：已实现的语言和主题行为。

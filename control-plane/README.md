@@ -6,7 +6,7 @@ A self-hosted Go control plane for [Lyra](../README.md), licensed under **AGPL-3
 
 It manages administrator-provisioned accounts, users, API keys, model catalogs and access, routing policies, monetary budgets, usage, settlement, and ordinary Chat requests with an explicitly selected model. PostgreSQL stores authoritative state; Redis holds gateway-facing API-key configuration and invalidation messages.
 
-The control plane supports administrator-defined Lyra composition and Auto models, member execution visibility, and normal settlement of each underlying supply call. Engine reports summarize execution and do not charge again. See the [Lyra guide](../docs/lyra.md). VOHU and request-per-minute, token-per-minute and concurrent-request limits remain outside this edition. Monetary budgets and account security protections remain.
+The control plane supports administrator-defined Lyra composition and Auto models, member execution visibility, and normal settlement of each underlying supply call. Engine reports summarize execution and do not charge again. See the [Lyra guide](../context-kg/business/lyra.md). VOHU and request-per-minute, token-per-minute and concurrent-request limits remain outside this edition. Monetary budgets and account security protections remain.
 
 ## Workspace Chat
 

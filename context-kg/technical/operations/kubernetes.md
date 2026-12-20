@@ -1,3 +1,10 @@
+---
+type: Operations Guide
+title: Kubernetes deployment
+description: Install Lyra with Helm, check readiness and run database migrations.
+tags: [kubernetes, helm, migrations]
+---
+
 # Kubernetes deployment
 
 [简体中文](kubernetes.zh-CN.md)
@@ -80,7 +87,7 @@ helm install lyra ./ai-gateway-VERSION.tgz -n lyra \
 kubectl -n lyra get pods,svc,pvc
 ```
 
-Check that both application Pods are Ready and the reports PVC is Bound. Expect HTTP 200 from `/healthz` on the HTTPS console origin and `/ready` on the gateway. An unauthenticated request to `/v1/models` on the gateway should return 401. Create the first administrator before opening the console to your team. Then [make a request](../README.md#connect-an-app) and check the usage record.
+Check that both application Pods are Ready and the reports PVC is Bound. Expect HTTP 200 from `/healthz` on the HTTPS console origin and `/ready` on the gateway. An unauthenticated request to `/v1/models` on the gateway should return 401. Create the first administrator before opening the console to your team. Then [make a request](../../../README.md#connect-an-app) and check the usage record.
 
 ### Optional settings
 
@@ -136,7 +143,7 @@ managed creator's role/access may be synchronized only in the matching managed
 identity transaction. Deletion and account removal remain forbidden. Existing
 account and credential rows are not rewritten. Earlier
 releases may require their own prerequisites, including the existing
-[Lyra upgrade procedure](lyra.md#upgrading-an-existing-installation). This runner
+[Lyra upgrade procedure](../../business/lyra.md#upgrading-an-existing-installation). This runner
 does not replace those procedures or replay legacy Gateway outboxes.
 
 For an existing supported database, use this separate command only after backup

@@ -1,4 +1,4 @@
-# ![Lyra](docs/assets/lyra-banner.png)
+# ![Lyra](context-kg/assets/lyra-banner.png)
 
 <div align="center">
 
@@ -34,11 +34,11 @@ docker compose ps
 3. 导入一个模型，启用模型和报价，确认报价权重大于零，并给使用者授权。
 4. 在「对话」里选择该模型，发送一句「你好」。普通供应商模型的试聊会消耗上游额度，但不会生成网关计费记录。要验证计费，请完成下方的[应用调用](#接入应用)。
 
-默认只有本机能访问控制台和网关。用 `docker compose logs` 查看日志，`docker compose down` 停止服务并保留数据卷。发布包目前只支持新装，不要用它原地替换已有安装。校验发布文件、选择布局、配置及保留数据的方法见[部署与备份指南](docs/deployment.zh-CN.md)。
+默认只有本机能访问控制台和网关。用 `docker compose logs` 查看日志，`docker compose down` 停止服务并保留数据卷。发布包目前只支持新装，不要用它原地替换已有安装。校验发布文件、选择布局、配置及保留数据的方法见[部署与备份指南](context-kg/technical/operations/deployment.zh-CN.md)。
 
 ### Kubernetes
 
-已有 Kubernetes 集群、PostgreSQL 和 Redis 时，可以使用 Helm 部署。从同一个 [Release](https://github.com/skymythos/lyra/releases) 下载 `ai-gateway-<version>.tgz`、`images.yaml` 和 `SHA256SUMS`，按照 [Kubernetes 安装指南](docs/kubernetes.zh-CN.md) 准备密钥、初始化空数据库并验证服务。
+已有 Kubernetes 集群、PostgreSQL 和 Redis 时，可以使用 Helm 部署。从同一个 [Release](https://github.com/skymythos/lyra/releases) 下载 `ai-gateway-<version>.tgz`、`images.yaml` 和 `SHA256SUMS`，按照 [Kubernetes 安装指南](context-kg/technical/operations/kubernetes.zh-CN.md) 准备密钥、初始化空数据库并验证服务。
 
 ## 接入应用
 
@@ -68,17 +68,17 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
 | Codex | `http://127.0.0.1:8080/v1` | 选择支持 Responses 的模型 |
 | Claude Code | `http://127.0.0.1:8080` | 选择支持 Messages 的模型 |
 
-网关也支持 Gemini 原生接口。不同模型支持的协议、工具和思考参数可能不同，详见[模型目录](docs/model-catalog.zh-CN.md)。
+网关也支持 Gemini 原生接口。不同模型支持的协议、工具和思考参数可能不同，详见[模型目录](context-kg/technical/contracts/model-catalog.zh-CN.md)。
 
 ## 让多个模型协作
 
 如果想在不同任务间自动选模型，可以创建 **Auto** 模型。需要多份独立意见时，可以创建**组合模型**，由多个候选模型分别给出建议，再由一个模型综合回答。
 
-管理员配置后，成员在对话中选择它，或在应用里把模型 ID 换成 `lyra/<slug>`。一次请求可能调用多个底层模型，每次调用都会计入用量。[配置与调用示例](docs/lyra.zh-CN.md)
+管理员配置后，成员在对话中选择它，或在应用里把模型 ID 换成 `lyra/<slug>`。一次请求可能调用多个底层模型，每次调用都会计入用量。[配置与调用示例](context-kg/business/lyra.zh-CN.md)
 
 ## 更多指南
 
-[成员与费用管理](docs/platform-console.md#中文) · [部署与 HTTPS](docs/deployment.zh-CN.md) · [Kubernetes](docs/kubernetes.zh-CN.md) · [监控与 Grafana](deploy/observability/README.md#中文) · [参与开发](CONTRIBUTING.md#中文)
+[成员与费用管理](context-kg/business/platform-console.md#中文) · [部署与 HTTPS](context-kg/technical/operations/deployment.zh-CN.md) · [Kubernetes](context-kg/technical/operations/kubernetes.zh-CN.md) · [监控与 Grafana](deploy/observability/README.md#中文) · [参与开发](CONTRIBUTING.md#中文) · [全部指南](context-kg/index.md#中文)
 
 ## 企业自用、商业化与源码义务
 

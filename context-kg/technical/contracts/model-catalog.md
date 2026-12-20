@@ -1,3 +1,10 @@
+---
+type: API Contract
+title: Model catalog and versioned model discovery
+description: Use GET /v1/models to discover available models, protocol capabilities and pricing fields.
+tags: [models, discovery, protocols]
+---
+
 # Versioned model discovery
 
 [English](model-catalog.md) · [简体中文](model-catalog.zh-CN.md)

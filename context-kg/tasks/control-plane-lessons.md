@@ -1,6 +1,8 @@
 ---
 type: Task Notes
-title: 部署经验
+title: Control plane lessons / 控制面经验
+description: Console navigation, spending limits and publication / 控制台导航、花费上限与发布经验。
+tags: [control-plane, console, lessons]
 status: draft
 ---
 

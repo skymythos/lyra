@@ -22,7 +22,7 @@ BILINGUAL_DOCS = (
     "CONTRIBUTING.md",
     "AGENTS.md",
     "LICENSING.md",
-    "context-kg/tasks/todo.md",
+    "../context-kg/tasks/control-plane-todo.md",
 )
 
 
