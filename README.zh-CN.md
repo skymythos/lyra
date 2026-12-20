@@ -1,10 +1,14 @@
-# Lyra
+# ![Lyra](docs/assets/lyra-banner.png)
 
-[English](README.md) · [自己部署](#自己部署) · [Kubernetes](#kubernetes) · [接入应用](#接入应用)
+<div align="center">
 
-Lyra 是一个可自托管的 AI 网关。团队可以把多家模型供应商接到同一个地址，给每位成员分配独立的 API Key，控制谁能用哪些模型、能花多少钱。成员可以直接在浏览器里对话，也可以把模型接入自己的应用、Codex 或 Claude Code。
+[English](README.md) · [下载安装包](https://github.com/skymythos/lyra/releases) · [Docker&nbsp;Compose](#自己部署) · [Kubernetes](#kubernetes) · [接入应用](#接入应用)
 
-比如，管理员添加一家供应商并授权模型后，成员沿用原来的网关地址和个人 Key，选择新模型就能使用。供应商密钥由管理员保管，用量和费用可以按成员查看。
+</div>
+
+**Lyra 是面向团队的自托管 AI 网关。** 你可以在浏览器、Codex、Claude Code 或自己的应用中使用多家供应商的模型。切换模型时，网关地址和个人 API Key 都可以保持不变。
+
+管理员统一保管供应商密钥，设置模型访问权限和消费额度，并按成员查看用量和费用。
 
 ## 开始使用
 

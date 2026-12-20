@@ -1,10 +1,14 @@
-# Lyra
+# ![Lyra](docs/assets/lyra-banner.png)
 
-[简体中文](README.zh-CN.md) · [Self-host Lyra](#self-host-lyra) · [Kubernetes](#kubernetes) · [Connect an app](#connect-an-app)
+<div align="center">
 
-Lyra is a self-hosted AI gateway. Give your team one endpoint for models from multiple providers, a personal API key for each member, and controls over model access and spending. Members can chat in a browser or use the models in their own apps, Codex, and Claude Code.
+[简体中文](README.zh-CN.md) · [Releases](https://github.com/skymythos/lyra/releases) · [Docker&nbsp;Compose](#self-host-lyra) · [Kubernetes](#kubernetes) · [Connect&nbsp;an&nbsp;app](#connect-an-app)
 
-For example, an administrator can add a provider and grant access to a model. Members select the model using their existing gateway URL and personal keys. The administrator keeps provider credentials private and can review usage and costs by member.
+</div>
+
+**Lyra is a self-hosted AI gateway for teams.** Use models from multiple providers in your browser, Codex, Claude Code or your own apps. When you switch models, you can keep the same gateway URL and personal API key.
+
+Administrators keep provider keys private, manage model access and spending limits, and track usage and costs by team member.
 
 ## Get started
 
