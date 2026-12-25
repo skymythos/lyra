@@ -82,6 +82,10 @@ oidc:
 
 当 OIDC 身份提供方或上游网关使用私有 CA 时，可通过 `tlsTrust.configMapName` 和 `tlsTrust.key`（默认 `ca-bundle.crt`）挂载已有证书束 ConfigMap；Chart 会将其只读挂载至 `/etc/lyra-tls-trust` 并设置 `SSL_CERT_FILE`。如需为 Pod 指定主机名到 IP 的映射，可配置 `tlsTrust.hostAliases`。
 
+### 组合调用内容
+
+`engine.contentCaptureTTLSeconds` 默认为 0（关闭）。在 `all` 或 `split` 布局中设为 1 到 86400 秒，即可同时为引擎和控制面启用[临时输入输出记录](deployment.zh-CN.md#可选的组合调用内容记录)。启用前请检查 Redis 的访问权限、持久化和备份保留期限。`gateway-only` 布局忽略此设置。
+
 ## 显式初始化与升级
 
 迁移默认关闭。**全新空数据库**显式配置 `migration.enabled=true` 和 `migration.mode=initialize`，pre-install Job 从迁移镜像运行 `001_schema.sql`。运行器获取数据库 advisory lock，在初始 Schema 写入前拒绝已有 public 表的数据库。

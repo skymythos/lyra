@@ -10,6 +10,8 @@ struct Report<'a> {
     execution_id: &'a str,
     status: &'a str,
     attempt_count: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attempts: Vec<Attempt<'a>>,
     usage: Usage,
     #[serde(skip_serializing_if = "str::is_empty")]
     client_ip: &'a str,
@@ -30,6 +32,15 @@ struct Report<'a> {
     markup_percent: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     minimum_fee_usd: &'a str,
+}
+#[derive(Serialize)]
+struct Attempt<'a> {
+    request_id: &'a str,
+    role: &'a str,
+    model: &'a str,
+    status: &'a str,
+    started_at: &'a str,
+    ended_at: Option<&'a str>,
 }
 #[derive(Serialize)]
 struct Usage {
@@ -89,6 +100,19 @@ pub(super) fn encode(value: &Value) -> Result<Vec<u8>, EngineError> {
         execution_id: text(value, "execution_id"),
         status: text(value, "status"),
         attempt_count: value["attempt_count"].as_u64().unwrap_or_default(),
+        attempts: value["attempts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|attempt| Attempt {
+                request_id: text(attempt, "request_id"),
+                role: text(attempt, "role"),
+                model: text(attempt, "model"),
+                status: text(attempt, "status"),
+                started_at: text(attempt, "started_at"),
+                ended_at: attempt["ended_at"].as_str(),
+            })
+            .collect(),
         usage: Usage {
             prompt_tokens: number(usage, "prompt_tokens"),
             completion_tokens: number(usage, "completion_tokens"),
@@ -141,6 +165,42 @@ mod tests {
         assert_eq!(
             String::from_utf8(encode(&value).unwrap()).unwrap(),
             r#"{"api_key_id":0,"parent_request_id":"","execution_id":"exec","status":"completed","attempt_count":0,"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0},"is_stream":false,"request_path":"","duration_ms":0,"model_id":"","model_version":0,"preview":false,"metadata":{"mode":""}}"#
+        );
+        let mut empty = value.clone();
+        empty["attempts"] = serde_json::json!([]);
+        assert_eq!(encode(&empty).unwrap(), encode(&value).unwrap());
+    }
+
+    #[test]
+    fn attempt_wire_keeps_only_allowlisted_fields_and_null_end_time() {
+        let value = serde_json::json!({
+            "execution_id":"exec",
+            "status":"failed",
+            "attempt_count":1,
+            "attempts":[{
+                "request_id":"call",
+                "role":"router",
+                "model":"model",
+                "status":"running",
+                "started_at":"2026-01-01T00:00:00.123456789Z",
+                "ended_at":null,
+                "input":"private input",
+                "output":"private output",
+                "price":"private price",
+                "usage":{"detail":"private detail"}
+            }]
+        });
+        let body: Value = serde_json::from_slice(&encode(&value).unwrap()).unwrap();
+        assert_eq!(
+            body["attempts"],
+            serde_json::json!([{
+                "request_id":"call",
+                "role":"router",
+                "model":"model",
+                "status":"running",
+                "started_at":"2026-01-01T00:00:00.123456789Z",
+                "ended_at":null
+            }])
         );
     }
 }

@@ -106,6 +106,22 @@ impl RedisStore {
         .await
     }
 
+    pub(crate) async fn write_content(
+        &self,
+        key: &str,
+        value: &[u8],
+        ttl_seconds: u32,
+    ) -> redis::RedisResult<()> {
+        let mut connection = self.client.get_multiplexed_async_connection().await?;
+        redis::cmd("SET")
+            .arg(key)
+            .arg(value)
+            .arg("EX")
+            .arg(ttl_seconds)
+            .query_async(&mut connection)
+            .await
+    }
+
     async fn connection(
         &self,
         ctx: &RunContext,

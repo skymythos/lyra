@@ -334,6 +334,8 @@ pub struct ModelResponse {
     pub native_response: Value,
     pub native_stream_response: String,
     #[serde(skip)]
+    pub has_native_tool_output: bool,
+    #[serde(skip)]
     pub output_limit_reached: bool,
     /// Present when a Responses invocation ends with the protocol's incomplete terminal state.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -380,6 +382,10 @@ pub struct RunRequest {
     pub(crate) auto_protocol_limits: Option<BTreeMap<String, Vec<AutoOfferLimits>>>,
     #[serde(skip)]
     pub(crate) tool_candidate_output_limits: BTreeMap<String, i64>,
+    #[serde(skip)]
+    pub(crate) capture_api_key_id: Option<u64>,
+    #[serde(skip)]
+    pub(crate) capture_original_request: Option<Arc<Value>>,
     pub session: Option<SessionRef>,
     pub client_session: Option<ClientSessionRef>,
     pub native_headers: BTreeMap<String, String>,
@@ -431,6 +437,8 @@ pub struct Invocation {
     pub search: bool,
     pub citations: Vec<Citation>,
     pub instruction: String,
+    #[doc(hidden)]
+    pub content_capture: Option<Arc<super::InvocationContent>>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]

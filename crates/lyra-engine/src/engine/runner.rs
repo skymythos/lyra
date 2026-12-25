@@ -1,6 +1,6 @@
 //! Lifecycle convergence point for one execution; client cancellation does not abandon terminal-state persistence.
-use super::validation::*;
 use super::*;
+use super::{content::CandidateIdentity, validation::*};
 use base64::Engine as _;
 use std::sync::{
     Arc,
@@ -13,6 +13,7 @@ pub(crate) struct Stage {
     pub role: Role,
     pub model: String,
     pub outputs: Vec<String>,
+    pub content_candidates: Vec<CandidateIdentity>,
     pub analysis: String,
     pub citations: Vec<Citation>,
     pub prompt: String,
@@ -22,6 +23,24 @@ pub(crate) struct Stage {
     pub instruction: String,
     pub auto: bool,
 }
+pub(super) async fn invoke_model(
+    invoker: &dyn ModelInvoker,
+    ctx: RunContext,
+    invocation: Invocation,
+) -> InvocationOutcome {
+    let role = invocation.role;
+    let allow_tools = role == Role::Synthesizer && invocation.allow_native_tools;
+    let mut outcome = invoker.invoke(ctx, invocation).await;
+    if outcome.error.is_none()
+        && !matches!(role, Role::Answer | Role::Router)
+        && outcome.response.output.trim().is_empty()
+        && !(allow_tools && outcome.response.has_native_tool_output)
+    {
+        outcome.error = Some(EngineError::Invocation("empty assistant output".into()));
+    }
+    outcome
+}
+
 impl Engine {
     /// Run input → validation → durable facts → real model calls → terminal state; failures return incurred attempts and usage.
     /// On panel cancellation, wait for every started call to finish; abort/drop must not erase usage.
@@ -157,6 +176,7 @@ impl Engine {
             role: Role::Synthesizer,
             model: r.plan.synthesizer_model.clone(),
             outputs: panels.outputs,
+            content_candidates: panels.content_candidates,
             analysis,
             citations: citations.clone(),
             prompt: r.plan.prompts.synthesizer.clone(),
@@ -330,7 +350,8 @@ impl Engine {
         } else {
             ctx.clone()
         };
-        let mut outcome = self.invoker.invoke(invoke_ctx, invocation.clone()).await;
+        let capture = invocation.content_capture.clone();
+        let mut outcome = invoke_model(self.invoker.as_ref(), invoke_ctx, invocation).await;
         if outcome.error.is_none()
             && stage.search
             && validate_citations(
@@ -343,6 +364,17 @@ impl Engine {
             outcome.error = Some(EngineError::SearchFailed);
         }
         self.finish_attempt(ctx, execution, &id, &outcome).await?;
+        if outcome.error.is_none()
+            && let Some(capture) = &capture
+        {
+            self.record_content(
+                capture,
+                &outcome.response.output,
+                r.capture_original_request.as_deref(),
+                &stage.content_candidates,
+                &stage.outputs,
+            );
+        }
         Ok(outcome)
     }
     /// Auto/native and replacement search retain Go's direct audit contract; write errors return the changed snapshot.
@@ -495,6 +527,7 @@ fn clone_stage(s: &Stage) -> Stage {
         role: s.role,
         model: s.model.clone(),
         outputs: s.outputs.clone(),
+        content_candidates: s.content_candidates.clone(),
         analysis: s.analysis.clone(),
         citations: s.citations.clone(),
         prompt: s.prompt.clone(),
@@ -542,6 +575,14 @@ pub(crate) fn build_invocation(r: &RunRequest, e: &Execution, id: &str, s: &Stag
         invo.on_delta = composition_observer(r, &invo);
     }
     invo.require_live_output = r.member_output && (!s.auto || invo.on_delta.is_some());
+    if let Some(api_key_id) = r.capture_api_key_id
+        && r.plan.composition_mode
+        && !s.auto
+        && (s.role == Role::Panel
+            || s.role == Role::Synthesizer && r.capture_original_request.is_some())
+    {
+        invo.content_capture = Some(Arc::new(InvocationContent::new(api_key_id, &invo)));
+    }
     invo
 }
 fn native_observer(r: &RunRequest, i: &Invocation) -> Option<NativeDeltaObserver> {

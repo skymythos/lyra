@@ -110,7 +110,7 @@ func TestLogsRepoDetailReadsUsageRecordsAndMapsUpstreamID(t *testing.T) {
 			`{"version":1,"entries":[{"tool_type":"web_search","model_call_count":1}]}`,
 		))
 
-	detail, err := repo.Detail(context.Background(), biz.UserScope{ActorUserID: 7, AllUsers: true}, requestID)
+	detail, err := repo.Detail(context.Background(), biz.UserScope{ActorUserID: 7, AllUsers: true}, requestID, nil)
 	if err != nil {
 		t.Fatalf("detail log: %v", err)
 	}

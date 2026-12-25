@@ -55,6 +55,14 @@ For remote access, configure the console's public HTTPS origin in `console.site_
 Redis and the internal API private. For an existing ingress proxy, preserve gateway streaming and
 configure trusted proxy CIDRs and hop counts for its topology.
 
+### Optional composition call content
+
+Content capture is off by default. For `all` or `split`, set `engine.content_capture_ttl_seconds` in the file that runs the Engine and `data.lyra_content_capture_ttl_seconds` in the control plane to the same integer between 1 and 86400. Both services must use the same Redis database. Restart both services. For Helm, set [`engine.contentCaptureTTLSeconds`](kubernetes.md). Set the value to 0 to stop recording and reading content. Existing keys keep their original expiry.
+
+In **Call Logs**, open a composition and select a node to see the request Lyra sent to the Gateway and the public text answer. The synthesis input includes the original request and links to successful candidates in the order passed to synthesis. The Gateway can adapt the request for a provider. Only administrators and members who can access their own calls can read the corresponding content. Expired, failed, oversized (over 256 KiB per snapshot) or unavailable captures leave billing and execution metadata available.
+
+Treat captured content as sensitive. The Engine masks recognized credential and private content patterns and may hide derived answers to avoid repeating a secret. It excludes transport headers and separate model reasoning. Pattern matching cannot identify every secret or personal detail in free text. Redis TTL limits online access. Protect persistence files and backups separately and review their retention before enabling capture.
+
 ## Source deployment configuration
 
 Use the [contribution guide](../../../CONTRIBUTING.md#source-installation) for the source startup

@@ -1,4 +1,5 @@
 //! Verify lifecycle, cancellation drain, and failure usage through the public Engine entry point; substitutes replace only I/O.
+use super::content::TestContentWriter;
 use super::*;
 use async_trait::async_trait;
 use futures_util::{FutureExt, future::BoxFuture};
@@ -10,6 +11,9 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+mod empty_search;
+
 #[derive(Default)]
 struct Log {
     records: Mutex<Vec<(Execution, Event)>>,
@@ -232,6 +236,118 @@ async fn failed_panel_degrades_and_keeps_usage() {
     );
     assert!(!out.result.execution.attempts[0].usage.native.is_null());
 }
+#[tokio::test]
+async fn empty_candidates_keep_usage_but_never_enter_synthesis_or_its_sources() {
+    for all_empty in [true, false] {
+        let (engine, _) = engine(move |_, input| async move {
+            input
+                .content_capture
+                .as_ref()
+                .unwrap()
+                .record_request(&json!({"model":input.model}));
+            match input.model.as_str() {
+                "model-0" => {
+                    let mut result = response("");
+                    result.response.reasoning = "private reasoning".into();
+                    result.response.responses_incomplete_details =
+                        Some(json!({"reason":"max_output_tokens"}));
+                    result.response.usage.native = json!({"output_tokens":512,"output_tokens_details":{"reasoning_tokens":512}});
+                    result
+                }
+                "model-1" if all_empty => response(" \t\n\u{3000}"),
+                "model-1" => response(" valid answer\n"),
+                "synth" => {
+                    assert!(!all_empty);
+                    assert_eq!(input.panel_outputs, [" valid answer\n"]);
+                    response("final")
+                }
+                _ => unreachable!(),
+            }
+        });
+        let writer = Arc::new(TestContentWriter::default());
+        let request = RunRequest {
+            capture_api_key_id: Some(7),
+            capture_original_request: Some(Arc::new(json!({"model":"lyra/dual"}))),
+            ..composition(2)
+        };
+        let out = engine
+            .with_content_writer(writer.clone())
+            .run(RunContext::default(), request)
+            .await;
+        let execution = out.result.execution;
+        let first = &execution.attempts[0];
+        assert_eq!(first.status, AttemptStatus::Failed);
+        assert_eq!(
+            first.usage.native["output_tokens_details"]["reasoning_tokens"],
+            512
+        );
+        let rows = writer.0.lock().unwrap();
+        if all_empty {
+            assert_eq!(out.error, Some(EngineError::QuorumNotMet));
+            assert_eq!(execution.status, Status::Failed);
+            assert_eq!(execution.attempts.len(), 2);
+            assert_eq!(execution.attempts[1].status, AttemptStatus::Failed);
+            assert!(rows.is_empty());
+        } else {
+            assert_eq!(out.error, None);
+            assert_eq!(execution.status, Status::Degraded);
+            assert_eq!(rows.len(), 2);
+            let sources = rows[1].candidates.as_ref().unwrap();
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0].identity.request_id, execution.attempts[1].id);
+            assert_eq!(sources[0].output, " valid answer\n");
+        }
+    }
+}
+
+#[tokio::test]
+async fn empty_incomplete_synthesis_is_not_a_successful_native_response() {
+    let (engine, _) = engine(|_, input| async move {
+        assert_eq!(input.role, Role::Synthesizer);
+        assert!(input.allow_native_tools);
+        let mut outcome = response("");
+        outcome.response.responses_incomplete_details = Some(json!({"reason":"max_output_tokens"}));
+        outcome.response.native_response =
+            json!({"output":[{"type":"reasoning"}],"status":"incomplete"});
+        outcome
+    });
+    let out = engine
+        .with_client_session_store(Arc::new(ClientStore::default()))
+        .run(RunContext::default(), v9(composition(0)))
+        .await;
+    assert!(matches!(out.error, Some(EngineError::Invocation(_))));
+    assert_eq!(out.result.execution.status, Status::Failed);
+    let attempt = &out.result.execution.attempts[0];
+    assert_eq!(attempt.status, AttemptStatus::Failed);
+    assert!(!attempt.usage.native.is_null());
+}
+
+#[tokio::test]
+async fn native_tool_call_is_valid_synthesis_without_text() {
+    let (engine, _) = engine(|_, input| async move {
+        assert_eq!(input.role, Role::Synthesizer);
+        assert!(input.allow_native_tools);
+        let mut outcome = response("");
+        outcome.response.has_native_tool_output = true;
+        outcome.response.native_response = json!({"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"echo","arguments":"{}"}}]}}]});
+        outcome
+    });
+    let out = engine
+        .with_client_session_store(Arc::new(ClientStore::default()))
+        .run(RunContext::default(), v9(composition(0)))
+        .await;
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.execution.status, Status::Completed);
+    assert_eq!(
+        out.result.execution.attempts[0].status,
+        AttemptStatus::Succeeded
+    );
+    assert_eq!(
+        out.result.native_response["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+        "echo"
+    );
+}
+
 #[tokio::test]
 async fn missing_quorum_stops_required_stages() {
     let (e, _) = engine(|_, i| async move {
@@ -633,6 +749,9 @@ fn evidence(i: &Invocation) -> Citation {
 #[tokio::test]
 async fn strict_search_replacement_keeps_protocol_and_requires_known_citations() {
     let (e, _) = engine(|_, i| async move {
+        if let Some(content) = &i.content_capture {
+            content.record_request(&json!({"model":i.model,"search":i.search}));
+        }
         if i.search && i.model == "model-0" {
             return failed(EngineError::Invocation("search unavailable".into()));
         }
@@ -668,11 +787,79 @@ async fn strict_search_replacement_keeps_protocol_and_requires_known_citations()
         replacement_panel_index: Some(1),
         ..SearchPolicy::default()
     };
-    let out = e.run(RunContext::default(), r).await;
+    let original = json!({"model":"lyra/dual","input":"question"});
+    r.capture_original_request = Some(Arc::new(original.clone()));
+    r.capture_api_key_id = Some(7);
+    let writer = Arc::new(TestContentWriter::default());
+    let out = e
+        .with_content_writer(writer.clone())
+        .run(RunContext::default(), r)
+        .await;
     assert_eq!(out.error, None);
     assert_eq!(out.result.execution.status, Status::Degraded);
     assert_eq!(out.result.execution.attempts.len(), 4);
     assert_eq!(out.result.citations.len(), 1);
+    let snapshots = writer.0.lock().unwrap();
+    assert_eq!(snapshots.len(), 3);
+    assert!(
+        snapshots
+            .iter()
+            .all(|entry| entry.identity.request_id != "id-0")
+    );
+    let synthesis = &snapshots[2];
+    assert_eq!(synthesis.identity.model, "synth");
+    assert_eq!(synthesis.original_request.as_ref(), Some(&original));
+    let candidates = synthesis.candidates.as_ref().unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].identity.request_id, "id-1");
+    assert_eq!(candidates[1].identity.request_id, "id-2");
+    assert_eq!(candidates[0].identity.model, "model-1");
+    assert_eq!(candidates[1].identity.model, "model-1");
+    assert_eq!(candidates[0].output, "plain");
+    assert_eq!(candidates[1].output, "searched");
+}
+
+#[tokio::test]
+async fn composition_capture_uses_panel_slots_even_when_outputs_match_and_finish_out_of_order() {
+    let finished_second = Arc::new(tokio::sync::Notify::new());
+    let (engine, _) = engine(move |_, i| {
+        let finished_second = finished_second.clone();
+        async move {
+            i.content_capture
+                .as_ref()
+                .unwrap()
+                .record_request(&json!({"model":i.model}));
+            match i.model.as_str() {
+                "model-0" => finished_second.notified().await,
+                "model-1" => finished_second.notify_one(),
+                _ => {}
+            }
+            response("same output")
+        }
+    });
+    let writer = Arc::new(TestContentWriter::default());
+    let request = RunRequest {
+        capture_api_key_id: Some(7),
+        capture_original_request: Some(Arc::new(json!({"model":"lyra/dual"}))),
+        ..composition(2)
+    };
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        engine
+            .with_content_writer(writer.clone())
+            .run(RunContext::default(), request),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.error, None);
+    let rows = writer.0.lock().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].identity.request_id, "id-1");
+    assert_eq!(rows[1].identity.request_id, "id-0");
+    let candidates = rows[2].candidates.as_ref().unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].identity.request_id, "id-0");
+    assert_eq!(candidates[1].identity.request_id, "id-1");
 }
 #[tokio::test]
 async fn optional_search_quorum_cancels_slow_panel_but_keeps_its_usage() {
@@ -680,6 +867,10 @@ async fn optional_search_quorum_cancels_slow_panel_but_keeps_its_usage() {
     let (e, _) = engine(move |ctx, i| {
         let barrier = barrier.clone();
         async move {
+            i.content_capture
+                .as_ref()
+                .unwrap()
+                .record_request(&json!({"model":i.model}));
             if i.role == Role::Panel {
                 barrier.wait().await;
                 if !i.search {
@@ -696,7 +887,13 @@ async fn optional_search_quorum_cancels_slow_panel_but_keeps_its_usage() {
         max_attempts: 1,
         ..SearchPolicy::default()
     };
-    let out = e.run(RunContext::default(), r).await;
+    r.capture_api_key_id = Some(7);
+    r.capture_original_request = Some(Arc::new(json!({"model":"lyra/dual"})));
+    let writer = Arc::new(TestContentWriter::default());
+    let out = e
+        .with_content_writer(writer.clone())
+        .run(RunContext::default(), r)
+        .await;
     assert_eq!(out.error, None);
     assert_eq!(out.result.execution.status, Status::Degraded);
     assert_eq!(
@@ -704,6 +901,12 @@ async fn optional_search_quorum_cancels_slow_panel_but_keeps_its_usage() {
         AttemptStatus::Cancelled
     );
     assert!(!out.result.execution.attempts[1].usage.native.is_null());
+    let records = writer.0.lock().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].identity.request_id, "id-0");
+    let candidates = records[1].candidates.as_ref().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].identity.request_id, "id-0");
 }
 #[derive(Default)]
 struct ClientStore {

@@ -1,6 +1,7 @@
 //! The binary assembly layer does not participate in product policy or billing calculations.
 use crate::{
     adapters::{
+        content::RedisContentWriter,
         gateway::GatewayInvoker,
         platform::{Reporter, Resolver},
         sessionredis::RedisStore,
@@ -53,7 +54,7 @@ pub async fn assemble(
     )?;
     let store = Arc::new(RedisStore::new(&redis_url(cfg)?)?);
     store.check_ready().await?;
-    let engine = Engine::live(
+    let mut engine = Engine::live(
         invoker,
         Arc::new(crate::idgen::new),
         Arc::new(chrono::Utc::now),
@@ -63,7 +64,10 @@ pub async fn assemble(
     )
     .with_snapshot_resolver(Arc::new(resolver))
     .with_session_store(store.clone())
-    .with_client_session_store(store);
+    .with_client_session_store(store.clone());
+    if let Some(writer) = RedisContentWriter::new(store, cfg.content_capture_ttl_seconds) {
+        engine = engine.with_content_writer(Arc::new(writer));
+    }
     let reporter = Reporter::new(
         background,
         &cfg.execution_report_url,

@@ -112,6 +112,7 @@ pub trait ClientSessionStore: Send + Sync {
 #[derive(Clone)]
 pub struct Engine {
     pub(crate) invoker: Arc<dyn ModelInvoker>,
+    pub(crate) content_writer: Option<Arc<dyn content::ContentWriter>>,
     pub(crate) journal: Option<Arc<dyn Journal>>,
     pub(crate) ids: IDGenerator,
     pub(crate) clock: Clock,
@@ -135,6 +136,7 @@ impl Engine {
     pub fn live(invoker: Arc<dyn ModelInvoker>, ids: IDGenerator, clock: Clock) -> Self {
         Self {
             invoker,
+            content_writer: None,
             journal: None,
             ids,
             clock,
@@ -155,6 +157,10 @@ impl Engine {
     }
     pub fn with_snapshot_resolver(mut self, resolver: Arc<dyn SnapshotResolver>) -> Self {
         self.snapshots = Some(resolver);
+        self
+    }
+    pub(crate) fn with_content_writer(mut self, writer: Arc<dyn content::ContentWriter>) -> Self {
+        self.content_writer = Some(writer);
         self
     }
     pub(crate) fn with_composition_tool_candidate_max_output_tokens(mut self, limit: u32) -> Self {

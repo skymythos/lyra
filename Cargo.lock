@@ -1485,6 +1485,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "redis",
+ "regex",
  "reqwest",
  "rustix",
  "rustls",

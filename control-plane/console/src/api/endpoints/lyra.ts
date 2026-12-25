@@ -1,4 +1,5 @@
 import { apiGet, apiPost } from '../client'
+import type { LyraExecutionSummary } from '../types'
 
 export type LyraMode = 'composition' | 'auto'
 export type LyraProtocol = 'openai_chat_completions' | 'openai_responses' | 'anthropic_messages'
@@ -30,19 +31,9 @@ export function setLyraModelStatus(slug: string, enabled: boolean) {
   return apiPost<LyraModel>('/api/v1/lyra/models/status', { slug, enabled })
 }
 
-export interface LyraExecution {
-  execution_id: string
-  model: string
-  mode: string
-  status: string
+export interface LyraExecution extends LyraExecutionSummary {
   api_key_id: string
   actor_user_id: string
-  started_at: string
-  finished_at: string | null
-  input_tokens: number
-  output_tokens: number
-  total_tokens: number
-  cost_usd: string
   report_json?: unknown
 }
 export function lyraExecutions(signal?: AbortSignal, pagination: { page?: number; page_size?: number } = {}) {

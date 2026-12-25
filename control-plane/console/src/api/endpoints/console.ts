@@ -16,8 +16,14 @@ export async function billingRecords(input: {
   return apiGet('/api/v1/billing/records', input, {})
 }
 
-export async function logsList(input: {
+type LogListOptions = {
+  page?: number
+  page_size?: number
   scope?: 'instance' | 'self' | 'user'
+}
+
+type LogListFilters = {
+  view?: 'grouped'
   user_id?: string
   q?: string
   status?: 'all' | 'ok' | 'fail'
@@ -26,16 +32,23 @@ export async function logsList(input: {
   time?: '1h' | '24h' | '7d' | 'custom'
   from?: string
   to?: string
-  page?: number
-  page_size?: number
-}): Promise<Paged<import('../types').LlmRequestLog>> {
-  return apiGet('/api/v1/logs/list', input, {})
 }
 
-export async function logsDetail(input: {
-  scope?: 'instance' | 'self' | 'user'
-  user_id?: string
-  request_id: string
-}): Promise<import('../types').LlmRequestLogDetail> {
-  return apiGet('/api/v1/logs/detail', input, {})
+export async function logsList(
+  input: LogListOptions & (LogListFilters | { view: 'lyra_calls'; execution_id: string }),
+  signal?: AbortSignal
+): Promise<Paged<import('../types').LlmRequestLog>> {
+  return apiGet('/api/v1/logs/list', input, { signal })
+}
+
+export async function logsDetail(
+  input: {
+    scope?: 'instance' | 'self' | 'user'
+    user_id?: string
+    request_id: string
+    key_id?: string
+  },
+  signal?: AbortSignal
+): Promise<import('../types').LlmRequestLogDetail> {
+  return apiGet('/api/v1/logs/detail', input, { signal })
 }

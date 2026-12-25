@@ -36,6 +36,29 @@ func configFixture(t *testing.T, data string) string {
 	return filepath.Join(dir, "config.yaml")
 }
 
+func TestLoadFileLyraContentCapture(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  int
+	}{
+		{"", 0}, {"0", 0}, {"1", 1}, {"86400", 86400},
+		{"86401", -1}, {"-1", -1}, {"1.5", -1}, {"true", -1},
+	} {
+		source := minimumConfig
+		if tt.value != "" {
+			source = strings.Replace(source, "data:\n", "data:\n  lyra_content_capture_ttl_seconds: "+tt.value+"\n", 1)
+		}
+		actual, err := LoadFile(configFixture(t, source))
+		if tt.want < 0 {
+			if err == nil {
+				t.Errorf("expected rejection for %q", tt.value)
+			}
+		} else if err != nil || actual.Data.LyraContentCaptureTTLSeconds != tt.want {
+			t.Errorf("expected %d for %q, error %v", tt.want, tt.value, err)
+		}
+	}
+}
+
 func TestLoadFileRefreshExpiry(t *testing.T) {
 	source := strings.Replace(minimumConfig, "auth:\n", "auth:\n  refresh_expire_days: 14\n", 1)
 	actual, err := LoadFile(configFixture(t, source))

@@ -3,6 +3,7 @@ package data
 import (
 	"crypto/tls"
 	"strings"
+	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/conf"
 	"github.com/redis/go-redis/v9"
@@ -12,7 +13,21 @@ import (
 // comma-separated Valkey/Redis Cluster seed list without changing the
 // repository interfaces that consume Redis.
 func newRedisUniversalClient(c *conf.Redis) redis.UniversalClient {
+	return redisClient(redisOptions(c))
+}
+
+func newLyraContentRedis(c *conf.Redis) redis.UniversalClient {
 	opts := redisOptions(c)
+	opts.ContextTimeoutEnabled = true
+	opts.MaxRetries = -1
+	opts.DialTimeout = 150 * time.Millisecond
+	opts.ReadTimeout = opts.DialTimeout
+	opts.WriteTimeout = opts.DialTimeout
+	opts.PoolTimeout = opts.DialTimeout
+	return redisClient(opts)
+}
+
+func redisClient(opts *redis.Options) redis.UniversalClient {
 	rawAddrs := strings.Split(opts.Addr, ",")
 	addrs := make([]string, 0, len(rawAddrs))
 	for _, addr := range rawAddrs {
@@ -27,13 +42,16 @@ func newRedisUniversalClient(c *conf.Redis) redis.UniversalClient {
 		return redis.NewClient(opts)
 	}
 	return redis.NewClusterClient(&redis.ClusterOptions{
-		Addrs:        addrs,
-		Password:     opts.Password,
-		DialTimeout:  opts.DialTimeout,
-		ReadTimeout:  opts.ReadTimeout,
-		WriteTimeout: opts.WriteTimeout,
-		PoolSize:     opts.PoolSize,
-		TLSConfig:    opts.TLSConfig,
+		ContextTimeoutEnabled: opts.ContextTimeoutEnabled,
+		MaxRetries:            opts.MaxRetries,
+		PoolTimeout:           opts.PoolTimeout,
+		Addrs:                 addrs,
+		Password:              opts.Password,
+		DialTimeout:           opts.DialTimeout,
+		ReadTimeout:           opts.ReadTimeout,
+		WriteTimeout:          opts.WriteTimeout,
+		PoolSize:              opts.PoolSize,
+		TLSConfig:             opts.TLSConfig,
 	})
 }
 

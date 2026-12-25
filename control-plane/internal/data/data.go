@@ -24,9 +24,11 @@ import (
 //   - rdb       : Redis (sessions cache, abuse throttling, idempotency,
 //     spending admission, and usage hot cache).
 type Data struct {
-	primary   *gorm.DB
-	analytics *gorm.DB
-	rdb       redis.UniversalClient
+	lyraContentCaptureTTLSeconds int
+	lyraContentRedis             redis.UniversalClient
+	primary                      *gorm.DB
+	analytics                    *gorm.DB
+	rdb                          redis.UniversalClient
 }
 
 func NewData(c *conf.Data, logger log.Logger, zapLogger *zap.Logger) (*Data, func(), error) {
@@ -71,13 +73,21 @@ func NewData(c *conf.Data, logger log.Logger, zapLogger *zap.Logger) (*Data, fun
 	helper.Infow("msg", "connected to redis", "tls", c.Redis != nil && c.Redis.TLS)
 
 	data := &Data{
-		primary:   primary,
-		analytics: analytics,
-		rdb:       rdb,
+		lyraContentCaptureTTLSeconds: c.LyraContentCaptureTTLSeconds,
+		primary:                      primary,
+		analytics:                    analytics,
+		rdb:                          rdb,
+	}
+
+	if data.lyraContentCaptureTTLSeconds > 0 {
+		data.lyraContentRedis = newLyraContentRedis(c.Redis)
 	}
 
 	cleanup := func() {
 		helper.Info("closing data resources")
+		if data.lyraContentRedis != nil {
+			_ = data.lyraContentRedis.Close()
+		}
 		_ = rdb.Close()
 		if sqlDB, err := primary.DB(); err == nil {
 			_ = sqlDB.Close()

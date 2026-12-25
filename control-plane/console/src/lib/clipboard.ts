@@ -22,7 +22,8 @@ function fallbackCopyText(text: string): ClipboardCopyResult {
     return { ok: false, reason: 'unsupported' }
   }
 
-  const activeElement = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const activeElement =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null
   const textarea = document.createElement('textarea')
 
   textarea.value = text
@@ -34,7 +35,8 @@ function fallbackCopyText(text: string): ClipboardCopyResult {
   textarea.style.opacity = '0'
   textarea.style.pointerEvents = 'none'
 
-  document.body.appendChild(textarea)
+  const container = activeElement?.closest('[role="dialog"]') ?? document.body
+  container.appendChild(textarea)
   textarea.focus()
   textarea.select()
   textarea.setSelectionRange(0, textarea.value.length)

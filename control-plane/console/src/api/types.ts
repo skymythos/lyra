@@ -436,7 +436,33 @@ export interface RouteTrace {
   steps: RouteTraceStep[]
 }
 
+export interface LyraExecutionSummary {
+  execution_id: string
+  attempt_count?: number
+  model: string
+  mode: string
+  status: string
+  started_at: string
+  finished_at: string | null
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cost_usd: string
+}
+
+export interface LyraAttempt {
+  role: 'panel' | 'researcher' | 'analyst' | 'verifier' | 'synthesizer' | 'router' | 'answer'
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled'
+  started_at: string
+  ended_at?: string | null
+}
+
 export interface LlmRequestLog {
+  lyra_attempt?: LyraAttempt
+  lyra_execution?: LyraExecutionSummary
+  lyra_execution_id?: string
+  lyra_parent_request_id?: string
+  billing_status?: string
   id: string
   time: string
   user_name: string
@@ -463,6 +489,7 @@ export interface LlmRequestLog {
     output: number
     cached: number
     reasoning: number
+    cache_write?: number
     cache_write_5m?: number
     cache_write_1h?: number
   }
@@ -530,6 +557,7 @@ export interface PriceTimeRange {
 }
 
 export interface LogBillingBreakdown {
+  mode?: string
   currency: 'USD'
   original_cost_usd: number
   original_cost_usd_exact?: string
@@ -541,6 +569,23 @@ export interface LogBillingBreakdown {
   // Present only when settlement matched a configured time-range price. This is
   // a historical billing snapshot, not a reference to the current catalog.
   price_time_range?: PriceTimeRange
+}
+
+export interface LyraContentCandidate {
+  request_id: string
+  model: string
+  output: string
+}
+
+export interface LyraRequestContent {
+  request: Record<string, unknown>
+  request_json: string
+  output: string
+  redacted: boolean
+  expires_at: string
+  original_request?: Record<string, unknown> | null
+  original_request_json?: string | null
+  candidates?: LyraContentCandidate[] | null
 }
 
 export interface LlmRequestLogDetail extends LlmRequestLog {
@@ -561,6 +606,7 @@ export interface LlmRequestLogDetail extends LlmRequestLog {
   error_reason: string | null
   routing_trace: string[]
   billing: LogBillingBreakdown | null
+  lyra_content?: LyraRequestContent | null
 }
 
 // ─── Catalog ───────────────────────────────────────────────────────────

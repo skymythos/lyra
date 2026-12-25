@@ -111,6 +111,10 @@ provide an existing ConfigMap holding the CA bundle via
 chart mounts it read-only at `/etc/lyra-tls-trust` and sets `SSL_CERT_FILE`.
 Use `tlsTrust.hostAliases` when pods need explicit hostname-to-IP mappings.
 
+### Composition call content
+
+`engine.contentCaptureTTLSeconds` defaults to 0 (off). Set it to 1–86400 seconds to enable [temporary input and output capture](deployment.md#optional-composition-call-content) for both the Engine and control plane in the `all` or `split` layout. Review Redis access, persistence and backup retention first. The `gateway-only` layout ignores this setting.
+
 ## Explicit initialization and upgrade
 
 Migrations are disabled by default. For a **new empty database**, explicitly use

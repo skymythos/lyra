@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::Role;
+use crate::engine::{Budget, Engine, Plan, Role, RunRequest, content::TestContentWriter};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -64,6 +64,121 @@ async fn server(
 }
 fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+struct LocalContentGateway {
+    body: Arc<Mutex<Option<Value>>>,
+    content_type: &'static str,
+    response: &'static str,
+}
+
+#[async_trait]
+impl LocalGateway for LocalContentGateway {
+    async fn call(
+        &self,
+        _: &Invocation,
+        _: &'static str,
+        body: Value,
+        _: bool,
+    ) -> Result<reqwest::Response, EngineError> {
+        *self.body.lock().unwrap() = Some(body);
+        Ok(Response::builder()
+            .header("Content-Type", self.content_type)
+            .header("X-Gateway-Provider", "fixture")
+            .body(reqwest::Body::from(self.response))
+            .unwrap()
+            .into())
+    }
+}
+
+#[tokio::test]
+async fn content_snapshots_match_requests_and_public_output_in_each_transport_and_delivery_mode() {
+    let json_response = r#"{"choices":[{"message":{"content":"public answer","reasoning_content":"private reasoning"}}],"usage":{"prompt_tokens":2,"completion_tokens":1}}"#;
+    let sse_response = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"private reasoning\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"public \"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    for (stream, content_type, response) in [
+        (false, "application/json", json_response),
+        (true, "text/event-stream", sse_response),
+    ] {
+        for local in [false, true] {
+            let local_body = Arc::new(Mutex::new(None));
+            let (base, remote_body, task) =
+                server(content_type, response, StatusCode::OK, true).await;
+            let invoker = if local {
+                GatewayInvoker::local(Arc::new(LocalContentGateway {
+                    body: local_body.clone(),
+                    content_type,
+                    response,
+                }))
+            } else {
+                GatewayInvoker::new(&base, "transport-secret", client()).unwrap()
+            };
+            let writer = Arc::new(TestContentWriter::default());
+            let engine = Engine::live(
+                Arc::new(invoker),
+                Arc::new(|| Ok("attempt".into())),
+                Arc::new(chrono::Utc::now),
+            )
+            .with_content_writer(writer.clone());
+            let original = json!({
+                "model":"lyra/dual","stream":stream,
+                "messages":[{"role":"user","content":"hello"}],"max_completion_tokens":37
+            });
+            let request = RunRequest {
+                execution_version: 9,
+                execution_id: "execution".into(),
+                parent_request_id: "parent".into(),
+                provider_id: "provider".into(),
+                delegation: "synthetic-delegation".into(),
+                public_protocol: "openai_chat_completions".into(),
+                input: "question".into(),
+                max_output_tokens: 37,
+                native_request: original.clone(),
+                capture_original_request: Some(Arc::new(original.clone())),
+                capture_api_key_id: Some(17),
+                output_version: if stream { 2 } else { 0 },
+                on_output: stream.then(|| Arc::new(|_| Ok(())) as crate::engine::OutputObserver),
+                plan: Plan {
+                    mode: "composition_v1".into(),
+                    composition_mode: true,
+                    synthesizer_model: "atomic".into(),
+                    budget: Budget {
+                        max_attempts: 1,
+                        ..Budget::default()
+                    },
+                    ..Plan::default()
+                },
+                ..RunRequest::default()
+            };
+            let outcome = engine.run(RunContext::default(), request).await;
+            assert_eq!(outcome.error, None);
+            assert_eq!(outcome.result.output, "public answer");
+            let actual = if local {
+                local_body.lock().unwrap().take().unwrap()
+            } else {
+                remote_body.lock().unwrap().take().unwrap().2
+            };
+            assert_eq!(actual["model"], "atomic");
+            assert_eq!(actual["stream"], stream);
+            let records = writer.0.lock().unwrap();
+            assert_eq!(records.len(), 1);
+            let snapshot = serde_json::to_value(&records[0]).unwrap();
+            assert_eq!(
+                snapshot,
+                json!({
+                    "api_key_id":17,"execution_id":"execution","parent_request_id":"parent",
+                    "request_id":"attempt","model":"atomic","role":"synthesizer","request":actual,
+                    "output":"public answer","redacted":false,"original_request":original,"candidates":[]
+                })
+            );
+            task.abort();
+        }
+    }
 }
 
 #[tokio::test]
@@ -346,6 +461,7 @@ async fn emits_live_text_before_terminal_and_keeps_tool_only_output() {
         .await;
     assert!(outcome.error.is_none());
     assert!(outcome.response.output.is_empty());
+    assert!(outcome.response.has_native_tool_output);
     assert_eq!(outcome.response.native_stream_response, wire);
     task.abort();
 }
@@ -696,6 +812,7 @@ async fn native_json_tools_preserve_response_and_do_not_force_streaming() {
                 .await;
             assert!(outcome.error.is_none(), "{:?}", outcome.error);
             assert_eq!(outcome.response.native_response, wire);
+            assert!(outcome.response.has_native_tool_output);
             assert!(outcome.response.native_stream_response.is_empty());
             assert_eq!(outcome.response.usage.native, wire["usage"]);
             let saved = capture.lock().unwrap();
@@ -791,6 +908,7 @@ async fn responses_incomplete_preserves_usage_reason_and_partial_or_empty_output
                 .await;
             assert_eq!(outcome.error, None);
             assert_eq!(outcome.response.output, text);
+            assert!(!outcome.response.has_native_tool_output);
             assert_eq!(
                 outcome.response.responses_incomplete_details,
                 Some(json!({"reason":reason}))

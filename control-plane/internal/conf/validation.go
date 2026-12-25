@@ -74,6 +74,9 @@ func (b *Bootstrap) validateFields(dir string) error {
 	if b.Data.Redis.DB < 0 {
 		return errors.New("data.redis.db: must be nonnegative")
 	}
+	if b.Data.LyraContentCaptureTTLSeconds < 0 || b.Data.LyraContentCaptureTTLSeconds > 86400 {
+		return errors.New("data.lyra_content_capture_ttl_seconds: expected 0 to 86400 seconds")
+	}
 
 	gateway := b.Data.GatewayInternal
 	for _, duration := range []struct {

@@ -124,7 +124,7 @@ fn file_roles_and_legacy_aliases_accept_relative_secret_files_without_environmen
         format!("{BASE}{GATEWAY}mode: gateway\n{ORCHESTRATING_GATEWAY}"),
         format!("{BASE}{GATEWAY}mode: ai-gateway\n{ORCHESTRATING_GATEWAY}{REMOTE_GATEWAY}"),
         format!(
-            "{BASE}mode: engine\n{ENGINE}  listen: \"127.0.0.1:8082\"\n  shutdown_timeout: .5s\n  composition_tool_candidate_max_output_tokens: 512\n{REMOTE_ENGINE}"
+            "{BASE}mode: engine\n{ENGINE}  listen: \"127.0.0.1:8082\"\n  shutdown_timeout: .5s\n  content_capture_ttl_seconds: 86400\n  composition_tool_candidate_max_output_tokens: 512\n{REMOTE_ENGINE}"
         ),
         format!("{BASE}mode: lyra-engine\n{ENGINE}  listen: \"127.0.0.1:8082\"\n{REMOTE_ENGINE}"),
         format!(
@@ -214,6 +214,15 @@ fn rejects_wrong_roles_unknown_fields_duplicate_keys_and_invalid_values() {
         ),
         "composition_tool_candidate_max_output_tokens",
     );
+    for bad in ["-1", "86401", "1.5", "true"] {
+        assert_invalid(
+            &fixture,
+            &format!(
+                "{BASE}{GATEWAY}mode: all\n{ORCHESTRATING_GATEWAY}{ENGINE}  content_capture_ttl_seconds: {bad}\n"
+            ),
+            "content_capture_ttl_seconds",
+        );
+    }
     assert_invalid(
         &fixture,
         &format!("{BASE}mode: lyra-engine\n{ENGINE}  listen: '127.0.0.1:0'\n{REMOTE_ENGINE}"),
