@@ -18,7 +18,7 @@ mod wire;
 use self::{drain::Guard, request_logging::RequestLog, stream::Stream, wire::*};
 use crate::{
     adapters::platform::Reporter,
-    engine::{Engine, EngineError, RunContext, RunOutcome, RunRequest},
+    engine::{AttemptStatus, Engine, EngineError, RunContext, RunOutcome, RunRequest},
 };
 use axum::{
     Json, Router,
@@ -402,7 +402,11 @@ async fn execute_public(
     state: (Arc<Guard>, RequestLog),
 ) -> Response {
     let (guard, log) = state;
-    let mut prepared = match prepare::prepare(path, headers, &context, value) {
+    let capture_enabled = options
+        .runner
+        .as_ref()
+        .is_some_and(|runner| runner.content_capture_enabled());
+    let mut prepared = match prepare::prepare(path, headers, &context, value, capture_enabled) {
         Ok(v) => v,
         Err(code) => {
             return public_error(
@@ -653,7 +657,24 @@ fn public_report(
     usage: &Value,
     valid: bool,
 ) -> Value {
-    json!({"api_key_id":context["api_key_id"],"parent_request_id":context["request_id"],"execution_id":outcome.result.execution.id,"status":if outcome.error.is_none() && valid {outcome.result.execution.status.as_str()} else {"failed"},"attempt_count":outcome.result.execution.attempts.len(),"usage":usage,"client_ip":context["client_ip"],"is_stream":prepared.stream,"request_path":path,"duration_ms":prepared.started.elapsed().as_millis() as u64,"model_id":prepared.definition_model,"model_version":prepared.version,"preview":prepared.preview,"preset":prepared.preset,"effort":prepared.effort,"hard_cost_cap_usd":"","metadata":outcome.result.metadata,"markup_percent":prepared.markup,"minimum_fee_usd":prepared.minimum})
+    let attempts: Vec<_> = outcome
+        .result
+        .execution
+        .attempts
+        .iter()
+        .map(|attempt| {
+            json!({
+                "request_id": attempt.id,
+                "role": attempt.role,
+                "model": attempt.model,
+                "status": attempt.status,
+                "started_at": attempt.started_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+                "ended_at": (attempt.status != AttemptStatus::Running)
+                    .then(|| attempt.ended_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)),
+            })
+        })
+        .collect();
+    json!({"api_key_id":context["api_key_id"],"parent_request_id":context["request_id"],"execution_id":outcome.result.execution.id,"status":if outcome.error.is_none() && valid {outcome.result.execution.status.as_str()} else {"failed"},"attempt_count":outcome.result.execution.attempts.len(),"attempts":attempts,"usage":usage,"client_ip":context["client_ip"],"is_stream":prepared.stream,"request_path":path,"duration_ms":prepared.started.elapsed().as_millis() as u64,"model_id":prepared.definition_model,"model_version":prepared.version,"preview":prepared.preview,"preset":prepared.preset,"effort":prepared.effort,"hard_cost_cap_usd":"","metadata":outcome.result.metadata,"markup_percent":prepared.markup,"minimum_fee_usd":prepared.minimum})
 }
 
 #[cfg(test)]

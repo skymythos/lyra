@@ -175,6 +175,8 @@ fn enabled() -> bool {
 struct Engine {
     listen: Option<String>,
     shutdown_timeout: Option<String>,
+    #[serde(default)]
+    content_capture_ttl_seconds: u32,
     composition_tool_candidate_max_output_tokens: Option<u32>,
     version_url: Option<String>,
     catalog_token_file: PathBuf,
@@ -529,6 +531,12 @@ impl Engine {
         redis: &Redis,
         base: &Url,
     ) -> Result<lyra_engine::config::Config, ConfigError> {
+        if self.content_capture_ttl_seconds > 86400 {
+            return Err(source.error(
+                "engine.content_capture_ttl_seconds",
+                "expected 0 to 86400 seconds",
+            ));
+        }
         redis.validate(source, "redis", true)?;
         let (redis, group) = self
             .session_redis
@@ -553,6 +561,7 @@ impl Engine {
             .unwrap_or(Path::new("/var/lib/lyra-engine/lyra-report-outbox"));
         let report_outbox_dir = source.resolve_path("engine.report_dir", report_dir)?;
         Ok(lyra_engine::config::Config {
+            content_capture_ttl_seconds: self.content_capture_ttl_seconds,
             composition_tool_candidate_max_output_tokens: self
                 .composition_tool_candidate_max_output_tokens
                 .unwrap_or(

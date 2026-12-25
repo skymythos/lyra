@@ -1,4 +1,6 @@
 //! External system adapters preserving existing Gateway, Platform, and Redis wire protocols.
+pub(crate) mod content;
+mod content_redaction;
 pub mod gateway;
 pub mod memory;
 pub mod platform;

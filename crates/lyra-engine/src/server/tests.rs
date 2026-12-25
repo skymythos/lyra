@@ -110,6 +110,227 @@ fn options() -> Options {
         ..Options::default()
     }
 }
+
+struct OrderedInvoker {
+    second_finished: tokio::sync::Notify,
+    completions: std::sync::Mutex<Vec<String>>,
+}
+#[async_trait]
+impl ModelInvoker for OrderedInvoker {
+    async fn invoke(&self, _ctx: RunContext, invocation: Invocation) -> InvocationOutcome {
+        use crate::engine::Role;
+
+        if invocation.role == Role::Panel && invocation.model == "model-shared" {
+            self.second_finished.notified().await;
+        }
+        self.completions
+            .lock()
+            .unwrap()
+            .push(format!("{}:{}", invocation.role, invocation.model));
+        if invocation.model == "model-other" {
+            self.second_finished.notify_one();
+            return InvocationOutcome {
+                error: Some(EngineError::Invocation("private-error-secret".into())),
+                ..InvocationOutcome::default()
+            };
+        }
+        InvocationOutcome {
+            response: ModelResponse {
+                output: "private-output-secret".into(),
+                usage: Usage {
+                    provider: "provider".into(),
+                    native: json!({"private_usage":"private-usage-secret"}),
+                },
+                ..ModelResponse::default()
+            },
+            ..InvocationOutcome::default()
+        }
+    }
+}
+
+#[tokio::test]
+async fn public_report_delivers_attempts_in_start_order_without_private_facts() {
+    use crate::engine::{Budget, Plan, Status};
+
+    let invoker = Arc::new(OrderedInvoker {
+        second_finished: tokio::sync::Notify::new(),
+        completions: std::sync::Mutex::new(Vec::new()),
+    });
+    let next = Arc::new(AtomicUsize::new(0));
+    let runner = Engine::new(
+        invoker.clone(),
+        Arc::new(Audit),
+        Arc::new(move || Ok(format!("attempt-{}", next.fetch_add(1, Ordering::Relaxed)))),
+        Arc::new(chrono::Utc::now),
+    );
+    let request = RunRequest {
+        execution_id: "execution".into(),
+        input: "private-input-secret".into(),
+        plan: Plan {
+            mode: "composition_v1".into(),
+            composition_mode: true,
+            candidate_models: vec!["model-shared".into(), "model-other".into()],
+            synthesizer_model: "model-shared".into(),
+            budget: Budget {
+                max_attempts: 3,
+                max_parallel_panels: 2,
+            },
+            ..Plan::default()
+        },
+        ..RunRequest::default()
+    };
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        runner.run(RunContext::default(), request),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.result.execution.status, Status::Degraded);
+    assert_eq!(
+        *invoker.completions.lock().unwrap(),
+        [
+            "panel:model-other",
+            "panel:model-shared",
+            "synthesizer:model-shared"
+        ]
+    );
+    let prepared = prepare::Prepared {
+        started: std::time::Instant::now(),
+        run: RunRequest::default(),
+        model: "lyra/test".into(),
+        preset: String::new(),
+        definition_model: "lyra/test".into(),
+        version: 1,
+        stream: false,
+        affinity: None,
+        preview: false,
+        effort: String::new(),
+        markup: String::new(),
+        minimum: String::new(),
+        timeout: std::time::Duration::from_secs(5),
+    };
+    let report = public_report(
+        &prepared,
+        &json!({"api_key_id":1,"request_id":"parent"}),
+        "/v1/chat/completions",
+        &outcome,
+        &json!({"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}),
+        true,
+    );
+
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    let saved = captured.clone();
+    let app = Router::new().fallback(move |Json(value): Json<Value>| {
+        let saved = saved.clone();
+        async move {
+            *saved.lock().unwrap() = Some(value);
+            StatusCode::OK
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let outbox = tempfile::tempdir().unwrap();
+    let reporter = Reporter::new(
+        tokio_util::sync::CancellationToken::new(),
+        &format!("http://{address}/gateway/lyra/executions"),
+        "token",
+        outbox.path().to_path_buf(),
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+    )
+    .await
+    .unwrap();
+    reporter
+        .report_execution(RunContext::default(), report)
+        .await
+        .unwrap();
+    reporter.close().await;
+    server.abort();
+
+    let body = captured.lock().unwrap().take().unwrap();
+    assert_eq!(body["attempt_count"], 3);
+    assert_eq!(body["status"], "degraded");
+    let attempts = body["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 3);
+    for (attempt, (id, role, model, status)) in attempts.iter().zip([
+        ("attempt-0", "panel", "model-shared", "succeeded"),
+        ("attempt-1", "panel", "model-other", "failed"),
+        ("attempt-2", "synthesizer", "model-shared", "succeeded"),
+    ]) {
+        assert_eq!(attempt["request_id"], id);
+        assert_eq!(attempt["role"], role);
+        assert_eq!(attempt["model"], model);
+        assert_eq!(attempt["status"], status);
+        assert_eq!(attempt.as_object().unwrap().len(), 6);
+        for field in ["started_at", "ended_at"] {
+            let timestamp = attempt[field].as_str().unwrap();
+            assert!(chrono::DateTime::parse_from_rfc3339(timestamp).is_ok());
+            assert!(timestamp.ends_with('Z'));
+            assert_eq!(timestamp.split('.').nth(1).unwrap().len(), 10);
+        }
+    }
+    let encoded = body.to_string();
+    for secret in [
+        "private-input-secret",
+        "private-output-secret",
+        "private-error-secret",
+        "private-usage-secret",
+    ] {
+        assert!(!encoded.contains(secret));
+    }
+
+    let mut running = outcome.clone();
+    running.result.execution.attempts[0].status = crate::engine::AttemptStatus::Running;
+    let report = public_report(
+        &prepared,
+        &json!({"api_key_id":1,"request_id":"parent"}),
+        "/v1/chat/completions",
+        &running,
+        &json!({}),
+        false,
+    );
+    assert!(report["attempts"][0]["ended_at"].is_null());
+    assert_eq!(report["status"], "failed");
+
+    let failed = engine(OrderedInvoker {
+        second_finished: tokio::sync::Notify::new(),
+        completions: std::sync::Mutex::new(Vec::new()),
+    })
+    .run(
+        RunContext::default(),
+        RunRequest {
+            execution_id: "failed-execution".into(),
+            input: "private-input-secret".into(),
+            plan: Plan {
+                mode: "composition_v1".into(),
+                composition_mode: true,
+                synthesizer_model: "model-other".into(),
+                budget: Budget {
+                    max_attempts: 1,
+                    max_parallel_panels: 0,
+                },
+                ..Plan::default()
+            },
+            ..RunRequest::default()
+        },
+    )
+    .await;
+    assert!(failed.error.is_some());
+    assert_eq!(failed.result.execution.status, Status::Failed);
+    let report = public_report(
+        &prepared,
+        &json!({"api_key_id":1,"request_id":"parent"}),
+        "/v1/chat/completions",
+        &failed,
+        &json!({}),
+        true,
+    );
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["attempts"][0]["request_id"], "id-0");
+    assert_eq!(report["attempts"][0]["role"], "synthesizer");
+    assert_eq!(report["attempts"][0]["status"], "failed");
+}
 #[tokio::test]
 async fn private_json_http_and_drain_preserve_admission() {
     let options = options();
@@ -286,7 +507,7 @@ fn composition_tool_candidates_use_projected_supply_and_key_limits() {
     let root = json!({"model":"lyra/team","input":"hi","max_output_tokens":64,
         "tools":[{"type":"function","name":"lookup","parameters":{}}]});
     let headers = axum::http::HeaderMap::new();
-    let run = prepare::prepare("/v1/responses", &headers, &context, root)
+    let run = prepare::prepare("/v1/responses", &headers, &context, root, false)
         .unwrap()
         .run;
     assert_eq!(run.tool_candidate_output_limits.len(), 2);
@@ -313,7 +534,7 @@ fn legacy_cross_protocol_composition_does_not_discard_client_tools() {
     let headers = axum::http::HeaderMap::new();
     let mut request = json!({"model":"lyra/team","input":"hi"});
     assert_eq!(
-        prepare::prepare("/v1/responses", &headers, &context, request.clone())
+        prepare::prepare("/v1/responses", &headers, &context, request.clone(), false)
             .unwrap()
             .run
             .execution_version,
@@ -321,9 +542,47 @@ fn legacy_cross_protocol_composition_does_not_discard_client_tools() {
     );
     request["tools"] = json!([{"type":"function","name":"lookup","parameters":{}}]);
     assert_eq!(
-        prepare::prepare("/v1/responses", &headers, &context, request).err(),
+        prepare::prepare("/v1/responses", &headers, &context, request, false).err(),
         Some("invalid_request"),
     );
+}
+
+#[test]
+fn public_composition_capture_uses_authenticated_identity_and_unmodified_client_request() {
+    let context = json!({
+        "api_key_id":9_007_199_254_740_993_u64,"provider_id":"p","request_id":"r","delegation":"cap",
+        "authorized_models":["synth"],"model_protocols":{"synth":["openai_responses"]},
+        "configuration":{"lyra_enabled":true,"lyra_models_raw":
+            r#"{"lyra/dual":{"version":1,"source":"custom","candidate_models":[],"synthesizer_model":"synth"}}"#
+        }
+    });
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer synthetic"),
+    );
+    let request = json!({"model":"lyra/dual","input":"hi","lyra":{"effort":"high"}});
+    let disabled = prepare::prepare("/v1/responses", &headers, &context, request.clone(), false)
+        .unwrap()
+        .run;
+    assert!(disabled.capture_api_key_id.is_none());
+    assert!(disabled.capture_original_request.is_none());
+
+    let enabled = prepare::prepare("/v1/responses", &headers, &context, request.clone(), true)
+        .unwrap()
+        .run;
+    assert_eq!(enabled.capture_api_key_id, Some(9_007_199_254_740_993));
+    assert_eq!(enabled.capture_original_request.as_deref(), Some(&request));
+    assert!(enabled.native_request.get("lyra").is_none());
+
+    let mut encoded = serde_json::to_value(&enabled).unwrap();
+    assert!(encoded.get("capture_api_key_id").is_none());
+    assert!(encoded.get("capture_original_request").is_none());
+    encoded["capture_api_key_id"] = json!(7);
+    encoded["capture_original_request"] = request;
+    let decoded: RunRequest = serde_json::from_value(encoded).unwrap();
+    assert!(decoded.capture_api_key_id.is_none());
+    assert!(decoded.capture_original_request.is_none());
 }
 
 #[derive(Default)]

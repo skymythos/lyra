@@ -7,6 +7,24 @@ tags: [tasks, review]
 
 # Lyra tasks and reviews / Lyra 任务与验收
 
+## Composition call content / 组合调用内容
+
+### English
+
+- [x] Record the sanitized request and public answer of each successful composition call with an opt-in Redis TTL. Keep ordinary logs and billing independent.
+- [x] Show scoped input, output, candidate sources and billing in the execution drawer. Verify disabled, expired and unavailable snapshots and compare a live synthesis request against its candidates.
+- [x] Fail empty or whitespace-only candidates before counting successful attempts or collecting citations. Keep usage and send only valid answers to synthesis. Preserve native tool calls that have no accompanying text.
+- [x] Use the Lyra attempt status in request details. Keep successful candidates inspectable on the timeline when synthesis fails.
+- Regression tests covered mixed and all-empty candidates, search replacement, research retries, empty synthesis and tool calls. In a live run, both candidate answers matched the synthesis input in order and in full. The final answer matched the client response. All three calls settled without a duplicate parent charge.
+
+### 中文
+
+- [x] 按需启用 Redis 限时记录，保存每个成功组合子调用脱敏后的请求和公开回答，普通日志和计费保持独立。
+- [x] 在执行抽屉中按权限展示输入、输出、候选来源和计费，验证关闭、过期与存储不可用场景，并比对一次真实合成请求和候选回答。
+- [x] 在统计成功次数和收集引用之前，将空回答和纯空白候选判为失败。保留实际用量，只把有效回答传给合成模型。保留没有附带文本的原生工具调用。
+- [x] 请求详情展示 Lyra 子调用状态。合成失败时，仍可在时间线查看成功候选的输入和输出。
+- 回归测试覆盖部分或全部候选为空、搜索补位、研究重试、合成空回答和工具调用。实调中，两条候选回答与合成输入的内容和顺序完全一致，最终回答与客户端收到的结果一致。三笔子调用均已结算，父请求未重复扣费。
+
 ## Coverage baseline / 覆盖率基线
 
 ### English

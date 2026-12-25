@@ -1,7 +1,9 @@
 package service
 
 import (
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/apigo-labs/gateway-control-plane/internal/biz"
@@ -22,6 +24,27 @@ func NewLogsService(uc *biz.LogsUsecase) *LogsService {
 	return &LogsService{uc: uc}
 }
 
+type lyraLogSummary struct {
+	ExecutionID  string  `json:"execution_id"`
+	AttemptCount int     `json:"attempt_count"`
+	Model        string  `json:"model"`
+	Mode         string  `json:"mode"`
+	Status       string  `json:"status"`
+	StartedAt    string  `json:"started_at"`
+	FinishedAt   *string `json:"finished_at"`
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	TotalTokens  int     `json:"total_tokens"`
+	CostUSD      string  `json:"cost_usd"`
+}
+
+type lyraLogAttempt struct {
+	Role      string  `json:"role"`
+	Status    string  `json:"status"`
+	StartedAt string  `json:"started_at"`
+	EndedAt   *string `json:"ended_at,omitempty"`
+}
+
 type logItemView struct {
 	ID                   string            `json:"id"`
 	Time                 string            `json:"time"`
@@ -30,6 +53,8 @@ type logItemView struct {
 	RequestPath          *string           `json:"request_path"`
 	LyraExecutionID      *string           `json:"lyra_execution_id,omitempty"`
 	LyraParentRequestID  *string           `json:"lyra_parent_request_id,omitempty"`
+	LyraExecution        *lyraLogSummary   `json:"lyra_execution,omitempty"`
+	LyraAttempt          *lyraLogAttempt   `json:"lyra_attempt,omitempty"`
 	RoutingTrace         *biz.RoutingTrace `json:"route_trace"`
 	UserName             string            `json:"user_name"`
 	UserID               string            `json:"user_id,omitempty"`
@@ -85,7 +110,27 @@ func toLogItemView(it *biz.LogItem) logItemView {
 			"cache_write": it.CacheWriteTokens,
 		},
 	}
-	if !it.OK {
+	if execution := it.LyraExecution; execution != nil {
+		v.Time = it.Time.UTC().Format(time.RFC3339Nano)
+		v.LyraExecution = &lyraLogSummary{
+			ExecutionID:  execution.ExecutionID,
+			AttemptCount: execution.AttemptCount,
+			Model:        execution.Model,
+			Mode:         execution.Mode,
+			Status:       execution.Status,
+			StartedAt:    execution.StartedAt.UTC().Format(time.RFC3339Nano),
+			InputTokens:  execution.InputTokens,
+			OutputTokens: execution.OutputTokens,
+			TotalTokens:  execution.TotalTokens,
+			CostUSD:      execution.CostUSD,
+		}
+		if execution.FinishedAt != nil {
+			finishedAt := execution.FinishedAt.UTC().Format(time.RFC3339Nano)
+			v.LyraExecution.FinishedAt = &finishedAt
+		}
+	} else if it.LyraExecutionID != nil && *it.LyraExecutionID != "" {
+		v.OriginalCostUSDExact = nil
+	} else if !it.OK {
 		originalCostUsd := 0.0
 		v.OriginalCostUsd = &originalCostUsd
 	} else if it.OriginalCostUSD != nil {
@@ -95,6 +140,16 @@ func toLogItemView(it *biz.LogItem) logItemView {
 	} else if it.OriginalCostUsdCents != nil {
 		originalCostUsd := money.CentsToUSD(*it.OriginalCostUsdCents)
 		v.OriginalCostUsd = &originalCostUsd
+	}
+	if attempt := it.LyraAttempt; attempt != nil {
+		v.LyraAttempt = &lyraLogAttempt{
+			Role: attempt.Role, Status: attempt.Status,
+			StartedAt: attempt.StartedAt.UTC().Format(time.RFC3339Nano),
+		}
+		if attempt.EndedAt != nil {
+			endedAt := attempt.EndedAt.UTC().Format(time.RFC3339Nano)
+			v.LyraAttempt.EndedAt = &endedAt
+		}
 	}
 	if it.ErrorCode != "" {
 		v.ErrorCode = &it.ErrorCode
@@ -115,21 +170,9 @@ func (s *LogsService) List(ctx transporthttp.Context) error {
 		return fail(ctx, err)
 	}
 	q := ctx.Query()
-	from, to, terr := biz.ResolveLogTime(q.Get("time"), q.Get("from"), q.Get("to"))
-	if terr != nil {
-		return fail(ctx, terr)
-	}
-	f := biz.LogFilter{
-		Query:  q.Get("q"),
-		Status: q.Get("status"),
-		From:   from,
-		To:     to,
-		Model:  q.Get("model"),
-	}
-	if enc := q.Get("key_id"); enc != "" {
-		if id, e := idcodec.Decode(idcodec.PrefixAPIKey, enc); e == nil {
-			f.APIKeyID = &id
-		}
+	f, err := logListFilter(q)
+	if err != nil {
+		return fail(ctx, err)
 	}
 	page := pagination.Normalize(atoiDefault(q.Get("page"), 1), atoiDefault(q.Get("page_size"), 20))
 	items, total, err := s.uc.List(ctx, userID, f, page.Offset(), page.Limit())
@@ -144,17 +187,77 @@ func (s *LogsService) List(ctx transporthttp.Context) error {
 	return success(ctx, pagination.NewPage(views, total, page))
 }
 
+func logListFilter(q url.Values) (biz.LogFilter, error) {
+	view := q.Get("view")
+	switch view {
+	case "", biz.LogViewGrouped:
+	case biz.LogViewLyraCalls:
+		executionID := strings.TrimSpace(q.Get("execution_id"))
+		if executionID == "" {
+			return biz.LogFilter{}, apierr.New(apierr.ValidationFailed, "execution_id is required")
+		}
+		return biz.LogFilter{View: view, ExecutionID: executionID}, nil
+	default:
+		return biz.LogFilter{}, apierr.New(apierr.ValidationFailed, "invalid log view")
+	}
+
+	from, to, err := biz.ResolveLogTime(q.Get("time"), q.Get("from"), q.Get("to"))
+	if err != nil {
+		return biz.LogFilter{}, err
+	}
+	f := biz.LogFilter{
+		View:   view,
+		Query:  q.Get("q"),
+		Status: q.Get("status"),
+		From:   from,
+		To:     to,
+		Model:  q.Get("model"),
+	}
+	if view == "" {
+		if enc := q.Get("key_id"); enc != "" {
+			if id, err := idcodec.Decode(idcodec.PrefixAPIKey, enc); err == nil {
+				f.APIKeyID = &id
+			}
+		}
+		return f, nil
+	}
+	f.APIKeyID, err = optionalLogID(q, "key_id", idcodec.PrefixAPIKey)
+	if err != nil {
+		return biz.LogFilter{}, err
+	}
+	f.UserID, err = optionalLogID(q, "user_id", idcodec.PrefixUser)
+	return f, err
+}
+
+func optionalLogID(q url.Values, field, prefix string) (*int64, error) {
+	encoded := q.Get(field)
+	if encoded == "" {
+		return nil, nil
+	}
+	id, err := idcodec.Decode(prefix, encoded)
+	if err != nil || id <= 0 {
+		return nil, apierr.New(apierr.ValidationFailed, "invalid "+field)
+	}
+	return &id, nil
+}
+
 // Detail handles GET /api/v1/logs/detail (§8.2).
 func (s *LogsService) Detail(ctx transporthttp.Context) error {
+	ctx.Response().Header().Set("Cache-Control", "private, no-store")
 	userID, err := userIDFromCtx(ctx)
 	if err != nil {
 		return fail(ctx, err)
 	}
-	requestID := ctx.Query().Get("request_id")
+	q := ctx.Query()
+	requestID := q.Get("request_id")
 	if requestID == "" {
 		return fail(ctx, apierr.New(apierr.ValidationFailed, "request_id is required"))
 	}
-	d, err := s.uc.Detail(ctx, userID, requestID)
+	keyID, err := optionalLogID(q, "key_id", idcodec.PrefixAPIKey)
+	if err != nil {
+		return fail(ctx, err)
+	}
+	d, err := s.uc.Detail(ctx, userID, requestID, keyID)
 	if err != nil {
 		return fail(ctx, err)
 	}
@@ -182,6 +285,7 @@ func (s *LogsService) Detail(ctx transporthttp.Context) error {
 		"duration_ms":            view.DurationMs,
 		"original_cost_usd":      view.OriginalCostUsd,
 		"cost_usd":               view.CostUsd,
+		"cost_usd_exact":         view.CostUSDExact,
 		"settled":                view.Settled,
 		"billing_status":         view.BillingStatus,
 		"ok":                     view.OK,
@@ -200,6 +304,9 @@ func (s *LogsService) Detail(ctx transporthttp.Context) error {
 		"provider_usage_json":    providerUsageJSONString(d.ProviderUsage),
 		"tool_facts":             d.ToolFacts,
 		"tool_billing":           toToolBillingDetailView(d.ToolBilling),
+	}
+	if d.LyraContent != nil {
+		resp["lyra_content"] = d.LyraContent
 	}
 	return success(ctx, resp)
 }

@@ -51,6 +51,7 @@ type WebSecurity struct {
 
 // Data holds datastore and upstream-relay configuration.
 type Data struct {
+	LyraContentCaptureTTLSeconds    int              `json:"lyra_content_capture_ttl_seconds" yaml:"lyra_content_capture_ttl_seconds"`
 	Database                        *Database        `json:"database"`
 	Redis                           *Redis           `json:"redis"`
 	LLMGateway                      *LLMGateway      `json:"llm_gateway" yaml:"llm_gateway"`

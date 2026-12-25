@@ -22,6 +22,7 @@ num-bigint = "0.4.8"
 num-rational = "0.4.2"
 num-traits = "0.2.19"
 redis = { version = "1.5.0", default-features = false, features = ["tokio-rustls-comp", "script"] }
+regex = { version = "1.13.1", default-features = false, features = ["std", "perf"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 reqwest = { version = "0.13.3", default-features = false, features = ["json", "stream", "rustls", "http2", "system-proxy"] }
 serde = { version = "1.0.229", features = ["derive"] }

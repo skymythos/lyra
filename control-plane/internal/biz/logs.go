@@ -18,6 +18,8 @@ type LogItem struct {
 	RequestPath          *string
 	LyraExecutionID      *string
 	LyraParentRequestID  *string
+	LyraExecution        *LogLyraExecution
+	LyraAttempt          *LogLyraAttempt
 	RoutingTrace         *RoutingTrace
 	UserName             string
 	UserID               int64
@@ -45,6 +47,27 @@ type LogItem struct {
 	CacheWriteTokens     int
 }
 
+type LogLyraExecution struct {
+	ExecutionID  string
+	AttemptCount int
+	Model        string
+	Mode         string
+	Status       string
+	StartedAt    time.Time
+	FinishedAt   *time.Time
+	InputTokens  int
+	OutputTokens int
+	TotalTokens  int
+	CostUSD      string
+}
+
+type LogLyraAttempt struct {
+	Role      string
+	Status    string
+	StartedAt time.Time
+	EndedAt   *time.Time
+}
+
 // LogDetail extends LogItem with request/response snippets (§8.2).
 type LogDetail struct {
 	LogItem
@@ -58,6 +81,24 @@ type LogDetail struct {
 	ProviderUsage     json.RawMessage
 	ToolFacts         json.RawMessage
 	ToolBilling       *ToolBillingDetail
+	LyraContent       *LogLyraContent
+}
+
+type LogLyraContent struct {
+	Request             json.RawMessage            `json:"request"`
+	RequestJSON         string                     `json:"request_json"`
+	Output              string                     `json:"output"`
+	Redacted            bool                       `json:"redacted"`
+	ExpiresAt           string                     `json:"expires_at"`
+	OriginalRequest     json.RawMessage            `json:"original_request,omitempty"`
+	OriginalRequestJSON *string                    `json:"original_request_json,omitempty"`
+	Candidates          *[]LogLyraContentCandidate `json:"candidates,omitempty"`
+}
+
+type LogLyraContentCandidate struct {
+	RequestID string `json:"request_id"`
+	Model     string `json:"model"`
+	Output    string `json:"output"`
 }
 
 // ToolBillingDetail is the independently persisted managed-tool settlement.
@@ -71,6 +112,11 @@ type ToolBillingDetail struct {
 	Billing         *BillingBreakdown
 }
 
+const (
+	LogViewGrouped   = "grouped"
+	LogViewLyraCalls = "lyra_calls"
+)
+
 // LogFilter carries the logs/list query (§8.1).
 type LogFilter struct {
 	Scope    string
@@ -81,12 +127,15 @@ type LogFilter struct {
 	UserID   *int64
 	APIKeyID *int64
 	Model    string
+
+	View        string
+	ExecutionID string
 }
 
-// LogsRepo is the analytics-read port for Call Logs over physical Usage parents.
+// LogsRepo is the analytics-read port for Call Logs.
 type LogsRepo interface {
 	List(ctx context.Context, scope UserScope, f LogFilter, offset, limit int) ([]*LogItem, int64, error)
-	Detail(ctx context.Context, scope UserScope, requestID string) (*LogDetail, error)
+	Detail(ctx context.Context, scope UserScope, requestID string, keyID *int64) (*LogDetail, error)
 }
 
 // LogsUsecase serves the request-log surface (§8).
@@ -134,12 +183,12 @@ func (uc *LogsUsecase) List(ctx context.Context, userID int64, f LogFilter, offs
 }
 
 // Detail returns a single log with snippets (§8.2).
-func (uc *LogsUsecase) Detail(ctx context.Context, userID int64, requestID string) (*LogDetail, error) {
+func (uc *LogsUsecase) Detail(ctx context.Context, userID int64, requestID string, keyID *int64) (*LogDetail, error) {
 	scope, err := uc.identities.ResolveUserScope(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	d, err := uc.repo.Detail(ctx, *scope, requestID)
+	d, err := uc.repo.Detail(ctx, *scope, requestID, keyID)
 	if err != nil {
 		return nil, err
 	}

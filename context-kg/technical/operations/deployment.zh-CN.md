@@ -32,6 +32,14 @@ tags: [deployment, docker-compose, https]
 
 开放远程访问时，将控制台公开 HTTPS origin 写入 `console.site_url` 与 `server.public_http.cors_allowed_origins`，再重建控制面服务。数据库、Redis 与内部 API 保持私有。使用现有入口代理时，保留网关流式传输，并按实际拓扑配置可信代理 CIDR 和跳数。
 
+### 可选的组合调用内容记录
+
+默认关闭。使用 `all` 或 `split` 时，将运行引擎的配置文件中的 `engine.content_capture_ttl_seconds` 和控制面配置中的 `data.lyra_content_capture_ttl_seconds` 设为相同的整数，范围为 1 到 86400 秒。两个服务需要使用同一个 Redis 数据库。修改后重启两个服务。使用 Helm 时设置 [`engine.contentCaptureTTLSeconds`](kubernetes.zh-CN.md)。设为 0 后停止记录和读取正文，已有键按原定时间过期。
+
+在**调用日志**中打开组合执行记录，选择节点即可查看 Lyra 发往网关的请求和公开回答文本。合成输入包含原始请求，并按传入合成模型的顺序列出成功的候选回答和来源链接。网关可能根据供应商协议调整请求。管理员可查看有权访问的记录，普通成员只能查看自己的调用。记录已过期、调用失败、快照超过 256 KiB 或存储不可用时，仍可查看费用和执行信息。
+
+请将正文视为敏感数据。引擎会遮盖可识别的凭证和私密内容，可能同时隐藏派生回答以避免回显密钥。记录不含传输请求头和单独返回的模型推理过程。规则匹配无法识别自由文本中的所有秘密或个人信息。Redis 过期时间只限制在线读取，启用前请单独检查持久化文件和备份的访问权限与保留期限。
+
 ## 源码部署配置
 
 源码启动流程见[贡献指南](../../../CONTRIBUTING.md#源码安装)。活动目录 `.local/deployment/current/` 包含 `native/`、`compose/` 与 `secrets/`。首次启动前用 `python3 scripts/init_env.py --layout split` 生成额外的 `engine.yaml`，或使用 `--layout gateway-only` 仅启用推理。重复初始化保留已选布局和凭据。每个进程启动时读取带版本的 YAML。不同工作副本使用不同的 Compose 项目名、宿主机端口和网关实例 ID。

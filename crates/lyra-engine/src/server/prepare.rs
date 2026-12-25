@@ -1,9 +1,10 @@
 //! Pre-execution projection of Gateway trust context and public product requests.
 use super::{affinity, definitions, input, wire::*};
+use crate::engine::content::fits_content_bytes;
 use axum::http::HeaderMap;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 const CONTEXT_KEYS: &[&str] = &[
     "version",
     "provider_id",
@@ -186,6 +187,7 @@ pub(super) fn prepare(
     headers: &HeaderMap,
     context: &Value,
     mut root: Value,
+    capture_enabled: bool,
 ) -> Result<Prepared, &'static str> {
     let model = text(&root, "model").to_owned();
     let protocol = protocol(path);
@@ -197,7 +199,15 @@ pub(super) fn prepare(
     let definition_model = effective_model(&model, &preset).to_owned();
     let definition = definition(&root, context, &model, &definition_model)?;
     let (mut plan, protocols) = definitions::plan(&definition, protocol, context)?;
-    if plan["auto"].is_object() {
+    let is_auto = plan["auto"].is_object();
+    let capture_api_key_id = if capture_enabled && !is_auto && flag(&plan, "composition_mode") {
+        context["api_key_id"].as_u64().filter(|&id| id > 0)
+    } else {
+        None
+    };
+    let capture_original_request =
+        (capture_api_key_id.is_some() && fits_content_bytes(&root)).then(|| Arc::new(root.clone()));
+    if is_auto {
         plan["auto"]["preset"] = json!(preset);
     }
     let search = input::take_search(&mut root, protocol)?;
@@ -237,7 +247,6 @@ pub(super) fn prepare(
     if version != 9 && native.tools {
         return Err("invalid_request");
     }
-    let is_auto = plan["auto"].is_object();
     let generated = if is_auto {
         json!({})
     } else {
@@ -250,6 +259,8 @@ pub(super) fn prepare(
     let mut run: crate::engine::RunRequest =
         serde_json::from_value(run).map_err(|_| "invalid_request")?;
     run.native_request_bytes = 0;
+    run.capture_api_key_id = capture_api_key_id;
+    run.capture_original_request = capture_original_request;
     if is_auto {
         run.auto_protocol_limits = Some(definitions::auto_protocol_limits(context, &protocols));
     } else if version == 9 && run.plan.composition_mode && native.tools {

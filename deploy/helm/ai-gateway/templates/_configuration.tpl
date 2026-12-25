@@ -9,6 +9,9 @@ tls: {{ .Values.redis.tls }}
 catalog_token_file: /run/secrets/lyra/internal-api
 report_token_file: /run/secrets/lyra/gateway-callback
 report_dir: /var/lib/lyra-engine/reports
+{{- with .Values.engine.contentCaptureTTLSeconds }}
+content_capture_ttl_seconds: {{ . | int64 }}
+{{- end }}
 composition_tool_candidate_max_output_tokens: {{ .Values.engine.compositionToolCandidateMaxOutputTokens | int64 }}
 {{- end -}}
 
@@ -96,6 +99,9 @@ auth:
   internal_api_token_file: /run/secrets/lyra/internal-api
 config_encrypt_key_file: /run/secrets/lyra/config-encryption
 data:
+  {{- if and (ne (include "ai-gateway.layout" .) "gateway-only") .Values.engine.contentCaptureTTLSeconds }}
+  lyra_content_capture_ttl_seconds: {{ .Values.engine.contentCaptureTTLSeconds | int64 }}
+  {{- end }}
   database:
     primary_dsn_file: /run/secrets/lyra/postgres-dsn
   redis:

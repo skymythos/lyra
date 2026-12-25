@@ -4,10 +4,7 @@ import { Check, Copy } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
-import {
-  Badge,
-  Text
-} from '@/components/ui/display'
+import { Badge, Text } from '@/components/ui/display'
 import { Button } from '@/components/ui/button'
 import { Radio, Table as TDesignTable } from 'tdesign-react'
 import MemberFilterCombobox from '@/features/console/components/MemberFilterCombobox'
@@ -15,6 +12,7 @@ import { Field } from '@/components/ui/forms'
 import { tokens } from '@/components/ui/tokens'
 
 import * as apis from '@/api/endpoints/console'
+import type { LlmRequestLog, LyraExecutionSummary } from '@/api/types'
 import { FamilyModelPicker } from '@/components/models/FamilyModelPicker'
 import { LlmRequestDetailDrawer } from '@/features/console/components/LlmRequestDetailDrawer'
 import {
@@ -30,7 +28,10 @@ import { DataTableViewport } from '@/components/table/DataTable'
 import { Toast } from '@/features/console/components/Toast'
 import { ErrorDialog } from '@/components/ui/ErrorDialog'
 import { ConsolePageHeader, ConsoleSection } from '@/features/console/layout/ConsoleLayout'
-import { toLegacyLog, useConsoleState } from '@/features/console/state/platformConsoleState'
+import {
+  type ConsoleStateValue,
+  useConsoleState
+} from '@/features/console/state/platformConsoleState'
 import {
   readEnumQueryParam,
   readQueryParam,
@@ -39,10 +40,11 @@ import {
 import { useUrlFilterState } from '@/features/console/state/useUrlFilterState'
 import { useCatalogModels } from '@/hooks/useCatalog'
 import { useI18n } from '@/i18n/I18nProvider'
+import { formatChatDuration } from '@/lib/chatTiming'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { formatBrowserDateTime } from '@/lib/dateTime'
 import { formatNumber } from '@/lib/formatCurrency'
-import { formatDetailedUsd, totalTokenCount } from '@/lib/llmRequestLogFormatting'
+import { compactRequestId, formatDetailedUsd, totalTokenCount } from '@/lib/llmRequestLogFormatting'
 import {
   initialAppliedLogsFilters,
   logsFilterScope,
@@ -51,6 +53,9 @@ import {
   type LogsFilterDraft,
   type LogsFilterValidationError
 } from './logsQueryFilters'
+import { ExecutionStatus, LyraExecutionDrawer } from './LyraExecutionDrawer'
+import { useLogDetail } from './useLogDetail'
+import { attemptRole, executionDuration, executionMode } from './lyraExecutionPresentation'
 
 const mono: React.CSSProperties = {
   fontVariantNumeric: 'tabular-nums',
@@ -74,9 +79,11 @@ const useLogsTableStyles = () =>
     selectedSummary: 'apigo-features-console-views-logsview-17-selectedSummary'
   }) as const
 
-function compactRequestId(id: string): string {
-  if (id.length <= 22) return id
-  return `${id.slice(0, 8)}…${id.slice(-8)}`
+function logRow(log: LlmRequestLog) {
+  const key = log.lyra_execution
+    ? `execution:${log.lyra_execution.execution_id}`
+    : `request:${log.api_key_id}:${log.time}:${log.id}`
+  return { ...log, key }
 }
 
 function logsDraftFromSearchParams(params: URLSearchParams): LogsFilterDraft {
@@ -97,9 +104,14 @@ function logsDraftFromSearchParams(params: URLSearchParams): LogsFilterDraft {
 }
 
 export default function LogsView() {
+  const state = useConsoleState()
+  return <LogsContent key={`${state.sessionKey}:${state.permissions.scope}`} state={state} />
+}
+
+function LogsContent({ state }: { state: ConsoleStateValue }) {
   const styles = useLogsTableStyles()
   const { copy } = useI18n()
-  const { platform, permissions, ready, sessionKey } = useConsoleState()
+  const { platform, permissions, ready, sessionKey } = state
   const modelsQuery = useCatalogModels()
   const {
     applied: urlFilters,
@@ -113,8 +125,12 @@ export default function LogsView() {
   }, [urlFilters])
   const [queryRevision, setQueryRevision] = useState(0)
   const [filterError, setFilterError] = useState<LogsFilterValidationError | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [drawerId, setDrawerId] = useState<string | null>(null)
+  const [selection, setSelection] = useState<{ key: string; id: string } | null>(null)
+  const [execution, setExecution] = useState<LyraExecutionSummary | null>(null)
+  const [request, setRequest] = useState<Pick<
+    LlmRequestLog,
+    'id' | 'api_key_id' | 'lyra_attempt'
+  > | null>(null)
   const [toast, setToast] = useState<{ message: string; visible: boolean }>({
     message: '',
     visible: false
@@ -135,6 +151,7 @@ export default function LogsView() {
   const logsQuery = useQuery({
     queryKey: [
       'logs/list',
+      'grouped',
       sessionKey,
       permissions.scope,
       scopeSelection,
@@ -149,42 +166,43 @@ export default function LogsView() {
       page,
       pageSize
     ],
-    queryFn: () =>
-      apis.logsList({
-        ...scopeQuery,
-        ...logsListQueryInput(appliedFilters, page, pageSize)
-      }),
+    queryFn: ({ signal }) =>
+      apis.logsList(
+        {
+          view: 'grouped',
+          ...scopeQuery,
+          ...logsListQueryInput(appliedFilters, page, pageSize)
+        },
+        signal
+      ),
     enabled: ready
   })
   const pagedLogs = useMemo(
-    () => (logsQuery.data?.items ?? []).map(toLegacyLog),
+    () => (logsQuery.data?.items ?? []).map(logRow),
     [logsQuery.data?.items]
   )
   const filteredTotal = logsQuery.data?.total ?? 0
   const isInitialLoading = logsQuery.isLoading && logsQuery.data == null
 
-  // Note: do NOT reset selectedId on drawer close — selection persists per spec.
+  // Note: do NOT reset selection on drawer close — selection persists per spec.
 
-  const detailQuery = useQuery({
-    queryKey: ['logs/detail', sessionKey, scopeSelection, drawerId],
-    queryFn: () =>
-      apis.logsDetail({
-        request_id: drawerId!,
-        ...scopeQuery
-      }),
-    enabled: ready && Boolean(drawerId)
-  })
+  const detailQuery = useLogDetail(sessionKey, scopeSelection.scope, ready ? request : null)
 
-  function openLog(id: string) {
-    setSelectedId(id)
-    setDrawerId(id)
+  function openRequest({ id, api_key_id, lyra_attempt }: LlmRequestLog) {
+    setRequest({ id, api_key_id, lyra_attempt })
   }
 
-  async function handleCopyId(id: string) {
+  function openLog(row: ReturnType<typeof logRow>) {
+    setSelection({ key: row.key, id: row.id })
+    setExecution(row.lyra_execution ?? null)
+    if (!row.lyra_execution) openRequest(row)
+  }
+
+  async function handleCopyId({ id, key }: ReturnType<typeof logRow>) {
     const result = await copyTextToClipboard(id)
     if (result.ok) {
-      setCopied(id)
-      window.setTimeout(() => setCopied(prev => (prev === id ? null : prev)), 1600)
+      setCopied(key)
+      window.setTimeout(() => setCopied(prev => (prev === key ? null : prev)), 1600)
     }
   }
 
@@ -248,13 +266,18 @@ export default function LogsView() {
     return copy('自定义时间范围不能超过 30 天。', 'A custom range cannot exceed 30 days.')
   }
 
+  const statusLabels = {
+    all: copy('全部', 'All'),
+    ok: copy('成功或降级', 'Success or degraded'),
+    fail: copy('失败或取消', 'Failed or cancelled')
+  }
   const filterTags: QueryFilterTag[] = [
     ...(appliedFilters.status !== 'all'
       ? [
           {
             id: 'status',
             label: copy('状态', 'Status'),
-            value: appliedFilters.status === 'ok' ? copy('成功', 'Success') : copy('失败', 'Failed')
+            value: statusLabels[appliedFilters.status]
           }
         ]
       : []),
@@ -332,8 +355,8 @@ export default function LogsView() {
       resetLabel={copy('重置', 'Reset')}
       searchLabel={copy('查询', 'Search')}
       searchPlaceholder={copy(
-        '搜索请求 ID、成员或模型',
-        'Search request ID, member or model'
+        '搜索请求或执行 ID、成员或模型',
+        'Search request or execution ID, member or model'
       )}
       searchValue={draftFilters.query}
       tags={filterTags}
@@ -383,7 +406,7 @@ export default function LogsView() {
                 theme="button"
                 variant="default-filled"
                 value={draftFilters.status}
-                options={[{ label: copy('全部', 'All'), value: 'all' }, { label: copy('成功', 'Success'), value: 'ok' }, { label: copy('失败', 'Failed'), value: 'fail' }]}
+                options={Object.entries(statusLabels).map(([value, label]) => ({ label, value }))}
                 onChange={value => {
                   if (value === 'all' || value === 'ok' || value === 'fail') {
                     setDraftFilters(current => ({ ...current, status: value }))
@@ -450,6 +473,7 @@ export default function LogsView() {
               flex: '1 1 auto',
               flexDirection: 'column',
               minHeight: '280px',
+              gap: 0,
               overflow: 'hidden',
               padding: 0
             }}>
@@ -466,38 +490,258 @@ export default function LogsView() {
                 {pagedLogs.length}
                 {copy(` 条 / 共 ${filteredTotal} 条`, ` of ${filteredTotal}`)}
               </Text>
-              {selectedId ? (
-                <Text size={200} className={styles.selectedSummary} style={mono} title={selectedId}>
-                  {copy('已选中', 'Selected')}: {selectedId}
+              {selection ? (
+                <Text
+                  size={200}
+                  className={styles.selectedSummary}
+                  style={mono}
+                  title={selection.id}>
+                  {copy('已选中', 'Selected')} {selection.id}
                 </Text>
               ) : null}
             </div>
-            <DataTableViewport className={styles.scrollViewport} aria-label={copy('调用日志', 'Call logs')}>
-              <div role="region" aria-label={copy('调用日志', 'Call logs')} ref={node => { node?.querySelector('table')?.setAttribute('aria-label', copy('调用日志', 'Call logs')) }}><TDesignTable<ReturnType<typeof toLegacyLog>>
-                className={styles.table}
-                size="small"
-                rowKey="id"
-                tableLayout="fixed"
-                data={isInitialLoading || (logsQuery.isError && logsQuery.data == null) ? [] : pagedLogs}
-                empty={isInitialLoading ? <ConsoleTableSkeleton columns={5} label={copy('正在加载调用日志', 'Loading call logs')} rows={6} /> : logsQuery.isError && logsQuery.data == null ? <div><Text style={{ color: tokens.colorPaletteRedForeground1 }}>{copy('调用日志加载失败。', 'Could not load call logs.')}</Text><Button appearance="secondary" size="small" onClick={() => void logsQuery.refetch()}>{copy('重试', 'Retry')}</Button></div> : copy('没有匹配的请求；试着放宽时间或状态。', 'No matching requests. Loosen the filters.')}
-                rowClassName={() => styles.row}
-                rowAttributes={({ row }) => ({ 'aria-selected': String(row.id === selectedId) })}
-                onRowClick={({ row }) => openLog(row.id)}
-                columns={[
-                  { colKey: 'time', title: copy('时间', 'Time'), width: '9%', cell: ({ row }) => <span style={mono}>{formatBrowserDateTime(row.time, { includeYear: false })}</span> },
-                  { colKey: 'id', title: copy('请求 ID', 'Request ID'), width: '10%', cell: ({ row }) => <div className={styles.requestActions}><button type="button" aria-label={copy('打开请求详情', 'Open request detail')} data-request-id={row.id} className={styles.requestLink} title={row.id} onClick={event => { event.stopPropagation(); openLog(row.id) }} onKeyDown={event => event.stopPropagation()}>{compactRequestId(row.id)}</button><Button appearance="outline" size="small" aria-label={copy('复制请求 ID', 'Copy request ID')} icon={copied === row.id ? <Check className="h-3 w-3" style={{ color: tokens.colorStatusSuccessForeground1 }} /> : <Copy className="h-3 w-3" />} onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); void handleCopyId(row.id) }} /></div> },
-                  { colKey: 'model', title: copy('模型', 'Model'), width: '12%', cell: ({ row }) => <div className={styles.modelCellContent}><span className={styles.modelText} style={mono} title={row.model}>{row.model}</span>{row.routeTrace ? <Badge appearance="tint" color="brand" size="small" className={styles.policyBadge} title={copy('已命中路由策略，点击该行查看详情', 'Routing policy matched; open the row for details')}>{copy('策略', 'Policy')}</Badge> : null}</div> },
-                  { colKey: 'clientIp', title: copy('来源 IP', 'Source IP'), width: '8%', cell: ({ row }) => <span style={mono}>{row.clientIp || '—'}</span> },
-                  { colKey: 'isStream', title: copy('请求类型', 'Request type'), width: '6%', cell: ({ row }) => row.isStream === null ? copy('未知', 'Unknown') : row.isStream ? 'Stream' : copy('非流式', 'Non-stream') },
-                  { colKey: 'requestPath', title: copy('请求路径', 'Request path'), width: '12%', cell: ({ row }) => <span style={mono} title={row.requestPath ?? undefined}>{row.requestPath ?? '—'}</span> },
-                  { colKey: 'costUsd', title: copy('总花费', 'Cost'), width: '6%', cell: ({ row }) => <span style={mono}>{formatDetailedUsd(row.costUsd, row.costUsdExact)}</span> },
-                  { colKey: 'memberName', title: copy('成员', 'Member'), width: '8%' },
-                  { colKey: 'apiKeyName', title: copy('API Key', 'API Key'), width: '8%' },
-                  { colKey: 'durationMs', title: copy('耗时', 'Duration'), width: '7%', cell: ({ row }) => <span style={mono}>{row.durationMs} ms</span> },
-                  { colKey: 'tokens', title: copy('Token 总量', 'Total tokens'), width: '7%', cell: ({ row }) => <span style={mono}>{formatNumber(totalTokenCount(row.tokens))}</span> },
-                  { colKey: 'ok', title: copy('状态', 'Status'), width: '7%', cell: ({ row }) => <Badge appearance="tint" color={row.ok ? 'success' : 'danger'}>{row.ok ? copy('成功', 'Success') : copy('失败', 'Failed')}</Badge> }
-                ]}
-              /></div>
+            <DataTableViewport
+              className={styles.scrollViewport}
+              aria-label={copy('调用日志', 'Call logs')}>
+              <div
+                role="region"
+                aria-label={copy('调用日志', 'Call logs')}
+                ref={node => {
+                  node
+                    ?.querySelector('table')
+                    ?.setAttribute('aria-label', copy('调用日志', 'Call logs'))
+                }}>
+                <TDesignTable<ReturnType<typeof logRow>>
+                  className={`${styles.table} [&_th]:text-ui-muted-foreground! [&_th]:whitespace-nowrap! [&_td]:py-2.5! [&_tr>:first-child]:pl-5!`}
+                  size="small"
+                  rowKey="key"
+                  tableLayout="fixed"
+                  data={
+                    isInitialLoading || (logsQuery.isError && logsQuery.data == null)
+                      ? []
+                      : pagedLogs
+                  }
+                  empty={
+                    isInitialLoading ? (
+                      <ConsoleTableSkeleton
+                        columns={5}
+                        label={copy('正在加载调用日志', 'Loading call logs')}
+                        rows={6}
+                      />
+                    ) : logsQuery.isError && logsQuery.data == null ? (
+                      <div>
+                        <Text style={{ color: tokens.colorPaletteRedForeground1 }}>
+                          {copy('调用日志加载失败。', 'Could not load call logs.')}
+                        </Text>
+                        <Button
+                          appearance="secondary"
+                          size="small"
+                          onClick={() => void logsQuery.refetch()}>
+                          {copy('重试', 'Retry')}
+                        </Button>
+                      </div>
+                    ) : (
+                      copy(
+                        '没有匹配的请求；试着放宽时间或状态。',
+                        'No matching requests. Loosen the filters.'
+                      )
+                    )
+                  }
+                  rowClassName={() => styles.row}
+                  rowAttributes={({ row }) => ({
+                    'aria-selected': String(row.key === selection?.key)
+                  })}
+                  onRowClick={({ row }) => openLog(row)}
+                  columns={[
+                    {
+                      colKey: 'model',
+                      title: copy('模型', 'Model'),
+                      width: 252,
+                      cell: ({ row }) => (
+                        <div className={styles.modelCellContent}>
+                          <button
+                            type="button"
+                            className={`${styles.modelText} cursor-pointer font-medium hover:text-ui-primary-text`}
+                            title={row.model}
+                            aria-haspopup="dialog"
+                            onClick={event => {
+                              event.stopPropagation()
+                              openLog(row)
+                            }}>
+                            {row.model}
+                          </button>
+                          {row.lyra_execution ? (
+                            <Badge
+                              appearance="tint"
+                              color="brand"
+                              size="small"
+                              className="shrink-0 bg-ui-primary/15 text-ui-primary-text">
+                              {executionMode(row.lyra_execution.mode, copy, true)}
+                            </Badge>
+                          ) : row.route_trace ? (
+                            <Badge
+                              appearance="tint"
+                              color="brand"
+                              size="small"
+                              className={styles.policyBadge}
+                              title={copy(
+                                '已命中路由策略，点击该行查看详情',
+                                'Routing policy matched; open the row for details'
+                              )}>
+                              {copy('策略', 'Policy')}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      )
+                    },
+                    {
+                      colKey: 'status',
+                      title: copy('状态', 'Status'),
+                      width: 112,
+                      cell: ({ row }) => (
+                        <ExecutionStatus
+                          status={row.lyra_execution?.status ?? (row.ok ? 'completed' : 'failed')}
+                        />
+                      )
+                    },
+                    {
+                      colKey: 'time',
+                      title: copy('时间', 'Time'),
+                      width: 122,
+                      cell: ({ row }) => (
+                        <span className="tabular-nums" title={row.time}>
+                          {formatBrowserDateTime(row.time, { includeYear: false })}
+                        </span>
+                      )
+                    },
+                    {
+                      colKey: 'duration_ms',
+                      title: copy('耗时', 'Duration'),
+                      width: 100,
+                      align: 'right',
+                      cell: ({ row }) => (
+                        <span
+                          className="tabular-nums"
+                          title={row.lyra_execution ? undefined : `${row.duration_ms} ms`}>
+                          {row.lyra_execution
+                            ? executionDuration(
+                                row.lyra_execution.started_at,
+                                row.lyra_execution.finished_at
+                              )
+                            : formatChatDuration(row.duration_ms)}
+                        </span>
+                      )
+                    },
+                    {
+                      colKey: 'tokens',
+                      title: copy('Token 总量', 'Total tokens'),
+                      width: 116,
+                      align: 'right',
+                      cell: ({ row }) => (
+                        <span className="tabular-nums">
+                          {formatNumber(
+                            row.lyra_execution?.total_tokens ?? totalTokenCount(row.tokens)
+                          )}
+                        </span>
+                      )
+                    },
+                    {
+                      colKey: 'cost_usd',
+                      title: copy('总花费', 'Cost'),
+                      width: 132,
+                      align: 'right',
+                      cell: ({ row }) => (
+                        <span className="tabular-nums">
+                          {formatDetailedUsd(
+                            row.cost_usd,
+                            row.lyra_execution?.cost_usd ?? row.cost_usd_exact
+                          )}
+                        </span>
+                      )
+                    },
+                    {
+                      colKey: 'id',
+                      title: copy('请求 ID', 'Request ID'),
+                      width: 228,
+                      className: 'pl-6!',
+                      thClassName: 'pl-6!',
+                      cell: ({ row }) => (
+                        <div className={styles.requestActions}>
+                          <button
+                            type="button"
+                            aria-label={
+                              row.lyra_execution
+                                ? copy('打开执行详情', 'Open execution details')
+                                : copy('打开请求详情', 'Open request detail')
+                            }
+                            aria-haspopup="dialog"
+                            data-request-id={row.id}
+                            className={styles.requestLink}
+                            title={row.id}
+                            onClick={event => {
+                              event.stopPropagation()
+                              openLog(row)
+                            }}
+                            onKeyDown={event => event.stopPropagation()}>
+                            {compactRequestId(row.id)}
+                          </button>
+                          <Button
+                            appearance="subtle"
+                            size="small"
+                            aria-label={copy('复制请求 ID', 'Copy request ID')}
+                            icon={
+                              copied === row.key ? (
+                                <Check
+                                  className="h-3 w-3"
+                                  style={{ color: tokens.colorStatusSuccessForeground1 }}
+                                />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )
+                            }
+                            onKeyDown={event => event.stopPropagation()}
+                            onClick={event => {
+                              event.stopPropagation()
+                              void handleCopyId(row)
+                            }}
+                          />
+                        </div>
+                      )
+                    },
+                    { colKey: 'user_name', title: copy('成员', 'Member'), width: 136 },
+                    { colKey: 'api_key_name', title: copy('API Key', 'API Key'), width: 144 },
+                    {
+                      colKey: 'client_ip',
+                      title: copy('来源 IP', 'Source IP'),
+                      width: 146,
+                      cell: ({ row }) => <span style={mono}>{row.client_ip || '—'}</span>
+                    },
+                    {
+                      colKey: 'is_stream',
+                      title: copy('请求类型', 'Request type'),
+                      width: 120,
+                      cell: ({ row }) =>
+                        row.lyra_execution
+                          ? '—'
+                          : row.is_stream === null
+                            ? copy('未知', 'Unknown')
+                            : row.is_stream
+                              ? 'Stream'
+                              : copy('非流式', 'Non-stream')
+                    },
+                    {
+                      colKey: 'request_path',
+                      title: copy('请求路径', 'Request path'),
+                      width: 220,
+                      cell: ({ row }) => (
+                        <span style={mono} title={row.request_path ?? undefined}>
+                          {row.request_path ?? '—'}
+                        </span>
+                      )
+                    }
+                  ]}
+                />
+              </div>
             </DataTableViewport>
             <TablePager
               page={page}
@@ -513,8 +757,17 @@ export default function LogsView() {
         </div>
       </ConsoleSection>
 
+      <LyraExecutionDrawer
+        execution={execution}
+        sessionKey={sessionKey}
+        scope={scopeSelection.scope}
+        onOpenRequest={openRequest}
+        onClose={() => setExecution(null)}
+      />
       <LlmRequestDetailDrawer
-        open={Boolean(drawerId)}
+        open={Boolean(request)}
+        roleLabel={request?.lyra_attempt && attemptRole(request.lyra_attempt.role, copy)}
+        lyraAttemptStatus={request?.lyra_attempt?.status}
         log={detailQuery.data ?? null}
         loading={detailQuery.isLoading}
         error={
@@ -522,7 +775,7 @@ export default function LogsView() {
             ? copy('请求详情加载失败，请重试。', 'Request detail failed to load. Please retry.')
             : null
         }
-        onClose={() => setDrawerId(null)}
+        onClose={() => setRequest(null)}
         onRetry={() => void detailQuery.refetch()}
         onCopySnippet={text => void handleCopySnippet(text)}
       />

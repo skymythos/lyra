@@ -109,11 +109,6 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
       label: copy('模型管理', 'Supply models'),
       icon: <PackageOpen className="h-4 w-4" />
     },
-    'lyra-executions': {
-      to: '/workspace/lyra-executions',
-      label: copy('Lyra 执行记录', 'Lyra executions'),
-      icon: <History className="h-4 w-4" />
-    },
     'lyra-models': {
       to: '/workspace/lyra-models',
       label: copy('Lyra 模型', 'Lyra models'),
@@ -185,7 +180,7 @@ function usePlatformNavGroups(): NavGroupDefinition[] {
   const workspace: NavGroupDefinition = {
     id: 'workspace',
     title: copy('工作区', 'Workspace'),
-    items: [items.chat, items.models, items['lyra-executions'], items['api-keys']]
+    items: [items.chat, items.models, items['api-keys']]
   }
   const monitoring: NavGroupDefinition = {
     id: 'monitoring',

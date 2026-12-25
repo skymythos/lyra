@@ -58,6 +58,8 @@ type logRow struct {
 	CacheWrite5mTokens   int `gorm:"column:cache_write_5m_tokens"`
 	CacheWrite1hTokens   int `gorm:"column:cache_write_1h_tokens"`
 	CacheWriteTokens     int `gorm:"column:cache_write_tokens"`
+	CacheWrite30mTokens  int `gorm:"column:cache_write_30m_tokens"`
+	CacheWrite12hTokens  int `gorm:"column:cache_write_12h_tokens"`
 	BillingBreakdown     []byte
 	UpstreamRequestID    *string
 	Family               string
@@ -117,6 +119,8 @@ const logProjection = `
 
 const logDetailProjection = logProjection + `,
 	ur.family,
+	ur.cache_write_30m_tokens,
+	ur.cache_write_12h_tokens,
 	ur.provider_usage,
 	ur.tool_facts,
 	ur.tool_successful_calls,
@@ -135,17 +139,29 @@ var logListProjection = strings.Replace(
 	1,
 )
 
+const logUsageSearch = `
+	ur.request_id::text LIKE ?
+	OR LOWER(COALESCE(u.name, '')) LIKE ?
+	OR LOWER(ur.model) LIKE ?
+	OR LOWER(COALESCE(ur.client_ip::text, '')) LIKE ?
+	OR LOWER(COALESCE(ur.request_path, '')) LIKE ?
+	OR LOWER(COALESCE(ur.route_trace->>'policy_name', '')) LIKE ?`
+
 func (r *logsRepo) query(ctx context.Context, projection string) (*gorm.DB, error) {
 	db := r.data.analyticsDB().WithContext(ctx)
 	table, err := r.data.analyticsUsageTable(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return logUsageQuery(db, table, projection), nil
+}
+
+func logUsageQuery(db *gorm.DB, table, projection string) *gorm.DB {
 	return db.
 		Table(table + " AS ur").
 		Select(projection).
 		Joins("LEFT JOIN api_keys AS ak ON ak.id = ur.api_key_id").
-		Joins("LEFT JOIN users AS u ON u.id = ur.user_id"), nil
+		Joins("LEFT JOIN users AS u ON u.id = ur.user_id")
 }
 
 func toLogItem(m *logRow) (*biz.LogItem, error) {
@@ -197,40 +213,18 @@ func toLogItem(m *logRow) (*biz.LogItem, error) {
 }
 
 func (r *logsRepo) List(ctx context.Context, userScope biz.UserScope, f biz.LogFilter, offset, limit int) ([]*biz.LogItem, int64, error) {
+	switch f.View {
+	case biz.LogViewGrouped:
+		return r.listGrouped(ctx, userScope, f, offset, limit)
+	case biz.LogViewLyraCalls:
+		return r.listLyraCalls(ctx, userScope, f.ExecutionID, offset, limit)
+	}
+
 	db, err := r.query(ctx, logListProjection)
 	if err != nil {
 		return nil, 0, err
 	}
-	db = db.Where("ur.ts >= ? AND ur.ts < ?", f.From, f.To)
-	if !userScope.AllUsers {
-		db = db.Where("ur.user_id = ?", userScope.ActorUserID)
-	}
-	switch f.Status {
-	case "ok":
-		db = db.Where("ur.ok = true")
-	case "fail":
-		db = db.Where("ur.ok = false")
-	}
-	if f.UserID != nil && userScope.AllUsers {
-		db = db.Where("ur.user_id = ?", *f.UserID)
-	}
-	if f.APIKeyID != nil {
-		db = db.Where("ur.api_key_id = ?", *f.APIKeyID)
-	}
-	if f.Model != "" {
-		db = db.Where("ur.model = ?", f.Model)
-	}
-	if q := strings.TrimSpace(f.Query); q != "" {
-		like := "%" + strings.ToLower(q) + "%"
-		db = db.Where(`
-			ur.request_id::text LIKE ?
-			OR LOWER(COALESCE(u.name, '')) LIKE ?
-			OR LOWER(ur.model) LIKE ?
-			OR LOWER(COALESCE(ur.client_ip::text, '')) LIKE ?
-			OR LOWER(COALESCE(ur.request_path, '')) LIKE ?
-			OR LOWER(COALESCE(ur.route_trace->>'policy_name', '')) LIKE ?`,
-			like, like, like, like, like, like)
-	}
+	db = filterLogUsageList(db, logsUserFilter(userScope, f.UserID), f)
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -250,7 +244,55 @@ func (r *logsRepo) List(ctx context.Context, userScope biz.UserScope, f biz.LogF
 	return out, total, nil
 }
 
-func (r *logsRepo) Detail(ctx context.Context, userScope biz.UserScope, requestID string) (*biz.LogDetail, error) {
+func logsUserFilter(scope biz.UserScope, selected *int64) *int64 {
+	if !scope.AllUsers {
+		return &scope.ActorUserID
+	}
+	return selected
+}
+
+func filterLogsByUser(db *gorm.DB, column string, userID *int64) *gorm.DB {
+	if userID != nil {
+		return db.Where(column+" = ?", *userID)
+	}
+	return db
+}
+
+func logSearchPattern(query string) string {
+	if q := strings.TrimSpace(query); q != "" {
+		return "%" + strings.ToLower(q) + "%"
+	}
+	return ""
+}
+
+func filterLogUsageList(db *gorm.DB, userID *int64, f biz.LogFilter) *gorm.DB {
+	db = db.Where("ur.ts >= ? AND ur.ts < ?", f.From, f.To)
+	db = filterLogsByUser(db, "ur.user_id", userID)
+	switch f.Status {
+	case "ok":
+		db = db.Where("ur.ok = true")
+	case "fail":
+		db = db.Where("ur.ok = false")
+	}
+	if f.APIKeyID != nil {
+		db = db.Where("ur.api_key_id = ?", *f.APIKeyID)
+	}
+	if f.Model != "" {
+		db = db.Where("ur.model = ?", f.Model)
+	}
+	if like := logSearchPattern(f.Query); like != "" {
+		condition := logUsageSearch
+		args := []any{like, like, like, like, like, like}
+		if f.View == biz.LogViewGrouped {
+			condition += " OR LOWER(ur.lyra_execution_id) LIKE ? OR ur.lyra_parent_request_id::text LIKE ?"
+			args = append(args, like, like)
+		}
+		db = db.Where("("+condition+")", args...)
+	}
+	return db
+}
+
+func (r *logsRepo) Detail(ctx context.Context, userScope biz.UserScope, requestID string, keyID *int64) (*biz.LogDetail, error) {
 	var m logRow
 	query, err := r.query(ctx, logDetailProjection)
 	if err != nil {
@@ -260,6 +302,9 @@ func (r *logsRepo) Detail(ctx context.Context, userScope biz.UserScope, requestI
 	query = query.Where("ur.request_id = ?", requestID)
 	if !userScope.AllUsers {
 		query = query.Where("ur.user_id = ?", userScope.ActorUserID)
+	}
+	if keyID != nil {
+		query = query.Where("ur.api_key_id = ?", *keyID)
 	}
 	err = query.Take(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -275,6 +320,12 @@ func (r *logsRepo) Detail(ctx context.Context, userScope biz.UserScope, requestI
 	d := &biz.LogDetail{LogItem: *item}
 	if len(m.BillingBreakdown) > 0 {
 		if err := json.Unmarshal(m.BillingBreakdown, &d.Billing); err != nil {
+			return nil, err
+		}
+	}
+	if d.Billing == nil {
+		d.Billing, err = r.lyraSettlementBilling(ctx, &m)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -302,5 +353,6 @@ func (r *logsRepo) Detail(ctx context.Context, userScope biz.UserScope, requestI
 			}
 		}
 	}
+	d.LyraContent = r.lyraContent(ctx, &m)
 	return d, nil
 }

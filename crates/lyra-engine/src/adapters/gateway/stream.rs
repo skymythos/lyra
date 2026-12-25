@@ -17,6 +17,7 @@ struct Parser {
     content: String,
     reasoning: String,
     ended: bool,
+    has_native_tool_output: bool,
     output_limit_reached: bool,
     responses_incomplete_details: Option<Value>,
     guard: output::TextGuard,
@@ -64,6 +65,7 @@ pub(super) async fn consume(
     let mut result = ModelResponse {
         output: parser.content.clone(),
         reasoning: parser.reasoning.clone(),
+        has_native_tool_output: parser.has_native_tool_output,
         output_limit_reached: parser.output_limit_reached,
         responses_incomplete_details: parser.responses_incomplete_details.take(),
         ..Default::default()
@@ -85,8 +87,8 @@ pub(super) async fn consume(
         .or_else(|| {
             (result.output.trim().is_empty()
                 && result.responses_incomplete_details.is_none()
-                && !(invocation.allow_native_tools && parser.output_error.is_some()))
-            .then(|| output::error("attempt stream has no answer"))
+                && !result.has_native_tool_output)
+                .then(|| output::error("attempt stream has no answer"))
         });
     InvocationOutcome {
         response: result,
@@ -173,7 +175,11 @@ impl Parser {
             self.responses_incomplete_details = Some(response["incomplete_details"].clone());
         }
         if output::tool_output(&value, &invocation.protocol) {
-            self.output_error = Some(output::error(output::TOOL_OUTPUT));
+            if invocation.allow_native_tools {
+                self.has_native_tool_output = true;
+            } else {
+                self.output_error = Some(output::error(output::TOOL_OUTPUT));
+            }
         }
         let (mut content, mut reasoning, terminal) = output::delta(
             &value,

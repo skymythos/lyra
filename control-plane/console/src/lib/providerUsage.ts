@@ -13,7 +13,7 @@ export function formatProviderUsageJson(usage: ProviderUsage, exactJson?: string
   return JSON.stringify(usage, null, 2)
 }
 
-function prettyPrintExactJson(json: string): string {
+export function prettyPrintExactJson(json: string): string {
   let result = ''
   let depth = 0
   let index = 0

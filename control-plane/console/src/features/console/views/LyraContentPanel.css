@@ -1,0 +1,103 @@
+.lyra-content-sections {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.lyra-content-disclosure {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: 9px;
+  background: var(--colorNeutralBackground1);
+}
+.lyra-content-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 11px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  list-style: none;
+}
+.lyra-content-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.lyra-content-disclosure > summary:focus-visible {
+  outline: 2px solid var(--colorBrandForegroundLink);
+  outline-offset: -2px;
+}
+.lyra-content-disclosure > summary > svg {
+  flex: none;
+  color: var(--colorNeutralForeground3);
+  transition: transform 120ms ease;
+}
+.lyra-content-disclosure[open] > summary > svg {
+  transform: rotate(90deg);
+}
+.lyra-content-disclosure > summary > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lyra-content-disclosure-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 12px 12px;
+}
+.lyra-content-model {
+  margin-inline-start: 8px;
+  color: var(--colorNeutralForeground3);
+  font-weight: 400;
+}
+.lyra-content-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-width: 0;
+  color: var(--colorNeutralForeground3);
+  font-size: 12px;
+}
+.lyra-content-source > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lyra-content-note {
+  margin: 0;
+  color: var(--colorNeutralForeground3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.lyra-content-text {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: 8px;
+  background: var(--colorNeutralBackground2);
+}
+.lyra-content-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding: 4px 6px 0;
+}
+.lyra-content-text[data-expanded='true'] pre {
+  max-height: none;
+}
+.lyra-content-text pre {
+  max-height: 320px;
+  margin: 0;
+  overflow: auto;
+  padding: 4px 12px 12px;
+  color: var(--colorNeutralForeground1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}

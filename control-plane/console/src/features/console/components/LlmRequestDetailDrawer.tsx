@@ -10,29 +10,25 @@ import { tokens } from '@/components/ui/tokens'
 
 import type {
   LlmRequestLogDetail,
-  LogBillingBreakdown,
-  LogBillingItem,
+  LyraAttempt,
   ManagedToolBillingDetail,
   ManagedToolFacts,
   RouteTrace
 } from '@/api/types'
 import { DataTableViewport } from '@/components/table/DataTable'
 import { dataTableClassName } from '@/components/table/dataTableStyles'
+import { BillingBreakdownPanel } from '@/features/console/components/BillingBreakdownPanel'
 import { llmRequestFailureStatus } from '@/features/console/components/llmRequestFailureStatus'
 import { ConsoleDrawerSkeleton } from '@/features/console/components/ConsoleLoadingSkeleton'
 import { ProviderUsagePanel } from '@/features/console/components/ProviderUsagePanel'
 import { routingPolicyHref } from '@/features/console/state/routingPolicyLink'
+import { executionStatus } from '@/features/console/views/lyraExecutionPresentation'
 import { useI18n } from '@/i18n/I18nProvider'
 import { formatChatDuration } from '@/lib/chatTiming'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { formatBrowserDateTime } from '@/lib/dateTime'
 import { formatNumber } from '@/lib/formatCurrency'
 import { formatDetailedUsd, totalTokenCount } from '@/lib/llmRequestLogFormatting'
-import {
-  formatPriceTimeRange,
-  formatPriceTimeRangeName,
-  formatPriceWeekdays
-} from '@/lib/timeRangePricing'
 import {
   formatToolExecutionMetadataJson,
   toolAttemptCount,
@@ -64,137 +60,6 @@ function DetailRow({
       <dt>{label}</dt>
       <dd>{value}</dd>
     </div>
-  )
-}
-
-const BILLING_ITEM_LABELS: Record<string, { zh: string; en: string }> = {
-  input_tokens: { zh: '输入 Token', en: 'Input tokens' },
-  output_tokens: { zh: '输出 Token', en: 'Output tokens' },
-  cached_input_tokens: { zh: '缓存读取', en: 'Cache read' },
-  reasoning_tokens: { zh: '推理 / 思考 Token', en: 'Reasoning tokens' },
-  input: { zh: '输入 Token', en: 'Input tokens' },
-  output: { zh: '输出 Token', en: 'Output tokens' },
-  cached_input: { zh: '缓存读取', en: 'Cache read' },
-  reasoning: { zh: '推理 / 思考 Token', en: 'Reasoning tokens' },
-  cache_write_5m: { zh: '缓存写入（5 分钟）', en: 'Cache write (5m)' },
-  cache_write_1h: { zh: '缓存写入（1 小时）', en: 'Cache write (1h)' },
-  grounding: { zh: '联网搜索', en: 'Web search' },
-  web_search: { zh: '联网搜索', en: 'Web search' }
-}
-
-function billingQuantityText(item: LogBillingItem, copy: (zh: string, en: string) => string) {
-  const unit = item.unit === 'calls' ? copy('次调用', 'calls') : copy('Token', 'tokens')
-  return `${formatNumber(item.quantity)} ${unit}`
-}
-
-function billingPriceUnitText(item: LogBillingItem, copy: (zh: string, en: string) => string) {
-  if (item.price_unit === '1K_calls') return copy('/ 1,000 次调用', '/ 1K calls')
-  if (item.price_unit === '1M_tokens' || (item.unit === 'tokens' && !item.price_unit)) {
-    return copy('/ 100 万 Token', '/ 1M tokens')
-  }
-  return item.price_unit ? `/ ${item.price_unit}` : `/${item.unit}`
-}
-
-function billingRateText(item: LogBillingItem, copy: (zh: string, en: string) => string) {
-  const rate = item.unit_price_usd ?? item.unit_price_usd_per_1m ?? 0
-  const exact = item.unit_price_usd_exact ?? item.unit_price_usd_per_1m_exact
-  return `${formatDetailedUsd(rate, exact)} ${billingPriceUnitText(item, copy)}`
-}
-
-function BillingBreakdownPanel({
-  billing,
-  copy,
-  locale
-}: {
-  billing: LogBillingBreakdown | null
-  copy: (zh: string, en: string) => string
-  locale: 'zh' | 'en'
-}) {
-  const hasItems = Boolean(billing?.items?.length)
-  return (
-    <section className="request-detail-billing" aria-label={copy('计费明细', 'Billing breakdown')}>
-      <div className="request-detail-section-heading">
-        <Text size={300} weight="semibold">
-          {copy('计费明细', 'Billing breakdown')}
-        </Text>
-        <Text size={200} className="request-detail-muted">
-          {billing
-            ? copy(
-                '结算时保存的价格快照，不按当前目录重新计价。',
-                'Settlement price snapshot; never re-rated against the current catalog.'
-              )
-            : copy('暂无计费明细', 'Billing details unavailable')}
-        </Text>
-      </div>
-      {billing?.price_time_range ? (
-        <p className="request-detail-rate-note">
-          {copy('命中分时价格：', 'Matched time-based price: ')}
-          {formatPriceTimeRangeName(billing.price_time_range.name, locale)} ·{' '}
-          {formatPriceWeekdays(billing.price_time_range.weekdays ?? [], locale)} ·{' '}
-          {formatPriceTimeRange({
-            startMinute: billing.price_time_range.start_minute,
-            endMinute: billing.price_time_range.end_minute,
-            timeZone: `${billing.price_time_range.time_zone}${billing.price_time_range.utc_offset ? ` (${billing.price_time_range.utc_offset})` : ''}`,
-            locale
-          })}
-        </p>
-      ) : null}
-      {hasItems && billing ? (
-        <>
-          <dl className="request-detail-receipt">
-            {billing.items.map(item => {
-              const label = BILLING_ITEM_LABELS[item.item_id]
-              return (
-                <div className="request-detail-receipt-row" key={item.item_id}>
-                  <dt>
-                    <span className="request-detail-receipt-label">
-                      {label ? copy(label.zh, label.en) : item.item_id}
-                    </span>
-                    <span className="request-detail-receipt-meta">
-                      {billingQuantityText(item, copy)} · {copy('官方单价', 'Official rate')}{' '}
-                      {billingRateText(item, copy)}
-                    </span>
-                    <span className="request-detail-receipt-meta">
-                      {copy('原价金额', 'Original amount')}{' '}
-                      {formatDetailedUsd(item.original_cost_usd, item.original_cost_usd_exact)}
-                    </span>
-                  </dt>
-                  <dd>
-                    <span className="request-detail-receipt-meta">{copy('金额', 'Amount')}</span>
-                    <strong>{formatDetailedUsd(item.cost_usd, item.cost_usd_exact)}</strong>
-                  </dd>
-                </div>
-              )
-            })}
-          </dl>
-          <dl className="request-detail-billing-totals">
-            <div>
-              <dt>{copy('合计', 'Total')}</dt>
-              <dd>
-                {formatDetailedUsd(billing.original_cost_usd, billing.original_cost_usd_exact)}
-              </dd>
-            </div>
-            <div>
-              <dt>{copy('小计', 'Subtotal')}</dt>
-              <dd>{formatDetailedUsd(billing.subtotal_usd, billing.subtotal_usd_exact)}</dd>
-            </div>
-            <div className="request-detail-billing-total">
-              <dt>{copy('实际扣费', 'Actual charge')}</dt>
-              <dd>{formatDetailedUsd(billing.charged_cost_usd, billing.charged_cost_usd_exact)}</dd>
-            </div>
-          </dl>
-        </>
-      ) : (
-        <p className="request-detail-muted">
-          {billing && billing.charged_cost_usd === 0
-            ? copy(
-                '本次请求没有产生可计费用量，实际扣费为 $0.00。',
-                'This request produced no billable usage and was charged $0.00.'
-              )
-            : copy('此请求暂无计费明细。', 'Billing details are unavailable for this request.')}
-        </p>
-      )}
-    </section>
   )
 }
 
@@ -736,6 +601,8 @@ function RouteTracePanel({
 
 export function LlmRequestDetailDrawer({
   open,
+  roleLabel,
+  lyraAttemptStatus,
   log,
   loading,
   error,
@@ -744,6 +611,8 @@ export function LlmRequestDetailDrawer({
   onCopySnippet
 }: {
   open: boolean
+  roleLabel?: string
+  lyraAttemptStatus?: LyraAttempt['status']
   log: LlmRequestLogDetail | null
   loading: boolean
   error: string | null
@@ -751,7 +620,7 @@ export function LlmRequestDetailDrawer({
   onRetry: () => void
   onCopySnippet: (text: string) => void
 }) {
-  const { copy, locale } = useI18n()
+  const { copy } = useI18n()
   const [idCopyResult, setIdCopyResult] = useState<{ id: string; ok: boolean } | null>(null)
   const currentIdCopyResult = idCopyResult?.id === log?.id ? idCopyResult : null
 
@@ -763,6 +632,7 @@ export function LlmRequestDetailDrawer({
   }
 
   const failureStatus = log && !log.ok ? llmRequestFailureStatus(log.error_code) : null
+  const attemptStatus = lyraAttemptStatus ? executionStatus(lyraAttemptStatus, copy) : null
 
   return (
     <OverlayDrawer
@@ -783,6 +653,7 @@ export function LlmRequestDetailDrawer({
             <div className="request-detail-heading">
               <Text size={200} className="request-detail-muted">
                 {copy('请求详情', 'Request detail')}
+                {roleLabel && ` · ${roleLabel}`}
               </Text>
               <Text as="h2" size={500} weight="semibold">
                 {log?.model ?? copy('正在加载', 'Loading')}
@@ -823,8 +694,11 @@ export function LlmRequestDetailDrawer({
                 />
               </div>
               <div className="request-detail-status">
-                <Badge appearance="tint" color={log.ok ? 'success' : 'danger'}>
-                  {log.ok ? copy('成功', 'Success') : copy('失败', 'Failed')}
+                <Badge
+                  appearance="tint"
+                  color={attemptStatus?.color ?? (log.ok ? 'success' : 'danger')}>
+                  {attemptStatus?.label ??
+                    (log.ok ? copy('成功', 'Success') : copy('失败', 'Failed'))}
                 </Badge>
                 <Text size={200} className="request-detail-muted">
                   {formatBrowserDateTime(log.time)}
@@ -967,6 +841,12 @@ export function LlmRequestDetailDrawer({
                     value={formatNumber(log.tokens.reasoning)}
                     muted={log.tokens.reasoning === 0}
                   />
+                  {(log.tokens.cache_write ?? 0) > 0 ? (
+                    <DetailRow
+                      label={copy('缓存写入', 'Cache write')}
+                      value={formatNumber(log.tokens.cache_write ?? 0)}
+                    />
+                  ) : null}
                   {(log.tokens.cache_write_5m ?? 0) > 0 ? (
                     <DetailRow
                       label={copy('缓存写入（5 分钟）', 'Cache write (5m)')}
@@ -983,8 +863,8 @@ export function LlmRequestDetailDrawer({
               </section>
               <BillingBreakdownPanel
                 billing={log.billing}
-                copy={copy}
-                locale={locale === 'zh' ? 'zh' : 'en'}
+                lyraChild={Boolean(log.lyra_execution_id)}
+                pending={log.billing_status === 'waiting_bill'}
               />
               <ToolUsagePanel
                 facts={log.tool_facts}
@@ -992,10 +872,12 @@ export function LlmRequestDetailDrawer({
                 llmBillingStatus={log.billing_status}
                 copy={copy}
               />
-              <RouteTracePanel key={log.id} trace={log.route_trace} copy={copy} />
+              {(!log.lyra_execution_id || log.route_trace) && (
+                <RouteTracePanel key={`trace:${log.id}`} trace={log.route_trace} copy={copy} />
+              )}
 
               <ProviderUsagePanel
-                key={log.id}
+                key={`usage:${log.id}`}
                 exactJson={log.provider_usage_json}
                 usage={log.provider_usage}
               />

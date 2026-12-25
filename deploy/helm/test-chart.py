@@ -204,6 +204,30 @@ class IndependentChartTests(unittest.TestCase):
                 if expected == "gateway-only":
                     self.assertFalse(any(kind == "PersistentVolumeClaim" for kind, _ in objects))
 
+    def test_lyra_content_capture_is_opt_in_and_shared(self):
+        engine_key = "content_capture_ttl_seconds"
+        control_key = "lyra_content_capture_ttl_seconds"
+        defaults = render()
+        self.assertNotIn(engine_key, configuration(defaults, "gateway")["engine"])
+        self.assertNotIn(control_key, configuration(defaults, "control-plane")["data"])
+        for layout in ("split", "all", "gateway-only"):
+            item = values()
+            item.update(layout=layout, engine={"contentCaptureTTLSeconds": 86400})
+            objects = render(item)
+            data = configuration(objects, "control-plane")["data"]
+            gateway = configuration(objects, "gateway")
+            if layout == "gateway-only":
+                self.assertNotIn(control_key, data)
+                self.assertNotIn("engine", gateway)
+                continue
+            config = configuration(objects, "gateway", "engine.yaml") if layout == "split" else gateway
+            self.assertEqual(config["engine"][engine_key], 86400)
+            self.assertEqual(data[control_key], 86400)
+        for invalid in (-1, 1.5, 86401, True):
+            item = values()
+            item["engine"] = {"contentCaptureTTLSeconds": invalid}
+            render(item, failure=True)
+
     def test_tool_candidate_limit_only_goes_to_the_engine(self):
         key = "composition_tool_candidate_max_output_tokens"
         self.assertEqual(configuration(render(), "gateway")["engine"][key], 2048)

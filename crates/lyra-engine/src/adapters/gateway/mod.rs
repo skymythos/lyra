@@ -87,6 +87,9 @@ impl GatewayInvoker {
             return Err(output::error("gateway invocation identity is incomplete"));
         }
         let body = request::build(invocation)?;
+        if let Some(capture) = &invocation.content_capture {
+            capture.record_request(&body);
+        }
         let path = match request::protocol(invocation) {
             "openai_chat_completions" => "/v1/chat/completions",
             "openai_responses" => "/v1/responses",
@@ -283,9 +286,11 @@ fn parse_json(raw: &[u8], invocation: &Invocation, provider: String) -> Invocati
     let responses = invocation.protocol == "openai_responses";
     let incomplete_details =
         (responses && value["status"] == "incomplete").then(|| value["incomplete_details"].clone());
+    let tool = output::tool_output(&value, &invocation.protocol);
     let mut response = ModelResponse {
         output: content,
         reasoning,
+        has_native_tool_output: invocation.allow_native_tools && tool,
         output_limit_reached: output_limit_reached(&value, &invocation.protocol),
         responses_incomplete_details: incomplete_details,
         usage: Usage {
@@ -294,13 +299,12 @@ fn parse_json(raw: &[u8], invocation: &Invocation, provider: String) -> Invocati
         },
         ..Default::default()
     };
-    let tool = output::tool_output(&value, &invocation.protocol);
     let mut error = if responses && (value["status"] == "failed" || !value["error"].is_null()) {
         Some(output::error("provider response failed"))
     } else {
         (response.output.trim().is_empty()
             && response.responses_incomplete_details.is_none()
-            && !(invocation.allow_native_tools && tool))
+            && !response.has_native_tool_output)
             .then(|| output::error("provider response has no assistant output"))
     };
     if matches!(invocation.role.as_str(), "answer" | "synthesizer") && error.is_none() {

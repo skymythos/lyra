@@ -1,15 +1,17 @@
 //! Bounded rolling scheduling; errors and quorum cutoff first cancel and then collect usage from all started attempts.
-use super::runner::{Stage, build_invocation, validate_citations};
+use super::content::CandidateIdentity;
+use super::runner::{Stage, build_invocation, invoke_model, validate_citations};
 use super::validation::{generated_protocol, search_requested};
 use super::*;
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 const TOOL_CANDIDATE_INSTRUCTION: &str = "Give brief advice about the next tool decision and its necessary arguments. If no tool is needed, say so briefly. You have no tools. Do not simulate calls or results, restate the conversation, or write the final answer.";
 
 #[derive(Default)]
 pub(crate) struct PanelResult {
     pub outputs: Vec<String>,
+    pub content_candidates: Vec<CandidateIdentity>,
     pub citations: Vec<Citation>,
     pub degraded: bool,
 }
@@ -19,6 +21,11 @@ struct PanelOutcome {
     searched: bool,
     tool_candidate: bool,
     outcome: InvocationOutcome,
+    capture: Option<Arc<InvocationContent>>,
+}
+struct PanelOutput {
+    output: String,
+    source: Option<CandidateIdentity>,
 }
 struct PanelJob {
     index: usize,
@@ -28,7 +35,7 @@ struct PanelJob {
 struct Panels {
     pending: FuturesUnordered<BoxFuture<'static, PanelOutcome>>,
     context: RunContext,
-    outputs: Vec<Option<String>>,
+    outputs: Vec<Option<PanelOutput>>,
     citations: Vec<Citation>,
     failed: bool,
     output_limit_missing: bool,
@@ -41,7 +48,7 @@ impl Panels {
         Self {
             pending: FuturesUnordered::new(),
             context: ctx.child(),
-            outputs: vec![None; count],
+            outputs: (0..count).map(|_| None).collect(),
             citations: Vec::new(),
             failed: false,
             output_limit_missing: false,
@@ -87,10 +94,9 @@ impl Engine {
         if let Some(error) = ctx.error() {
             return Err(error);
         }
-        let mut outputs = state
-            .outputs
-            .iter()
-            .filter_map(Clone::clone)
+        let mut outputs = std::mem::take(&mut state.outputs)
+            .into_iter()
+            .flatten()
             .collect::<Vec<_>>();
         self.search_replacement(ctx, execution, r, &mut state, &mut outputs)
             .await?;
@@ -100,11 +106,17 @@ impl Engine {
         if outputs.len() < r.plan.quorum {
             return Err(EngineError::QuorumNotMet);
         }
-        Ok(PanelResult {
-            outputs,
+        let mut result = PanelResult {
+            outputs: Vec::with_capacity(outputs.len()),
             citations: state.citations,
             degraded: state.failed,
-        })
+            ..PanelResult::default()
+        };
+        for entry in outputs {
+            result.outputs.push(entry.output);
+            result.content_candidates.extend(entry.source);
+        }
+        Ok(result)
     }
     async fn panel_waves(
         &self,
@@ -226,15 +238,17 @@ impl Engine {
             state.context.clone()
         };
         let invoker = self.invoker.clone();
+        let capture = invocation.content_capture.clone();
         state.pending.push(
             async move {
-                let outcome = invoker.invoke(invoke_ctx, invocation).await;
+                let outcome = invoke_model(invoker.as_ref(), invoke_ctx, invocation).await;
                 PanelOutcome {
                     index: job.index,
                     id: job.id,
                     searched: search,
                     tool_candidate,
                     outcome,
+                    capture,
                 }
             }
             .boxed(),
@@ -251,8 +265,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         if p.tool_candidate
             && p.outcome.error.is_none()
-            && (p.outcome.response.output.trim().is_empty()
-                || p.outcome.response.output_limit_reached
+            && (p.outcome.response.output_limit_reached
                 || p.outcome.response.responses_incomplete_details.is_some())
         {
             p.outcome.error = Some(EngineError::Invocation(
@@ -280,12 +293,19 @@ impl Engine {
         }
         self.finish_attempt(ctx, e, &p.id, &p.outcome).await?;
         if p.outcome.error.is_none() {
-            state.outputs[p.index] = Some(p.outcome.response.output)
+            state.outputs[p.index] = Some(self.panel_output(p.outcome.response.output, p.capture));
         }
         if search_requested(r) && p.index == r.plan.search.primary_panel_index {
             state.search_resolved = true
         }
         Ok(())
+    }
+    fn panel_output(&self, output: String, capture: Option<Arc<InvocationContent>>) -> PanelOutput {
+        let source = capture.map(|capture| {
+            self.record_content(&capture, &output, None, &[], &[]);
+            capture.candidate()
+        });
+        PanelOutput { output, source }
     }
     async fn drain_panels(
         &self,
@@ -313,7 +333,11 @@ impl Engine {
         r: &RunRequest,
         state: &mut Panels,
     ) -> Result<(), EngineError> {
-        let budget = r.plan.budget.max_attempts.saturating_sub(2);
+        let budget = r
+            .plan
+            .budget
+            .max_attempts
+            .saturating_sub(r.plan.verification_rounds + 1);
         let mut started = r.plan.panel_models.len();
         while state.succeeded() < r.plan.quorum && started < budget {
             let indexes = state
@@ -359,7 +383,7 @@ impl Engine {
         e: &mut Execution,
         r: &RunRequest,
         state: &mut Panels,
-        outputs: &mut Vec<String>,
+        outputs: &mut Vec<PanelOutput>,
     ) -> Result<(), EngineError> {
         if r.plan.mode == PLAN_MODE_ACCURACY_RESEARCH_V2
             || !search_requested(r)
@@ -400,7 +424,8 @@ impl Engine {
         } else {
             ctx.clone()
         };
-        let mut outcome = self.invoker.invoke(invoke_ctx, invocation).await;
+        let capture = invocation.content_capture.clone();
+        let mut outcome = invoke_model(self.invoker.as_ref(), invoke_ctx, invocation).await;
         let invalid = outcome.error.is_some()
             || validate_citations(
                 &outcome.response.citations,
@@ -421,7 +446,7 @@ impl Engine {
                 return Err(EngineError::SearchFailed);
             }
         } else {
-            outputs.push(outcome.response.output);
+            outputs.push(self.panel_output(outcome.response.output, capture));
             state.citations = outcome.response.citations
         }
         Ok(())
