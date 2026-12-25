@@ -129,11 +129,12 @@ func lyraSettlementCacheLines(usage *logRow, reservation *SupplyReservation) ([]
 				{itemID: "cache_write_1h", quantity: usage.CacheWrite1hTokens, price: reservation.EmployeeCacheWrite1hPrice, separatelySettled: true},
 			}, write == 0 && reservation.EmployeeCacheWrite5mPrice != nil && reservation.EmployeeCacheWrite1hPrice != nil
 		case "openai_responses":
+			ok := usage.CacheWrite5mTokens == 0 && usage.CacheWrite1hTokens == 0 && write12h == write-write30m &&
+				reservation.EmployeeCacheWrite30mPrice != nil && reservation.EmployeeCacheWrite12hPrice != nil
 			return []lyraSettlementLine{
 				{itemID: "cache_write_30m", quantity: write30m, price: reservation.EmployeeCacheWrite30mPrice, separatelySettled: true},
 				{itemID: "cache_write_12h", quantity: write12h, price: reservation.EmployeeCacheWrite12hPrice, separatelySettled: true},
-			}, usage.CacheWrite5mTokens == 0 && usage.CacheWrite1hTokens == 0 && write12h == write-write30m &&
-				reservation.EmployeeCacheWrite30mPrice != nil && reservation.EmployeeCacheWrite12hPrice != nil
+			}, ok
 		}
 	case "flat_total_v1":
 		ok := reservation.ContractVersion == 2 && reservation.UpstreamProtocol != nil && *reservation.UpstreamProtocol == "openai_chat_completions" &&
