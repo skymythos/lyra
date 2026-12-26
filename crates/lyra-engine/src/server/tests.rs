@@ -487,39 +487,30 @@ async fn composition_responses_invalid_tool_rejection_matches_json_and_sse() {
 }
 
 #[test]
-fn composition_tool_candidates_use_projected_supply_and_key_limits() {
+fn composition_tools_preserve_explicit_and_omitted_output_limits() {
     let context = json!({
         "provider_id":"p","request_id":"r","delegation":"cap",
-        "authorized_models":["smaller","larger","legacy","synth"],
-        "max_output_tokens":512,
-        "model_metadata":{
-            "smaller":{"max_output_tokens":128},"larger":{"max_output_tokens":8192},
-            "legacy":{"max_output_tokens":0},"synth":{"max_output_tokens":16384}
-        },
-        "model_protocols":{
-            "smaller":["openai_responses"],"larger":["openai_responses"],
-            "legacy":["openai_responses"],"synth":["openai_responses"]
-        },
+        "authorized_models":["candidate","synth"],
+        "model_metadata":{"candidate":{"max_output_tokens":8192},"synth":{"max_output_tokens":16384}},
+        "model_protocols":{"candidate":["openai_responses"],"synth":["openai_responses"]},
         "configuration":{"lyra_enabled":true,"lyra_models_raw":
-            r#"{"lyra/team":{"version":1,"source":"custom","candidate_models":["smaller","larger","legacy"],"synthesizer_model":"synth"}}"#
+            r#"{"lyra/team":{"version":1,"source":"custom","candidate_models":["candidate"],"synthesizer_model":"synth"}}"#
         }
     });
-    let root = json!({"model":"lyra/team","input":"hi","max_output_tokens":64,
-        "tools":[{"type":"function","name":"lookup","parameters":{}}]});
     let headers = axum::http::HeaderMap::new();
-    let run = prepare::prepare("/v1/responses", &headers, &context, root, false)
-        .unwrap()
-        .run;
-    assert_eq!(run.tool_candidate_output_limits.len(), 2);
-    assert_eq!(run.tool_candidate_output_limits["smaller"], 128);
-    assert_eq!(run.tool_candidate_output_limits["larger"], 512);
-    assert_eq!(run.max_output_tokens, 64);
-    assert!(
-        serde_json::to_value(run)
+    for limit in [None, Some(4096)] {
+        let mut root = json!({"model":"lyra/team","input":"hi",
+            "tools":[{"type":"function","name":"lookup","parameters":{}}]});
+        if let Some(tokens) = limit {
+            root["max_output_tokens"] = json!(tokens);
+        }
+        let run = prepare::prepare("/v1/responses", &headers, &context, root, false)
             .unwrap()
-            .get("tool_candidate_output_limits")
-            .is_none()
-    );
+            .run;
+        assert_eq!(run.max_output_tokens, limit.unwrap_or_default());
+        assert_eq!(run.use_model_output_defaults, limit.is_none());
+        assert_eq!(run.native_request["max_output_tokens"].as_i64(), limit);
+    }
 }
 
 #[test]

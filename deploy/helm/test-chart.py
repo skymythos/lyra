@@ -228,24 +228,25 @@ class IndependentChartTests(unittest.TestCase):
             item["engine"] = {"contentCaptureTTLSeconds": invalid}
             render(item, failure=True)
 
-    def test_tool_candidate_limit_only_goes_to_the_engine(self):
+    def test_deprecated_tool_candidate_limit_is_ignored(self):
         key = "composition_tool_candidate_max_output_tokens"
-        self.assertEqual(configuration(render(), "gateway")["engine"][key], 2048)
-        for layout, limit in (("all", 512), ("split", 0), ("gateway-only", 777)):
+        legacy_key = "compositionToolCandidateMaxOutputTokens"
+        for layout in ("all", "split", "gateway-only"):
             item = values()
-            item.update(layout=layout, engine={"compositionToolCandidateMaxOutputTokens": limit})
-            objects = render(item)
-            gateway = configuration(objects, "gateway")
-            if layout == "all":
-                self.assertEqual(gateway["engine"][key], limit)
-            else:
-                self.assertNotIn("engine", gateway)
-                if layout == "split":
-                    self.assertEqual(configuration(objects, "gateway", "engine.yaml")["engine"][key], limit)
-        for invalid in (-1, 1.5, 4294967296):
-            item = values()
-            item["engine"] = {"compositionToolCandidateMaxOutputTokens": invalid}
-            render(item, failure=True)
+            item["layout"] = layout
+            defaults = render(item)
+            self.assertNotIn(key, json.dumps(list(defaults.values())))
+            for limit in (0, 512, 4294967295):
+                with self.subTest(layout=layout, limit=limit):
+                    item["engine"] = {legacy_key: limit}
+                    objects = render(item)
+                    self.assertNotIn(key, json.dumps(list(objects.values())))
+                    self.assertNotIn(legacy_key, json.dumps(list(objects.values())))
+                    self.assertEqual(objects, defaults)
+            for invalid in (-1, 1.5, 4294967296, True, "512"):
+                with self.subTest(layout=layout, invalid=invalid):
+                    item["engine"] = {legacy_key: invalid}
+                    self.assertIn(legacy_key, render(item, failure=True))
 
     def test_configuration_change_updates_probe_port_and_pod_checksum(self):
         item = values()

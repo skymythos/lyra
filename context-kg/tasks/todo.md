@@ -7,6 +7,20 @@ tags: [tasks, review]
 
 # Lyra tasks and reviews / Lyra 任务与验收
 
+## Composition output limits / 组合模型输出上限
+
+### English
+
+- [x] Use the same output limits for composition calls with and without tools. Accept legacy candidate limits without applying them.
+- [x] Verify requests at the test supplier in both deployment layouts. The two models used their individual limits of 8192 and 4096 when the caller omitted the limit. Both received 3072 when specified.
+- [x] Compare captured requests with reservation records in one live execution with tools. Both candidates and the synthesizer preserved the requested 4096.
+
+### 中文
+
+- [x] 带工具和不带工具的组合请求遵循同一输出上限规则。兼容旧配置，停用额外的候选上限。
+- [x] 在两种部署模式下核对测试供应商收到的请求。调用方未设置上限时，两个模型分别使用各自的 8192 和 4096。指定 3072 时，两者均收到 3072。
+- [x] 在一次带工具的真实调用中比对请求快照和预留记录。两个候选模型和合成模型均保留了调用方指定的 4096。
+
 ## Composition call content / 组合调用内容
 
 ### English

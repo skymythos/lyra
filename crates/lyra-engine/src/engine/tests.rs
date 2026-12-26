@@ -1229,23 +1229,20 @@ async fn v9_composition_continuation_only_runs_bound_synthesizer() {
     }
 }
 #[tokio::test]
-async fn v9_tool_candidate_limits_preserve_lower_budgets_and_synthesizer_request() {
-    for (tools, configured, requested, model_limit, candidate_limit) in [
-        (true, 2048, 0, Some(8192), 2048),
-        (true, 2048, 64, Some(8192), 64),
-        (true, 2048, 0, Some(128), 128),
-        (true, 300, 8192, None, 300),
-        (true, 2048, 0, None, 0),
-        (true, 0, 8192, Some(8192), 8192),
-        (false, 2048, 8192, Some(8192), 8192),
+async fn v9_composition_preserves_output_budgets_with_and_without_tools() {
+    for (tools, requested) in [
+        (true, 4096),
+        (true, 64),
+        (true, 0),
+        (false, 4096),
+        (false, 0),
     ] {
-        let mut request = v9(composition(1));
+        let mut request = v9(composition(2));
         request.max_output_tokens = requested;
         request.use_model_output_defaults = requested == 0;
-        request.tool_candidate_output_limits = model_limit
-            .into_iter()
-            .map(|limit| ("model-0".into(), limit))
-            .collect();
+        if requested > 0 {
+            request.native_request["max_completion_tokens"] = json!(requested);
+        }
         if !tools {
             request
                 .native_request
@@ -1257,24 +1254,20 @@ async fn v9_tool_candidate_limits_preserve_lower_budgets_and_synthesizer_request
         let (engine, _) = engine(move |_, invocation| {
             let native = native.clone();
             async move {
+                assert_eq!(invocation.max_output_tokens, requested);
+                assert_eq!(invocation.use_model_output_defaults, requested == 0);
                 if invocation.role == Role::Panel {
-                    assert_eq!(invocation.max_output_tokens, candidate_limit);
-                    assert_eq!(invocation.use_model_output_defaults, candidate_limit == 0);
                     assert_eq!(invocation.instruction.contains("next tool decision"), tools);
                     assert!(invocation.native_request.is_null());
                 } else {
                     assert_eq!(invocation.role, Role::Synthesizer);
                     assert_eq!(invocation.native_request, native);
-                    assert_eq!(invocation.max_output_tokens, requested);
-                    assert_eq!(invocation.use_model_output_defaults, requested == 0);
-                    assert_eq!(invocation.panel_outputs, ["ok"]);
+                    assert_eq!(invocation.panel_outputs, ["ok", "ok"]);
                 }
                 response("ok")
             }
         });
-        let engine = engine
-            .with_client_session_store(Arc::new(ClientStore::default()))
-            .with_composition_tool_candidate_max_output_tokens(configured);
+        let engine = engine.with_client_session_store(Arc::new(ClientStore::default()));
         assert_eq!(engine.run(RunContext::default(), request).await.error, None);
     }
 }
