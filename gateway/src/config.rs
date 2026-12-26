@@ -177,7 +177,8 @@ struct Engine {
     shutdown_timeout: Option<String>,
     #[serde(default)]
     content_capture_ttl_seconds: u32,
-    composition_tool_candidate_max_output_tokens: Option<u32>,
+    #[serde(rename = "composition_tool_candidate_max_output_tokens")]
+    _legacy_tool_candidate_limit: Option<u32>,
     version_url: Option<String>,
     catalog_token_file: PathBuf,
     report_token_file: PathBuf,
@@ -562,11 +563,6 @@ impl Engine {
         let report_outbox_dir = source.resolve_path("engine.report_dir", report_dir)?;
         Ok(lyra_engine::config::Config {
             content_capture_ttl_seconds: self.content_capture_ttl_seconds,
-            composition_tool_candidate_max_output_tokens: self
-                .composition_tool_candidate_max_output_tokens
-                .unwrap_or(
-                    lyra_engine::config::DEFAULT_COMPOSITION_TOOL_CANDIDATE_MAX_OUTPUT_TOKENS,
-                ),
             platform_version_url,
             platform_token: source.token("engine.catalog_token_file", &self.catalog_token_file)?,
             execution_report_url,

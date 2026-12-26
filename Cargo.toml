@@ -5,7 +5,7 @@ exclude = ["tools/usage-outbox-migrate"]
 resolver = "3"
 
 [workspace.package]
-version = "1.0.0-ALPHA.1"
+version = "1.0.0-ALPHA.2"
 
 [profile.release]
 codegen-units = 1

@@ -26,12 +26,15 @@ Both layouts use `control_plane.base_url` for version lookups and execution repo
   carry the full conversation and original tool call IDs. The engine binds the synthesizer
   to the session. It reads `X-Lyra-Session-ID`, or `X-Claude-Code-Session-ID` for Messages
   and `Session-ID` for Responses. Stateful Responses lookup and `previous_response_id` are unsupported.
-- **Candidate output.** In the first native client-tool turn, `engine.composition_tool_candidate_max_output_tokens`
-  (Helm `engine.compositionToolCandidateMaxOutputTokens`) defaults to 2048 for non-search
-  candidates. A value of 0 disables this cap. The engine respects the caller and known model/key limits.
-  If those limits are unspecified, it uses the supply defaults. The synthesizer and tool
-  continuations keep their own budgets. Empty and truncated suggestions are excluded
-  from the valid candidate count and their usage is still reported.
+- **Output limits.** Composition forwards the caller's output limit unchanged to each
+  candidate and the synthesizer, including on requests with tools. If the caller omits
+  the limit, the gateway uses the maximum output tokens configured for each model's
+  selected provider offer. The deprecated
+  `engine.composition_tool_candidate_max_output_tokens` and Helm
+  `engine.compositionToolCandidateMaxOutputTokens` settings are accepted for compatibility
+  but have no effect. Empty suggestions are excluded from the valid candidate count. On the
+  first native client-tool turn, truncated or incomplete non-search suggestions are also
+  excluded. Their usage is still reported.
 - **Structured output.** Strict Responses Composition keeps candidate notes separate from
   the original conversation and preserves the declared JSON Schema. For a tool-free object
   with a single string field, synthesis can be prompted to populate that field directly.

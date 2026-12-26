@@ -24,6 +24,7 @@ from upgrade_lyra import migration_sql, TABLES
 PROTOCOLS = ["openai_chat_completions", "openai_responses", "anthropic_messages"]
 PATHS = ["/v1/chat/completions", "/v1/responses", "/v1/messages"]
 SECOND_MODEL = "lyra-e2e-second"
+OUTPUT_LIMITS = {fixture.MODEL_SLUG: 4096, SECOND_MODEL: 8192}
 INCOMPLETE_INPUT = "Exercise the output token limit"
 TOOL_NAME = "fixture_lookup"
 TOOL_ID = "call_fixture"
@@ -175,7 +176,7 @@ def make_offer(public, admin, model, provider, offer_id=None, protocols=PROTOCOL
         **({"id": offer_id} if offer_id else {}), "model_id": model["id"], "provider_id": provider["id"],
         "upstream_model": "supplier-" + model["slug"], "input_price": "1", "output_price": "2",
         "cached_input_price": "0.5", "weight": 1, "protocols": protocols,
-        "max_input_tokens": 128000, "max_output_tokens": 4096, "enabled": True,
+        "max_input_tokens": 128000, "max_output_tokens": OUTPUT_LIMITS[model["slug"]], "enabled": True,
     }, admin)
 
 
@@ -333,6 +334,8 @@ def assert_composition_tool_roundtrips(gateway, pg, secret):
         for stream in (False, True):
             headers = {session_header: str(uuid.uuid4()), "X-Request-ID": str(uuid.uuid4())}
             request = {**body, "model": "lyra/team", "stream": stream}
+            if responses and stream:
+                request["max_output_tokens"] = 3072
             before = len(Supplier.calls)
             status, _, raw = call_wire(gateway, secret, path, request, headers)
             fixture.check(status == 200, f"native tool request failed: {raw!r}")
@@ -340,6 +343,12 @@ def assert_composition_tool_roundtrips(gateway, pg, secret):
             members = [member for _, member in Supplier.calls[before:]]
             fixture.check(len(members) == 2 and not members[0].get("tools") and members[1]["tools"] == body["tools"],
                           "candidate received native tools or the synthesizer lost tool declarations")
+            requested = request.get("max_output_tokens" if responses else "max_tokens")
+            for upstream_path, member in Supplier.calls[before:]:
+                slug = member["model"].removeprefix("supplier-")
+                expected = requested if requested is not None else OUTPUT_LIMITS[slug]
+                actual = member.get("max_output_tokens" if upstream_path.endswith("/responses") else "max_tokens")
+                fixture.check(actual == expected, f"{slug} received output limit {actual}, expected {expected}")
             synth = members[1]["model"]
             if stream:
                 frames = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith(b"data: ")]

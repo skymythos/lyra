@@ -215,19 +215,6 @@ impl Engine {
                 .is_some_and(|tools| !tools.is_empty());
         if tool_candidate {
             invocation.instruction = TOOL_CANDIDATE_INSTRUCTION.into();
-            let configured_limit = i64::from(self.composition_tool_candidate_max_output_tokens);
-            let request_limit = invocation.max_output_tokens;
-            let model_limit = r.tool_candidate_output_limits.get(&stage.model).copied();
-            let existing_limit = model_limit
-                .into_iter()
-                .chain((request_limit > 0).then_some(request_limit))
-                .min();
-            if configured_limit > 0
-                && let Some(limit) = existing_limit
-            {
-                invocation.max_output_tokens = configured_limit.min(limit);
-                invocation.use_model_output_defaults = false;
-            }
         }
         self.start(ctx, e, &invocation).await?;
         let invoke_ctx = if search && r.plan.search.attempt_timeout_ms > 0 {

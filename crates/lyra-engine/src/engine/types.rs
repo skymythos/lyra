@@ -381,8 +381,6 @@ pub struct RunRequest {
     #[serde(skip)]
     pub(crate) auto_protocol_limits: Option<BTreeMap<String, Vec<AutoOfferLimits>>>,
     #[serde(skip)]
-    pub(crate) tool_candidate_output_limits: BTreeMap<String, i64>,
-    #[serde(skip)]
     pub(crate) capture_api_key_id: Option<u64>,
     #[serde(skip)]
     pub(crate) capture_original_request: Option<Arc<Value>>,

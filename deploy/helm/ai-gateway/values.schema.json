@@ -111,7 +111,7 @@
     "gateway": {"type": "object", "additionalProperties": false, "properties": {"resources": {"type": "object"}, "logLevel": {"type": "string", "minLength": 1}, "otlpTracesEndpoint": {"type": "string"}, "instancePrefix": {"type": "string"}, "maxExecutions": {"type": "integer", "minimum": 1}}},
     "engine": {"type": "object", "additionalProperties": false, "properties": {
       "contentCaptureTTLSeconds": {"type": "integer", "minimum": 0, "maximum": 86400},
-      "compositionToolCandidateMaxOutputTokens": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+      "compositionToolCandidateMaxOutputTokens": {"type": "integer", "minimum": 0, "maximum": 4294967295, "deprecated": true, "description": "Accepted for compatibility and ignored."},
       "resources": {"type": "object"}, "logLevel": {"type": "string", "minLength": 1}, "otlpTracesEndpoint": {"type": "string"}
     }},
     "layout": {"enum": ["", "all", "split", "gateway-only"]},

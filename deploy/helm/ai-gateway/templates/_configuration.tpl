@@ -12,7 +12,6 @@ report_dir: /var/lib/lyra-engine/reports
 {{- with .Values.engine.contentCaptureTTLSeconds }}
 content_capture_ttl_seconds: {{ . | int64 }}
 {{- end }}
-composition_tool_candidate_max_output_tokens: {{ .Values.engine.compositionToolCandidateMaxOutputTokens | int64 }}
 {{- end -}}
 
 {{- define "ai-gateway.remoteSecrets" -}}

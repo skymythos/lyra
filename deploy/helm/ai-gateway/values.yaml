@@ -81,7 +81,6 @@ gateway:
     limits: {cpu: "2", memory: 1Gi}
 engine:
   contentCaptureTTLSeconds: 0
-  compositionToolCandidateMaxOutputTokens: 2048
   logLevel: info
   otlpTracesEndpoint: ""
   resources:

@@ -263,24 +263,6 @@ pub(super) fn prepare(
     run.capture_original_request = capture_original_request;
     if is_auto {
         run.auto_protocol_limits = Some(definitions::auto_protocol_limits(context, &protocols));
-    } else if version == 9 && run.plan.composition_mode && native.tools {
-        let key_limit = number(context, "max_output_tokens");
-        run.tool_candidate_output_limits = run
-            .plan
-            .candidate_models
-            .iter()
-            .filter_map(|model| {
-                let model_limit = number(&context["model_metadata"][model], "max_output_tokens");
-                (model_limit > 0).then(|| {
-                    let limit = if key_limit > 0 {
-                        model_limit.min(key_limit)
-                    } else {
-                        model_limit
-                    };
-                    (model.clone(), limit)
-                })
-            })
-            .collect();
     }
     let timeout = if (definition["auto"].is_object()
         || text(&definition, "mode") == "accuracy_research_v2")
